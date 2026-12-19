@@ -399,8 +399,13 @@ class TestDisplayDedupe:
         assert not {"display_identity", "display_order"} & set(messages[0])
         json.dumps(messages)
         # SQLite stores -0.0 and 0.0 as one value; the hashed identity must agree with that.
-        append_message(db, sid, role="assistant", content="same", timestamp=-0.0)
-        newest_id = append_message(db, sid, role="assistant", content="same", timestamp=0.0)
+        first_id = append_message(db, sid, role="assistant", content="same", timestamp=-0.0)
+        db._execute_write(lambda conn: conn.execute(
+            "UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (first_id,)))
+        uid = db._read_one("SELECT message_uid FROM messages WHERE id = ?", (first_id,))[0]
+        newest_id = append_message(db, sid, role="assistant", content="same", timestamp=0.0, message_uid=uid)
+        assert db._read_one("SELECT COUNT(DISTINCT display_identity) FROM messages WHERE id IN (?, ?)",
+                            (first_id, newest_id))[0] == 1
         assert [m["id"] for m in get_messages(db, sid, include_compacted=True)][-1:] == [newest_id]
         assert len([m for m in get_messages(db, sid, include_compacted=True) if m["content"] == "same"]) == 1
 

@@ -566,6 +566,9 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
     """Create the state_meta indexes that read ``value``; both writable schema paths call this after _reconcile_columns."""
     for sql in (LOCAL_LINEAGE_INDEX_SQL, LOCAL_POLICY_TARGET_INDEX_SQL, LOCAL_RECEIPT_TARGET_INDEX_SQL):
         cursor.execute(sql)
+    # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
+    from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
+    create_uid_index_if_empty(cursor)
 
 _LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
 
@@ -729,9 +732,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_active_null
 -- Logical-identity recovery (agent.transcript_repair._active_logical_message_row) runs inside the write lock.
 CREATE INDEX IF NOT EXISTS idx_messages_session_uid
     ON messages(session_id, message_uid) WHERE active = 1;
--- The re-stamped-copy display heal (compaction_display._not_a_restamped_copy_sql) probes every copy of a uid.
-CREATE INDEX IF NOT EXISTS idx_messages_session_any_uid
-    ON messages(session_id, message_uid) WHERE message_uid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_sessions_session_key
     ON sessions(session_key, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_gateway_peer

@@ -166,6 +166,13 @@ def _flatten_text(decoded: Any) -> str:
     return decoded if isinstance(decoded, str) else ""
 
 
+# One hit per message: a message is its uid within a session (#155151), so compaction copies of one message
+# (live and archived) take one result slot, before LIMIT. The live copy is preferred, then the earliest.
+_ONE_HIT_PER_UID = ("ROW_NUMBER() OVER (PARTITION BY m.session_id, CASE WHEN m.message_uid IS NULL OR "
+                    "m.message_uid = '' THEN 'row:' || m.id ELSE m.message_uid END ORDER BY m.active DESC, m.id)")
+_HIT_COLUMNS = "id, session_id, role, snippet, timestamp, tool_name, source, model, session_started"
+
+
 def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_by: str, limit_sql: str) -> str:
     """Result-row SELECT shared by the FTS and LIKE routes (SQL text is pinned)."""
     return f"""
@@ -176,6 +183,31 @@ def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_
             JOIN sessions s ON s.id = m.session_id
             WHERE {' AND '.join(where)}
             {order_by}
+            {limit_sql}
+        """
+
+
+def _displayed(where: list[str]) -> bool:
+    """A display-scoped search (live and compaction-archived rows): one hit per message uid. Audit
+    (``include_inactive``) and archive-scoped (``compacted_in_session``) reads stay raw."""
+    return "(m.active = 1 OR m.compacted = 1)" in where
+
+
+def _one_hit_per_uid_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_by: str, limit_sql: str) -> str:
+    """:func:`_search_select_sql` keeping one hit per message uid, chosen before LIMIT (the LIKE routes; FTS5's
+    ``snippet()`` cannot run under a window, so the FTS route ranks matching ids in a subquery)."""
+    outer_order = order_by.replace("m.timestamp", "timestamp").replace("m.id", "id")
+    return f"""
+            SELECT {_HIT_COLUMNS} FROM (
+                SELECT m.id, m.session_id, m.role,
+                       {snippet_sql},
+                       {_SEARCH_SELECT_TAIL},
+                       {_ONE_HIT_PER_UID} AS _uid_hit
+                FROM {from_sql}
+                JOIN sessions s ON s.id = m.session_id
+                WHERE {' AND '.join(where)}
+            ) WHERE _uid_hit = 1
+            {outer_order}
             {limit_sql}
         """
 
@@ -462,6 +494,11 @@ def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: in
     where = [f"{table} MATCH ?"]
     params: list = [match_query]
     _search_filter_clauses(where, params, **filters)
+    if _displayed(where):  # one hit per message uid, before LIMIT
+        where.append(f"m.id IN (SELECT id FROM (SELECT m.id, {_ONE_HIT_PER_UID} AS hit "
+                     f"FROM {table} JOIN messages m ON m.id = {table}.rowid JOIN sessions s ON s.id = m.session_id "
+                     f"WHERE {' AND '.join(where)}) WHERE hit = 1)")
+        params += params
     params.extend([limit, offset])
     sql = _search_select_sql(
         f"snippet({table}, -1, '>>>', '<<<', '...', 40) AS snippet",
@@ -576,7 +613,8 @@ def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql:
 
 def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str, limit_sql: str) -> list[dict[str, Any]]:
     """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term."""
-    sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", where, order_by, limit_sql)
+    select = _one_hit_per_uid_select_sql if _displayed(where) else _search_select_sql
+    sql = select(_LIKE_SNIPPET_SQL, "messages m", where, order_by, limit_sql)
     return [dict(row) for row in holder._read_all(sql, params)]
 
 

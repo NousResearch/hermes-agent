@@ -440,19 +440,22 @@ def _merge_live_in_stored_order(display, live):
     as the transcript (the CLI's ``conversation_history``, ``/undo``'s prefix, rollback, ACP replay),
     so the live subsequence must be the stored one; archived rows only anchor between live rows."""
     current = {row['_row_id'] for row in live}
-    groups, pending, shown = [], [], 0
+    groups, pending, shown = [], [], {}
     for row in display:
         if row['_row_id'] in current:
             groups.append(pending)
-            pending, shown = [], shown + 1
+            pending = []
+            shown[row['_row_id']] = row
         else:
             pending.append({**row, 'archived': True})
-    shown_ids = {row['_row_id'] for row in display} & current
     rows, seen = [], 0
     for row in sorted(live, key=lambda r: r['_row_id']):
-        if row['_row_id'] in shown_ids:
+        if row['_row_id'] in shown:
             rows.extend(groups[seen])
             seen += 1
+            # The display shows a message at its first copy's timestamp (one message per uid, #155151).
+            if 'timestamp' in shown[row['_row_id']]:
+                row = {**row, 'timestamp': shown[row['_row_id']]['timestamp']}
         rows.append(row)
     return rows + pending
 

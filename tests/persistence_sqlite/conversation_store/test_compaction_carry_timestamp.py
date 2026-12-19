@@ -1,116 +1,163 @@
-"""A compaction never writes a message twice, and a transcript already doubled paints it once (#155151).
+"""One message, one uid: compaction never writes a message twice, and every read shows it once (#155151).
 
-The agent hands compaction its live rows without a ``timestamp``. The store adopts it from the durable
-row, but on main it looked for that row only after deactivating it, so every carried copy was
-re-stamped with the compaction time. That gave it a second display slot: the desktop transcript and
-the resumed display painted an already delivered reply twice.
+A message's identity is its ``message_uid`` within the session; nothing is matched by content.
 """
 
 from collections import Counter
 from pathlib import Path
 
-from persistence.sqlite._holder import StoreHolder
+import pytest
 
+from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state.errors import HeldRowRewrittenError
 from persistence.sqlite.conversation._store.messages import (
     _display_rows_from_conn,
     append_message,
     archive_and_compact,
+    display_message_count,
     get_messages,
     get_messages_as_conversation,
+    get_resume_conversations,
     replace_messages,
 )
+from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
+from persistence.sqlite.conversation._store.timeline import get_session_timeline
+
+TS = 1727000000.0
 
 
-def _live_without_timestamps(db, sid):
-    return [{k: v for k, v in m.items() if k != "timestamp"} for m in get_messages_as_conversation(db, sid)]
+def _active(db, sid):
+    return db._read_all("SELECT * FROM messages WHERE session_id = ? AND active = 1 ORDER BY id", (sid,))
 
 
-def test_repeated_in_place_compaction_paints_each_message_once(tmp_path):
+def test_compaction_writes_each_message_once_by_uid(tmp_path):
+    """Writer invariant: a carried copy takes its timestamp only from its own uid's row, and a commit that
+    raced a rewrite never leaves two live copies nor republishes the older version over a newer write."""
     db = StoreHolder(Path(tmp_path) / "state.db")
-    sid, ts = "carry", 1727000000.0
-    create_session(db, sid, source="desktop")
-    turns = []
-    for n in range(4):
-        append_message(db, sid, "user", f"ask {n}", timestamp=ts + 10 * n)
-        append_message(db, sid, "assistant", f"reply {n}", timestamp=ts + 10 * n + 1)
-        turns.append(n)
-        if n in (1, 3):  # two compactions; each carries the last two turns as the agent holds them
-            live = _live_without_timestamps(db, sid)
-            archive_and_compact(db, sid, [{"role": "user", "content": f"[summary {n}]"}] + live[-4:], tail_count=4)
-
-    shown = [m for m in get_messages(db, sid, include_compacted=True) if not str(m.get("content")).startswith("[summary")]
-    painted = Counter(m["content"] for m in shown)
-    assert {text: count for text, count in painted.items() if count > 1} == {}, painted
-    assert set(painted) == {f"{kind} {n}" for n in turns for kind in ("ask", "reply")}
-    # Every stored generation of a message keeps the timestamp it was first written with.
-    stamps = {}
-    for row in db._read_all(
-            "SELECT message_uid, timestamp FROM messages WHERE session_id = ? AND message_uid IS NOT NULL", (sid,)):
+    # Eight identical replies with distinct uids, two in-place compactions carrying timestamp-less dicts.
+    create_session(db, "repeat", source="desktop")
+    for n in range(8):
+        append_message(db, "repeat", "user", f"ask {n}", timestamp=TS + 10 * n)
+        append_message(db, "repeat", "assistant", "AlwaysSame", timestamp=TS + 10 * n + 1)
+        if n in (3, 7):
+            live = [{k: v for k, v in m.items() if k != "timestamp"} for m in get_messages_as_conversation(db, "repeat")]
+            archive_and_compact(db, "repeat", [{"role": "user", "content": f"[summary {n}]"}] + live[-6:], tail_count=6)
+    stamps, originals = {}, {}
+    for row in db._read_all("SELECT message_uid, timestamp FROM messages WHERE session_id = 'repeat' "
+                            "AND message_uid IS NOT NULL ORDER BY id"):
+        originals.setdefault(row[0], row[1])
         stamps.setdefault(row[0], set()).add(row[1])
-    assert all(len(values) == 1 for values in stamps.values()), stamps
+    assert all(values == {originals[uid]} for uid, values in stamps.items()), stamps
+    replies = [m for m in get_messages(db, "repeat", include_compacted=True) if m["content"] == "AlwaysSame"]
+    assert sorted(m["timestamp"] for m in replies) == [TS + 10 * n + 1 for n in range(8)], replies
 
-    # A concurrent active-only rewrite between the compactor's snapshot and its commit re-issues the row ids
-    # its held dicts name; the commit must still claim those rows by uid, never leave two live copies.
-    race = "race"
-    create_session(db, race, source="desktop")
-    for n in range(4):
-        append_message(db, race, "user", f"ask {n}", timestamp=ts + 10 * n)
-        append_message(db, race, "assistant", f"reply {n}", timestamp=ts + 10 * n + 1)
-    held = get_messages_as_conversation(db, race, include_row_ids=True)
-    replace_messages(db, race, [{k: v for k, v in m.items() if k != "_row_id"} for m in held], active_only=True)
-    compacted = [{"role": "user", "content": "[summary]"}] + [dict(m) for m in held[-4:]]
-    archive_and_compact(db, race, compacted, watermark=max(m["_row_id"] for m in held), tail_count=4,
-                        carried_messages=compacted[1:])
-    live = Counter(row[0] for row in db._read_all(
-        "SELECT message_uid FROM messages WHERE session_id = ? AND active = 1 AND message_uid IS NOT NULL", (race,)))
-    assert {uid: count for uid, count in live.items() if count > 1} == {}, live
+    # A concurrent active-only rewrite between the snapshot and the commit re-issues the row ids.
+    for case, change in [("same", {}), ("api", {"api_content": "newer api"}), ("reasoning", {"reasoning_content": "newer"}),
+                         ("kind", {"display_kind": "hidden"}), ("text", {"content": "edited"})]:
+        create_session(db, case, source="desktop")
+        for n in range(3):
+            append_message(db, case, "user", f"ask {n}", timestamp=TS + 10 * n)
+            append_message(db, case, "assistant", f"reply {n}", timestamp=TS + 10 * n + 1)
+        held = get_messages_as_conversation(db, case, include_row_ids=True)
+        rewrite = [{k: v for k, v in m.items() if k != "_row_id"} for m in held]
+        rewrite[-1].update(change)
+        replace_messages(db, case, rewrite, active_only=True)
+        carry = [{k: v for k, v in m.items() if k != "timestamp"} for m in held[-2:]]
+        compact = [{"role": "user", "content": "[summary]"}, *carry]
+        if change:  # the newer write wins: the commit refuses (the caller retries), nothing stale lands
+            with pytest.raises(HeldRowRewrittenError):
+                archive_and_compact(db, case, compact, watermark=max(m["_row_id"] for m in held), tail_count=2,
+                                    carried_messages=carry, held_for_cas=held)
+            newest = _active(db, case)[-1]
+            assert all(newest[key] == value for key, value in change.items()), (case, dict(newest))
+        else:
+            archive_and_compact(db, case, compact, watermark=max(m["_row_id"] for m in held), tail_count=2,
+                                carried_messages=carry, held_for_cas=held)
+        live = Counter(row["message_uid"] for row in _active(db, case) if row["message_uid"])
+        assert {uid: count for uid, count in live.items() if count > 1} == {}, (case, live)
 
 
-def test_a_doubled_transcript_paints_each_message_once_and_a_new_duplicate_still_shows(tmp_path):
-    """Read-side heal for state.db files a re-stamping writer already doubled: a copy with the same uid AND
-    content folds onto its first row (earliest timestamp shown), on every display read. Stored rows are never
-    touched, and a same-uid row with different content (a new writer duplicate) still shows."""
-    db = StoreHolder(Path(tmp_path) / "state.db")
-    sid, ts = "healed", 1727000000.0
-    create_session(db, sid, source="desktop")
-    for n in range(3):
-        append_message(db, sid, "user", f"ask {n}", timestamp=ts + 10 * n)
-        append_message(db, sid, "assistant", f"reply {n}", timestamp=ts + 10 * n + 1)
-    archive_and_compact(db, sid, [{"role": "user", "content": "[summary]"}] + get_messages_as_conversation(db, sid)[-2:],
-                        tail_count=2)
-    archive_and_compact(db, sid, [{"role": "user", "content": "[summary 2]"}] + get_messages_as_conversation(db, sid)[-2:],
-                        tail_count=2)
+def _surfaces(db, store, sid):
+    """``{surface: [(row id, timestamp, content)]}`` of the needle rows every display read shows."""
+    def needle(rows):
+        return [(r.get("id", r.get("_row_id")), r["timestamp"], r["content"]) for r in rows
+                if "Needle" in str(r.get("content"))]
 
-    # The field shape (#155151): an archived carried copy re-stamped with its compaction time, in its own slot.
-    def restamp(conn):
-        first = conn.execute("SELECT message_uid FROM messages WHERE session_id = ? AND content = 'reply 2' "
-                             "ORDER BY id LIMIT 1", (sid,)).fetchone()[0]
-        conn.execute("INSERT INTO messages (session_id, role, content, timestamp, message_uid, active, compacted) "
-                     "VALUES (?, 'assistant', 'reply 2', 1797000000.0, ?, 0, 1)", (sid, first))
-        conn.execute("UPDATE messages SET display_order = id WHERE session_id = ? AND display_order IS NULL", (sid,))
-        return first
+    from gateway.session_local_recovery import _live_rows, _merge_live_in_stored_order, display_rows
+    from persistence.sqlite.housekeeping._portability import SessionPortability
+    page = db._read_retrying_ioerr(lambda conn: [dict(r) for r in _display_rows_from_conn(conn, sid)])
+    return {
+        "page": needle(get_messages(db, sid, include_compacted=True)),
+        "indexed page": needle(page),
+        "resume": needle(get_resume_conversations(db, sid)[1]),
+        "export": needle([m.as_wire_row() for m in SessionPortability._export_session(db, sid, True).messages]),
+        "local merge": needle(_merge_live_in_stored_order(display_rows(store, sid)[1], _live_rows(store, sid))),
+    }
 
-    uid = db._execute_write(restamp)
-    stored = db._read_all("SELECT * FROM messages WHERE session_id = ? ORDER BY id", (sid,))
 
-    def shown():
-        indexed = db._read_retrying_ioerr(lambda conn: _display_rows_from_conn(conn, sid))
-        return {"get_messages": [(m["content"], m["timestamp"]) for m in get_messages(db, sid, include_compacted=True)],
-                "indexed page": [(r["content"], r["timestamp"]) for r in indexed]}
+def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
+    """Read projection: per session, a uid shows once, in its earliest slot, at its earliest timestamp, as its
+    live row (else its earliest archived row). Several live rows of one uid all show (a writer bug stays
+    visible), a different uid with the same content shows, and nothing stored changes."""
+    from persistence_assembly import open_persistence, profile_scope
+    folder = Path(tmp_path)
+    db = StoreHolder(folder / "state.db")
+    uid, other = "a" * 32, "b" * 32
+    # (archived?, timestamp offset, extra) per stored row; expected [(row index shown, timestamp offset)].
+    cases = {
+        "restamped": ([(True, 0, {}), (False, 10, {})], [(1, 0)]),
+        "inverted": ([(True, 0, {}), (False, -50, {})], [(1, -50)]),
+        "split_slot": ([(True, 0, {}), (False, 0, {})], [(1, 0)]),
+        "archived_only": ([(True, 0, {}), (True, 10, {})], [(0, 0)]),
+        "edited": ([(True, 0, {}), (False, 10, {"content": "Needle, edited"})], [(1, 0)]),
+        "two_live": ([(False, 0, {}), (False, 10, {})], [(0, 0), (1, 10)]),
+        "archived_two_live": ([(True, 0, {}), (False, 10, {}), (False, 20, {})], [(1, 10), (2, 20)]),
+        "other_uid": ([(True, 0, {}), (False, 10, {"message_uid": other})], [(0, 0), (1, 10)]),
+        "equal_live": ([(False, 0, {}), (False, 0, {})], [(0, 0), (1, 0)]),
+        "equal_other": ([(True, 0, {}), (False, 0, {"message_uid": other})], [(0, 0), (1, 0)]),
+        "prompt": ([(True, 0, {"role": "user"}), (False, 10, {"role": "user"})], [(1, 0)]),
+    }
+    ids = {}
+    for sid, (rows, _expected) in cases.items():
+        create_session(db, sid, source="desktop")
+        ids[sid] = []
+        for archived, offset, extra in rows:
+            row_id = append_message(db, sid, **({"role": "assistant", "content": "Needle", "timestamp": TS + offset,
+                                                 "message_uid": uid} | extra))
+            ids[sid].append(row_id)
+            if archived:
+                db._execute_write(lambda c, row_id=row_id: c.execute(
+                    "UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (row_id,)))
+        if sid == "split_slot":
+            db._execute_write(lambda c, sid=sid: c.execute(
+                "UPDATE messages SET display_order = id WHERE session_id = ?", (sid,)))
+    stored = db._read_all("SELECT id, content, timestamp, active, compacted, message_uid FROM messages ORDER BY id")
+    db.close()
 
-    for surface, rows in shown().items():
-        assert [ts_ for text, ts_ in rows if text == "reply 2"] == [ts + 21], (surface, rows)
-    def kept(rows):  # nothing deleted or rewritten (a read may still backfill the display_identity index column)
-        return [(r["id"], r["content"], r["timestamp"], r["active"], r["compacted"], r["message_uid"]) for r in rows]
-
-    assert kept(db._read_all("SELECT * FROM messages WHERE session_id = ? ORDER BY id", (sid,))) == kept(stored)
-
-    # Control: a same-uid row with DIFFERENT content is a new writer duplicate, and must stay visible.
-    db._execute_write(lambda conn: conn.execute(
-        "INSERT INTO messages (session_id, role, content, timestamp, message_uid, active, compacted) "
-        "VALUES (?, 'assistant', 'reply 2, rewritten', ?, ?, 0, 1)", (sid, ts + 21, uid)))
-    db._execute_write(lambda conn: conn.execute(
-        "UPDATE messages SET display_order = id WHERE session_id = ? AND display_order IS NULL", (sid,)))
-    for surface, rows in shown().items():
-        assert "reply 2, rewritten" in [text for text, _ in rows], (surface, rows)
+    for indexed in (True, False):  # with and without idx_messages_session_any_uid (an old read-only db)
+        if not indexed:
+            import sqlite3
+            with sqlite3.connect(folder / "state.db") as conn:
+                conn.execute("DROP INDEX IF EXISTS idx_messages_session_any_uid")
+        db, store = StoreHolder(folder / "state.db", read_only=not indexed), open_persistence(profile_scope(home=folder))
+        if indexed:  # what the post-readiness housekeeping tick builds (uid_projection.ensure_uid_index)
+            db._execute_write(lambda conn: conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_messages_session_any_uid ON messages(session_id, message_uid) "
+                "WHERE message_uid IS NOT NULL"))
+        try:
+            for sid, (_rows, expected) in cases.items():
+                want = [(ids[sid][index], TS + offset) for index, offset in expected]
+                for surface, shown in _surfaces(db, store, sid).items():
+                    assert [(row_id, ts) for row_id, ts, _text in shown] == want, (indexed, sid, surface, shown)
+                assert display_message_count(db, sid) == len(want), (indexed, sid)
+                timeline = [(e["row_id"], e["timestamp"]) for e in get_session_timeline(db, sid)["entries"]]
+                assert timeline == (want if sid == "prompt" else []), (indexed, sid, timeline)
+                hits = search_messages(db, "Needle", session_ids=[sid])  # one hit per message, before LIMIT
+                assert len(hits) == len({extra.get("message_uid", uid) for _a, _o, extra in _rows}), (sid, hits)
+        finally:
+            db.close()
+            store.close()
+    db = StoreHolder(folder / "state.db", read_only=True)
+    assert db._read_all("SELECT id, content, timestamp, active, compacted, message_uid FROM messages ORDER BY id") == stored
+    db.close()

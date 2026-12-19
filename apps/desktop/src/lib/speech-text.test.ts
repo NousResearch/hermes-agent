@@ -241,6 +241,16 @@ describe('cutSentences', () => {
     expect(rest).toBe('e.g. it continues')
   })
 
+  it('does not cut after an abbreviation or an initial', () => {
+    const { sentences, rest } = cutSentences(
+      'Use a smaller model, e.g. Qwen, for this. Written by J. R. R. Tolkien in 1937. Compare THC vs. others',
+      false
+    )
+
+    expect(sentences).toEqual(['Use a smaller model, e.g. Qwen, for this.', 'Written by J. R. R. Tolkien in 1937.'])
+    expect(rest).toBe('Compare THC vs. others')
+  })
+
   it('flush drains everything including the tail', () => {
     const { sentences, rest } = cutSentences('First complete sentence right here. tail bit', true)
 

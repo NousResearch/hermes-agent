@@ -90,7 +90,7 @@ export async function buildWebapp({ source, workspace, out }) {
       configLoader: 'runner',
       cacheDir: join(scratch, 'vite-cache'),
       plugins: [startupChunksPlugin(), preloadMainBundle()],
-      build: { outDir: product, emptyOutDir: true, manifest: manifestName },
+      build: { outDir: product, emptyOutDir: true, manifest: manifestName, reportCompressedSize: false },
     })
     if (!existsSync(join(product, 'index.html'))) throw new Error('Webapp build did not produce index.html')
     // Before the receipt, whose output hash covers the kept files too.

@@ -242,6 +242,43 @@ test('TUI failure does not publish or disturb a previous product, and missing pr
   expect(existsSync(path.join(source, 'ui-tui/src/entry.tsx'))).toBe(true)
 })
 
+test('web --no-typecheck skips TypeScript and default typecheck prefers tsrs with tsc fallback', async () => {
+  const base = fixture()
+  const source = path.join(base, 'source')
+  const icons = path.join(base, 'icons')
+  const out = path.join(base, 'web')
+  webSource(source)
+  dependency(source, '', 'vite')
+  put(icons, 'web/public/favicon.ico', 'prepared icon')
+  put(source, 'web/src/value.ts', 'export const answer: string = 42;')
+  // Without typescript installed, --no-typecheck still compiles via Vite/Oxc.
+  execFileSync(process.execPath, [
+    path.join(repo, 'scripts/build/web.mjs'),
+    '--source', source, '--icons', icons, '--out', out, '--no-typecheck',
+  ], { cwd: base })
+  expect(existsSync(path.join(out, 'index.html'))).toBe(true)
+  // Direct API opt-out matches the CLI flag.
+  const outApi = path.join(base, 'web-api')
+  await buildWeb({ source, icons, out: outApi, typecheck: false })
+  expect(existsSync(path.join(outApi, 'index.html'))).toBe(true)
+  // With tsrs installed in source, default typecheck rejects the type error without writing buildinfo.
+  dependency(source, '', 'tsrs')
+  await expect(buildWeb({ source, icons, out })).rejects.toThrow(/TypeScript/)
+  expect(existsSync(path.join(source, 'web/node_modules/.tmp'))).toBe(false)
+  // If tsrs cannot execute (e.g. Nix sandbox missing dynamic loader), typecheck falls back to JS tsc.
+  dependency(source, '', 'typescript')
+  const prevTsrs = process.env.TSRS_BINARY
+  process.env.TSRS_BINARY = path.join(base, 'nonexistent-tsrs-binary')
+  try {
+    put(source, 'web/src/value.ts', 'export const answer: string = "valid";')
+    await buildWeb({ source, icons, out })
+    expect(existsSync(path.join(out, 'index.html'))).toBe(true)
+  } finally {
+    if (prevTsrs === undefined) delete process.env.TSRS_BINARY
+    else process.env.TSRS_BINARY = prevTsrs
+  }
+}, 30_000)
+
 test('built web freshness follows shared sources and build inputs, not mtimes or generated trees', async () => {
   const { productCurrent } = await import('../scripts/build/freshness.mjs')
   const base = fixture()
@@ -279,7 +316,7 @@ test('built web freshness follows shared sources and build inputs, not mtimes or
   expect(productCurrent({ source, product: 'web', out })).toBe(false)
   await buildWeb({ source, icons, out })
   expect(readFileSync(path.join(out, 'favicon.ico'), 'utf8')).toBe('changed prepared icon')
-  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     put(source, input, 'changed input')
     expect(productCurrent({ source, product: 'web', out }), input).toBe(false)
     await buildWeb({ source, icons, out })

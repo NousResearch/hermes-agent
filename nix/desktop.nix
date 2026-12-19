@@ -85,6 +85,7 @@ let
       "apps/docs/public/img/catalog"
       "pm/lock.json"
       "scripts/build/desktop.mjs"
+      "scripts/build/run-tsrs.mjs"
       "scripts/build/freshness.mjs"
       "scripts/build/frontend-common.mjs"
       # product-identity.cjs resolves the channel request through the

@@ -38,7 +38,7 @@ const tuiInputs = [
 // are not its inputs.
 const webInputs = [
   'web', 'apps/shared', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
-  'scripts/build/web.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
 ]
 
 const sharedNonBuildFiles = new Set([
@@ -68,7 +68,7 @@ const webappInputs = [
 const desktopInputs = [
   'apps/desktop', 'apps/shared', 'apps/docs/public/img/catalog',
   'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
-  'scripts/build/desktop.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  'scripts/build/desktop.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
   'scripts/msix-shared.mjs', 'scripts/release-content-types.json',
 ]
 

@@ -359,33 +359,43 @@ class SQLiteMessageRepository:
             raise
         return BatchAppendResult(outcomes=tuple(committed))
 
-    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: str) -> bool:
+    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: Optional[str] = None, *,
+                               final_text: Optional[str] = None) -> bool:
         from persistence.conversation.turn_completion import completion_key, completion_uid_key, is_final_reply
         from persistence.sqlite.authority._admission_store import _canonical_chain
         from persistence.sqlite.authority._local import local_physical_target
-        if not message_uid or completion is None:
+        if completion is None or not (message_uid or final_text):
             return False
+        columns = ('role', 'content', 'tool_calls', 'display_kind', 'finish_reason', 'display_metadata')
 
         def _do(conn) -> bool:
-            admission = conn.execute('SELECT target_session_id, generation, status FROM session_admissions '
+            admission = conn.execute('SELECT target_session_id, generation, status, transcript_mark FROM session_admissions '
                                      'WHERE admission_id=?', (completion.admission_id,)).fetchone()
             if (admission is None or admission[1] != completion.generation
                     or admission[2] not in ('started', 'unknown')):
                 return False
             lineage = _canonical_chain(conn, local_physical_target(conn, admission[0]))
             if session_id not in lineage:
-                return False  # a subagent's or side agent's session never completes this turn
-            reply = conn.execute(
-                "SELECT id, session_id, role, content, tool_calls, display_kind, finish_reason, display_metadata "
-                "FROM messages WHERE message_uid=? AND active=1 ORDER BY id DESC LIMIT 1", (str(message_uid),)).fetchone()
-            if reply is None or reply[1] not in lineage or not is_final_reply(dict(zip(
-                    ('role', 'content', 'tool_calls', 'display_kind', 'finish_reason', 'display_metadata'), reply[2:]))):
+                return False  # another session's reply never completes this turn
+            marks = ','.join('?' * len(lineage))
+            if message_uid:
+                reply = conn.execute(
+                    f"SELECT id, message_uid, {', '.join(columns)} FROM messages WHERE message_uid=? AND active=1 "
+                    f"AND session_id IN ({marks}) ORDER BY id DESC LIMIT 1", (str(message_uid), *lineage)).fetchone()
+            else:
+                # The accepted answer's own row, by its text, written after this claim began.
+                reply = conn.execute(
+                    f"SELECT id, message_uid, {', '.join(columns)} FROM messages WHERE role='assistant' AND active=1 "
+                    f"AND session_id IN ({marks}) AND id > ? AND content=? ORDER BY id DESC LIMIT 1",
+                    (*lineage, admission[3] if type(admission[3]) is int else 0, final_text)).fetchone()
+            if reply is None or not reply[1] or not is_final_reply(dict(zip(columns, reply[2:]))):
                 return False  # not durable (or not a final reply): no record
+            uid = str(reply[1])
             conn.execute('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
                          (completion_key(completion.admission_id, completion.generation),
-                          json.dumps({'message_uid': str(message_uid), 'row_id': int(reply[0])})))
+                          json.dumps({'message_uid': uid, 'row_id': int(reply[0])})))
             conn.execute('INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)',
-                         (completion_uid_key(str(message_uid)), f'{completion.admission_id}:{completion.generation}'))
+                         (completion_uid_key(uid), f'{completion.admission_id}:{completion.generation}'))
             return True
         holder = self._store.holder()
         return bool(holder._execute_write(_do))

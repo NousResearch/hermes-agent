@@ -345,8 +345,7 @@ async def execute_admission(authority, ref, row):
         busy_turn_started(sibling)
     # The admission's latency trace covers every path below (no-viewer, cron, managed included) and
     # leaves the drain task's context when the row ends, however it ends.
-    from agent.turn_completion_scope import claimed_turn
-    with claimed_turn_trace(row['admission_id'], ref.session_id), claimed_turn(row['admission_id'], row.get('generation')):
+    with claimed_turn_trace(row['admission_id'], ref.session_id):
         return await _execute_claimed(authority, ref, row)
 
 

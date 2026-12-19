@@ -1187,8 +1187,8 @@ class MessageRepository(Protocol):
         On a failure the error raised carries a :class:`BatchAppendProgress` (:func:`batch_progress`): the outcomes of the chunks that committed before it and every row's uids, so a caller stamps the committed rows and a retry of the batch repairs them instead of appending them again."""
         ...
 
-    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: str) -> bool:
-        """Record that the claimed turn ``completion`` (a :class:`persistence.conversation.turn_completion.TurnCompletion`) finished with the accepted final reply ``message_uid``. Called once the turn's final answer is accepted (every stop/continuation gate returned finish), never by a generic flush. Writes only when that reply is durable (an active row of ``session_id`` with that uid that is a final, non-interrupted assistant reply), ``session_id`` is in the admission's own transcript lineage, and the admission is ``started`` or ``unknown`` at that generation; True when the record was written. The record therefore always implies a durable reply."""
+    def record_turn_completion(self, session_id: SessionId, completion: Any, message_uid: Optional[str] = None, *, final_text: Optional[str] = None) -> bool:
+        """Record that the claimed turn ``completion`` (a :class:`persistence.conversation.turn_completion.TurnCompletion`) finished with its accepted final reply: the row ``message_uid`` names, or else the newest active assistant row whose content is ``final_text`` written after the claim's transcript mark. Called once, where the gateway settles the turn's result as ``completed``. Writes only when that reply is durable (active, in the admission's own lineage, a final, non-interrupted assistant reply) and the admission is ``started`` or ``unknown`` at that generation; True when the record was written. The record therefore always implies a durable reply."""
         ...
 
     def turn_completion(self, message_uid: str) -> Optional[tuple[str, int]]:

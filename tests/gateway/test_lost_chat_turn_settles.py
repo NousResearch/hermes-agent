@@ -105,43 +105,58 @@ def _flushing_agent(persistence, sid):
     return agent
 
 
-def _claimed(chat):
-    from contextlib import nullcontext
+def _accept(booted, chat, captured):
+    """The gateway's acceptance point (``commit_and_publish``): the result's settled outcome, and a
+    ``completed`` one records the turn's completion. Then the process dies before the settle."""
+    from gateway.session_results import prepare_result
+    row = {'admission_id': chat.lost.admission_id, 'generation': chat.lost.generation,
+           'target_session_id': chat.lost.target_session_id, 'payload': {'text': 'book the flight 42'}}
+    value = captured['result']
+    outcome, _ = prepare_result(row, value.get('final_response') or '', 'completed', captured)
     try:
-        from agent.turn_completion_scope import claimed_turn
-    except ImportError:  # before the completion record existed
-        return nullcontext()
-    return claimed_turn(chat.lost.admission_id, chat.lost.generation)
+        from gateway.turn_completion import record_accepted_completion
+    except ImportError:  # before the gateway recorded completion
+        return
+    record_accepted_completion(booted.persistence, row, outcome, captured, value.get('final_response') or '')
 
 
-def _record_accepted(agent, messages):
-    """The finalizer's recorder once every gate returned finish (absent before round 4: a plain flush)."""
-    try:
-        from agent.turn_completion_scope import record_accepted_final
-    except ImportError:
-        agent._flush_messages_to_session_db(messages, [])
-        return True
-    return record_accepted_final(agent, messages, [])
+def _finalizing_agent(persistence, sid):
+    """A flushing agent with what ``finalize_turn`` and the codex runtime read, stubbed to no-ops."""
+    from types import SimpleNamespace
+    from agent.turn_finalizer import _SESSION_COST_KEYS, _SESSION_TOKEN_KEYS
+    agent = _flushing_agent(persistence, sid)
+    agent.model, agent.provider, agent.base_url = 'gpt-5', 'openai-codex', 'http://127.0.0.1:1'
+    agent._skill_nudge_interval, agent.valid_tool_names, agent._iters_since_skill = 0, [], 0
+    for key in (*_SESSION_TOKEN_KEYS, *_SESSION_COST_KEYS):
+        setattr(agent, 'session_' + key, 0)
+    for name in ('_drain_pending_steer', 'clear_interrupt', '_drop_trailing_empty_response_scaffolding',
+                 '_save_trajectory', '_cleanup_task_resources', '_emit_diagnostic_status'):
+        setattr(agent, name, lambda *a, **k: None)
+    agent._sync_external_memory_for_turn = lambda **k: None
+    agent._tool_guardrail_halt_decision = None
+    agent.context_compressor = SimpleNamespace(last_prompt_tokens=0)
+    return agent
 
 
 def _turn_copied(runner, booted, chat, monkeypatch):
-    """A compaction's copy of an earlier answer lands past the claim: no recorder ran."""
+    """A compaction's copy of an earlier answer lands past the claim; the turn never produced a result."""
     from persistence.conversation.messages import NewMessage
     booted.persistence.messages.append_batch(chat.lost.target_session_id, [
         NewMessage(role='user', content='book the flight 42'), NewMessage(role='assistant', content='Flight booked.')])
 
 
 def _turn_interrupted(runner, booted, chat, monkeypatch):
-    """A streamed fragment the agent cut short, flushed under the claimed execution."""
+    """A streamed fragment the agent cut short; its result is interrupted."""
     agent = _flushing_agent(booted.persistence, chat.lost.target_session_id)
-    agent._flush_messages_to_session_db([
-        {'role': 'user', 'content': 'book the flight 42'},
-        {'role': 'assistant', 'content': 'Flight boo', 'finish_reason': 'interrupted',
-         'display_metadata': {'interrupted': True}}], [])
+    messages = [{'role': 'user', 'content': 'book the flight 42'},
+                {'role': 'assistant', 'content': 'Flight boo', 'finish_reason': 'interrupted',
+                 'display_metadata': {'interrupted': True}}]
+    agent._flush_messages_to_session_db(messages, [])
+    _accept(booted, chat, {'result': {'final_response': 'Flight boo', 'interrupted': True, 'messages': messages}})
 
 
 def _turn_interim(runner, booted, chat, monkeypatch):
-    """verify-on-stop sends the draft back for checks: an interim answer, the turn goes on."""
+    """verify-on-stop sends the draft back for checks: an interim answer, the turn goes on (no result)."""
     import os
     from agent.turn_stop_gates import apply_stop_gates
     agent = _flushing_agent(booted.persistence, chat.lost.target_session_id)
@@ -154,15 +169,16 @@ def _turn_interim(runner, booted, chat, monkeypatch):
     assert verdict.continue_turn
 
 
-def _turn_recorded(runner, booted, chat, monkeypatch):
-    """The finalizer, once every gate returned finish: the recorder flushes the final, then records."""
+def _turn_text(runner, booted, chat, monkeypatch):
+    """An ordinary final answer the agent flushed, accepted by the gateway."""
     agent = _flushing_agent(booted.persistence, chat.lost.target_session_id)
-    assert _record_accepted(agent, [{'role': 'user', 'content': 'book the flight 42'},
-                                    {'role': 'assistant', 'content': 'Flight booked.'}])
+    messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'}]
+    agent._flush_messages_to_session_db(messages, [])
+    _accept(booted, chat, {'result': {'final_response': 'Flight booked.', 'completed': True, 'messages': messages}})
 
 
 def _turn_microcompact(runner, booted, chat, monkeypatch):
-    """A stream-recovered final, then end-of-turn micro-compaction syncs the transcript."""
+    """A stream-recovered final that end-of-turn micro-compaction syncs to the transcript first."""
     from agent.context_compressor import ContextCompressor
     from agent.turn_finalizer import _close_transcript_tail, _recover_final_from_stream
     sid = chat.lost.target_session_id
@@ -174,12 +190,6 @@ def _turn_microcompact(runner, booted, chat, monkeypatch):
     agent._flush_messages_to_session_db(messages, [])
     final, recovered = _recover_final_from_stream(agent, None, False, False)
     _close_transcript_tail(agent, messages, final, False, recovered)
-    try:
-        from agent.turn_completion_scope import record_accepted_final
-    except ImportError:
-        pass
-    else:
-        record_accepted_final(agent, messages, [])  # the finalizer's step before micro-compaction
     compressor = object.__new__(ContextCompressor)
     compressor._session_db = compressor._persistence = booted.persistence
     compressor._session_id, compressor._micro_compact_rolling_summary = sid, 'old exchange'
@@ -188,48 +198,109 @@ def _turn_microcompact(runner, booted, chat, monkeypatch):
     messages = compressor._splice_micro_compact_result(held, *compressor._find_one_exchange(held, 0, len(held)))
     compressor._sync_micro_compact_to_db(messages, held=held, start_watermark=watermark)
     agent._persist_session(messages, [])
+    _accept(booted, chat, {'result': {'final_response': final, 'completed': True, 'messages': messages}})
 
 
-def _turn_fallback(runner, booted, chat, monkeypatch):
-    """An agent without a writable handle: the gateway's transcript writer persists the answer."""
+def _turn_codex(runner, booted, chat, monkeypatch):
+    """A native codex_app_server turn: it never runs finalize_turn; its projected reply is the answer."""
+    from types import SimpleNamespace
+    from agent.codex_runtime import run_codex_app_server_turn
+    from agent.conversation_loop import _turn_without_loop
+    from agent.transports.codex_app_server_session import TurnResult
+    agent = _finalizing_agent(booted.persistence, chat.lost.target_session_id)
+    messages = [{'role': 'user', 'content': 'book the flight 42'}]
+    agent._flush_messages_to_session_db(messages, [])
+    agent.session_api_calls, agent.api_mode = 0, 'codex_app_server'
+
+    class Transport:
+        def ensure_started(self):
+            return 'thread'
+
+        def run_turn(self, **_):
+            return TurnResult(final_text='Flight booked.', projected_messages=[
+                {'role': 'assistant', 'content': 'Flight booked.'}], thread_id='thread', turn_id='t')
+    agent._codex_session = Transport()
+    agent._run_codex_app_server_turn = lambda **kwargs: run_codex_app_server_turn(agent, **kwargs)
+    state = SimpleNamespace(messages=messages, user_message='book the flight 42', original_user_message='book the flight 42',
+                            _spoken_reply_note='', effective_task_id='t', _should_review_memory=False, turn_id='1')
+    result = _turn_without_loop(agent, state, '')
+    assert result['completed'] and result['final_response'] == 'Flight booked.'
+    _accept(booted, chat, {'result': result, 'usage': {}})
+
+
+def _turn_summary(runner, booted, chat, monkeypatch):
+    """The model's summary accepted when the iteration budget runs out: the agent reports
+    completed=False, the gateway settles the delivered summary completed."""
+    from types import SimpleNamespace
+    from agent.chat_completion_helpers import handle_max_iterations
+    from agent.turn_finalizer import finalize_turn
+    agent = _finalizing_agent(booted.persistence, chat.lost.target_session_id)
+    messages = [{'role': 'user', 'content': 'book the flight 42'}]
+    agent._flush_messages_to_session_db(messages, [])
+    agent.max_iterations = 1
+    agent.iteration_budget = SimpleNamespace(remaining=0, used=1, max_total=1)
+    agent._handle_max_iterations = lambda m, n: handle_max_iterations(agent, m, n)
+    agent.quiet_mode = agent.suppress_status_output = True
+    agent.api_mode, agent._cached_system_prompt, agent.ephemeral_system_prompt = 'codex_responses', '', None
+    agent.prefill_messages, agent._image_rejecting_models = [], set()
+    agent._should_sanitize_tool_calls = lambda *a: False
+    agent._copy_reasoning_content_for_api = lambda *a: None
+    agent._sanitize_api_messages = agent._drop_thinking_only_and_merge_users = lambda m: m
+    agent._build_api_kwargs = lambda msgs: {'input': msgs}
+    agent._interruptible_api_call = lambda kwargs: SimpleNamespace(content='Flight booked.', tool_calls=[])
+    agent._get_transport = lambda: SimpleNamespace(normalize_response=lambda response: response)
+    result = finalize_turn(agent, final_response=None, api_call_count=1, interrupted=False, failed=False,
+                           messages=messages, conversation_history=[], effective_task_id='t', turn_id='1',
+                           user_message='book the flight 42', original_user_message='book the flight 42',
+                           _should_review_memory=False, _turn_exit_reason='budget_exhausted')
+    assert result['final_response'] == 'Flight booked.' and not result['completed']
+    _accept(booted, chat, {'result': result, 'usage': {}})
+
+
+async def _turn_fallback(runner, booted, chat, monkeypatch):
+    """An agent without a writable handle whose final was recovered from the stream (its completed
+    flag is False): the gateway's transcript writer persists it, the gateway settles it completed."""
     from types import SimpleNamespace
     from gateway.platforms.event import MessageEvent
+    messages = [{'role': 'user', 'content': 'book the flight 42'}, {'role': 'assistant', 'content': 'Flight booked.'}]
+    result = {'agent_persisted': False, 'completed': False, 'final_response': 'Flight booked.', 'messages': messages}
     prepared = SimpleNamespace(history=[], persist_user_message=None, message_text='book the flight 42',
                                persist_user_timestamp=None, persist_user_display_kind=None, persistence_owner=None)
-    return runner._hmwa_persist_turn_transcript(
+    await runner._hmwa_persist_turn_transcript(
         event=MessageEvent(text='book the flight 42', source=chat.source, message_id='a'), source=chat.source,
         session_entry=runner.session_store.get_or_create_session(chat.source),
-        session_key=runner._session_key_for_source(chat.source),
-        agent_result={'agent_persisted': False, 'completed': True, 'final_response': 'Flight booked.'},
-        agent_messages=[{'role': 'user', 'content': 'book the flight 42'},
-                        {'role': 'assistant', 'content': 'Flight booked.'}],
+        session_key=runner._session_key_for_source(chat.source), agent_result=result, agent_messages=messages,
         prepared=prepared, response='Flight booked.', agent_failed_early=False,
         hidden_reasoning_incomplete=False, is_context_overflow_failure=False)
+    _accept(booted, chat, {'result': result, 'usage': {}})
 
 
-_TURNS = {'copied': _turn_copied, 'interrupted': _turn_interrupted, 'interim': _turn_interim,
-          'recorded': _turn_recorded, 'microcompact': _turn_microcompact, 'fallback': _turn_fallback}
+_TURNS = {'copied': _turn_copied, 'interrupted': _turn_interrupted, 'interim': _turn_interim, 'text': _turn_text,
+          'microcompact': _turn_microcompact, 'codex': _turn_codex, 'summary': _turn_summary,
+          'fallback': _turn_fallback}
+_COMPLETED = ('text', 'microcompact', 'codex', 'summary', 'fallback')
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('shape', ['recorded', 'microcompact', 'fallback', 'copied', 'interrupted', 'interim'])
+@pytest.mark.parametrize('shape', list(_TURNS))
 async def test_a_lost_turn_is_completed_only_by_its_own_completion_record(tmp_path, monkeypatch, shape):
-    """A turn is completed only by its own record, written by the one recorder once its final answer is
-    accepted (every stop/continuation gate returned finish) and only for a durable reply.
-    ``recorded``: the finalizer's recorder; ``microcompact``: a stream-recovered final that end-of-turn
-    micro-compaction would otherwise write first; ``fallback``: the gateway's transcript writer for an
-    agent without a writable handle. Each settles ``completed`` with no stopped notice, and its reply
-    is delivered once. ``copied`` (a compaction's copy of an earlier answer), ``interrupted`` (a cut-off
-    streamed fragment) and ``interim`` (a draft a verify-on-stop gate sent back for checks) are no
-    completion: settled ``interrupted``, one "may have partly run" notice, never delivered (#166028)."""
+    """A turn is completed only by its own record, written at the gateway's acceptance point: where
+    the native settle path turns the producer's result into a ``completed`` outcome, just before the
+    settle commits, and only for a durable reply. Here the process dies right after that point.
+    Every producer funnels through it: an ordinary answer (``text``), a stream-recovered final
+    micro-compaction wrote first (``microcompact``), the native ``codex`` app-server turn, the
+    ``summary`` accepted at budget exhaustion, the gateway's ``fallback`` writer with a stale
+    completed flag. Each settles ``completed`` with no stopped notice and is delivered once.
+    ``copied`` (a compaction's copy, no result), ``interrupted`` (a cut-off fragment) and ``interim``
+    (a draft a verify-on-stop gate sent back) never reach a completed outcome: settled
+    ``interrupted``, one "may have partly run" notice, never delivered (#166028)."""
     from gateway.run_runtime import recover_profile_native_sessions
     async with _crashed_chat(tmp_path, monkeypatch) as (runner, booted, rows, sent):
         chat = rows['42']
         sid = chat.lost.target_session_id
-        with _claimed(chat):
-            pending = _TURNS[shape](runner, booted, chat, monkeypatch)
-            if pending is not None:
-                await pending
+        pending = _TURNS[shape](runner, booted, chat, monkeypatch)
+        if pending is not None:
+            await pending
         booted._schedule = lambda ref: None
         await recover_profile_native_sessions(runner, booted)
         await _notices_sent(booted)
@@ -243,7 +314,7 @@ async def test_a_lost_turn_is_completed_only_by_its_own_completion_record(tmp_pa
                 return True
         delivered = proven(runner.session_store, sid, history) and runner._crash_left_reply(
             history, 0, chat.source) is not None
-        if shape in ('recorded', 'microcompact', 'fallback'):
+        if shape in _COMPLETED:
             assert (row.status, row.outcome) == ('terminal', 'completed') and not notices, sent
             assert delivered and [m for m in history if m.get('content') == 'Flight booked.'], history
         else:

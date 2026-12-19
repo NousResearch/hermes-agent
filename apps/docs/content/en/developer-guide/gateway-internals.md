@@ -104,11 +104,13 @@ The settlement uses `resolve_unknown(owner_settle=True)`: exactly one caller win
 (any concurrent one gets `stale_generation`) and only the winner tells the chat, on a tracked task
 bounded at 60 s so a slow send never holds up another chat's recovery (a retiring owner gives those
 sends 5 s before its adapters go, and logs any it cancels). A turn counts as finished only through its
-own completion record, written by one recorder once the turn's final answer is accepted (every
-stop/continuation gate returned finish) and only for a durable reply: the agent's turn finalizer
-(flushing the reply first, before end-of-turn micro-compaction) or, for an agent without a writable
-handle, the gateway's transcript writer (`record_turn_completion`). An interim answer a stop gate
-sends back is never one. With that record the turn
+own completion record, written at the gateway's acceptance point: where the native settle path
+(`commit_and_publish`) turns the turn's result into a `completed` outcome, just before the settle
+commits, and only for a durable final reply (`gateway/turn_completion.py`,
+`record_turn_completion`). Every producer funnels through it (the agent loop, the codex app-server
+turn, a budget-exhaustion summary, the gateway's fallback writer); interim drafts, interrupted and
+failed turns never settle `completed`, so they never record. A crash after the reply is durable but
+before that point gets the "may have partly run" notice, never a false completion. With that record the turn
 settles `completed`, nobody is told it stopped, and crash-left reply recovery delivers the reply.
 Without it (a compaction-copied answer, an interrupted streamed fragment, a crash before the reply)
 the notice says it may have partly run and asks the user to check before resending. A redelivery

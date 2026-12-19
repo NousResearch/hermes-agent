@@ -813,14 +813,6 @@ def finalize_turn(
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
-        accepted = (bool(final_response) and not interrupted and not failed and not vetoed
-                    and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response(")))
-        if accepted:
-            # Every stop/continuation gate returned finish and the tail is that answer (stream-recovered
-            # included): record the claimed turn's completion now, flushing the reply first if needed,
-            # so end-of-turn micro-compaction is never its first writer.
-            from agent.turn_completion_scope import record_accepted_final
-            record_accepted_final(agent, messages, conversation_history)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.

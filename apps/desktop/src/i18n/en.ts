@@ -1115,7 +1115,7 @@ export const en: Translations = {
       edgeHoverRevealDesc: 'Pressing the pointer against a window edge slides in a hidden sidebar or files pane. Off keeps them closed until you use its toggle or shortcut.',
       composerAutopredictTitle: 'Composer autopredict',
       composerAutopredictDesc:
-        'Show inline ghost-text completions from past prompts and next-message suggestions while typing.',
+        'Show suggestions from your prompt history and next-message predictions in this composer. This only hides suggestions; use display.prompt_suggestions in the gateway profile to stop prediction requests.',
       userBubbleTitle: 'Message Bubble',
       userBubbleDesc: 'How see-through your own messages are. Solid at 0; only the outline remains at 100.',
       textDirectionTitle: 'Text direction',

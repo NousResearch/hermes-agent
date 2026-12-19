@@ -29,6 +29,219 @@ const COMPRESSED_CONTEXT_CLOSE: &str = "</compressed_context>";
 pub const COMPRESSION_TASK_ID: &str = "compression";
 /// Maximum total bytes spilled to archive files during one [`prune_old_tool_results`] call (16 MiB).
 pub const MAX_TOOL_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
+/// Post-compaction headroom under this share of the threshold is marginal.
+///
+/// Upstream (`agent/context_compressor_refill.py`) stores this as `0.10`; this
+/// port keeps the exact `(numerator, denominator)` ratio so every threshold
+/// comparison uses integer arithmetic only.
+pub const MARGINAL_HEADROOM_FRACTION: (u32, u32) = (1, 10);
+/// Crossing the threshold again within this many provider calls is an immediate refill.
+pub const RAPID_REFILL_CALLS: u32 = 3;
+/// Consecutive marginal rapid refills that pause elective compaction.
+pub const RAPID_REFILL_STRIKES: u32 = 3;
+/// One step this large (share of the threshold) is new input, not refill pressure.
+///
+/// Upstream (`agent/context_compressor_refill.py`) stores this as `0.25`; this
+/// port keeps the exact `(numerator, denominator)` ratio so every threshold
+/// comparison uses integer arithmetic only.
+pub const LARGE_INPUT_FRACTION: (u32, u32) = (1, 4);
+
+/// Per-session rapid-refill bookkeeping for elective context compaction.
+///
+/// A compaction that lands barely under the threshold can pass the ordinary
+/// anti-thrash verdict while follow-up output pushes the prompt back over
+/// within a call or two, paying for a fresh summary every few calls. This
+/// watch scores each completed compaction by the real post-compaction prompt
+/// count and by how many provider calls it lasted. Three consecutive marginal,
+/// rapid refills trip it; callers then pause elective compaction behind a
+/// one-time warning.
+///
+/// Callers that switch models MUST call [`RefillWatch::reset`] unconditionally,
+/// including same-provider model switches, because strikes were scored against
+/// the previous threshold. Forced overflow recovery and manual compaction MUST
+/// bypass [`RefillWatch::is_tripped`] so the session can still recover.
+///
+/// Only counters and booleans are stored; no prompt text or secrets are kept.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefillWatch {
+    strikes: u32,
+    tripped: bool,
+    warned: bool,
+    armed: bool,
+    marginal: bool,
+    large_step: bool,
+    calls: u32,
+    last_reading: usize,
+    floor: usize,
+    calls_at_trip: u32,
+}
+
+impl RefillWatch {
+    /// Construct an unarmed watch.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clear every counter, flag, and recorded reading.
+    pub fn reset(&mut self) {
+        self.strikes = 0;
+        self.tripped = false;
+        self.warned = false;
+        self.armed = false;
+        self.marginal = false;
+        self.large_step = false;
+        self.calls = 0;
+        self.last_reading = 0;
+        self.floor = 0;
+        self.calls_at_trip = 0;
+    }
+
+    /// Record the first real reading after a completed compaction.
+    ///
+    /// Arms the watch and restarts the provider-call count at `tokens`.
+    /// Headroom below [`MARGINAL_HEADROOM_FRACTION`] is marginal and records a
+    /// floor; genuine headroom proves summaries help again and clears the
+    /// strike streak, the trip, and the one-time warning.
+    pub fn note_cleared(&mut self, tokens: usize, threshold: usize) {
+        self.armed = true;
+        self.calls = 0;
+        self.last_reading = tokens;
+        self.large_step = false;
+        let headroom = threshold.saturating_sub(tokens);
+        self.marginal =
+            threshold > 0 && below_fraction(headroom, threshold, MARGINAL_HEADROOM_FRACTION);
+        if self.marginal {
+            self.floor = tokens;
+        } else {
+            self.strikes = 0;
+            self.tripped = false;
+            self.warned = false;
+        }
+    }
+
+    /// Record a compaction that failed to clear the threshold.
+    ///
+    /// Disarms the watch because the ineffective-compaction breaker owns that
+    /// verdict. An untripped strike streak is void; an existing trip survives
+    /// until genuine headroom or a model switch resets it.
+    pub fn note_not_cleared(&mut self) {
+        self.armed = false;
+        if !self.tripped {
+            self.strikes = 0;
+        }
+    }
+
+    /// Record one more useful provider call since the last compaction.
+    pub fn note_reading(&mut self, tokens: usize, threshold: usize) {
+        if !self.armed {
+            return;
+        }
+        let step = tokens.saturating_sub(self.last_reading);
+        if threshold > 0 && at_least_fraction(step, threshold, LARGE_INPUT_FRACTION) {
+            self.large_step = true;
+        }
+        self.calls = self.calls.saturating_add(1);
+        self.last_reading = tokens;
+    }
+
+    /// Score a threshold crossing at `tokens` against the armed compaction.
+    ///
+    /// A refill driven by one large new input is neutral: it neither strikes
+    /// nor resets the streak. A crossing after more than
+    /// [`RAPID_REFILL_CALLS`] calls proves the summary bought a useful run and
+    /// resets the streak instead of striking.
+    pub fn note_over_threshold(&mut self, tokens: usize, threshold: usize) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let step = tokens.saturating_sub(self.last_reading);
+        if self.large_step
+            || (threshold > 0 && at_least_fraction(step, threshold, LARGE_INPUT_FRACTION))
+        {
+            return;
+        }
+        if !self.marginal || self.calls > RAPID_REFILL_CALLS {
+            self.strikes = 0;
+            return;
+        }
+        self.strikes = self.strikes.saturating_add(1);
+        if self.strikes >= RAPID_REFILL_STRIKES && !self.tripped {
+            self.tripped = true;
+            self.calls_at_trip = self.calls;
+        }
+    }
+
+    /// Return whether elective compaction is paused by this watch.
+    pub fn is_tripped(&self) -> bool {
+        self.tripped
+    }
+
+    /// Return the current streak of consecutive marginal rapid refills.
+    pub fn strikes(&self) -> u32 {
+        self.strikes
+    }
+
+    /// Return the trip warning once, then `None` until a reset or genuine headroom.
+    ///
+    /// Callers invoke this only while [`RefillWatch::is_tripped`] is true.
+    pub fn take_warning(&mut self, threshold: usize) -> Option<String> {
+        if self.warned {
+            return None;
+        }
+        self.warned = true;
+        Some(self.warning(threshold))
+    }
+
+    /// Format the rapid-refill warning without naming a provider, model, or agent.
+    pub fn warning(&self, threshold: usize) -> String {
+        format!(
+            "Automatic summaries keep refilling: the last {} each left ~{} of {} tokens in use \
+             (system prompt, tools and recent turns kept verbatim), and context crossed the \
+             threshold again within {} call(s). Pausing automatic summaries; overflow recovery \
+             still runs. Run /compress <topic> for a narrower summary, or /new for a fresh \
+             handoff.",
+            RAPID_REFILL_STRIKES,
+            group_thousands(self.floor),
+            group_thousands(threshold),
+            self.calls_at_trip,
+        )
+    }
+}
+
+/// Widen a token count losslessly for overflow-safe fraction arithmetic.
+#[allow(clippy::cast_lossless)]
+const fn widen(value: usize) -> u128 {
+    value as u128
+}
+
+/// Return whether `value / threshold` is below an exact `(numerator, denominator)` fraction.
+fn below_fraction(value: usize, threshold: usize, fraction: (u32, u32)) -> bool {
+    widen(value).saturating_mul(u128::from(fraction.1))
+        < widen(threshold).saturating_mul(u128::from(fraction.0))
+}
+
+/// Return whether `value / threshold` is at least an exact `(numerator, denominator)` fraction.
+fn at_least_fraction(value: usize, threshold: usize, fraction: (u32, u32)) -> bool {
+    widen(value).saturating_mul(u128::from(fraction.1))
+        >= widen(threshold).saturating_mul(u128::from(fraction.0))
+}
+
+/// Insert comma separators between groups of three digits.
+fn group_thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let capacity = digits.len().saturating_add(digits.len() / 3);
+    let mut grouped = String::with_capacity(capacity);
+    for (index, digit) in digits.chars().enumerate() {
+        let remaining = digits.len().saturating_sub(index);
+        if index > 0 && remaining % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
 
 /// Result of one proactive [`prune_old_tool_results`] pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1674,5 +1887,200 @@ mod tests {
             .await
             .unwrap();
         assert!(fallback.note.contains("task=compression"));
+    }
+
+    const REFILL_THRESHOLD: usize = 10_000;
+
+    fn note_marginal_cycle(watch: &mut RefillWatch) {
+        watch.note_cleared(9_600, REFILL_THRESHOLD);
+        watch.note_reading(9_700, REFILL_THRESHOLD);
+        watch.note_over_threshold(10_050, REFILL_THRESHOLD);
+    }
+
+    fn trip_refill_watch() -> RefillWatch {
+        let mut watch = RefillWatch::default();
+        for _ in 0..RAPID_REFILL_STRIKES {
+            note_marginal_cycle(&mut watch);
+        }
+        assert!(watch.is_tripped());
+        watch
+    }
+
+    #[test]
+    fn rapid_marginal_refills_trip_and_warn_once() {
+        let mut watch = RefillWatch::default();
+        for expected in 1..=RAPID_REFILL_STRIKES {
+            note_marginal_cycle(&mut watch);
+            assert_eq!(watch.strikes(), expected);
+            assert_eq!(watch.is_tripped(), expected == RAPID_REFILL_STRIKES);
+        }
+
+        let warning = watch.take_warning(REFILL_THRESHOLD).unwrap();
+        assert!(warning.contains("9,600"), "{warning}");
+        assert!(warning.contains("10,000"), "{warning}");
+        assert!(warning.contains("1 call(s)"), "{warning}");
+        assert!(warning.contains("/compress <topic>"), "{warning}");
+        assert_eq!(watch.take_warning(REFILL_THRESHOLD), None);
+    }
+
+    #[test]
+    fn non_marginal_compaction_resets_strikes_trip_and_warning() {
+        let mut watch = trip_refill_watch();
+        assert!(watch.take_warning(REFILL_THRESHOLD).is_some());
+        assert!(watch.warned);
+
+        watch.note_cleared(5_000, REFILL_THRESHOLD);
+        assert_eq!(watch.strikes(), 0);
+        assert!(!watch.is_tripped());
+        assert!(!watch.warned);
+
+        // A later streak must be able to emit its own warning again.
+        for _ in 0..RAPID_REFILL_STRIKES {
+            note_marginal_cycle(&mut watch);
+        }
+        assert!(watch.is_tripped());
+        assert!(watch.take_warning(REFILL_THRESHOLD).is_some());
+    }
+
+    #[test]
+    fn large_input_steps_do_not_strike_or_reset_the_streak() {
+        let mut watch = RefillWatch::default();
+        note_marginal_cycle(&mut watch);
+        note_marginal_cycle(&mut watch);
+        assert_eq!(watch.strikes(), 2);
+
+        // A reading step at or above the large-input share marks new input.
+        watch.note_cleared(9_600, REFILL_THRESHOLD);
+        watch.note_reading(12_100, REFILL_THRESHOLD);
+        assert!(watch.large_step);
+        watch.note_over_threshold(12_100, REFILL_THRESHOLD);
+        assert_eq!(watch.strikes(), 2);
+        assert!(!watch.is_tripped());
+
+        // A single threshold-crossing jump is equally neutral.
+        watch.note_cleared(9_600, REFILL_THRESHOLD);
+        watch.note_over_threshold(13_600, REFILL_THRESHOLD);
+        assert_eq!(watch.strikes(), 2);
+        assert!(!watch.is_tripped());
+    }
+
+    #[test]
+    fn more_than_three_calls_resets_the_streak_instead_of_tripping() {
+        let mut watch = RefillWatch::default();
+        note_marginal_cycle(&mut watch);
+        note_marginal_cycle(&mut watch);
+        assert_eq!(watch.strikes(), 2);
+
+        watch.note_cleared(9_600, REFILL_THRESHOLD);
+        for tokens in [9_700, 9_800, 9_900, 9_950] {
+            watch.note_reading(tokens, REFILL_THRESHOLD);
+        }
+        watch.note_over_threshold(10_050, REFILL_THRESHOLD);
+        assert_eq!(watch.strikes(), 0);
+        assert!(!watch.is_tripped());
+
+        note_marginal_cycle(&mut watch);
+        assert_eq!(watch.strikes(), 1);
+    }
+
+    #[test]
+    fn not_cleared_disarms_and_resets_only_untripped_strikes() {
+        let mut watch = RefillWatch::default();
+        note_marginal_cycle(&mut watch);
+        note_marginal_cycle(&mut watch);
+        assert_eq!(watch.strikes(), 2);
+
+        watch.note_not_cleared();
+        assert!(!watch.armed);
+        assert_eq!(watch.strikes(), 0);
+        assert!(!watch.is_tripped());
+        watch.note_over_threshold(10_050, REFILL_THRESHOLD);
+        assert_eq!(watch.strikes(), 0);
+
+        note_marginal_cycle(&mut watch);
+        assert_eq!(watch.strikes(), 1);
+
+        let mut tripped = trip_refill_watch();
+        tripped.note_not_cleared();
+        assert!(!tripped.armed);
+        assert!(tripped.is_tripped());
+        assert_eq!(tripped.strikes(), RAPID_REFILL_STRIKES);
+    }
+
+    #[test]
+    fn reset_clears_every_field_after_a_model_switch() {
+        let mut watch = trip_refill_watch();
+        assert!(watch.take_warning(REFILL_THRESHOLD).is_some());
+        assert!(watch.warned);
+
+        // `update_model` callers reset unconditionally, including same-provider switches.
+        watch.reset();
+        assert_eq!(watch, RefillWatch::default());
+        assert_eq!(watch.strikes(), 0);
+        assert!(!watch.is_tripped());
+        assert!(!watch.warned);
+        assert!(!watch.armed);
+        assert!(!watch.marginal);
+        assert!(!watch.large_step);
+        assert_eq!(watch.calls, 0);
+        assert_eq!(watch.last_reading, 0);
+        assert_eq!(watch.floor, 0);
+        assert_eq!(watch.calls_at_trip, 0);
+    }
+
+    #[test]
+    fn zero_thresholds_and_saturating_arithmetic_are_safe() {
+        let mut watch = RefillWatch::default();
+
+        // A zero threshold is never marginal or a large step, and never divides.
+        watch.note_cleared(0, 0);
+        assert!(watch.armed);
+        assert!(!watch.marginal);
+        watch.note_reading(0, 0);
+        watch.note_reading(usize::MAX, 0);
+        assert_eq!(watch.calls, 2);
+        watch.note_over_threshold(usize::MAX, 0);
+        assert_eq!(watch.strikes(), 0);
+        assert!(!watch.is_tripped());
+
+        // Readings over the threshold saturate headroom at zero instead of underflowing.
+        watch.note_cleared(usize::MAX, 1);
+        assert!(watch.marginal);
+        assert_eq!(watch.floor, usize::MAX);
+        watch.note_reading(usize::MAX, 1);
+        watch.note_over_threshold(usize::MAX, 1);
+        assert_eq!(watch.strikes(), 1);
+
+        // Call and strike counters saturate instead of wrapping into a false verdict.
+        watch.note_cleared(9_600, REFILL_THRESHOLD);
+        watch.calls = u32::MAX;
+        watch.note_reading(9_600, REFILL_THRESHOLD);
+        assert_eq!(watch.calls, u32::MAX);
+        watch.note_over_threshold(10_050, REFILL_THRESHOLD);
+        assert!(!watch.is_tripped());
+
+        watch.strikes = u32::MAX;
+        watch.note_cleared(9_600, REFILL_THRESHOLD);
+        watch.note_over_threshold(10_050, REFILL_THRESHOLD);
+        assert_eq!(watch.strikes(), u32::MAX);
+        assert!(watch.is_tripped());
+    }
+
+    #[test]
+    fn fraction_boundaries_match_upstream_float_thresholds() {
+        // 1,000 < 10,005 * 0.10, even though integer division would floor the limit.
+        let mut watch = RefillWatch::default();
+        watch.note_cleared(9_005, 10_005);
+        assert!(watch.marginal);
+
+        // 2,501 < 10,005 * 0.25; 2,502 >= it.
+        watch.reset();
+        watch.note_cleared(0, 10_005);
+        watch.note_reading(2_501, 10_005);
+        assert!(!watch.large_step);
+        watch.reset();
+        watch.note_cleared(0, 10_005);
+        watch.note_reading(2_502, 10_005);
+        assert!(watch.large_step);
     }
 }

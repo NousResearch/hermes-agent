@@ -314,7 +314,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
 
     // Sanitize per chunk — markdown constructs can span delta boundaries, sentences can't.
     for (const sentence of cut.sentences) {
-      const speakable = sanitizeTextForSpeech(sentence)
+      const speakable = sanitizeTextForSpeech(sentence, tts.preprocessing)
 
       if (speakable) {
         chunksCut += 1

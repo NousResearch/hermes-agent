@@ -1,6 +1,8 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 
+import type { SpeechPreprocessingOptions } from './speech-text'
+
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
  * from the desktop, cutting the audio relay hop through the gateway.
@@ -51,6 +53,7 @@ export interface DirectTtsConfig {
   extra_body?: Record<string, unknown>
   /** tts.openai.pcm_sample_rate: the rate a compatible server streams PCM at; absent on older backends. */
   pcm_sample_rate?: null | number
+  preprocessing?: SpeechPreprocessingOptions
 }
 
 interface RelayConfig {
@@ -69,7 +72,7 @@ export interface VoiceClientConfig {
     streaming_conversation?: boolean
   }
   /** `available`: the agent can speak at all (its text_to_speech check); absent on older backends. */
-  tts: (DirectTtsConfig | RelayConfig) & { available?: boolean }
+  tts: (DirectTtsConfig | RelayConfig) & { available?: boolean; preprocessing?: SpeechPreprocessingOptions }
 }
 
 // ---------------------------------------------------------------------------

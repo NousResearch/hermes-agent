@@ -766,7 +766,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
     def _synthesize():
         nonlocal produced_audio, synthesis_failed, synthesis_error
         from speech.synthesis.streaming import SentenceChunker
-        from speech.synthesis.text_normalize import _strip_markdown_for_tts
+        from speech.synthesis.text_normalize import prepare_spoken_text
 
         chunker = SentenceChunker.from_config(cfg)  # the requesting profile's tts.streaming.min_len
 
@@ -800,7 +800,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
 
         try:
             for sentence in _sentences():
-                cleaned = _strip_markdown_for_tts(sentence)
+                cleaned = prepare_spoken_text(sentence, max_chars=None, tts_config=cfg)
                 if not cleaned:
                     continue
                 for piece in _split_text_for_speak_stream(cleaned, cap):

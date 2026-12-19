@@ -6,7 +6,7 @@ import { playSpeechText, stopVoicePlayback } from './voice-playback'
 
 vi.mock('@/lib/voice-client-direct', () => ({
   cutSentences: (text: string) => [text],
-  directTtsConfig: vi.fn(async () => null),
+  fetchVoiceClientConfig: vi.fn(async () => null),
   synthesizeSpeechClientDirect: vi.fn()
 }))
 

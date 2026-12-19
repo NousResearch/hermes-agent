@@ -69,7 +69,7 @@ export async function warmVoiceAcks(
   await Promise.all(
     lines
       .filter(Boolean)
-      .map(sanitizeTextForSpeech)
+      .map(text => sanitizeTextForSpeech(text, tts?.preprocessing))
       .filter(Boolean)
       .map(text => {
         const key = `${voice}|${text}`
@@ -88,7 +88,7 @@ export async function cachedVoiceAck(
   lines: readonly string[]
 ): Promise<AudioBuffer | null> {
   const tts = await directTtsConfig(owner).catch(() => null)
-  const clip = clips.get(`${voiceKey(tts, owner)}|${sanitizeTextForSpeech(line)}`)
+  const clip = clips.get(`${voiceKey(tts, owner)}|${sanitizeTextForSpeech(line, tts?.preprocessing)}`)
 
   if (!clip) {
     void warmVoiceAcks(lines, owner)

@@ -17,6 +17,7 @@ import threading
 from typing import Any, Dict, Optional
 
 from gateway.platforms.base import AudioFormat, StreamingTTSHandle
+from speech.synthesis.text_normalize import prepare_spoken_text
 
 logger = logging.getLogger("gateway.streaming_tts_consumer")
 
@@ -39,6 +40,7 @@ class StreamingTTSConsumer:
         # Resolved once; None => inactive, gateway falls back to whole-file TTS.
         self._streamer = resolve_streaming_provider(tts_config)
         self._chunker = SentenceChunker.from_config(tts_config)
+        self._tts_config = tts_config
         # Provisional: refreshed from the streamer when the handle opens on the first PCM chunk,
         # since an OpenAI-compatible endpoint reports its real rate only in the response (#76466).
         self._audio_format = audio_format or AudioFormat() if self._streamer is None else self._streamer_format()
@@ -48,7 +50,7 @@ class StreamingTTSConsumer:
         self._task: Optional[asyncio.Task] = None  # drain task, created once by start()
         self._completed = self._partial = self._aborted = False
         self._finished = self._dropped = self._suppress_whole_file = False
-        self._lock, self._strip_markdown = threading.Lock(), None  # stripper lazily imported
+        self._lock = threading.Lock()
 
     def _streamer_format(self) -> AudioFormat:
         return AudioFormat(**{f: int(getattr(self._streamer, f, getattr(AudioFormat, f)))
@@ -184,13 +186,7 @@ class StreamingTTSConsumer:
         """Synthesise one clause via the streamer and write PCM chunks."""
         if self._streamer is None or (self._handle is not None and self._handle.aborted):
             return
-        if self._strip_markdown is None:  # lazy import: tools.tts_tool would cycle at module load
-            try:
-                from speech.synthesis.text_normalize import _strip_markdown_for_tts as _strip
-                self._strip_markdown = _strip
-            except ImportError:
-                self._strip_markdown = lambda t: t
-        if not (cleaned := self._strip_markdown(clause).strip()):
+        if not (cleaned := prepare_spoken_text(clause, max_chars=None, tts_config=self._tts_config)):
             return
         iterator = iter(self._streamer.stream(cleaned))
         while True:

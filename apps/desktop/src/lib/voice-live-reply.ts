@@ -1,4 +1,4 @@
-import { sanitizeTextForSpeech } from './speech-text'
+import { sanitizeTextForSpeech, type SpeechPreprocessingOptions } from './speech-text'
 import { SENTENCE_END_CHARS } from './voice-reply-length'
 
 /**
@@ -23,12 +23,12 @@ export interface ReplyState {
  *  before the last is spoken whole, whatever it ends with (a quote, a bracket, a list item, nothing).
  *  Only the trailing paragraph may still be streaming: its last sentence waits for the turn to stop
  *  and for its end, and an unpunctuated ending is spoken once the turn is sealed. */
-export function replySentences(text: string, { final, sealed }: ReplyState): string[] {
+export function replySentences(text: string, { final, sealed }: ReplyState, preprocessing?: SpeechPreprocessingOptions): string[] {
   const paragraphs = text.split(/\n{2,}/)
   const last = paragraphs.length - 1
 
   return paragraphs.flatMap((paragraph, index) => {
-    const parts = sanitizeTextForSpeech(paragraph)
+    const parts = sanitizeTextForSpeech(paragraph, preprocessing)
       .split(SENTENCE_SPLIT_RE)
       .map(part => part.trim())
       .filter(Boolean)

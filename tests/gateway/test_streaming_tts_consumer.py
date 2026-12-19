@@ -133,7 +133,7 @@ def _make_consumer(adapter, chat_id, loop, streamer):
     consumer._suppress_whole_file = False
     consumer._task = None
     consumer._lock = threading.Lock()
-    consumer._strip_markdown = None
+    consumer._tts_config = {}
     return consumer
 
 

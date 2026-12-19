@@ -11,6 +11,7 @@ refusal reaches the editor as a reply naming the command, never a failed prompt.
 """
 from __future__ import annotations
 
+from acp_adapter.ide_pairing import ide_command
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 
 
@@ -282,6 +283,7 @@ ROUTES = {
     'branch': ('ACP fork_session', _branch),
     'discard': ('prompt.resolve_unknown', _discard_unknown),
     'help': ('local', _help),
+    'ide': ('local pairing record (hermes_cli/ide_pairing)', ide_command),
     'steer': ('session.steer', _prompt),
     'queue': ('prompt.submit', _prompt),
     'title': ('session.mutate rename (bare: slash.exec)', _title),

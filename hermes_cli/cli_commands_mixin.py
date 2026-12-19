@@ -400,6 +400,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return _pr(*disabled_lines)
         return mgr
 
+    def _handle_ide_command(self, command: str):
+        """``/ide``: opt-in pairing with one editor window (``hermes_cli/ide_pairing``)."""
+        from hermes_cli.ide_pairing.terminal import handle_ide_command
+        handle_ide_command(self)
+
     def _handle_rollback_command(self, command: str):
         """Handle /rollback [diff] <N> [<file>|--all] — list, diff, or restore checkpoints.
         A restore also undoes the last chat turn; ``--all`` overwrites user hand-edits too."""

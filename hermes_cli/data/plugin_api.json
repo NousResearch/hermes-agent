@@ -356,6 +356,12 @@
       "entries": [
         "agent.estop:check_paused"
       ]
+    },
+    {
+      "source": "middleware.md § Feature-detect a middleware kind",
+      "entries": [
+        "hermes_cli.middleware:VALID_MIDDLEWARE"
+      ]
     }
   ]
 }

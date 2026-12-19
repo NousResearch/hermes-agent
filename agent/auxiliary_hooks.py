@@ -8,10 +8,18 @@ included — carrying the ``pre_api_request`` / ``post_api_request`` payload sha
 turn-scoped, so observability plugins keyed on turn identity never see auxiliary traffic unless
 they subscribe to these. Observer-only (returns ignored) and fail-open: a raising or hung
 callback is logged and the auxiliary call proceeds untouched.
+
+``auxiliary_execution`` middleware (``hermes_cli.middleware``) is the one place a plugin can gate an
+auxiliary attempt: it wraps the provider call of every attempt (streamed ones included) and may
+return a replacement response instead of calling ``next_call``; a response carrying a truthy
+``auxiliary_refused`` attribute is a refusal and surfaces as ``AuxiliaryCallRefused`` (an error,
+never a result), raised before any stream is handed back. It cannot rewrite the request. Like
+every middleware kind it is fail-open on exceptions.
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -22,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 PRE_AUXILIARY_CALL = "pre_auxiliary_call"
 POST_AUXILIARY_CALL = "post_auxiliary_call"
+AUXILIARY_EXECUTION = "auxiliary_execution"  # middleware kind; see hermes_cli.middleware
 
 
 def _parent_turn_identity() -> dict[str, str]:
@@ -271,6 +280,51 @@ def finish_aux_call_hooks(
         logger.warning("post_auxiliary_call payload build failed; continuing", exc_info=True)
 
 
+class AuxiliaryCallRefused(RuntimeError):
+    """An ``auxiliary_execution`` middleware refused the attempt.
+
+    A refusal is an error, never a result: handing refusal text back as a compression summary,
+    a title or a vision answer would write it into the conversation. Raising it lets the
+    caller's existing error handling (fallback chain, "no summary" paths) run instead.
+    """
+
+
+# A middleware refuses by returning a response object carrying this truthy attribute.
+AUXILIARY_REFUSED_ATTR = "auxiliary_refused"
+
+
+def _raise_if_refused(response: Any) -> None:
+    if getattr(response, AUXILIARY_REFUSED_ATTR, False) is True:
+        text = ""
+        try:
+            text = str(response.choices[0].message.content or "")
+        except (AttributeError, IndexError, TypeError):
+            pass
+        raise AuxiliaryCallRefused(text or "auxiliary call refused by a plugin")
+
+
+def _execution_context(
+    aux_task: str, metadata: dict[str, Any], kwargs: dict[str, Any], provider: str, model: str, api_mode: str,
+    streaming: bool,
+) -> dict[str, Any]:
+    """Payload fields for ``auxiliary_execution`` middleware: the attempt plus its parent turn."""
+    return dict(
+        _parent_turn_identity(), aux_task=aux_task, provider=provider, model=model, api_mode=api_mode,
+        streaming=streaming,
+        api_request_id=str(metadata.get("api_request_id") or ""), retry_count=int(metadata.get("retry_count") or 0),
+    )
+
+
+def _has_execution_middleware() -> bool:
+    try:
+        from hermes_cli.plugins import has_middleware
+
+        return has_middleware(AUXILIARY_EXECUTION)
+    except Exception:
+        logger.warning("auxiliary_execution middleware lookup failed; continuing", exc_info=True)
+        return False
+
+
 def run_with_aux_hooks(
     call: Callable[[], Any], *, aux_task: str, metadata: dict[str, Any], client: Any,
     kwargs: dict[str, Any], provider: str, model: str, api_mode: str, streaming: bool = False,
@@ -278,11 +332,26 @@ def run_with_aux_hooks(
 ) -> Any:
     """Run one synchronous provider attempt between ``pre_auxiliary_call`` and
     ``post_auxiliary_call``; the exception (if any) is reported in ``post`` and re-raised.
-    ``normalized(response)``, when given, builds the hooks' normalized view only when a hook listens."""
+    ``normalized(response)``, when given, builds the hooks' normalized view only when a hook listens.
+
+    The attempt also runs through ``auxiliary_execution`` middleware, which may replace the
+    response instead of calling ``next_call`` (that is how a plugin refuses it). A refusal raises
+    ``AuxiliaryCallRefused`` before anything is returned, so a streamed attempt never hands a
+    refusal object to the stream consumer; a middleware that calls ``next_call`` gets the stream
+    back unconsumed (``streaming`` is in its payload).
+    """
     hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
-                           provider=provider, model=model, api_mode=api_mode, streaming=streaming)
+                                 provider=provider, model=model, api_mode=api_mode, streaming=streaming)
     try:
-        response = call()
+        if not _has_execution_middleware():
+            response = call()
+        else:
+            from hermes_cli.middleware import run_auxiliary_execution_middleware
+
+            response = run_auxiliary_execution_middleware(
+                kwargs, lambda _request: call(),
+                **_execution_context(aux_task, metadata, kwargs, provider, model, api_mode, streaming))
+            _raise_if_refused(response)
     except BaseException as exc:
         finish_aux_call_hooks(hooks, error=exc)
         raise
@@ -297,11 +366,25 @@ async def arun_with_aux_hooks(
     call: Callable[[], Awaitable[Any]], *, aux_task: str, metadata: dict[str, Any], client: Any,
     kwargs: dict[str, Any], provider: str, model: str, api_mode: str,
 ) -> Any:
-    """Async twin of :func:`run_with_aux_hooks`."""
+    """Async twin of :func:`run_with_aux_hooks`.
+
+    Middleware callbacks are synchronous: ``next_call`` hands back the awaitable, and a replacement
+    response is returned as is, so the result is awaited only when it is awaitable.
+    """
     hooks = start_aux_call_hooks(aux_task=aux_task, metadata=metadata, client=client, kwargs=kwargs,
-                           provider=provider, model=model, api_mode=api_mode, streaming=False)
+                                 provider=provider, model=model, api_mode=api_mode, streaming=False)
     try:
-        response = await call()
+        if not _has_execution_middleware():
+            response = await call()
+        else:
+            from hermes_cli.middleware import run_auxiliary_execution_middleware
+
+            response = run_auxiliary_execution_middleware(
+                kwargs, lambda _request: call(),
+                **_execution_context(aux_task, metadata, kwargs, provider, model, api_mode, False))
+            if inspect.isawaitable(response):
+                response = await response
+            _raise_if_refused(response)
     except BaseException as exc:
         finish_aux_call_hooks(hooks, error=exc)
         raise

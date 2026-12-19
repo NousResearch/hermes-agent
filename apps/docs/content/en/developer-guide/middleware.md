@@ -33,6 +33,7 @@ Plugins register middleware from `register(ctx)`:
 def register(ctx):
     ctx.register_middleware("llm_request", on_llm_request)
     ctx.register_middleware("llm_execution", on_llm_execution)
+    ctx.register_middleware("auxiliary_execution", on_auxiliary_execution)
     ctx.register_middleware("tool_request", on_tool_request)
     ctx.register_middleware("tool_execution", on_tool_execution)
 ```
@@ -52,6 +53,7 @@ Supported middleware kinds:
 | `llm_request` | `request`, `original_request` | `{"request": {...}}` | Replace effective provider kwargs before provider execution. |
 | `tool_request` | `tool_name`, `args`, `original_args` | `{"args": {...}}` | Replace effective tool args before hooks, guardrails, approvals, and execution. |
 | `llm_execution` | `request`, `original_request`, `next_call` | Any provider response | Wrap or replace the actual provider call. |
+| `auxiliary_execution` | `request`, `original_request`, `next_call`, `aux_task`, `provider`, `model`, `api_mode` | Any provider response | Wrap or replace one auxiliary provider attempt (see below). |
 | `tool_execution` | `tool_name`, `args`, `original_args`, `next_call` | Any tool result | Wrap or replace the actual tool call. |
 
 Request middleware can return optional trace fields:
@@ -104,6 +106,52 @@ Request middleware sees the full provider kwargs, including `messages` or
 Responses API `input`, model settings, tool definitions, stream options, and
 provider-specific options. Execution middleware receives the same effective
 request plus `next_call`.
+
+### Auxiliary Calls
+
+Auxiliary calls (titles, compression, vision, MoA advisors, the goal judge, ...) never run through
+`llm_execution`, so plugins that wrap main-loop dispatches do not see them. A plugin that must gate
+them registers `auxiliary_execution` instead. For each auxiliary provider attempt, streamed ones
+included, Hermes emits `pre_auxiliary_call`, runs the attempt through `auxiliary_execution`
+middleware, then emits `post_auxiliary_call` with whatever response the chain produced. Every
+caller of the auxiliary funnel is covered, including prompt-cache keep-alives (`aux_task`
+`cache_warm`). Plugin side questions and session forks run the main agent loop, so `llm_execution`
+covers them instead.
+
+- The payload carries `aux_task`, `provider`, `model`, `api_mode`, `streaming`, `api_request_id`,
+  `retry_count` and the parent turn's `session_id`, `task_id`, `turn_id` and `platform` (empty outside a turn,
+  for example cron).
+- Return a replacement response without calling `next_call` to answer the attempt yourself. To
+  **refuse** it, set a truthy `auxiliary_refused` attribute on that response: Hermes raises
+  `AuxiliaryCallRefused` (carrying the response text) instead of returning it, so refusal text can
+  never be stored as a compression summary, a title or a vision answer. The caller's normal error
+  handling (fallback chain, "no summary" paths) then runs, and `post_auxiliary_call` reports the
+  error.
+- The request cannot be rewritten: the payload `next_call` receives is not applied to the call.
+- A refusal raises before anything is returned, so a streamed attempt never hands a refusal object
+  to the stream consumer. A middleware that calls `next_call` on a streamed attempt gets the stream
+  back unconsumed. On the async path `next_call` returns an awaitable; a replacement response is
+  returned as is.
+- Like the other kinds, failures inside a callback are fail-open.
+
+#### Feature-detect a middleware kind
+
+A kind a host does not know is stored and never called, with a warning at load. To support older
+releases without that warning, check `hermes_cli.middleware.VALID_MIDDLEWARE` before registering,
+and fall back to what the older host offers (for auxiliary calls, the observer-only
+`pre_auxiliary_call` hook):
+
+```python
+def register(ctx):
+    try:
+        from hermes_cli.middleware import VALID_MIDDLEWARE
+    except ImportError:
+        VALID_MIDDLEWARE = set()
+    if "auxiliary_execution" in VALID_MIDDLEWARE:
+        ctx.register_middleware("auxiliary_execution", gate_auxiliary)
+    else:
+        ctx.register_hook("pre_auxiliary_call", watch_auxiliary)
+```
 
 ### Tool Calls
 

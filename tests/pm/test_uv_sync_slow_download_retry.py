@@ -67,7 +67,9 @@ def test_a_download_uv_gives_up_on_is_retried_with_a_longer_wait_then_named(tmp_
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("UV_", "PYTHON")) and key != "VIRTUAL_ENV"}
     # A 2 s read timeout and no uv-level retries stand in for a link slower than uv's 30 s default.
-    env.update(HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path), UV_HTTP_TIMEOUT="2", UV_HTTP_RETRIES="0")
+    env.update(HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path), UV_HTTP_TIMEOUT="2", UV_HTTP_RETRIES="0",
+               HERMES_VERBOSE="0")
+    monkeypatch.setenv("HERMES_VERBOSE", "0")  # the contained output an interactive install gets (CI is verbose)
     if link == "too-slow":  # the retry's wait (4 x 2 s) is still shorter than the stall
         monkeypatch.setattr(environment, "_SLOW_LINK_TIMEOUT_S", 1, raising=False)
     monkeypatch.setattr(environment.time, "sleep", lambda seconds: None)

@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "upstream_sha": "a0e9591e6389a553c9f9d8c483babbefe271c882",
+  "family": "storage_wal_quarantine_contract",
+  "description": "Golden closed-store WAL quarantine, recovery, and integrity behavior.",
+  "cases": [
+    {
+      "name": "missing_wal_returns_none",
+      "id": "a",
+      "operation": "quarantine_missing_wal",
+      "expected": {
+        "backup_count": 0,
+        "db_intact": true,
+        "result": "none"
+      }
+    },
+    {
+      "name": "regular_wal_moves_to_backup",
+      "id": "b",
+      "operation": "quarantine_regular_wal",
+      "wal_data": "w",
+      "shm_data": "s",
+      "expected": {
+        "backup_bytes": "w",
+        "backup_count": 1,
+        "backup_is_regular": true,
+        "backup_path_valid": true,
+        "db_intact": true,
+        "result": "some",
+        "shm_present": false,
+        "wal_present": false
+      }
+    },
+    {
+      "name": "symlink_wal_is_refused",
+      "id": "c",
+      "operation": "quarantine_symlink_wal",
+      "target_data": "t",
+      "expected": {
+        "backup_count": 0,
+        "db_intact": true,
+        "refused": true,
+        "result": "error",
+        "target_bytes": "t",
+        "target_present": true,
+        "wal_is_symlink": true
+      }
+    },
+    {
+      "name": "existing_backup_fails_closed",
+      "id": "d",
+      "operation": "quarantine_existing_backup",
+      "wal_data": "w",
+      "shm_data": "s",
+      "backup_data": "b",
+      "expected": {
+        "backup_count": 121,
+        "backups_intact": true,
+        "conflict": true,
+        "db_intact": true,
+        "result": "error",
+        "shm_bytes": "s",
+        "shm_present": true,
+        "wal_bytes": "w",
+        "wal_present": true
+      }
+    },
+    {
+      "name": "quick_check_accepts_healthy_store",
+      "id": "e",
+      "operation": "quick_check_healthy",
+      "expected": {
+        "check": "healthy",
+        "result": "ok"
+      }
+    },
+    {
+      "name": "quick_check_detects_corrupt_page",
+      "id": "f",
+      "operation": "quick_check_corrupt_page",
+      "records": 128,
+      "expected": {
+        "check": "false",
+        "corrupted": true,
+        "result": "ok"
+      }
+    },
+    {
+      "name": "open_returns_none_for_healthy_store",
+      "id": "g",
+      "operation": "open_healthy",
+      "expected": {
+        "backup": "none",
+        "check": "healthy",
+        "result": "ok"
+      }
+    },
+    {
+      "name": "open_corruption_without_wal_fails",
+      "id": "h",
+      "operation": "open_corrupt_without_wal",
+      "expected": {
+        "backup_count": 0,
+        "db_intact": true,
+        "missing_wal_error": true,
+        "result": "error"
+      }
+    },
+    {
+      "name": "open_corruption_quarantines_wal_and_reopens",
+      "id": "i",
+      "operation": "open_corrupt_with_wal",
+      "expected": {
+        "backup": "some",
+        "backup_count": 1,
+        "backup_is_regular": true,
+        "backup_matches_wal": true,
+        "backup_path_valid": true,
+        "check": "healthy",
+        "db_intact": true,
+        "result": "ok",
+        "shm_present": false,
+        "wal_present": false
+      }
+    }
+  ]
+}

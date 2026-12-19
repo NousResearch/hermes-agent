@@ -39,6 +39,7 @@ class _Agent:
 
     def __init__(self, *, fallback_left=False, cycles=5, platform="cli"):
         self.statuses, self.waits, self.activated = [], [], []
+        self.sleep_waits = []
         self._fallback_left = fallback_left
         self._auto_recovery_cycles = cycles
         self.platform = platform
@@ -77,6 +78,8 @@ class _Agent:
 
 def _ladder_wait(agent, *args, **kwargs):
     """The ladder's wait: a pending interrupt ends it through the real interrupt exit, else ``agent.sleep_outcome``."""
+    agent.sleep_waits.append((args[0], getattr(agent, "run_budget_seconds", None),
+                              getattr(agent, "_run_budget_started_at", None)))
     if agent._interrupt_requested is True:
         return _real_backoff_sleep(agent, *args, **kwargs)
     return agent.sleep_outcome
@@ -842,3 +845,34 @@ def test_a_large_reconnect_burst_spreads_over_the_window_and_hops_stay_separate(
     assert delays[0] == 0 and max(delays) <= ar._RECONNECT_STAGGER_CAP_S
     assert sum(d >= ar._RECONNECT_STAGGER_CAP_S - ar._RECONNECT_SPACING_S for d in delays) <= 3
     assert ar.reconnect_delay(("other.example.test", 443)) == 0
+
+def test_ladder_wait_is_capped_by_remaining_run_budget(monkeypatch):
+    from agent import run_budget
+    from agent import turn_recovery_autorecover
+
+    monkeypatch.setattr(run_budget, "remaining_run_budget_seconds", lambda _agent: 3.0)
+    monkeypatch.setattr(turn_recovery_autorecover, "ladder_wait_seconds", lambda *_args: 15.0)
+    agent = _Agent()
+    agent.run_budget_seconds = 10.0
+    agent._run_budget_started_at = 1000.0
+    verdict, retry = _settle(agent, _Err(503, "down"))
+
+    assert verdict.action == "continue"
+    assert retry.auto_recovery_cycles_used == 1
+    assert agent.sleep_waits == [(3.0, 10.0, 1000.0)]
+    assert "in 3s" in agent.statuses[0]
+
+
+def test_expired_run_budget_does_not_start_recovery_cycle(monkeypatch):
+    from agent import run_budget
+
+    monkeypatch.setattr(run_budget, "remaining_run_budget_seconds", lambda _agent: 0.0)
+    agent = _Agent()
+    agent.run_budget_seconds = 7.0
+    agent._run_budget_started_at = 1000.0
+    verdict, retry = _settle(agent, _Err(503, "down"))
+
+    assert verdict.action == "return"
+    assert retry.auto_recovery_cycles_used == 0
+    assert agent.sleep_waits == []
+    assert not any("retrying automatically" in status for status in agent.statuses)

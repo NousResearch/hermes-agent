@@ -354,6 +354,10 @@ def auto_recover_after_exhaustion(
             f"⏳ Automatic recovery gave up after {total} cycles — the provider is still unavailable."
         ))
         return None
+    from agent.run_budget import remaining_run_budget_seconds
+    remaining = remaining_run_budget_seconds(agent)
+    if remaining is not None and remaining <= 0.0:
+        return None
     charged = None if connection else budget.charge_for_agent(agent, total)
     if charged is not None and not charged.allowed:
         agent._emit_diagnostic_status(charged.refusal_notice())
@@ -365,6 +369,8 @@ def auto_recover_after_exhaustion(
     else:
         cycle = _retry.auto_recovery_cycles_used
         wait_s = ladder_wait_seconds(cycle, api_error)
+    if remaining is not None:
+        wait_s = min(wait_s, remaining)
     notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).

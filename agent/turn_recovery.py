@@ -1410,6 +1410,67 @@ def log_api_error_attempt(
     return error_type, error_msg, _provider, _base, _model
 
 
+def abort_turn_on_interrupt(
+    agent: Any, messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int, *,
+    abort_message: str, interrupt_text: str,
+) -> dict[str, Any]:
+    """Announce ``abort_message``, close any open tool sequence with ``interrupt_text``,
+    persist, clear the interrupt and return the ``interrupted`` result dict."""
+    _vlines(agent, f"⚡ {abort_message}")
+    # Empty-response recovery can leave a synthetic assistant+nudge pair after an
+    # already-executed tool result. Strip only that request-local scaffold before
+    # closing, so this exit owner can persist its specific interrupt reason.
+    agent._drop_trailing_empty_response_scaffolding(messages)
+    close_interrupted_tool_sequence(messages, interrupt_text)
+    agent._persist_session(messages, conversation_history)
+    # The turn was stopped, not rebuilt: a pending steer was aimed at this turn's next
+    # tool iteration, which will no longer happen — drop it (hard-cancel semantics).
+    agent.clear_interrupt(hard_cancel=True)
+    return {
+        "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
+        "completed": False, "interrupted": True,
+    }
+
+
+def interruptible_backoff_sleep(
+    agent: Any, wait_time: float, _retry: Optional[TurnRetryState], *,
+    messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int,
+    abort_message: str, interrupt_text: str, activity_label: str,
+) -> Optional[dict[str, Any]]:
+    """Sleep ``wait_time`` in 200 ms slices so interrupts are honoured promptly, touching
+    activity every ~30 s so the gateway's inactivity monitor knows we are alive.
+
+    On interrupt with ``_retry`` given and a redirect pending: preserve the redirect, arm
+    ``_retry.restart_with_redirected_messages`` and return ``None`` (caller rebuilds the
+    turn). Otherwise return the ``interrupted`` result dict. ``None`` when the wait completed."""
+    from agent.run_budget import remaining_run_budget_seconds
+
+    remaining = remaining_run_budget_seconds(agent)
+    if remaining is not None:
+        if remaining <= 0.0:
+            return None
+        wait_time = min(wait_time, remaining)
+    sleep_end = time.time() + wait_time
+    _touch_counter = 0
+    while time.time() < sleep_end:
+        if agent._interrupt_requested:
+            if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
+                _retry.restart_with_redirected_messages = True
+                return None
+            return abort_turn_on_interrupt(
+                agent, messages, conversation_history, api_call_count,
+                abort_message=abort_message, interrupt_text=interrupt_text,
+            )
+        time.sleep(min(0.2, max(0.0, sleep_end - time.time())))
+        _touch_counter += 1
+        if _touch_counter % 150 == 0:  # 150 × 0.2s = 30s
+            agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")
+    # A long wait can outlive a short-lived credential (the free tier's JWT lives 15 minutes), and
+    # the per-iteration pre-expiry adoption does not run between retries.
+    remaining = remaining_run_budget_seconds(agent)
+    if remaining is None or remaining > 0.0:
+        agent._adopt_nous_key_before_expiry()
+    return None
 _ZAI_POLICY_NOTES = {
     "zai_coding_overload_long": " (Z.AI Coding overload adaptive long backoff)",
     "zai_coding_overload_short": " (Z.AI Coding overload short retry)",

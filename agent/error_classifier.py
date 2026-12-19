@@ -1916,10 +1916,10 @@ def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool
     ``peek_message`` also parses a JSON ``error.message`` for a nested code
     (Responses API surfaces ``invalid_encrypted_content`` this way). Gemini
     puts the HTTP status in ``error.code`` and the symbolic code
-    (``UNAVAILABLE``) in ``error.status``, so a numeric code defers to it."""
+    (``UNAVAILABLE``) in ``error.status``, so a numeric code defers to it. SDK stream errors arrive unwrapped."""
     if not isinstance(payload, dict):
         return ""
-    error_obj = payload.get("error", {})
+    error_obj = payload.get("error") or (payload if payload.get("type") not in (None, "error") else {})
     if isinstance(error_obj, dict):
         code = error_obj.get("code") or error_obj.get("type") or ""
         if not isinstance(code, str):

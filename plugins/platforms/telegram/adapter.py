@@ -360,6 +360,7 @@ _DRAIN_TIMEOUT = 15.0
 # — stop (_UPDATER_STOP_TIMEOUT) + drain (2x_DRAIN_TIMEOUT) + start (_UPDATER_START_TIMEOUT) + max backoff
 # (60s) is ~135s, so 300s is unambiguously stuck. See #66377.
 _POLLING_ERROR_TASK_STUCK_TIMEOUT = 300.0
+_POLLING_HEARTBEAT_PROBE_TIMEOUT = 15.0  # per Bot API request
 _POLLING_PROGRESS_TIMEOUT = 60.0  # generation unhealthy until getUpdates returns; exceeds one idle long-poll
 # Telegram answers a long-poll within ~50s; no round-trip for ~3x that while get_me() is healthy and
 # nothing is queued means a consumer wedged on a socket that never raises (CLOSE-WAIT behind a route flip).
@@ -1976,6 +1977,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 # The chained retry IS the in-flight recovery: it must replace the reentrancy guard.
                 self._polling_error_task = task
 
+    @staticmethod
+    async def _await_polling_probe(request: Awaitable[Any], timeout: float) -> Any:
+        # wait_for waits for shielded HTTP cleanup even after expiry. That can stall the
+        # heartbeat itself, leaving a concurrent reconnect without its watchdog (#172870).
+        return await _await_with_thread_deadline(
+            request, timeout, label="telegram-polling-probe", dump_on_blocked_loop=False)
+
     async def _polling_heartbeat_loop(self) -> None:
         """Detect dead Telegram TCP sockets (CLOSE-WAIT) by periodic probing.
 
@@ -1992,9 +2000,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # healthy transient (an update queued between arrival and the next getUpdates return, sub-second)
         # while fitting probe + re-probe inside one awake window.
         STUCK_CONFIRM_INTERVAL = 30
-        PROBE_TIMEOUT = 15        # seconds before declaring the path dead
-        # Wedged-recovery watchdog: note when a recovery task is first seen in-flight and force-escalate
-        # if the *same* task object still runs past the stuck timeout.
         # Tracked locally so no _polling_error_task assignment site needs to stamp a timestamp: the
         # heartbeat notes when it first observes a given recovery task still in-flight, and force-escalates
         # if the *same* task object is still running after _POLLING_ERROR_TASK_STUCK_TIMEOUT. A healthy
@@ -2008,11 +2013,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 await asyncio.sleep(next_interval)
                 if self._teardown_started or self.has_fatal_error:
                     return
-                # A recovery task hung on an unbounded await gates every other recovery path forever
-                # (alive but deaf): force retryable-fatal so the reconnector rebuilds the adapter.
-                # Independent wedged-recovery watchdog (#66377): if the tracked recovery task has hung (any
-                # await no local bound covers), every other recovery path is gated behind it and returns
-                # early forever — the gateway stays alive but deaf.
+                # Every other recovery path defers to this task, even when it hangs (#66377).
                 recovery_task = self._polling_error_task
                 if recovery_task is not None and not recovery_task.done():
                     now = time.monotonic()
@@ -2041,11 +2042,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 # No get_me() ⇒ not a live polling client (torn down / test double): exit, don't spin.
                 if not callable(getattr(bot, "get_me", None)):
                     return
-                await asyncio.wait_for(bot.get_me(), PROBE_TIMEOUT)
+                await self._await_polling_probe(bot.get_me(), _POLLING_HEARTBEAT_PROBE_TIMEOUT)
                 # get_me() refreshes PTB's cached bot user: adopt a BotFather rename before routing on it.
                 self._bot_identity_checked_at = time.monotonic()
                 self._note_bot_username(getattr(bot, "username", None))
-                # get_me() OK proves only the send path; a wedged long-poll shows as server-side queue.
                 # get_me() succeeded — the general/send request path is healthy. That does NOT prove the
                 # getUpdates consumer is alive: PTB can report updater.running=True while the long-poll task
                 # is wedged, so DMs queue in the Bot API and never reach handlers (#42909). get_me() is
@@ -2054,8 +2054,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 # update (consumed before the next probe) never trips recovery — but the confirming probe
                 # runs after STUCK_CONFIRM_INTERVAL, not a full heartbeat, so the pair can complete inside
                 # one awake window on power-napping hosts (#139281).
-                queue_suspect = await self._probe_pending_updates(bot, PROBE_TIMEOUT)
-                # An empty queue can't hide a wedge forever: no round-trip past the stall threshold ⇒ dead.
+                queue_suspect = await self._probe_pending_updates(bot, _POLLING_HEARTBEAT_PROBE_TIMEOUT)
                 # Even an empty queue cannot hide a wedged long-poll forever: Telegram answers within ~50s,
                 # so a consumer with no successful round-trip past the stall threshold is dead (#92991).
                 # Pure local-state check — no Bot API call needed.
@@ -2166,7 +2165,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 reason="polling progress verifier: updater not running")
             return
         try:
-            await asyncio.wait_for(app.bot.get_me(), PROBE_TIMEOUT)
+            await self._await_polling_probe(app.bot.get_me(), PROBE_TIMEOUT)
         except Exception as probe_err:
             if self._verifier_stale(generation, progress):
                 return

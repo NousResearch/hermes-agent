@@ -4,7 +4,8 @@ When the model stops with a text answer, five gates may instead append the answe
 interim row plus a user-role nudge and continue the turn: late language-server verdicts on this
 turn's edits (a durable row, see ``_late_lsp_verdicts``), a finite turn's still-owed background
 completions (a durable row, ``agent.turn_finite_completions``), verify-on-stop (#65919),
-the ``pre_verify`` plugin hook after code edits, and the kanban worker terminal-tool guard.
+the ``pre_verify`` (after code edits) and ``pre_finish`` (any text finish) plugin hooks, and the
+kanban worker terminal-tool guard.
 Each keeps the candidate answer as a budget-exhaustion fallback
 (``pending_verification_response``) and clears ``final_response`` so the finalizer can tell
 this gate from error exits (#61631). Nothing here imports ``agent.conversation_loop`` at
@@ -51,31 +52,55 @@ def _verify_on_stop_nudge(agent) -> Optional[str]:
     return None
 
 
-def _pre_verify_nudge(agent, final_response, attempt: int) -> Optional[str]:
-    """After code edits a registered ``pre_verify`` hook may keep the agent going one
-    more turn; no default continuation cost."""
+def _pre_finish_allowed(agent, api_call_count: Optional[int]) -> bool:
+    """``pre_finish`` passes stay inside the turn: at most ``agent.max_finish_nudges`` per turn, never
+    after an interrupt, and never when the next model call would need the iteration budget's grace call."""
+    from agent.turn_interrupt_exit import is_interrupt_requested
+    from agent.verify_hooks import max_finish_nudges
+
+    # ``_pre_finish_nudges`` and ``iteration_budget`` are per-turn fields set at turn start
+    # (``agent.turn_context``), so they are read directly.
+    if is_interrupt_requested(agent) or agent._pre_finish_nudges >= max_finish_nudges():
+        return False
+    if api_call_count is None:
+        return True
+    return api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0
+
+
+def _pre_verify_nudge(
+    agent, final_response, attempt: int, api_call_count: Optional[int] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """A registered ``pre_verify`` hook (turns that edited files) or ``pre_finish`` hook (every
+    text finish) may keep the agent going one more turn; no default continuation cost. Returns
+    ``(hook name, message)``, or ``(None, None)`` when the turn may finish."""
     _edited = sorted(getattr(agent, "_turn_file_mutation_paths", set()) or [])
     try:
         from agent.verify_hooks import max_verify_nudges
         from hermes_cli.lifecycle import has_hook
         from hermes_cli.plugins import get_pre_verify_continue_message
 
-        if _edited and has_hook("pre_verify") and attempt < max_verify_nudges():
+        hooks = [h for h in ("pre_verify", "pre_finish") if (_edited or h == "pre_finish") and has_hook(h)]
+        if "pre_finish" in hooks and not _pre_finish_allowed(agent, api_call_count):
+            hooks.remove("pre_finish")
+        if hooks and attempt < max_verify_nudges():
             # Posture is fixed for the session — resolve once + cache.
             coding = getattr(agent, "_resolved_is_coding", None)
             if coding is None:
                 from agent.coding_context import is_coding_context
                 coding = bool(is_coding_context(platform=getattr(agent, "platform", "") or ""))
                 agent._resolved_is_coding = coding
-            return get_pre_verify_continue_message(
-                session_id=getattr(agent, "session_id", None) or "",
-                platform=getattr(agent, "platform", "") or "",
-                model=getattr(agent, "model", "") or "", coding=coding, attempt=attempt,
-                final_response=final_response, changed_paths=_edited,
-            )
+            for hook in hooks:
+                message = get_pre_verify_continue_message(
+                    hook=hook, session_id=getattr(agent, "session_id", None) or "",
+                    platform=getattr(agent, "platform", "") or "",
+                    model=getattr(agent, "model", "") or "", coding=coding, attempt=attempt,
+                    final_response=final_response, changed_paths=_edited,
+                )
+                if message:
+                    return hook, message
     except Exception:
         logger.debug("pre_verify hook check failed", exc_info=True)
-    return None
+    return None, None
 
 
 def _kanban_stop_nudge(agent, messages) -> Optional[str]:
@@ -136,9 +161,10 @@ def apply_stop_gates(
     agent: Any, final_msg: dict[str, Any], *, final_response: Any, messages: list[dict[str, Any]],
     conversation_history: Any, pending_verification_response: Any,
     pending_verification_response_previewed: Any, effective_task_id: Optional[str] = None,
+    api_call_count: Optional[int] = None,
 ) -> StopGateVerdict:
-    """Run late-LSP → finite-turn background completions → verify-on-stop → pre_verify hook →
-    kanban stop guard, in that order. Nudges
+    """Run late-LSP → finite-turn background completions → verify-on-stop → pre_verify/pre_finish
+    hooks → kanban stop guard, in that order. Nudges
     are user-role rows appended only after the assistant answer row, so role alternation
     holds. Hook lookups are imported lazily from their origin modules (tests patch them
     there)."""
@@ -206,9 +232,19 @@ def apply_stop_gates(
         return verdict
 
     _attempt = getattr(agent, "_pre_verify_nudges", 0)
-    _verify_nudge2 = _pre_verify_nudge(agent, final_response, _attempt)
+    _hook, _verify_nudge2 = _pre_verify_nudge(agent, final_response, _attempt, api_call_count)
     if _verify_nudge2:
         agent._pre_verify_nudges = _attempt + 1
+        if _hook == "pre_finish":
+            from agent.verify_hooks import max_finish_nudges
+
+            agent._pre_finish_nudges += 1
+            # Every pass is visible: the user sees the draft (interim row below) and why it went back.
+            reason = " ".join(_verify_nudge2.split())
+            agent._emit_status(
+                f"↻ Checking the answer again ({agent._pre_finish_nudges}/{max_finish_nudges()}): "
+                f"{reason[:197] + '...' if len(reason) > 200 else reason}"
+            )
         final_msg["finish_reason"] = "verify_hook_continue"
         _append_interim_answer(
             agent, final_msg, messages, conversation_history, "pre_verify interim flush failed"

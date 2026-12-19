@@ -14,6 +14,7 @@ from typing import Any, Optional
 from utils import is_truthy_value
 
 DEFAULT_MAX_VERIFY_NUDGES = 3
+DEFAULT_MAX_FINISH_NUDGES = 1
 
 # Appended to the verification-stop nudge when code lacks fresh evidence. Mirrors
 # the user-facing "clean your work" workflow without adding its own model turn.
@@ -32,6 +33,18 @@ def max_verify_nudges(config: Optional[dict[str, Any]] = None) -> int:
         return max(0, int(_agent_cfg(config).get("max_verify_nudges")))
     except (TypeError, ValueError):
         return DEFAULT_MAX_VERIFY_NUDGES
+
+
+def max_finish_nudges(config: Optional[dict[str, Any]] = None) -> int:
+    """Bound on ``pre_finish`` continue directives per turn (>= 0); they also count toward
+    :func:`max_verify_nudges`, so this cap can only lower it."""
+    value = _agent_cfg(config).get("max_finish_nudges")
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return DEFAULT_MAX_FINISH_NUDGES
+    try:
+        return max(0, int(value))
+    except ValueError:
+        return DEFAULT_MAX_FINISH_NUDGES
 
 
 def coding_verify_guidance(config: Optional[dict[str, Any]] = None) -> Optional[str]:
@@ -53,4 +66,7 @@ def _agent_cfg(config: Optional[dict[str, Any]]) -> dict[str, Any]:
     return agent_cfg if isinstance(agent_cfg, dict) else {}
 
 
-__all__ = ["CODING_VERIFY_GUIDANCE", "DEFAULT_MAX_VERIFY_NUDGES", "coding_verify_guidance", "max_verify_nudges"]
+__all__ = [
+    "CODING_VERIFY_GUIDANCE", "DEFAULT_MAX_FINISH_NUDGES", "DEFAULT_MAX_VERIFY_NUDGES", "coding_verify_guidance",
+    "max_finish_nudges", "max_verify_nudges",
+]

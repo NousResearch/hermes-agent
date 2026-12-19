@@ -1,0 +1,22 @@
+name: portal-refined
+title: Portal Refined
+repo: https://github.com/andylobban/hermes-portal-refined
+sha: a7ec0c535730e04487b7ec535343657b94d31290
+version: "0.1.0"
+description: "A simpler sidebar and more room for conversations in Hermes Desktop. Keeps Portal’s light and dark colors, puts Search above Chats and shows an icon for each machine type. This community theme builds on Hermes Portal. It styles the app’s own layout with theme CSS, reads local connection labels and types through the SDK, and uses the native bridge for connection changes and macOS zoom. No network requests, file writes or shell commands."
+maintainer: andylobban
+tier: community
+category: desktop
+requires_hermes: ">=1.0.7"
+docs_url: https://github.com/andylobban/hermes-portal-refined/blob/a7ec0c535730e04487b7ec535343657b94d31290/README.md
+screenshots:
+  - https://raw.githubusercontent.com/andylobban/hermes-portal-refined/a7ec0c535730e04487b7ec535343657b94d31290/screenshots/portal-refined-dark.png
+  - https://raw.githubusercontent.com/andylobban/hermes-portal-refined/a7ec0c535730e04487b7ec535343657b94d31290/screenshots/portal-refined-light.png
+known_issues:
+  - "When the sidebar is collapsed, Hermes skips the Search button in the Tab order and hides it from screen readers. The command palette shortcut still works."
+  - "Tested on macOS with Hermes Desktop 1.0.7. Changes to the Portal layout may affect the theme."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

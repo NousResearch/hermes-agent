@@ -76,8 +76,15 @@ def _stub_result() -> dict:
 
 
 def _reason() -> str:
-    """The reason the gate derives from ``_stub_result`` under the on-config."""
-    return decision_model.decide(_stub_result(), _model_on()["decision_model"]).reason
+    """The reason the gate derives from ``_stub_result`` under the on-config.
+
+    The enforced ``decide`` signature: the command, the gate's own finding list, log-only (no
+    ``enforce`` in the block) and no independent class scan, exactly as the decision step calls it.
+    """
+    findings = gate._command_findings(COMMAND)
+    assert [key for key, _ in findings] == [DESCRIPTION]
+    return decision_model.decide(_stub_result(), COMMAND, findings, _model_on()["decision_model"],
+                                 enforce=False).reason
 
 
 def _score_low(monkeypatch, tmp_path) -> None:
@@ -171,7 +178,7 @@ def test_a_selected_transport_is_shown_the_reason_the_guardian_never_saw(monkeyp
     assert [request.description for request in requests] == [f"{DESCRIPTION}; {reason}"]
 
 
-# --- Locale text of the log-only branch ------------------------------------------------------------------------
+# --- Slash entry and locale text ------------------------------------------------------------------------
 
 _EN = Path(__file__).resolve().parents[2] / "locales" / "en.yaml"
 
@@ -180,12 +187,21 @@ def _english() -> dict:
     return yaml.safe_load(_EN.read_text(encoding="utf-8"))
 
 
-def test_no_slash_description_advertises_a_gate_command_this_branch_lacks():
-    """The log-only branch ships no ``/gate`` command, so no catalog may describe one."""
+def test_the_slash_description_offers_only_the_gate_verbs_the_handler_answers():
+    """This branch ships ``/gate``, so its slash entry names exactly the verbs the handler answers:
+    ``ok``, ``wrong`` and ``status``; no ``cancel`` verb is offered anywhere a person reads."""
     from hermes_cli.commands import resolve_command
 
-    assert resolve_command("gate") is None
-    assert "gate" not in _english()["slash"]
+    gate_def = resolve_command("gate")
+    assert gate_def is not None
+    assert set(gate_def.subcommands) == {"ok", "wrong", "status"}
+    assert "ok" in gate_def.description and "wrong" in gate_def.description
+    assert "ok" in gate_def.args_hint and "wrong" in gate_def.args_hint
+    assert "status" in gate_def.description
+    for text in (gate_def.description, gate_def.args_hint):
+        assert "cancel" not in text.lower()
+    # The catalog a person reads the list from offers the same command.
+    assert _english()["slash"]["gate"]["description"] == gate_def.description
 
 
 def test_the_model_down_notice_claims_no_change_to_approvals():

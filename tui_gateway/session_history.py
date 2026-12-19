@@ -270,6 +270,48 @@ def _user_image_display_text(content: Any) -> str | None:
     return projected
 
 
+_IMAGE_HINT_LINE_RE = re.compile(r"^\[Image attached at: ([^\]\n]+)\]$")
+
+
+def _project_image_hint_lines(text: str) -> str:
+    """Lift persisted ``[Image attached at: <path>]`` hint lines into ``@image:`` directives.
+
+    The model-facing hint is what some write paths persist, and the session store's text-only
+    projection keeps it, so a row reloaded from the DB carries no structured attachment for the
+    desktop to render as a thumbnail. ``@image:<path>`` is the form the desktop lifts into its
+    attachment chip row, and the file on disk is the attachment, so rewrite it here at read time
+    rather than depending on a write path that does not always run.
+    """
+    if "[Image attached at: " not in text:
+        return text
+
+    from pathlib import Path
+
+    from agent.context_references import format_reference_value
+
+    lines = text.split("\n")
+    projected: list[str] = []
+    cursor = 0
+    lifted = 0
+
+    while cursor < len(lines):
+        match = _IMAGE_HINT_LINE_RE.match(lines[cursor].strip())
+        path = match[1].strip() if match is not None else ""
+        if path and "/" in path and Path(path).is_absolute() and Path(path).exists():
+            projected.append(f"@image:{format_reference_value(path)}")
+            lifted += 1
+            cursor += 1
+            # The text-only projection writes one `[screenshot]` stand-in per attachment, right after
+            # the hint it stands for. Drop the paired one so the chip row renders without stray text.
+            while cursor < len(lines) and lines[cursor].strip() == _SCREENSHOT_PLACEHOLDER:
+                cursor += 1
+            continue
+        projected.append(lines[cursor])
+        cursor += 1
+
+    return "\n".join(projected) if lifted else text
+
+
 def _history_text_only_part(part: dict) -> bool:
     kind = part.get("type")
     return kind in _HISTORY_TEXT_KINDS or (kind is None and isinstance(part.get("text"), str))
@@ -382,6 +424,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             content_text = _user_image_display_text(m.get("content"))
         if content_text is None:
             content_text = _coerce_message_text(m.get("content"), image_urls=image_urls)
+        if role == "user" and isinstance(content_text, str):
+            content_text = _project_image_hint_lines(content_text)
         if _is_display_hidden_marker(role, content_text):
             continue
         if role == "user":

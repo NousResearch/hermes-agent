@@ -151,6 +151,10 @@ def _pause_gateway(gateway: PackageGateway, record: Path, result: dict) -> None:
     fence = result.get("fence")
     if fence is None:
         ack = pause_gateway_for_update(gateway.home)
+        if ack is None:
+            # No reply in the short client timeout: a busy gateway may still have accepted it.
+            # Recorded, so a failed update's cancel asks it (a no-op if no pause stands).
+            entry["unconfirmed"] = True
     else:
         if started is None:
             return  # no safe target; the package scan still counts any live process
@@ -168,7 +172,7 @@ def _pause_gateway(gateway: PackageGateway, record: Path, result: dict) -> None:
         entry["waiting_on"] = len(ack.get("waiting_on") or [])  # never record user content
     else:
         entry.pop("store_pause", None)
-    if fence is not None or entry["paused"]:
+    if fence is not None or entry["paused"] or entry.get("unconfirmed"):
         atomic_json_write(record, result, ensure_ascii=True)
 
 
@@ -277,7 +281,8 @@ def cancel(record: Path) -> dict:
             fence_left = fence  # still ours: keep it in the record so a later cancel withdraws it
     # Every paused gateway hears the cancel before any wait or restart: one still draining could
     # otherwise finish and exit while an earlier one's stop is waited on.
-    paused = [entry for entry in recorded.get("gateways") or [] if entry.get("paused") or "store_pause" in entry]
+    paused = [entry for entry in recorded.get("gateways") or []
+              if entry.get("paused") or entry.get("unconfirmed") or "store_pause" in entry]
     acks = [_cancel_gateway(entry) for entry in paused]
     outcomes, unsettled = [], []
     for entry, ack in zip(paused, acks):

@@ -85,6 +85,26 @@ def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeyp
     assert [(g["pid"], g["paused"]) for g in saved["gateways"]] == [(41, True)]
 
 
+def test_a_pause_whose_reply_timed_out_is_still_cancelled_by_a_failed_update(tmp_path, monkeypatch):
+    # A busy gateway can accept the pause after the short client timeout gave up on its reply.
+    record = tmp_path / "pause.json"
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes",
+                        lambda: [_gateway(41, "default", tmp_path / "default")])
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update", lambda home, **_: None)
+    release.pause(4242, record)
+
+    cancelled = []
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause",
+                        lambda home, **_: cancelled.append(Path(home).name) or {"cancelled": True})
+
+    assert release.cancel(record)["gateways"] == [{"pid": 41, "cancelled": True}]
+    assert cancelled == ["default"]
+
+
 def test_cancel_lets_the_paused_gateways_keep_serving_and_drops_the_record(tmp_path, monkeypatch):
     import gateway.control_socket
 

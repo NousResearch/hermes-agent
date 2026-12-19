@@ -34,6 +34,7 @@
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   rectContains,
   slotBefore,
@@ -44,9 +45,11 @@ import {
   subZonePosition
 } from '@/components/pane-shell/tree/renderer/drag-session'
 import {
+  $layoutTree,
   $treeDragging,
   closeTreePane,
   type DropHint,
+  moveTreePane,
   revealTreePane,
   SESSION_TILE_DRAG
 } from '@/components/pane-shell/tree/store'
@@ -131,6 +134,8 @@ export function startSessionDrag(
   e: ReactPointerEvent<HTMLElement>,
   opts?: {
     onTap?: () => void
+    /** Main's own tab moves the existing pane when reordered within its strip. */
+    sourcePane?: 'workspace'
     /**
      * Whether this drag resolves the sidebar's own pin · unpin targets (Pinned, and every other
      * session list as an unpin target). Classic rows do: this drag is their only pin gesture.
@@ -309,7 +314,7 @@ export function startSessionDrag(
       if (strip) {
         // Exclude the tile's OWN tab from the slots so re-dropping it in its
         // home strip reorders cleanly (a no-op for a sidebar-row drag).
-        const stack = slotBefore(strip.slots, x, `session-tile:${payload.id}`)
+        const stack = slotBefore(strip.slots, x, opts?.sourcePane ?? `session-tile:${payload.id}`)
         split = { anchor: host.pane, before: stack.before, pos: 'center' }
         link = null
 
@@ -339,6 +344,17 @@ export function startSessionDrag(
 
     onCommit() {
       if (split) {
+        if (opts?.sourcePane === 'workspace' && split.pos === 'center') {
+          const tree = $layoutTree.get()
+          const mainGroup = tree ? findGroupOfPane(tree, 'workspace') : null
+
+          if (mainGroup?.panes.includes(split.anchor)) {
+            moveTreePane('workspace', { groupId: mainGroup.id, pos: 'center', before: split.before })
+
+            return
+          }
+        }
+
         const fromMain = payload.id === $selectedStoredSessionId.get()
         const ownerRoute = payload.ownerRoute
 

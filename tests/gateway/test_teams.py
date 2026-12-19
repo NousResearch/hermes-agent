@@ -8,7 +8,7 @@ import types
 from base64 import urlsafe_b64encode
 from collections import deque
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -38,11 +38,15 @@ def _ensure_teams_mock():
     microsoft_teams_api_activities_invoke_adaptive_card = types.ModuleType(
         "microsoft_teams.api.activities.invoke.adaptive_card"
     )
+    microsoft_teams_api_activities_invoke_file_consent = types.ModuleType(
+        "microsoft_teams.api.activities.invoke.file_consent"
+    )
     microsoft_teams_common = types.ModuleType("microsoft_teams.common")
     microsoft_teams_common_http = types.ModuleType("microsoft_teams.common.http")
     microsoft_teams_common_http_client = types.ModuleType("microsoft_teams.common.http.client")
     microsoft_teams_api_models = types.ModuleType("microsoft_teams.api.models")
     microsoft_teams_api_models_adaptive_card = types.ModuleType("microsoft_teams.api.models.adaptive_card")
+    microsoft_teams_api_models_file = types.ModuleType("microsoft_teams.api.models.file")
     microsoft_teams_api_models_invoke_response = types.ModuleType("microsoft_teams.api.models.invoke_response")
     microsoft_teams_cards = types.ModuleType("microsoft_teams.cards")
     microsoft_teams_apps_http = types.ModuleType("microsoft_teams.apps.http")
@@ -67,6 +71,10 @@ def _ensure_teams_mock():
 
         def on_card_action(self, func):
             self._card_action_handler = func
+            return func
+
+        def on_file_consent(self, func):
+            self._file_consent_handler = func
             return func
 
         async def initialize(self):
@@ -102,9 +110,16 @@ def _ensure_teams_mock():
     # Adaptive card invoke activity mock
     microsoft_teams_api_activities_invoke_adaptive_card.AdaptiveCardInvokeActivity = MagicMock
 
+    # File-consent invoke activity mock (real symbol in microsoft-teams-apps 2.1.1)
+    microsoft_teams_api_activities_invoke_file_consent.FileConsentInvokeActivity = MagicMock
+
     # Adaptive card response mocks
     microsoft_teams_api_models_adaptive_card.AdaptiveCardActionCardResponse = MagicMock
     microsoft_teams_api_models_adaptive_card.AdaptiveCardActionMessageResponse = MagicMock
+
+    # File consent/info card mocks (real models in microsoft-teams-apps 2.1.1)
+    microsoft_teams_api_models_file.FileConsentCard = MagicMock
+    microsoft_teams_api_models_file.FileInfoCard = MagicMock
 
     # Invoke response mocks
     class MockInvokeResponse:
@@ -154,11 +169,13 @@ def _ensure_teams_mock():
         "microsoft_teams.api.activities.typing": microsoft_teams_api_activities_typing,
         "microsoft_teams.api.activities.invoke": microsoft_teams_api_activities_invoke,
         "microsoft_teams.api.activities.invoke.adaptive_card": microsoft_teams_api_activities_invoke_adaptive_card,
+        "microsoft_teams.api.activities.invoke.file_consent": microsoft_teams_api_activities_invoke_file_consent,
         "microsoft_teams.common": microsoft_teams_common,
         "microsoft_teams.common.http": microsoft_teams_common_http,
         "microsoft_teams.common.http.client": microsoft_teams_common_http_client,
         "microsoft_teams.api.models": microsoft_teams_api_models,
         "microsoft_teams.api.models.adaptive_card": microsoft_teams_api_models_adaptive_card,
+        "microsoft_teams.api.models.file": microsoft_teams_api_models_file,
         "microsoft_teams.api.models.invoke_response": microsoft_teams_api_models_invoke_response,
         "microsoft_teams.cards": microsoft_teams_cards,
         "microsoft_teams.apps.http": microsoft_teams_apps_http,
@@ -279,6 +296,7 @@ def webhook(monkeypatch):
             return handler
 
         on_card_action = on_message
+        on_file_consent = on_message
 
         async def initialize(self):
             async def handle(request):
@@ -1638,3 +1656,285 @@ async def test_shortened_card_preview_says_where_the_full_command_is():
         await adapter.send_exec_approval(chat_id="c1", command="echo " + "C" * 5000, session_key="s1")
     card_text = " ".join(texts)
     assert "Preview shortened" in card_text and "5005" in card_text
+
+
+# ---------------------------------------------------------------------------
+# Tests: file-consent delivery + ConversationReference sends
+# ---------------------------------------------------------------------------
+
+_CONSENT_CARD_TYPE = "application/vnd.microsoft.teams.card.file.consent"
+_INFO_CARD_TYPE = "application/vnd.microsoft.teams.card.file.info"
+
+
+class _NoSenderAppStub:
+    """Minimal App with the SDK 2.1.1 surface: ``activity_sender`` was removed, ``send`` takes the
+    conversation's own service_url."""
+
+    def __init__(self):
+        self.id = "bot-id"
+        self.sends = []
+
+    async def send(self, conversation_id, activity, *, service_url=None):
+        self.sends.append((conversation_id, activity, service_url))
+        return SimpleNamespace(id="sent-activity-id")
+
+
+class TestTeamsConvRefSends:
+    """SDK 2.1.1 removed ``App.activity_sender`` (its own ``send_or_update_activity`` docstring:
+    "the same routing rules as the removed ActivitySender"), so every proactive send through a
+    cached ConversationReference raised ``'App' object has no attribute 'activity_sender'``."""
+
+    def _adapter(self):
+        adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+        adapter._app = _NoSenderAppStub()
+        return adapter
+
+    @pytest.mark.anyio
+    async def test_cached_reference_routes_through_app_send_with_its_service_url(self):
+        adapter = self._adapter()
+        adapter._conv_refs["19:abc@thread.v2"] = SimpleNamespace(service_url="https://smba.trafficmanager.net/teams/")
+        await adapter._send_via_conv_ref("19:abc@thread.v2", "activity", "fallback")
+        # App.send carries the conversation's own service_url (regional tenants) instead of raising.
+        assert adapter._app.sends == [("19:abc@thread.v2", "fallback", "https://smba.trafficmanager.net/teams/")]
+
+    @pytest.mark.anyio
+    async def test_activity_sender_still_used_when_the_sdk_has_it(self):
+        adapter = self._adapter()
+        sender = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id="sent-1")))
+        adapter._app = SimpleNamespace(activity_sender=sender)
+        conv_ref = SimpleNamespace(service_url="https://smba.trafficmanager.net/teams/")
+        adapter._conv_refs["19:abc@thread.v2"] = conv_ref
+        result = await adapter._send_via_conv_ref("19:abc@thread.v2", "activity", "fallback")
+        sender.send.assert_awaited_once_with("activity", conv_ref)
+        assert result.id == "sent-1"
+
+    @pytest.mark.anyio
+    async def test_unknown_conversation_sends_flat(self):
+        adapter = self._adapter()
+        await adapter._send_via_conv_ref("19:not-cached@thread.v2", "activity", "fallback")
+        assert adapter._app.sends == [("19:not-cached@thread.v2", "fallback", None)]
+
+
+class TestTeamsFileConsent:
+    """Local files deliver through the file-consent flow. The v3 connector answers base64 data-URI
+    attachments with ``400 Unknown attachment type``, so a local path must post a FileConsentCard
+    whose acceptContext carries only an unguessable registry key; the accept invoke then PUTs the
+    bytes to the OneDrive session and posts the file.info card that renders the file in chat."""
+
+    def _adapter(self):
+        adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+        adapter._app = _NoSenderAppStub()
+        return adapter
+
+    def _invoke(self, *, action, key, chat_id="19:abc@thread.v2",
+                upload_url="https://contoso-my.sharepoint.com/_api/v2.0/driveItems/uploadSession"):
+        value = SimpleNamespace(action=action, context={"k": key} if key else None)
+        value.upload_info = SimpleNamespace(
+            upload_url=upload_url, content_url="https://contoso-my.sharepoint.com/personal/!file.pdf",
+            name="report.pdf", unique_id="item-unique-id", file_type="pdf") if action == "accept" else None
+        activity = SimpleNamespace(
+            value=value,
+            from_=SimpleNamespace(aad_object_id="aad-456", id="user-123"),
+            conversation=SimpleNamespace(id=chat_id),
+        )
+        return SimpleNamespace(activity=activity)
+
+    @staticmethod
+    def _mt_api():
+        return sys.modules["microsoft_teams.api"]
+
+    @staticmethod
+    def _teams_module():
+        # SDK card classes are bound into the adapter module's globals at import time
+        # (like every _SDK_IMPORTS symbol); only Attachment/MessageActivityInput are
+        # runtime imports from the mock modules.
+        return sys.modules[TeamsAdapter.__module__]
+
+    @pytest.mark.anyio
+    async def test_local_file_posts_consent_card_not_data_uri(self, tmp_path, monkeypatch):
+        file = tmp_path / "report.pdf"
+        file.write_bytes(b"%PDF-1.4 fake body")
+        adapter, mt_api, teams_mod = self._adapter(), self._mt_api(), self._teams_module()
+        # Per-test instance mocks: the shared module mock binds classes, which cannot record
+        # constructor calls.
+        attachment, consent_card = MagicMock(), MagicMock()
+        monkeypatch.setattr(mt_api, "Attachment", attachment)
+        monkeypatch.setattr(teams_mod, "FileConsentCard", consent_card)
+
+        result = await adapter.send_document("19:abc@thread.v2", str(file), caption="the report")
+
+        assert result.success is True
+        # One pending upload, registered server-side; the card carries only the unguessable key.
+        assert len(adapter._pending_file_uploads) == 1
+        (pending,) = adapter._pending_file_uploads.values()
+        assert pending["path"] == str(file)
+        assert pending["chat_id"] == "19:abc@thread.v2"
+        key = next(iter(adapter._pending_file_uploads))
+        attachment.assert_called_once_with(
+            content_type=_CONSENT_CARD_TYPE, content=consent_card.return_value, name="report.pdf")
+        card_kwargs = consent_card.call_args.kwargs
+        assert card_kwargs["size_in_bytes"] == file.stat().st_size
+        assert card_kwargs["accept_context"] == {"k": key}
+        assert card_kwargs["decline_context"] == {"k": key}
+        # Sent to the right conversation through App.send (no activity_sender on 2.1.1).
+        assert adapter._app.sends[0][0] == "19:abc@thread.v2"
+
+    @pytest.mark.anyio
+    async def test_remote_url_stays_a_reference_attachment(self, monkeypatch):
+        adapter, mt_api = self._adapter(), self._mt_api()
+        attachment = MagicMock()
+        monkeypatch.setattr(mt_api, "Attachment", attachment)
+        result = await adapter.send_document("19:abc@thread.v2", "https://example.com/report.pdf")
+        assert result.success is True
+        assert adapter._pending_file_uploads == {}
+        attachment.assert_called_once_with(
+            content_type="application/pdf", content_url="https://example.com/report.pdf")
+
+    @pytest.mark.anyio
+    async def test_missing_file_reports_failure_without_a_card(self):
+        adapter = self._adapter()
+        result = await adapter.send_document("19:abc@thread.v2", "/nonexistent/report.pdf")
+        assert result.success is False
+        assert "file not readable" in result.error
+        assert adapter._app.sends == []
+
+    @pytest.mark.anyio
+    async def test_accept_uploads_with_content_range_and_posts_info_card(self, tmp_path, monkeypatch, public_dns):
+        file = tmp_path / "report.pdf"
+        file.write_bytes(b"%PDF-1.4 fake body")
+        adapter, mt_api, teams_mod = self._adapter(), self._mt_api(), self._teams_module()
+        adapter._get_botframework_token = AsyncMock(return_value="bf-token")
+        adapter._card_action_denied = lambda _from: None
+        adapter._conv_refs["19:abc@thread.v2"] = SimpleNamespace(service_url="https://smba.trafficmanager.net/teams/")
+        attachment, info_card, msg_input = MagicMock(), MagicMock(), MagicMock()
+        monkeypatch.setattr(mt_api, "Attachment", attachment)
+        monkeypatch.setattr(mt_api, "MessageActivityInput", msg_input)
+        monkeypatch.setattr(teams_mod, "FileInfoCard", info_card)
+
+        assert (await adapter.send_document("19:abc@thread.v2", str(file))).success is True
+        key = next(iter(adapter._pending_file_uploads))
+
+        puts = []
+
+        class _StubPut:
+            def __init__(self, url, data, headers):
+                puts.append((url, data, headers))
+                self.status = 201
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def json(self):
+                return {"id": "drive-item-1"}
+
+            async def text(self):
+                return ""
+
+        class _StubAiohttpSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def put(self, url, data=None, headers=None, timeout=None):
+                return _StubPut(url, data, headers)
+
+        import aiohttp as _aiohttp_module
+        monkeypatch.setattr(_aiohttp_module, "ClientSession", _StubAiohttpSession)
+
+        posts = []
+
+        class _StubHttpxClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def post(self, url, headers=None, content=None):
+                posts.append((url, headers, content))
+                return SimpleNamespace(status_code=201, json=lambda: {"id": "info-activity-id"}, text="")
+
+        monkeypatch.setattr("httpx.AsyncClient", _StubHttpxClient)
+
+        await adapter._on_file_consent(self._invoke(action="accept", key=key))
+
+        assert adapter._pending_file_uploads == {}  # the accept consumed the registry entry
+        assert len(puts) == 1
+        put_url, put_data, put_headers = puts[0]
+        assert put_url == "https://contoso-my.sharepoint.com/_api/v2.0/driveItems/uploadSession"
+        assert put_data == b"%PDF-1.4 fake body"
+        # OneDrive upload sessions require byte-range framing even for a single PUT.
+        assert put_headers["Content-Range"] == f"bytes 0-{len(put_data) - 1}/{len(put_data)}"
+        assert put_headers["Content-Type"] == "application/octet-stream"
+
+        assert len(posts) == 1
+        post_url, post_headers, post_body = posts[0]
+        assert post_url == "https://smba.trafficmanager.net/teams/v3/conversations/19:abc@thread.v2/activities"
+        assert post_headers["Authorization"] == "Bearer bf-token"
+        # The file.info card: attachment carries contentUrl + name, content carries {uniqueId, fileType}
+        # from uploadInfo, and no etag (Microsoft's file-bot sample shape, verified live). This is the
+        # SECOND Attachment call — the consent card during send_document was the first.
+        assert attachment.call_args == call(
+            content_type=_INFO_CARD_TYPE,
+            content_url="https://contoso-my.sharepoint.com/personal/!file.pdf",
+            name="report.pdf",
+            content=info_card.return_value)
+        info_card.assert_called_once_with(unique_id="item-unique-id", file_type="pdf")
+        # The info-card activity is the SECOND MessageActivityInput (the consent card was first).
+        assert msg_input.return_value.add_attachments.call_args == call(attachment.return_value)
+        # The POST body is the serialized return of add_attachments (the adapter's msg_input).
+        assert post_body == msg_input.return_value.add_attachments.return_value.model_dump_json.return_value
+
+    @pytest.mark.anyio
+    async def test_decline_drops_pending_upload_without_traffic(self, tmp_path):
+        file = tmp_path / "report.pdf"
+        file.write_bytes(b"%PDF-1.4 fake body")
+        adapter = self._adapter()
+        adapter._card_action_denied = lambda _from: None
+        assert (await adapter.send_document("19:abc@thread.v2", str(file))).success is True
+        key = next(iter(adapter._pending_file_uploads))
+        # No client is stubbed: the conftest network fence fails the test if anything dials out.
+        await adapter._on_file_consent(self._invoke(action="decline", key=key))
+        assert adapter._pending_file_uploads == {}
+
+    @pytest.mark.anyio
+    async def test_accept_from_another_conversation_is_ignored(self, tmp_path):
+        file = tmp_path / "report.pdf"
+        file.write_bytes(b"%PDF-1.4 fake body")
+        adapter = self._adapter()
+        adapter._card_action_denied = lambda _from: None
+        assert (await adapter.send_document("19:abc@thread.v2", str(file))).success is True
+        key = next(iter(adapter._pending_file_uploads))
+        # A key replayed from a different conversation must not upload or post anything (no stubs:
+        # the network fence fails the test if a PUT/POST is attempted).
+        await adapter._on_file_consent(self._invoke(action="accept", key=key, chat_id="19:other@thread.v2"))
+        assert adapter._pending_file_uploads == {}
+
+    @pytest.mark.anyio
+    async def test_accept_with_unknown_key_is_ignored(self):
+        adapter = self._adapter()
+        adapter._card_action_denied = lambda _from: None
+        await adapter._on_file_consent(self._invoke(action="accept", key="not-a-registered-key"))
+        assert adapter._pending_file_uploads == {}
+
+    @pytest.mark.anyio
+    async def test_accept_from_sender_the_gate_denies_is_ignored(self, tmp_path):
+        file = tmp_path / "report.pdf"
+        file.write_bytes(b"%PDF-1.4 fake body")
+        adapter = self._adapter()
+        adapter._card_action_denied = lambda _from: "not authorized"
+        assert (await adapter.send_document("19:abc@thread.v2", str(file))).success is True
+        key = next(iter(adapter._pending_file_uploads))
+        await adapter._on_file_consent(self._invoke(action="accept", key=key))
+        assert adapter._pending_file_uploads == {}  # consumed without any upload (no stubs → fence)

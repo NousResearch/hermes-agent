@@ -121,6 +121,38 @@ async def test_get_session_projects_delegate_provenance_without_model_config(
 
 
 @pytest.mark.asyncio
+async def test_session_rows_carry_created_source(adapter, session_db):
+    """A chat the gateway relabels to ``source='local'`` keeps where it was created.
+
+    Hermes Agent 1.0 stores an interactive chat as ``source='local'`` with
+    ``created_source='desktop'`` (``session_rules/surfaces.py``, ``STORED_AS_LOCAL``),
+    and relabels the row to ``local`` again on every peer refresh. Clients that file
+    chats by where they came from (the Hermes iPhone/iPad/Mac app's This App filter)
+    need ``created_source`` to tell a Desktop/API chat from a CLI or editor one.
+    """
+    chat = seed_session(session_db, "desktop-chat", "local", title="Desktop chat")
+    raw_holder(session_db)._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET created_source = ? WHERE id = ?", ("desktop", chat)))
+    cli = seed_session(session_db, "cli-chat", "local", title="CLI chat")
+    raw_holder(session_db)._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET created_source = ? WHERE id = ?", ("cli", cli)))
+
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli_client:
+        listed = await cli_client.get("/api/sessions")
+        one = await cli_client.get(f"/api/sessions/{chat}")
+        assert listed.status == 200
+        assert one.status == 200
+        rows = {row["id"]: row for row in (await listed.json())["data"]}
+        single = await one.json()
+
+    assert rows[chat]["source"] == "local"
+    assert rows[chat]["created_source"] == "desktop"
+    assert rows[cli]["created_source"] == "cli"
+    assert single["session"]["created_source"] == "desktop"
+
+
+@pytest.mark.asyncio
 async def test_session_messages_default_to_latest_bounded_page(adapter, session_db):
     session_id = seed_session(session_db, "bounded-messages", "api_server")
     session_db.messages.replace_transcript(

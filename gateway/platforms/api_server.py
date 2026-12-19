@@ -143,7 +143,8 @@ logger = logging.getLogger(__name__)
 def _session_row(session, entry=None) -> dict[str, Any]:
     """The session row fields the adapter reads, from a session record and, for a listing row, its entry."""
     row = {key: getattr(session, key) for key in (
-        "source", "user_id", "model", "title", "started_at", "ended_at", "end_reason", "message_count",
+        "source", "created_source", "user_id", "model", "title", "started_at", "ended_at", "end_reason",
+        "message_count",
         "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
         "reasoning_tokens", "estimated_cost_usd", "actual_cost_usd", "api_call_count", "parent_session_id", "pinned",
         "archived", "hidden", "system_prompt")} | {"id": session.session_id, "model_config": dict(session.model_config)}
@@ -2387,7 +2388,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "message_count", "tool_call_count", "input_tokens", "output_tokens",
             "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
             "actual_cost_usd", "api_call_count", "parent_session_id", "last_active", "preview",
-            "_lineage_root_id", "pinned", "archived", "hidden")
+            "_lineage_root_id", "pinned", "archived", "hidden", "created_source")
         payload = {key: session.get(key) for key in safe_keys if key in session}
         # SQLite stores the flags as 0/1.
         payload.update(

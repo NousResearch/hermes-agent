@@ -97,6 +97,66 @@ def test_update_copies_bundled_skill_bytes_to_default_active_and_sibling(tmp_pat
         assert (profile / 'skills' / witness.relative_to(bundled)).read_bytes() == witness.read_bytes()
 
 
+def test_in_process_profile_skill_sync_isolates_markers_external_dirs_and_secrets(tmp_path, monkeypatch):
+    """In-process ``_sync_profiles_after_update`` scopes each profile without leaking
+    ``HERMES_HOME``, ``.no-bundled-skills``, ``skills.external_dirs``, or ``.env`` secrets."""
+    import os
+    from pathlib import Path
+    from hermes_cli import update_cmd_maint
+    from hermes_constants import get_hermes_home
+
+    bundled = tmp_path / 'bundled-skills'
+    for name, body in (('hermes-agent', '---\nname: hermes-agent\n---\nessential\n'),
+                       ('extra-skill', '---\nname: extra-skill\n---\nbundled\n')):
+        (bundled / name).mkdir(parents=True)
+        (bundled / name / 'SKILL.md').write_text(body, encoding='utf-8')
+
+    external = tmp_path / 'external-skills'
+    (external / 'extra-skill').mkdir(parents=True)
+    (external / 'extra-skill' / 'SKILL.md').write_text('---\nname: extra-skill\n---\nexternal\n', encoding='utf-8')
+
+    home = tmp_path / '.hermes'
+    minimal = home / 'profiles' / 'a-minimal'
+    delegated = home / 'profiles' / 'b-delegated'
+    customized = home / 'profiles' / 'c-customized'
+    normal = home / 'profiles' / 'd-normal'
+    for profile in (home, minimal, delegated, customized, normal):
+        profile.mkdir(parents=True, exist_ok=True)
+        (profile / 'config.yaml').write_text('{}\n', encoding='utf-8')
+    (home / '.env').write_text('DEFAULT_ONLY_SECRET=alpha\n', encoding='utf-8')
+    (minimal / '.no-bundled-skills').write_text('', encoding='utf-8')
+    (delegated / 'config.yaml').write_text(f'skills:\n  external_dirs:\n    - {external.as_posix()}\n',
+                                           encoding='utf-8')
+    (delegated / '.env').write_text('DELEGATED_ONLY_SECRET=beta\n', encoding='utf-8')
+    (customized / 'skills' / 'extra-skill').mkdir(parents=True)
+    (customized / 'skills' / 'extra-skill' / 'SKILL.md').write_text('---\nname: extra-skill\n---\ncustom\n',
+                                                                    encoding='utf-8')
+
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setenv('HERMES_BUNDLED_SKILLS', str(bundled))
+    monkeypatch.delenv('DELEGATED_ONLY_SECRET', raising=False)
+
+    update_cmd_maint._sync_profiles_after_update()
+
+    # Default and trailing normal profile get both skills; delegated's external_dirs did not leak.
+    for full in (home, normal):
+        assert (full / 'skills' / 'hermes-agent' / 'SKILL.md').is_file()
+        assert (full / 'skills' / 'extra-skill' / 'SKILL.md').read_text(encoding='utf-8').endswith('bundled\n')
+    # --no-skills profile gets only the essential skill.
+    assert (minimal / 'skills' / 'hermes-agent' / 'SKILL.md').is_file()
+    assert not (minimal / 'skills' / 'extra-skill').exists()
+    # Profile with external_dirs is not shadowed locally.
+    assert (delegated / 'skills' / 'hermes-agent' / 'SKILL.md').is_file()
+    assert not (delegated / 'skills' / 'extra-skill').exists()
+    # User customization stays untouched.
+    assert (customized / 'skills' / 'extra-skill' / 'SKILL.md').read_text(encoding='utf-8').endswith('custom\n')
+    # Profile scope restored and secrets never leaked across profiles or into process env.
+    assert get_hermes_home().resolve() == home.resolve()
+    assert 'DELEGATED_ONLY_SECRET' not in os.environ
+    assert 'DEFAULT_ONLY_SECRET' not in (minimal / '.env').read_text(encoding='utf-8')
+
+
 def test_active_config_write_failure_still_migrates_siblings_and_restores_snapshots(tmp_path, monkeypatch):
     """A failed ACTIVE config write is owed debt, but the independent sibling migration and the
     pre-update snapshot safety nets (the only holders of this run's snapshot ids) still run."""

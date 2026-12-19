@@ -13,7 +13,7 @@ export type TeammateWaitMessages = {
   waitingClarify: string
   waitingApproval: string
   failed: (reason: string) => string
-  /** Plain words for the typed failure reasons (`tools/bot_failure_reasons.py`); `unknown` is the fallback. */
+  /** Plain words for the typed failure reasons (`bots/failure_reasons.py`); `unknown` is the fallback. */
   reasons: Record<string, string> & { unknown: string }
   unknownOutcome: string
   open: string

@@ -217,6 +217,25 @@ def test_loopback_webapp_oauth_callback_refuses_without_setting_cookies(loopback
                        for name in browser.cookies.keys())
 
 
+def test_loopback_webapp_repeated_native_callback_points_back_to_the_app(loopback_webapp):
+    """A repeat of a completed native sign-in's callback on the loopback Webapp (#147738) points
+    back to the app, though the first callback used up the broker the native exemption needs and
+    cleared the PKCE cookie (the browser's jar honours that deletion)."""
+    browser = loopback_webapp.browser()
+    r = browser.get("/auth/native/authorize", params={
+        "provider": "stub", "code_challenge": "c" * 43, "code_challenge_method": "S256",
+        "redirect_uri": "http://127.0.0.1:53999/cb", "state": "app-state"}, follow_redirects=False)
+    assert r.status_code == 302, r.text
+    callback = urlsplit(r.headers["location"])
+    first = browser.get(f"/auth/callback?{callback.query}", follow_redirects=False)
+    assert first.status_code == 302 and first.headers["location"].startswith("http://127.0.0.1:53999/cb")
+
+    again = browser.get(f"/auth/callback?{callback.query}", follow_redirects=False)
+    assert again.status_code == 200, again.text
+    assert "return to the app" in again.text.lower() and "signed in" not in again.text.lower()
+    assert "location" not in again.headers
+
+
 @pytest.mark.parametrize("provider", ["basic", "stub"])
 def test_loopback_webapp_rejects_replayed_session_cookies_across_rest_and_host_terminal(loopback_webapp, provider):
     """RFC 6265 §8.5 defense: valid login cookies (even with matching webapp_signin binding and no
@@ -295,19 +314,18 @@ def test_gated_non_loopback_webapp_password_and_oauth_login_still_work(loopback_
     assert browser.get("/api/profiles").status_code == 200
 
 
-def test_standalone_loopback_dashboard_is_unaffected(loopback_webapp, monkeypatch):
-    """Off the Webapp surface, standalone loopback dashboard keeps main's behavior."""
+def test_standalone_loopback_dashboard_is_launch_link_only(loopback_webapp, monkeypatch):
+    """The standalone loopback dashboard, like the loopback Webapp, opens only through a launch link:
+    no browser sign-in cookie on a loopback origin shared across ports."""
     monkeypatch.setattr(loopback_webapp.server.app.state, "ui_surface", "dashboard")
     browser = loopback_webapp.browser()
 
     page = browser.get("/login")
     assert page.status_code == 200
-    assert '<form class="provider-form" data-provider="basic"' in page.text
-    assert "Open with hermes webapp" not in page.text
-
+    assert '<form class="provider-form"' not in page.text
+    assert "hermes dashboard" in page.text and "hermes webapp" not in page.text
     token_headers = {"X-Hermes-Session-Token": _TOKEN}
-    providers = browser.get("/api/auth/providers", headers=token_headers).json()["providers"]
-    assert {p["name"] for p in providers} == {"basic", "stub"}
+    assert browser.get("/api/auth/providers", headers=token_headers).json()["providers"] == []
 
     assert browser.get("/api/profiles").status_code == 401
     assert browser.get("/api/profiles", headers=token_headers).status_code == 200

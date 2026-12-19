@@ -74,7 +74,7 @@ def test_batch_asked_while_viewer_is_detached(monkeypatch, finish):
     events = authority.sessions[session_id].event_stream
     events.fanout.detach(peer)
     agent = turn._ctx.agent_holder[0]
-    monkeypatch.setattr("tools.clarify_gateway.get_clarify_timeout", lambda: 2 if finish == "timeout" else 0)
+    monkeypatch.setattr("approval.clarify_gateway.get_clarify_timeout", lambda: 2 if finish == "timeout" else 0)
     out = {}
     worker = threading.Thread(target=lambda: out.update(ask_clarify_batch(turn, QUESTIONS)), daemon=True)
     worker.start()
@@ -108,7 +108,7 @@ def test_plugin_command_choice_does_not_wait_for_a_missing_viewer(monkeypatch):
     authority, session_id, _ = turn._approval_owner
     live = authority.sessions[session_id]
     live.event_stream.fanout.detach(peer)
-    monkeypatch.setattr("tools.clarify_gateway.get_clarify_timeout", lambda: 5)
+    monkeypatch.setattr("approval.clarify_gateway.get_clarify_timeout", lambda: 5)
     answers = []
     worker = threading.Thread(
         target=lambda: answers.append(_ask_viewers(live, session_id, "Colour?", ["red", "blue"])), daemon=True,

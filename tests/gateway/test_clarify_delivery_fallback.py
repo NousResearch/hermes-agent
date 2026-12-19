@@ -1,7 +1,7 @@
 """A clarify card that cannot render is retried as plain text, and a card that fails late does
 not pass for user inactivity (#112684).
 
-Real ``TurnRunner._clarify_callback_sync`` + real ``tools.clarify_gateway`` + a real gateway loop
+Real ``TurnRunner._clarify_callback_sync`` + real ``approval.clarify_gateway`` + a real gateway loop
 thread; the adapter is Telegram-shaped (``SendResult`` shapes from
 ``plugins/platforms/telegram/adapter.py::_send_prompt``) with a native ``send_clarify`` override.
 """
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from tools import clarify_gateway as cm
+from approval import clarify_gateway as cm
 
 UNDELIVERED = "[clarify prompt could not be delivered"  # prefix shared by every delivery notice
 PICK = [{"qid": "q0", "question": "Pick?", "choices": ["alpha", "beta"], "multi_select": False}]
@@ -225,3 +225,39 @@ def test_no_status_adapter_reports_the_missing_surface_not_inactivity(loop, monk
         [{"qid": "q0", "question": "One?", "choices": ["a"], "multi_select": False}])
     assert reply["outcome"] == "undelivered"
     assert reply["notice"].startswith(UNDELIVERED)
+
+
+# --- Atom: a question delivered as numbered text is the session's open question ------------
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_text_fallback_question_is_registered_for_viewers_and_a_later_owner(loop, monkeypatch, late):
+    """The card fails (at once, or after the ack window) and the numbered text arrives: while the
+    waiter is active the owner holds the same question it would for a native card."""
+    from gateway import run_turn_runner_clarify_delivery as delivery
+
+    monkeypatch.setattr(delivery, "SEND_ACK_WINDOW", 0.2)
+
+    async def rejected():
+        if late:
+            await asyncio.sleep(0.6)  # health: allow HX013 -- a failure after the ack window is under test
+        return SendResult(success=False, error="Bad Request: BUTTON_TYPE_INVALID")
+
+    adapter = _CardAdapter(rejected)
+    opened, settled = [], []
+
+    def register_clarify(session_id, generation, entry, timeout_s=None):
+        waiting = cm.get_pending_for_session("sk-fallback", include_choice_prompts=True)
+        opened.append((entry.clarify_id, waiting is not None and waiting.clarify_id == entry.clarify_id))
+        cm.attempt_text_response(entry.clarify_id, "beta")  # answered only once the owner holds it
+
+    owner = SimpleNamespace(register_clarify=register_clarify,
+                            sessions={"s": SimpleNamespace(controls=SimpleNamespace(snapshot=lambda *a: ()))})
+    monkeypatch.setattr("gateway.session_prompt_restore.settle_prompt",
+                        lambda _authority, _session_id, clarify_id: settled.append(clarify_id))
+    runner = _runner(adapter, loop, monkeypatch, timeout=3)
+    runner._approval_owner = (owner, "s", 1)
+    response, answered = runner._ask_clarify_question("Pick?", ["alpha", "beta"], False)
+    assert (response, answered) == ("beta", True) and len(adapter.sent_text) == 1
+    [(clarify_id, while_waiting)] = opened
+    assert while_waiting and settled == [clarify_id], "the question opened once, then settled"

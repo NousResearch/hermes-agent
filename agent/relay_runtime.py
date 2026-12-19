@@ -60,7 +60,7 @@ class _Lazy:
 def _new_scope_op_executor() -> Any:
     # Daemon workers: a wedged call abandoned at timeout cannot block interpreter exit;
     # ``Future.result(timeout=...)`` still bounds callers when every worker is wedged.
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
     return DaemonThreadPoolExecutor(max_workers=8, thread_name_prefix="relay-scope-op")
 
 
@@ -881,11 +881,13 @@ class RelayHostRegistry:
             self._hosts[key] = host
             return host
 
-    def shutdown_all(self) -> None:
+    def shutdown_all(self) -> tuple[threading.Event, ...]:
+        """Start closing every host and expose completion for callers about to hard-exit."""
         with self._lock:
             hosts, self._hosts = list(self._hosts.values()), {}
         for host in hosts:
             host.shutdown()
+        return tuple(host._shutdown_complete for host in hosts if isinstance(host, RelayRuntime))
 
 
 HOST_REGISTRY = RelayHostRegistry()

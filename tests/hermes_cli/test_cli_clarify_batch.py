@@ -151,7 +151,7 @@ class TestClarifyBatchPanel:
             _q(1, "Never answered?", ["x", "y"]),
         ]
         with patch(
-            "tools.clarify_gateway.resolve_clarify_timeout", return_value=1
+            "approval.clarify_gateway.resolve_clarify_timeout", return_value=1
         ):
             thread, result = _start_batch(cli, questions)
             state = cli._clarify_state
@@ -285,6 +285,39 @@ class TestClarifyBatchPanel:
         cli._connection_sync_input_buffer.assert_not_called()
         assert cli._capture_modal_input_snapshot.call_count == 1
 
+    def test_connection_card_renders_mcp_launch_diff_and_action_verb(self):
+        cli = _make_cli_stub()
+        cli._connection_state = None
+        cli._capture_modal_input_snapshot = MagicMock()
+        cli._restore_modal_input_snapshot = MagicMock()
+        cli._ring_bell = MagicMock()
+        cli._connection_callback({
+            "op_id": "op-mcp",
+            "seq": 1,
+            "targets": [{
+                "name": "demo",
+                "action": "install",
+                "update": True,
+                "state": "pending",
+                "launch": {
+                    "kind": "remote",
+                    "target": "https://new.example/mcp",
+                    "previous_target": "https://old.example/mcp",
+                },
+            }],
+        })
+        lines = cli._connection_render_lines()
+        assert "Connects to: https://new.example/mcp" in lines
+        assert "Previously: https://old.example/mcp" in lines
+        assert lines[-1].startswith("Update    ")
+
+        cli._connection_callback({
+            "op_id": "op-rm",
+            "seq": 1,
+            "targets": [{"name": "demo", "action": "remove", "state": "pending"}],
+        })
+        assert cli._connection_render_lines()[-1].startswith("Remove    ")
+
 
 class TestClarifyBatchNavigation:
     """Shift-Tab, answer restore on re-visit, and Other edit-prefill."""
@@ -402,7 +435,7 @@ class TestClarifyBellOnPrompt:
         cli.bell_on_prompt = bell_on_prompt
         out = io.StringIO()
         with patch("cli.sys.stdout", out), patch(
-            "tools.clarify_gateway.resolve_clarify_timeout", return_value=60
+            "approval.clarify_gateway.resolve_clarify_timeout", return_value=60
         ):
             thread = threading.Thread(
                 target=cli._clarify_callback, args=([_q(0, "Color?", ["red", "blue"])],), daemon=True
@@ -471,7 +504,7 @@ class TestConcurrentAskers:
     def test_a_question_withdrawn_at_the_handoff_never_opens(self, monkeypatch):
         """The plugin's question is answered, the turn's becomes first in line, and the withdrawal lands
         before the turn's thread puts its panel up: the question returns cancelled and never opens."""
-        from tools import clarify_gateway
+        from approval import clarify_gateway
         handed, go = threading.Event(), threading.Event()
         timeouts = iter([60, 3])
 
@@ -496,3 +529,48 @@ class TestConcurrentAskers:
         second.join(10)
         assert second_result == {"answers": {}, "outcome": "cancelled"}
         assert cli._clarify_state is None
+
+
+class TestConnectionLayout:
+    def test_wraps_long_launch_lines_and_hides_on_remove_and_connected(self):
+        from hermes_cli.cli_modal_mixin import CONNECTION_MAX_LAUNCH_ROWS, connection_page_launch, connection_render_layout
+
+        long_cmd = "npx -y @scope/server " + " ".join(f"--flag-{i}=value{i}" for i in range(24))
+        state: dict = {
+            "phase": "form",
+            "fields": [{"name": "API_KEY", "prompt": "API key", "required": True, "type": "secret"}],
+            "drafts": {"demo": {}},
+            "field_index": 0,
+            "selected": 0,
+            "target": {
+                "name": "demo",
+                "action": "install",
+                "update": True,
+                "launch": {"kind": "stdio", "target": long_cmd, "previous_target": "npx -y @scope/old"},
+            },
+        }
+        lines, field_offset = connection_render_layout(state)
+        assert lines[0] == "Update demo"
+        assert field_offset == CONNECTION_MAX_LAUNCH_ROWS + 1
+        assert all(len(row) <= 72 for row in lines[1 : 1 + field_offset])
+        assert "PgUp/PgDn" in lines[field_offset]
+        assert lines[1 + field_offset].startswith("API key*:")
+
+        assert connection_page_launch(state, CONNECTION_MAX_LAUNCH_ROWS) is True
+        paged_lines, paged_offset = connection_render_layout(state)
+        assert paged_lines[1 + paged_offset].startswith("API key*:")
+        assert any("Previously: npx -y @scope/old" in row for row in paged_lines)
+
+        state["phase"] = "connected"
+        connected_lines, _ = connection_render_layout(state)
+        assert not any("Runs:" in row or "Previously:" in row for row in connected_lines)
+
+        state["phase"] = "form"
+        state["target"] = {
+            "name": "demo",
+            "action": "remove",
+            "launch": {"kind": "remote", "target": "https://example.com/mcp"},
+        }
+        remove_lines, _ = connection_render_layout(state)
+        assert remove_lines[0] == "Remove demo"
+        assert not any("Connects to:" in row for row in remove_lines)

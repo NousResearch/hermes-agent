@@ -24,13 +24,13 @@ import pytest
 
 from gateway.config import Platform
 from gateway.run import GatewayRunner
-from tools.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 @pytest.fixture(autouse=True)
 def isolated_registry(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     monkeypatch.setattr(pr_module, "_checkpoint_path", lambda: tmp_path / "processes.json")
     registry = pr_module.ProcessRegistry()
@@ -49,7 +49,7 @@ class _StoreHandle:
     async def _get(self, session_id):
         if self._row is None:
             return None
-        return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "model_config": {}, **self._row})
+        return SimpleNamespace(**{"ended_at": None, "end_reason": None, "source": None, "created_source": None, "model_config": {}, **self._row})
 
     async def _get_tip(self, session_id):
         return self._tip
@@ -312,7 +312,7 @@ def test_async_delegation_gate_unchanged():
 # ---------------------------------------------------------------------------
 
 def test_parent_session_id_survives_checkpoint_recovery(tmp_path, monkeypatch):
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     checkpoint = tmp_path / "processes.json"
     checkpoint.write_text(json.dumps([{

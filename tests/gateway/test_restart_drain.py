@@ -193,9 +193,9 @@ async def test_request_restart_waits_for_async_delegation(monkeypatch):
     runner._restart_after_turn_timeout = 5.0
     active_delegations = [1]
     monkeypatch.setattr(
-        "tools.async_delegation.active_count", lambda: active_delegations[0]
+        "agent.subagents.background.active_count", lambda: active_delegations[0]
     )
-    monkeypatch.setattr("tools.async_delegation.list_async_delegations", lambda: [
+    monkeypatch.setattr("agent.subagents.background.list_async_delegations", lambda: [
         {"delegation_id": "d1", "status": "running", "parent_session_id": "parent-s", "goal": "g"}
     ] if active_delegations[0] else [])
 
@@ -231,7 +231,7 @@ async def test_restart_that_fails_before_the_stop_is_logged_and_the_next_request
     runner.stop = stop
     if fails == "idle_wait":
         def units(_runner):
-            raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+            raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
         monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     with caplog.at_level("ERROR", logger="gateway.run"):
@@ -281,7 +281,7 @@ async def test_a_forced_restart_that_fails_before_the_stop_gives_the_drain_budge
     runner._restart_drain_timeout, runner._cron_drain_timeout = 180.0, 60.0
 
     def units(_runner):
-        raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+        raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
     monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     assert force_restart(runner) is True
@@ -301,7 +301,7 @@ async def test_a_planned_stop_after_a_failed_service_restart_exits_cleanly(monke
     runner._exit_with_failure, runner._exit_reason, runner._exit_code = False, None, None
 
     def units(_runner):
-        raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+        raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
     monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     assert runner.request_restart(detached=True, via_service=True) is True
@@ -319,7 +319,7 @@ async def test_a_failed_chat_restart_does_not_claim_the_next_restart(monkeypatch
     runner._restart_command_source = make_restart_source()
 
     def units(_runner):
-        raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+        raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
     monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     assert runner.request_restart(detached=True, via_service=False) is True
@@ -344,7 +344,7 @@ async def test_a_failed_chat_restart_leaves_no_restart_notice_for_the_next_boot(
     notice.write_text("{}", encoding="utf-8")
 
     def units(_runner):
-        raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+        raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
     monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     assert runner.request_restart(detached=True, via_service=False) is True
@@ -371,7 +371,7 @@ async def test_a_notice_that_cannot_be_removed_does_not_stop_the_recovery(monkey
     monkeypatch.setattr("gateway.restart_when_idle.get_hermes_home", ReadOnlyHome)
 
     def units(_runner):
-        raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+        raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
     monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     assert force_restart(runner) is True
@@ -390,7 +390,7 @@ async def test_a_failed_restart_keeps_an_external_drain_in_the_status(monkeypatc
     runner._external_drain_active = True
 
     def units(_runner):
-        raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+        raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
     monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     assert runner.request_restart(detached=False, via_service=True) is True
@@ -406,7 +406,7 @@ async def test_a_restart_wait_that_fails_while_another_stop_runs_is_still_logged
     runner._stop_task = object()  # a SIGTERM stop is under way
 
     def units(_runner):
-        raise ImportError("cannot import name 'x' from 'tools.async_delegation'")
+        raise ImportError("cannot import name 'x' from 'agent.subagents.background'")
     monkeypatch.setattr("gateway.restart_when_idle.background_units", units)
 
     with caplog.at_level("WARNING", logger="gateway.run"):
@@ -421,7 +421,7 @@ async def test_restart_wait_never_interrupts_a_delegation_at_the_cap(monkeypatch
     runner, _adapter = make_restart_runner()
     runner._restart_after_turn_timeout = 0.05
     runner._scale_to_zero_status = MagicMock()
-    monkeypatch.setattr("tools.async_delegation.active_count", lambda: 1)
+    monkeypatch.setattr("agent.subagents.background.active_count", lambda: 1)
     monkeypatch.setattr("gateway.restart_when_idle.background_units",
                         lambda _r: [{"kind": "delegation", "delegation_id": "d1", "session": "parent-s"}])
     warned = asyncio.Event()
@@ -505,7 +505,7 @@ async def test_run_restart_excluded_from_stop_cancel_loop():
 
 
 @pytest.mark.asyncio
-async def test_restart_from_served_profile_chat_restarts_the_host_gateway(monkeypatch):
+async def test_restart_from_served_profile_chat_restarts_the_host_gateway(monkeypatch, tmp_path):
     """A /restart handled inside a served profile's runtime scope restarts the HOST gateway: the
     detached watcher relaunches `hermes gateway restart` under the launch home (under a named
     profile's home it exits 78 and nothing comes back), and stop() - which flushes pending
@@ -527,7 +527,10 @@ async def test_restart_from_served_profile_chat_restarts_the_host_gateway(monkey
 
     runner.stop = _recording_stop
     watcher_envs = []
-    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: ["hermes"])
+    hermes_bin = tmp_path / "bin" / "hermes"
+    hermes_bin.parent.mkdir()
+    hermes_bin.touch()
+    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: [str(hermes_bin)])
     monkeypatch.setattr(
         subprocess, "Popen", lambda _argv, **kwargs: watcher_envs.append(kwargs["env"]) or MagicMock()
     )
@@ -549,8 +552,10 @@ async def test_windows_detached_restart_scrubs_gateway_marker(monkeypatch, tmp_p
     this runs on the Windows CI job instead."""
     runner, _adapter = make_restart_runner()
     popen_calls = []
+    hermes_bin = tmp_path / "hermes.exe"
+    hermes_bin.touch()
 
-    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: ["hermes"])
+    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: [str(hermes_bin)])
     monkeypatch.setattr(gateway_run.os, "getpid", lambda: 321)
     monkeypatch.setenv("_HERMES_GATEWAY", "1")
 
@@ -572,7 +577,7 @@ async def test_windows_detached_restart_scrubs_gateway_marker(monkeypatch, tmp_p
 
     assert len(popen_calls) == 1
     cmd, kwargs = popen_calls[0]
-    assert cmd[-3:] == ["hermes", "gateway", "restart"]
+    assert cmd[-3:] == [str(hermes_bin), "gateway", "restart"]
     assert kwargs["env"].get("_HERMES_GATEWAY") is None
     # The watcher is an installation-bound command: PM's bootstrap selects the
     # dependency generation at child start, no venv is captured in its env.
@@ -619,9 +624,12 @@ async def test_windows_detached_restart_watcher_keeps_console_python(monkeypatch
     venv_dir = tmp_path / "venv"
     site_packages = venv_dir / "Lib" / "site-packages"
     site_packages.mkdir(parents=True)
+    python_exe = venv_dir / "Scripts" / "python.exe"
+    python_exe.parent.mkdir()
+    python_exe.touch()
 
-    monkeypatch.setattr(gateway_run.sys, "executable", r"C:\venv\Scripts\python.exe")
-    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: ["hermes"])
+    monkeypatch.setattr(gateway_run.sys, "executable", str(python_exe))
+    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: [str(python_exe)])
     monkeypatch.setattr(gateway_run.os, "getpid", lambda: 321)
     monkeypatch.setenv("VIRTUAL_ENV", str(venv_dir))
 
@@ -643,8 +651,8 @@ async def test_windows_detached_restart_watcher_keeps_console_python(monkeypatch
 
     assert len(popen_calls) == 1
     cmd, kwargs = popen_calls[0]
-    assert cmd[0] == r"C:\venv\Scripts\python.exe"
-    assert cmd[-3:] == ["hermes", "gateway", "restart"]
+    assert cmd[0] == str(python_exe)
+    assert cmd[-3:] == [str(python_exe), "gateway", "restart"]
     assert kwargs["creationflags"] == 0x08000200
 
 
@@ -659,8 +667,12 @@ async def test_posix_detached_restart_logs_helper_output_and_exit_status(monkeyp
 
     runner, _adapter = make_restart_runner()
     popen_calls = []
+    hermes_bin = tmp_path / "bin" / "hermes"
+    hermes_bin.parent.mkdir()
+    hermes_bin.touch()
+    hermes_arg = shlex.quote(str(hermes_bin))
 
-    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: ["hermes"])
+    monkeypatch.setattr(gateway_run, "_resolve_hermes_bin", lambda: [str(hermes_bin)])
     monkeypatch.setattr(gateway_run.os, "getpid", lambda: 321)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
@@ -677,14 +689,14 @@ async def test_posix_detached_restart_logs_helper_output_and_exit_status(monkeyp
     log_path = tmp_path / "logs" / "detached-restart.log"
     assert log_path.parent.is_dir()
     log_arg = shlex.quote(str(log_path))
-    assert "hermes gateway restart" in shell_cmd
+    assert f"{hermes_arg} gateway restart" in shell_cmd
     assert f">> {log_arg} 2>&1" in shell_cmd
     assert f'echo "detached restart exited with status $?" >> {log_arg}' in shell_cmd
 
     # A log that cannot be opened must still run the helper: bash skips a command whose redirect fails.
     monkeypatch.undo()  # the real Popen runs the probe
     log_path.mkdir()  # a directory at the log path cannot be opened for append, even by root
-    probe = shell_cmd.replace("hermes gateway restart", "echo helper-ran")
+    probe = shell_cmd.replace(f"{hermes_arg} gateway restart", "echo helper-ran")
     out = subprocess.run(["bash", "-c", probe], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False)  # noqa: ASYNC221 -- the probe shell must finish before the assert
     assert "helper-ran" in out.stdout
 

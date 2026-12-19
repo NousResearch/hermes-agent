@@ -349,6 +349,59 @@ def test_sealed_payload_intersects_core_lock_with_payload_site_packages(tmp_path
     assert needs_workspace_member(read_python_declaration(core_plug), project_root=core) is True
 
 
+def test_sealed_payload_counts_core_packages_packed_into_hpkg_archives(tmp_path):
+    """A Windows payload packs pure-Python SDKs (openai, ...) into ``<pkg>.hpkg`` archives that
+    ``_hermes_hpkg.pth`` puts on ``sys.path``, so their metadata leaves the loose site-packages."""
+    from scripts.bundles.hpkg_packages import HPKG_PTH_NAME, pack_site_package_hpkg
+
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    _fixtures._wheel(wheels, "corepkg", "1.2.0")
+    payload = tmp_path / "payload"
+    core = payload / "hermes"
+    core.mkdir(parents=True)
+    (core / "pyproject.toml").write_text(
+        '[project]\nname = "fake-core"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
+        'dependencies = ["corepkg==1.2.0"]\n'
+        "[tool.uv]\npackage = false\nno-index = true\n"
+        f"find-links = [{json.dumps(wheels.as_posix())}]\n",
+        encoding="utf-8",
+    )
+    subprocess.run([shutil.which("uv"), "lock", "--python", sys.executable],
+                   cwd=core, check=True, capture_output=True, text=True, timeout=120)
+    pvenv = payload / "venv"
+    pvenv.mkdir()
+    (pvenv / "pyvenv.cfg").write_text(
+        f"version = {sys.version_info.major}.{sys.version_info.minor}.0\n", encoding="utf-8")
+    (payload / "manifest.json").write_text(
+        json.dumps({"repo": "hermes", "venv": "venv", "store": "tools", "runtime": {"commands": {"hermes": "bin/hermes"}}}),
+        encoding="utf-8",
+    )
+    from pm.environments import site_packages
+
+    psite = site_packages(pvenv)
+    (psite / "corepkg").mkdir(parents=True)
+    (psite / "corepkg" / "__init__.py").write_text('"""Synthetic corepkg."""\n', encoding="utf-8")
+    _make_dist_info(psite, "corepkg", "1.2.0")
+    subprocess.run([sys.executable, "-I", "-m", "compileall", "-q", "-f",
+                    "--invalidation-mode", "unchecked-hash", str(psite / "corepkg")], check=True)
+    assert pack_site_package_hpkg(psite, "corepkg", Path(sys.executable)) is not None
+    assert not (psite / "corepkg-1.2.0.dist-info").exists()
+
+    plug = _write_plugin(tmp_path / "core-plug", manifest='name: core-plug\npython_dependencies: ["corepkg>=1,<2"]\n')
+    assert needs_workspace_member(read_python_declaration(plug), project_root=core) is False
+
+    # site skips a dot-named .pth, so the interpreter would not import the archive it names.
+    pth = psite / HPKG_PTH_NAME
+    pth.rename(psite / f".{HPKG_PTH_NAME}")
+    assert needs_workspace_member(read_python_declaration(plug), project_root=core) is True
+    (psite / f".{HPKG_PTH_NAME}").rename(pth)
+
+    # The .pth still names the archive, but a path that is not there proves nothing.
+    (psite / "corepkg.hpkg").unlink()
+    assert needs_workspace_member(read_python_declaration(plug), project_root=core) is True
+
+
 # ── End-to-end PM admission + rebuild skipping + isolation from other plugins ──
 
 
@@ -1191,3 +1244,54 @@ def test_unreadable_core_extras_keep_optional_dependencies_conservative(tmp_path
     assessment = assess_workspace_membership(decl, project_root=core)
     assert assessment.needs_member is True
     assert any("[project.optional-dependencies]" in reason for reason in assessment.reasons)
+
+
+def _full_lock_minus_artifacts(text):
+    import tomllib
+
+    full = tomllib.loads(text)
+    stripped = 0
+    for package in full["package"]:
+        for key in ("sdist", "wheels"):
+            stripped += package.pop(key, None) is not None
+    return full, stripped
+
+
+def test_the_lock_graph_is_the_full_lock_without_its_artifact_entries():
+    """The launch's closure walk parses uv.lock without its sdist/wheel entries, the bulk of its bytes:
+    everything else must read exactly as a full parse does."""
+    from pm.plugin_declarations import _load_lock_graph
+
+    text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8-sig")
+    full, stripped = _full_lock_minus_artifacts(text)
+    assert stripped, "the lock carries artifact entries"
+    assert _load_lock_graph(text) == full
+
+
+@pytest.mark.parametrize("table", ["optional-dependencies", "dev-dependencies"])
+@pytest.mark.parametrize("name", ["wheels", "sdist"])
+def test_an_extra_or_group_named_like_an_artifact_table_stays_in_the_lock_graph(table, name):
+    from pm.plugin_declarations import _load_lock_graph
+
+    text = (
+        '[[package]]\nname = "a"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n'
+        'sdist = { url = "https://x/a-1.tar.gz", hash = "sha256:00", size = 1 }\n'
+        'wheels = [\n    { url = "https://x/a-1-py3-none-any.whl", hash = "sha256:01", size = 1 },\n]\n\n'
+        f'[package.{table}]\n{name} = [\n    {{ name = "b" }},\n    {{ name = "c", marker = "sys_platform == \'linux\'" }},\n]\n'
+    )
+    full, stripped = _full_lock_minus_artifacts(text)
+    assert stripped == 2
+    assert _load_lock_graph(text) == full
+    assert [dep["name"] for dep in full["package"][0][table][name]] == ["b", "c"]
+
+
+def test_marker_environment_of_this_interpreter_needs_no_child(monkeypatch):
+    """This interpreter's marker environment is answered in-process, identical to the child probe's."""
+    import subprocess as real_subprocess
+
+    expected = json.loads(real_subprocess.run(
+        [sys.executable, "-I", "-c", ws._MARKER_ENVIRONMENT_PROBE],
+        capture_output=True, text=True, check=True, timeout=60).stdout)
+    monkeypatch.setattr(ws, "_TARGET_ENVIRONMENTS", {})
+    monkeypatch.setattr(real_subprocess, "run", lambda *a, **k: pytest.fail("probed this interpreter in a child"))
+    assert ws._target_environment(Path(sys.executable)) == expected

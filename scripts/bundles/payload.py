@@ -17,17 +17,17 @@ if str(ROOT) not in sys.path:
 
 
 # Snapshot dirs the sealed agent payload never reads, except
-# SNAPSHOT_RUNTIME_TREES. Tests, docs and CI definitions never ship; the
-# frontend/desktop sources and build scripts are prebuilt by CI into staged
-# products (AgentInputs.frontends) — a sealed payload never re-enters the
-# source-build graph (is_bundled_payload routes updates to the channel
-# updater), and linux_desktop_entry degrades to the themed icon when
-# apps/desktop/assets is absent. Excluded here means: not packaged, not
-# compiled, not baked. Frontend product staging (scripts/bundles/stage.py)
-# needs its full tree and passes no exclusions.
+# SNAPSHOT_RUNTIME_TREES. Tests, docs, CI definitions and contributor
+# attribution metadata never ship; the frontend/desktop sources and build
+# scripts are prebuilt by CI into staged products (AgentInputs.frontends) — a
+# sealed payload never re-enters the source-build graph (is_bundled_payload
+# routes updates to the channel updater), and linux_desktop_entry degrades to
+# the themed icon when apps/desktop/assets is absent. Excluded here means: not
+# packaged, not compiled, not baked. Frontend product staging
+# (scripts/bundles/stage.py) needs its full tree and passes no exclusions.
 INERT_SNAPSHOT_DIRS = (
     "tests", "tests-js", "website", "evals", ".github", "nix", "docker",
-    "apps", "ui-tui", "web", "scripts",
+    "apps", "ui-tui", "web", "scripts", "contributors",
 )
 # The WhatsApp adapter reads scripts/whatsapp-bridge/bridge.js at runtime.
 # The rest of scripts/ stays out; this tree is archived back in after the exclude.

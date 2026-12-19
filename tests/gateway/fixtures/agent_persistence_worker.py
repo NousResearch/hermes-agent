@@ -49,8 +49,8 @@ def main():
         refusals = {}
         if command.get('probe_constructors'):
             from concurrent.futures import ThreadPoolExecutor
-            from tools.delegate_tool import _open_child_session_db
-            from tools.async_delegation import _ledger
+            from agent.subagents.spawn import _open_child_session_db
+            from agent.subagents.background import _ledger
             from cron.scheduler import _open_cron_session_db, run_job
             operations = {'child': lambda: _open_child_session_db(agent),
                           'cron': lambda: _open_cron_session_db({'id': 'worker-probe'}),

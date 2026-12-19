@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '@/hermes'
@@ -57,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   clearSessionDraft('dead-draft-session')
   clearSessionDraft('__new__')
+  clearSessionDraft('__new__:fresh-chat-1')
   $sessions.set([])
   $pinnedSessionIds.set([])
   $queuedPromptsBySession.set({})
@@ -74,6 +77,23 @@ describe('__runDeadSessionPrunePass', () => {
     // Active-scope probe first, then each other profile.
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', undefined)
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', 'work')
+  })
+
+  it('prunes on a structured not_found refusal and defers on any other 4001 reason', async () => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['refused-pin'])
+    getSessionMock.mockRejectedValue(
+      new JsonRpcGatewayError('session not found', { code: 4001, data: { reason: 'permission_denied' } })
+    )
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['refused-pin'])
+
+    getSessionMock.mockRejectedValue(new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } }))
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual([])
   })
 
   it('keeps a pin whose session lives on another profile, and caches it as alive', async () => {
@@ -113,16 +133,19 @@ describe('__runDeadSessionPrunePass', () => {
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
-  it('discards drafts for dead sessions but never the new-chat draft', async () => {
+  it('discards drafts for dead sessions but never legacy or scoped new-chat drafts (HADESK-214)', async () => {
     $sessions.set([row('unrelated')])
     stashSessionDraft('dead-draft-session', 'stale text', [])
     stashSessionDraft('__new__', 'brand new', [])
+    stashSessionDraft('__new__:fresh-chat-1', 'typed into new chat', [])
     getSessionMock.mockRejectedValue(notFound())
 
     await __runDeadSessionPrunePass()
 
     expect(takeSessionDraft('dead-draft-session').text).toBe('')
     expect(takeSessionDraft('__new__').text).toBe('brand new')
+    expect(takeSessionDraft('__new__:fresh-chat-1').text).toBe('typed into new chat')
+    expect(getSessionMock).not.toHaveBeenCalledWith('__new__:fresh-chat-1', expect.anything())
   })
 
   it('drops queued prompts for dead sessions and keeps live ones', async () => {

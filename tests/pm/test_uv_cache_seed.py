@@ -316,3 +316,132 @@ def test_seed_bytes_measure_the_pending_merge_without_writing_it(payload_cache_w
     # uv can prune a merged cache; a matching marker still means the merge will not run.
     (machine / "archive-v0" / "bucket" / "module.py").unlink()
     assert packages.uv_cache_seed_bytes() == 0
+
+
+def test_hpkg_archive_seeds_deterministically_and_counts_expanded_bytes(tmp_path, monkeypatch):
+    """Windows payloads ship ``uv-cache.hpkg`` (ZIP_STORED) instead of loose files; seeding
+    must extract archives before wheel pointers, measure expanded bytes without writing,
+    recover cleanly from interrupted extraction, and refuse path traversal."""
+    import zipfile
+    from scripts.bundles import native
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    source = tmp_path / "staged-uv-cache"
+    (source / "archive-v0" / "bucket").mkdir(parents=True)
+    (source / "archive-v0" / "bucket" / "module.py").write_bytes(b"a" * 5000)
+    (source / "wheels-v6" / "pypi" / "pkg").mkdir(parents=True)
+    (source / "wheels-v6" / "pypi" / "pkg" / "1.0.rev").write_text("bucket", encoding="utf-8")
+
+    payload = tmp_path / "payload"
+    store = payload / "tools"
+    store.mkdir(parents=True)
+    archive = payload / "uv-cache.hpkg"
+    count = native.pack_uv_cache_archive(source, archive)
+    assert count == 2
+    with zipfile.ZipFile(archive) as zf:
+        infos = zf.infolist()
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in infos)
+        assert [info.filename for info in infos] == [
+            "archive-v0/bucket/module.py",
+            "wheels-v6/pypi/pkg/1.0.rev",
+        ]
+
+    # Deterministic byte-for-byte output across repeated packs.
+    archive_repeat = tmp_path / "uv-cache-repeat.hpkg"
+    assert native.pack_uv_cache_archive(source, archive_repeat) == 2
+    assert archive.read_bytes() == archive_repeat.read_bytes()
+
+    monkeypatch.setattr(paths, "store_root", lambda: store)
+    machine = get_default_hermes_root() / "cache" / "uv"
+
+    # Expanded bytes: 5000 -> 2*4096 + 6 -> 1*4096 = 3*4096, without writing anything.
+    assert packages.uv_cache_seed_bytes() == 3 * 4096
+    assert not machine.exists()
+
+    # Interrupted extraction leaves no .seeded marker; retry finishes and skips completed files.
+    real_extract = packages._extract_seed_member
+    failed_once: list[str] = []
+
+    def fail_on_wheels(zf, info, dst):
+        if info.filename.startswith("wheels-v6/") and not failed_once:
+            failed_once.append(info.filename)
+            raise OSError("simulated interruption")
+        return real_extract(zf, info, dst)
+
+    monkeypatch.setattr(packages, "_extract_seed_member", fail_on_wheels)
+    packages.uv_cache_dir()
+    assert failed_once == ["wheels-v6/pypi/pkg/1.0.rev"]
+    assert (machine / "archive-v0" / "bucket" / "module.py").read_bytes() == b"a" * 5000
+    assert not (machine / "wheels-v6" / "pypi" / "pkg" / "1.0.rev").exists()
+    assert not (machine / ".seeded").exists()
+    # Only the remaining unextracted file counts toward pending bytes.
+    assert packages.uv_cache_seed_bytes() == 4096
+
+    packages.uv_cache_dir()
+    assert (machine / "wheels-v6" / "pypi" / "pkg" / "1.0.rev").read_text(encoding="utf-8") == "bucket"
+    assert (machine / ".seeded").is_file()
+    assert packages.uv_cache_seed_bytes() == 0
+
+
+def test_hpkg_archive_rejects_traversal_members(tmp_path, monkeypatch):
+    """A malformed archive member escaping the machine cache must fail without recording .seeded."""
+    import zipfile
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    payload = tmp_path / "payload"
+    store = payload / "tools"
+    store.mkdir(parents=True)
+    archive = payload / "uv-cache.hpkg"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("../escaped.txt", "boom")
+
+    monkeypatch.setattr(paths, "store_root", lambda: store)
+    machine = get_default_hermes_root() / "cache" / "uv"
+    packages.uv_cache_dir()
+    assert not (machine.parent / "escaped.txt").exists()
+    assert not (machine / ".seeded").exists()
+
+
+def test_hpkg_archive_selective_sdist_seed_and_upgrade_to_full(tmp_path, monkeypatch):
+    """``scope='sdists'`` extracts only sdist entries and their referenced archive buckets
+    from ``uv-cache.hpkg``, leaving unrelated wheels unextracted until a full seed runs."""
+    from scripts.bundles import native
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    source = tmp_path / "staged-uv-cache"
+    (source / "archive-v0" / "sdist-bucket").mkdir(parents=True)
+    (source / "archive-v0" / "sdist-bucket" / "built.py").write_text("native = True\n", encoding="utf-8")
+    (source / "archive-v0" / "wheel-bucket").mkdir(parents=True)
+    (source / "archive-v0" / "wheel-bucket" / "other.py").write_text("wheel = True\n", encoding="utf-8")
+    rev = source / "sdists-v9" / "pypi" / "pkg" / "rev1"
+    rev.mkdir(parents=True)
+    (rev / "pkg-1.0.whl").write_bytes(b"whl")
+    (rev / "pkg-1.0").write_text("archive-v0/sdist-bucket", encoding="utf-8")
+    (source / "wheels-v6" / "pypi" / "other").mkdir(parents=True)
+    (source / "wheels-v6" / "pypi" / "other" / "1.0.rev").write_text("archive-v0/wheel-bucket", encoding="utf-8")
+
+    payload = tmp_path / "payload"
+    store = payload / "tools"
+    store.mkdir(parents=True)
+    native.pack_uv_cache_archive(source, payload / "uv-cache.hpkg")
+    monkeypatch.setattr(paths, "store_root", lambda: store)
+    machine = get_default_hermes_root() / "cache" / "uv"
+
+    packages.uv_cache_dir(scope="sdists")
+    assert (machine / ".seeded-sdists").is_file()
+    assert not (machine / ".seeded").exists()
+    assert packages.uv_cache_full_seed_pending() is True
+    assert (machine / "archive-v0" / "sdist-bucket" / "built.py").is_file()
+    assert (machine / "sdists-v9" / "pypi" / "pkg" / "rev1" / "pkg-1.0.whl").is_file()
+    assert not (machine / "archive-v0" / "wheel-bucket").exists()
+    assert not (machine / "wheels-v6").exists()
+    # Remaining unextracted files are wheel-bucket/other.py + wheels-v6/.../1.0.rev (2 * 4096).
+    assert packages.uv_cache_seed_bytes() == 2 * 4096
+
+    # Upgrading from selective sdist seed to full seed finishes the remaining entries.
+    packages.uv_cache_dir(scope="full")
+    assert (machine / ".seeded").is_file()
+    assert packages.uv_cache_full_seed_pending() is False
+    assert (machine / "archive-v0" / "wheel-bucket" / "other.py").is_file()
+    assert (machine / "wheels-v6" / "pypi" / "other" / "1.0.rev").is_file()
+    assert packages.uv_cache_seed_bytes() == 0

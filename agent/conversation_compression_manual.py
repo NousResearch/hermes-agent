@@ -90,9 +90,11 @@ def compress_now(
     ``preview=True`` performs no compression and leaves ``agent`` untouched. A held compression lock
     yields ``lock_skipped`` with the agent's signal cleared and the deferred context-engine notification
     discarded; ``trigger`` (an automatic owner, e.g. cache-expiry compaction) runs the same sequence
-    WITHOUT ``force``, so the failure cooldown and breakers apply, a ready prepared summary is reused
-    (``compression.prepare_ahead``) and telemetry names that trigger; otherwise the caller must call ``finalize_context_engine_compression_notification(agent,
-    committed=True)`` once its own history transaction commits (``committed=False`` on failure).
+    WITHOUT ``force``, so the failure cooldown and breakers apply and telemetry names that trigger. Either
+    way a ready prepared summary (``compression.prepare_ahead``) that fits is spliced, or a running pass
+    awaited, unless a focus topic or ``here [N]`` asks for a new one. The caller must call
+    ``finalize_context_engine_compression_notification(agent, committed=True)`` once its own history
+    transaction commits (``committed=False`` on failure).
     ``system_message=None`` makes ``_compress_context`` rebuild the prompt; passing the cached prompt
     duplicated the identity block (#15281). ``skip_without_window`` (gateway) answers ``nothing_to_do``
     when the local compressor sees no summarizable middle; the in-process surfaces leave it off because

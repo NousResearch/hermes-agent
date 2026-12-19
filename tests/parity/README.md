@@ -7,7 +7,7 @@ Each fixture is a UTF-8 JSON object with these fields:
 - `description`: a short statement of the covered contract.
 - `cases`: an ordered array of case records. Every record has a unique `name`.
 
-The 7 checked-in fixture families are:
+The 8 checked-in fixture families are:
 
 - `mask_response_size_phrases`
 - `session_rules_wire_strings`
@@ -16,6 +16,7 @@ The 7 checked-in fixture families are:
 - `project_verify_contract`
 - `slack_socket_contract`
 - `a2a_jsonrpc_contract`
+- `telegram_media_contract`
 
 Masking cases contain `input` and `expected` strings. Continuation cases contain `expected` wire strings in contract order. Locale cases contain `top_level_key_count`, `top_level_keys`, `flattened_key_count`, `flattened_keys`, and `required_shared_keys`. Locale key arrays are sorted and duplicate-free; each count equals the corresponding array length.
 

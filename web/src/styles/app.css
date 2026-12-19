@@ -131,12 +131,17 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* 0s avoids enabling transition: all (the default transition-property) on every element. */
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms;
     animation-iteration-count: 1;
-    transition-duration: 0.01ms;
+    transition-duration: 0s !important;
     scroll-behavior: auto;
+  }
+
+  [class*='transition'] {
+    transition-duration: 0.01ms !important;
   }
 }

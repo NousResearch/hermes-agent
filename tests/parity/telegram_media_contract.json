@@ -1,0 +1,243 @@
+{
+  "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "family": "telegram_media_contract",
+  "description": "Telegram getFile path validation and inbound media reference extraction contracts.",
+  "cases": [
+    {
+      "name": "path_valid_voice",
+      "operation": "validate_telegram_file_path",
+      "input": "voice/notes/note_1.ogg",
+      "expected": "voice/notes/note_1.ogg"
+    },
+    {
+      "name": "path_valid_photo",
+      "operation": "validate_telegram_file_path",
+      "input": "photos/file_1.jpg",
+      "expected": "photos/file_1.jpg"
+    },
+    {
+      "name": "path_valid_document",
+      "operation": "validate_telegram_file_path",
+      "input": "documents/2026/report.pdf",
+      "expected": "documents/2026/report.pdf"
+    },
+    {
+      "name": "path_reject_empty",
+      "operation": "validate_telegram_file_path",
+      "input": "",
+      "expected": "Telegram file path must not be empty"
+    },
+    {
+      "name": "path_reject_whitespace",
+      "operation": "validate_telegram_file_path",
+      "input": "photos/file name.jpg",
+      "expected": "Telegram file path must not contain control characters or whitespace"
+    },
+    {
+      "name": "path_reject_percent_encoding",
+      "operation": "validate_telegram_file_path",
+      "input": "voice/%2e%2e/secret.ogg",
+      "expected": "Telegram file path must not contain percent encoding"
+    },
+    {
+      "name": "path_reject_traversal",
+      "operation": "validate_telegram_file_path",
+      "input": "photos/../secret.jpg",
+      "expected": "Telegram file path contains an unsafe component"
+    },
+    {
+      "name": "path_reject_leading_slash",
+      "operation": "validate_telegram_file_path",
+      "input": "/photos/file_1.jpg",
+      "expected": "Telegram file path must be relative"
+    },
+    {
+      "name": "path_reject_backslash",
+      "operation": "validate_telegram_file_path",
+      "input": "photos\\file_1.jpg",
+      "expected": "Telegram file path must not contain backslashes"
+    },
+    {
+      "name": "path_reject_windows_drive_prefix",
+      "operation": "validate_telegram_file_path",
+      "input": "C:/outside/file.txt",
+      "expected": "Telegram file path must not contain a drive prefix"
+    },
+    {
+      "name": "path_reject_url_scheme",
+      "operation": "validate_telegram_file_path",
+      "input": "photos/https://example.invalid/file.jpg",
+      "expected": "Telegram file path must not contain a URL scheme"
+    },
+    {
+      "name": "path_reject_query",
+      "operation": "validate_telegram_file_path",
+      "input": "photos/file.jpg?size=1",
+      "expected": "Telegram file path must not contain a query or fragment"
+    },
+    {
+      "name": "path_reject_fragment",
+      "operation": "validate_telegram_file_path",
+      "input": "photos/file.jpg#fragment",
+      "expected": "Telegram file path must not contain a query or fragment"
+    },
+    {
+      "name": "path_reject_control_character",
+      "operation": "validate_telegram_file_path",
+      "input": "photos/file{codepoint}name.jpg",
+      "input_codepoint": 0,
+      "expected": "Telegram file path must not contain control characters or whitespace"
+    },
+    {
+      "name": "extract_ordered_media_kinds_and_largest_photo",
+      "operation": "extract_telegram_media_refs",
+      "input": {
+        "voice": {
+          "file_id": "voice-1",
+          "file_unique_id": "voice-unique-1",
+          "file_name": "note.ogg",
+          "mime_type": "audio/ogg",
+          "file_size": 100,
+          "duration": 3
+        },
+        "audio": {
+          "file_id": "audio-1",
+          "file_unique_id": "audio-unique-1",
+          "file_name": "song.mp3",
+          "mime_type": "audio/mpeg",
+          "file_size": 200,
+          "duration": 120
+        },
+        "photo": [
+          {
+            "file_id": "photo-small",
+            "file_size": 50,
+            "width": 90,
+            "height": 90
+          },
+          {
+            "file_id": "photo-large",
+            "file_unique_id": "photo-unique-1",
+            "file_size": 150,
+            "width": 640,
+            "height": 480
+          }
+        ],
+        "document": {
+          "file_id": "document-1",
+          "file_unique_id": "document-unique-1",
+          "file_name": "report.pdf",
+          "mime_type": "application/pdf",
+          "file_size": 300
+        },
+        "video": {
+          "file_id": "video-1",
+          "file_unique_id": "video-unique-1",
+          "file_name": "clip.mp4",
+          "mime_type": "video/mp4",
+          "file_size": 400,
+          "duration": 15
+        },
+        "animation": {
+          "file_id": "animation-1",
+          "file_unique_id": "animation-unique-1",
+          "file_name": "loop.gif",
+          "mime_type": "image/gif",
+          "file_size": 500,
+          "duration": 2
+        },
+        "sticker": {
+          "file_id": "sticker-1",
+          "file_unique_id": "sticker-unique-1",
+          "mime_type": "image/webp",
+          "file_size": 600
+        }
+      },
+      "expected": [
+        {
+          "kind": "voice",
+          "file_id": "voice-1",
+          "file_unique_id": "voice-unique-1",
+          "file_name": "note.ogg",
+          "mime_type": "audio/ogg",
+          "file_size": 100,
+          "duration_secs": 3
+        },
+        {
+          "kind": "audio",
+          "file_id": "audio-1",
+          "file_unique_id": "audio-unique-1",
+          "file_name": "song.mp3",
+          "mime_type": "audio/mpeg",
+          "file_size": 200,
+          "duration_secs": 120
+        },
+        {
+          "kind": "photo",
+          "file_id": "photo-large",
+          "file_unique_id": "photo-unique-1",
+          "file_name": null,
+          "mime_type": null,
+          "file_size": 150,
+          "duration_secs": null
+        },
+        {
+          "kind": "document",
+          "file_id": "document-1",
+          "file_unique_id": "document-unique-1",
+          "file_name": "report.pdf",
+          "mime_type": "application/pdf",
+          "file_size": 300,
+          "duration_secs": null
+        },
+        {
+          "kind": "video",
+          "file_id": "video-1",
+          "file_unique_id": "video-unique-1",
+          "file_name": "clip.mp4",
+          "mime_type": "video/mp4",
+          "file_size": 400,
+          "duration_secs": 15
+        },
+        {
+          "kind": "animation",
+          "file_id": "animation-1",
+          "file_unique_id": "animation-unique-1",
+          "file_name": "loop.gif",
+          "mime_type": "image/gif",
+          "file_size": 500,
+          "duration_secs": 2
+        },
+        {
+          "kind": "sticker",
+          "file_id": "sticker-1",
+          "file_unique_id": "sticker-unique-1",
+          "file_name": null,
+          "mime_type": "image/webp",
+          "file_size": 600,
+          "duration_secs": null
+        }
+      ]
+    },
+    {
+      "name": "extract_empty_message",
+      "operation": "extract_telegram_media_refs",
+      "input": {},
+      "expected": []
+    },
+    {
+      "name": "extract_malformed_non_object_entries",
+      "operation": "extract_telegram_media_refs",
+      "input": {
+        "voice": "not-an-object",
+        "audio": 42,
+        "photo": ["not-an-object", 42, null],
+        "document": null,
+        "video": [],
+        "animation": false,
+        "sticker": "not-an-object"
+      },
+      "expected": []
+    }
+  ]
+}

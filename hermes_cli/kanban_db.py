@@ -2608,6 +2608,8 @@ def complete_task(
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
     auditable event. Approving a card out of ``review`` stays exempt.
+    A board's ``completion_check`` (see :mod:`kanban_board_completion_check`) is
+    checked before the txn and again inside it against the same run.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2620,6 +2622,7 @@ def complete_task(
         conn, task_id, metadata, summary=summary, result=result,
     )
     handoff_summary = summary if summary is not None else result
+    board_check = _board_check.prepare(conn, task_id, metadata)
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
         return False
@@ -2629,6 +2632,8 @@ def complete_task(
         if not _parents_satisfied(conn, task_id):
             return False
         if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
+            return False
+        if not _board_check.recheck(conn, task_id, board_check, metadata):
             return False
         trow = conn.execute(
             "SELECT status, claim_lock, worker_pid, worker_started_at FROM tasks WHERE id = ?",
@@ -2724,24 +2729,15 @@ def _substantive_text(value: Optional[str]) -> bool:
 
 
 def _gate_empty_completion(
-    conn: sqlite3.Connection,
-    task_id: str,
-    *,
-    result: Optional[str],
-    summary: Optional[str],
+    conn: sqlite3.Connection, task_id: str, *, result: Optional[str], summary: Optional[str],
 ) -> None:
     """Refuse a completion that would leave the card with no evidence.
 
     Review approvals are exempt: a human vouches for the card and
     ``_REVIEW_APPROVED_NOTE`` is the documented record.
     """
-    row = conn.execute(
-        "SELECT status, result FROM tasks WHERE id = ?",
-        (task_id,),
-    ).fetchone()
-    if row is None:
-        return
-    if row["status"] == "review":
+    row = conn.execute("SELECT status, result FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None or row["status"] == "review":
         return
     stored = row["result"]
     if _substantive_text(result) or _substantive_text(summary) or _substantive_text(stored):
@@ -4115,6 +4111,7 @@ def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -
 
 
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
+from hermes_cli import kanban_board_completion_check as _board_check
 from hermes_cli.kanban_db_boards import (
     _default_board_display_name,
     _dir_holds_board,

@@ -1,0 +1,1475 @@
+# Hermes TUI (ui-tui) strings — Беларуская
+# Flat dotted keys; every key from locales/_keys.tui.json. Function-valued en entries use
+# positional {0}, {1} placeholders.
+
+status.summoning: выклікаем hermes…
+status.ready: гатовы
+status.running: працуе…
+status.mcpReloaded: MCP перазагружаны пасля змены канфігурацыі
+status.compacting: сцісканне
+status.devCredits: ' (крэдыты распрацоўкі)'
+status.sessionCount: '{0} сесій'
+status.paused: ⏸ прыпынена
+status.resumesWhenSubagentFinishes: ↩ аднаўляецца пасля завяршэння субагента
+status.resumesWhenSubagentsFinish: ↩ аднаўляецца пасля завяршэння {0} субагентаў
+status.bgTasks: '{0} фонавых'
+status.compressions: сцісканне {0}
+status.cacheLive: ● актыўны
+status.cacheCold: ○ халодны
+status.fast: хуткі
+composer.interruptHint: Ctrl+C для перапынку…
+composer.pasteExpandHint: Ctrl+P разгарнуць устаўлены тэкст для чытання / рэдагавання
+composer.pasteCollapseHint: рэдагаванне ўстаўленага тэксту · Ctrl+P згарнуць
+composer.placeholders.ask: Спытайце мяне пра што заўгодна…
+composer.placeholders.explain: Паспрабуйце "растлумач гэтую кодавую базу"
+composer.placeholders.test: Паспрабуйце "напішы тэст для…"
+composer.placeholders.refactor: Паспрабуйце "рэфактарызуй модуль аўтэнтыфікацыі"
+composer.placeholders.help: Паспрабуйце "/help" для каманд
+composer.placeholders.lint: Паспрабуйце "выпраў памылкі лінтавання"
+composer.placeholders.config: Паспрабуйце "як працуе загрузчык канфігурацыі?"
+hints.copySelection: капіяваць вылучэнне
+hints.ctrlCMac: ачысціць чарнавік / перапыніць / выйсці
+hints.copySelectionForwarded: капіяваць вылучэнне, калі яно перададзена тэрміналам
+hints.ctrlC: капіяваць вылучэнне / ачысціць чарнавік / перапыніць / выйсці
+hints.exit: выйсці
+hints.openEditor: адкрыць $EDITOR (Alt+G запасны варыянт для VSCode/Cursor)
+hints.redraw: перамаляваць / абнавіць
+hints.paste: уставіць тэкст; /paste далучае выяву з буфера абмену
+hints.discardDraft: адкінуць чарнавік (вярнуць з ↑)
+hints.rewindPicker: 'пустое поле ўводу, прастой: Esc, затым Esc праглядае папярэднія запыты для рэдагавання (/rewind)'
+hints.applyCompletion: прымяніць аўтадапаўненне
+hints.arrows: аўтадапаўненні / рэдагаванне чаргі / гісторыя
+hints.sessionSwitcher: адкрыць пераключальнік актыўных сесій (выдаляе паведамленне ў чарзе падчас рэдагавання)
+hints.expandAgents: разгарнуць актыўных агентаў (захоўвае ваш чарнавік)
+hints.pasteExpand: разгарнуць / згарнуць плашку ўстаўленага тэксту (адпраўленыя ўстаўкі, калі ў полі ўводу іх няма)
+hints.collapseAgents: згарнуць / аднавіць прагляд актыўных агентаў
+hints.modelPicker: адкрыць выбар мадэлі (захоўвае ваш чарнавік; прымяняецца да наступнага ходу падчас патоку)
+hints.homeEnd: пачатак / канец радка
+hints.undoRedo: адмяніць / паўтарыць праўкі ўводу
+hints.deleteWord: выдаліць слова
+hints.killLine: выдаліць да пачатку / канца радка (паўтараць праз радкі)
+hints.jumpWord: перайсці на слова
+hints.lineStartEnd: пачатак / канец радка
+hints.newline: уставіць новы радок
+hints.continuation: шматрадковае працягванне (запасны варыянт)
+hints.shell: выканаць каманду абалонкі (напр. !ls, !git status)
+hints.interpolate: уставіць вывад абалонкі ў радок (напр. "галіна — {!git branch --show-current}")
+help.quickHelp: '? хуткая даведка'
+help.quickHelpTail: '  ·  увядзіце /help для поўнай панэлі  ·  Backspace, каб закрыць'
+help.commonCommands: Агульныя каманды
+help.hotkeys: Гарачыя клавішы
+help.commands.help: поўны спіс каманд + гарачых клавіш
+help.commands.clear: пачаць новую сесію
+help.commands.resume: пераключыцца на актыўную або аднавіць мінулыя сесіі
+help.commands.details: кіраваць узроўнем дэталізацыі транскрыпта
+help.commands.copy: капіяваць вылучэнне або апошняе паведамленне асістэнта
+help.commands.quit: выйсці з hermes
+prompt.approval.title: ⚠ патрабуецца зацвярджэнне
+prompt.approval.pageMore: радкі {0}–{1} з {2} · націсніце v, каб убачыць астатняе перад выбарам
+prompt.approval.pageEnd: радкі {0}–{1} з {2} (канец) · націсніце v, каб вярнуцца да пачатку
+prompt.approval.once: Дазволіць аднойчы
+prompt.approval.session: Дазволіць у гэтай сесіі
+prompt.approval.always: Заўсёды дазваляць
+prompt.approval.deny: Адхіліць
+prompt.approval.tell: Не, і скажыце Hermes, што зрабіць замест гэтага
+prompt.approval.tellHint: увядзіце, што Hermes павінен зрабіць замест гэтага · Enter — адхіліць і адправіць · Esc — назад
+prompt.rewind.prime: Esc яшчэ раз, каб рэдагаваць папярэдняе паведамленне
+prompt.rewind.browse: Прагляд транскрыпта · ↑↓/jk пракрутка · ←→/hl запыты · ↵ рэдагаваць · f адгалінаваць · Esc назад
+prompt.rewind.pending: ↺ Рэдагаванне запыту {0} — Enter перамотвае сюды і адпраўляе · Esc Esc скасоўвае
+prompt.clarify.other: Іншае (увядзіце свой адказ)
+prompt.clarify.skipped: (прапушчана)
+prompt.clarify.toggle: Space пераключыць
+prompt.clarify.confirmAndContinue: пацвердзіць і працягнуць
+prompt.clarify.lockAnswer: зафіксаваць адказ
+prompt.clarify.typingHint: Enter {0} · Esc назад
+prompt.clarify.hint: ↑/↓ выбраць · Enter {0} · Tab/Shift+Tab пераключыць пытанне · Esc/Ctrl+C скасаваць
+prompt.confirm.confirm: Так
+prompt.confirm.cancel: Не
+prompt.confirm.hint: ↑/↓ выбраць · Enter пацвердзіць · Y/N хутка · Esc скасаваць
+slash.retired: '`/{0}` цяпер `/{1}`.'
+rpc.requestFailed: запыт не выкананы
+slashCmd.core.help.skillCommandsAvailable: '{0} каманд скілаў даступна — /skills для прагляду'
+slashCmd.core.help.connectors: кіраваць уліковымі запісамі канектараў (перайменаваць, дадаць яшчэ адзін, перападключыць, выдаліць)
+slashCmd.core.help.detailsGlobal: усталяваць глабальны рэжым бачнасці дэталяў агента
+slashCmd.core.help.detailsSection: перазапісаць адзін раздзел (thinking/tools/subagents/activity)
+slashCmd.core.help.fortune: паказаць выпадковае або штодзённае лакальнае прадказанне
+slashCmd.core.help.gridTest: адкрыць інтэрактыўную дэма-сетку віджэтаў
+slashCmd.core.help.dialogTest: адкрыць прыклад дыялогавага акна з імітацыяй фону
+slashCmd.core.help.tuiSection: TUI
+slashCmd.core.quit.dashboardDisabled: выхад адключаны ў хасцінгавым чаце панэлі кіравання — выкарыстоўвайце /new, каб пачаць новую сесію
+slashCmd.core.update.dashboardDisabled: абнаўленне адключана ў хасцінгавым чаце панэлі кіравання — хасцінгавы контур кіруецца асобна
+slashCmd.core.update.exiting: выходзім з TUI, каб запусціць абнаўленне...
+slashCmd.core.mouse.usage: 'выкарыстанне: /mouse [on|off|toggle|wheel|buttons|all]'
+slashCmd.core.mouse.tracking: адсочванне мышы {0}
+slashCmd.core.clear.switchSessions: пераключыць сесіі
+slashCmd.core.clear.forgingSession: ствараю сесію…
+slashCmd.core.clear.newSessionStarted: пачата новая сесія
+slashCmd.core.clear.previousKeptRunning: пачата новая сесія · папярэдняя працягвае працаваць у фоне (Ctrl+X для пераключэння)
+slashCmd.core.clear.cancelLabel: Не, працягваць
+slashCmd.core.clear.confirmNew: Так, пачаць новую сесію
+slashCmd.core.clear.confirmClear: Так, ачысціць сесію
+slashCmd.core.clear.detail: Гэта завяршае бягучую размову і ачышчае транскрыпт.
+slashCmd.core.clear.titleNew: Пачаць новую сесію?
+slashCmd.core.clear.titleClear: Ачысціць бягучую сесію?
+slashCmd.core.redraw.done: інтэрфейс перамаляваны
+slashCmd.core.status.noActiveSession: няма актыўнай сесіі
+slashCmd.core.status.empty: (няма статусу)
+slashCmd.core.status.pageTitle: Статус
+slashCmd.core.title.noActiveSession: няма актыўнай сесіі
+slashCmd.core.title.current: 'загаловак: {0}'
+slashCmd.core.title.none: загаловак не зададзены
+slashCmd.core.title.usage: 'usage: /title <your session title>'
+slashCmd.core.title.queuedSuffix: ' (у чарзе, пакуль сесія ініцыялізуецца)'
+slashCmd.core.title.set: 'загаловак сесіі зададзены: {0}{1}'
+slashCmd.core.density.usage: 'выкарыстанне: /verbose density [on|off|toggle]'
+slashCmd.core.density.state: шчыльнасць {0}
+slashCmd.core.details.usage: 'выкарыстанне: /verbose details [hidden|collapsed|expanded|cycle]  або  /verbose details <section> [hidden|collapsed|expanded|reset]'
+slashCmd.core.details.sectionUsage: 'выкарыстанне: /verbose details <section> [hidden|collapsed|expanded|reset]'
+slashCmd.core.details.current: 'дэталі: {0}{1}'
+slashCmd.core.details.section: 'дэталі {0}: {1}'
+slashCmd.core.details.reset: скінуць
+slashCmd.core.fortune.usage: 'выкарыстанне: /fortune [random|daily]'
+slashCmd.core.copy.copiedCharsOne: скапіяваны {0} сімвал
+slashCmd.core.copy.copiedCharsOther: скапіявана {0} сімвалаў
+slashCmd.core.copy.clipboardFailed: не ўдалося скапіяваць у буфер абмену — паспрабуйце HERMES_TUI_FORCE_OSC52=1, каб прымусіць escape-паслядоўнасць
+slashCmd.core.copy.usage: 'выкарыстанне: /copy [number]'
+slashCmd.core.copy.nothingToCopy: няма чаго капіяваць — спачатку пачніце размову
+slashCmd.core.copy.sentOsc52: адпраўлена паслядоўнасць капіявання OSC52 (патрэбна падтрымка тэрмінала)
+slashCmd.core.copy.copied: скапіявана ў буфер абмену
+slashCmd.core.copy.failed: 'не ўдалося скапіяваць: {0}'
+slashCmd.core.paste.usage: 'выкарыстанне: /paste'
+slashCmd.core.prompt.editorFailed: 'памылка рэдактара: {0}'
+slashCmd.core.terminalSetup.usage: 'выкарыстанне: /terminal-setup [auto|vscode|cursor|windsurf]'
+slashCmd.core.terminalSetup.restartIde: перазапусціце тэрмінал IDE, каб новыя спалучэнні клавіш пачалі дзейнічаць
+slashCmd.core.terminalSetup.failed: 'не ўдалося наладзіць тэрмінал: {0}'
+slashCmd.core.logs.pageTitle: Журналы
+slashCmd.core.logs.none: няма журналаў шлюза
+slashCmd.core.history.noConversation: размовы яшчэ няма
+slashCmd.core.history.youTag: 'Вы #{0}'
+slashCmd.core.history.hermesTag: 'Hermes #{0}'
+slashCmd.core.history.toolCallsOne: ({0} выклік інструмента)
+slashCmd.core.history.toolCallsOther: ({0} выклікаў інструмента)
+slashCmd.core.history.empty: (пуста)
+slashCmd.core.history.pageTitle: Гісторыя
+slashCmd.core.save.noConversation: размовы яшчэ няма
+slashCmd.core.save.noActiveSession: няма актыўнай сесіі — няма чаго захоўваць
+slashCmd.core.save.saved: 'размова захавана ў: {0}'
+slashCmd.core.save.savedOnHost: 'размова захавана як сыры JSON на хосце шлюза: {0}'
+slashCmd.core.save.legacyRefused: 'не захавана: гэты шлюз не падтрымлівае экспарт /save (старэйшы шлюз або сайдкар без паўнамоцтваў сесіі), таму ён не можа запісаць адрэдагаваную, іменную або md/html копію. Падключыцеся да шлюза, які валодае сесіяй, або абнавіце яго, ці запусціце звычайны /save, каб запісаць сыры JSON на хосце шлюза.'
+slashCmd.core.save.failed: не ўдалося захаваць
+slashCmd.core.focus.statusOn: рэжым фокусу ўключаны — толькі ваш запыт і канчатковы адказ
+slashCmd.core.focus.statusOff: рэжым фокусу выключаны
+slashCmd.core.focus.usage: 'выкарыстанне: /verbose focus [on|off|status]'
+slashCmd.core.focus.enabled: рэжым фокусу ўключаны — толькі ваш запыт і канчатковы адказ
+slashCmd.core.focus.disabled: рэжым фокусу выключаны
+slashCmd.core.statusbar.usage: 'выкарыстанне: /statusbar [on|off|top|bottom|toggle]'
+slashCmd.core.statusbar.state: радок стану {0}
+slashCmd.core.battery.statusLive: індыкатар батарэі {0} — зараз {1} {2}%
+slashCmd.core.battery.statusNoBattery: індыкатар батарэі {0} — на гэтай машыне батарэя не выяўлена
+slashCmd.core.battery.state: індыкатар батарэі {0}
+slashCmd.core.battery.usage: 'выкарыстанне: /statusbar battery [on|off|status]'
+slashCmd.core.queue.countOne: '{0} паведамленне ў чарзе'
+slashCmd.core.queue.countOther: '{0} паведамленняў у чарзе'
+slashCmd.core.queue.queued: 'у чарзе: "{0}"'
+slashCmd.core.queue.empty: Чарга пустая.
+slashCmd.core.queue.usage: 'Usage: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear'
+slashCmd.core.queue.pendingHeader: 'Чарга ({0} у чаканні):'
+slashCmd.core.queue.clearedOne: Ачышчаны {0} запыт у чарзе.
+slashCmd.core.queue.clearedOther: Ачышчана {0} запытаў у чарзе.
+slashCmd.core.queue.removed: 'Выдалены элемент чаргі {0}: {1}'
+slashCmd.core.queue.notFound: 'Элемент чаргі {0} не знойдзены. Бягучы памер: {1}'
+slashCmd.core.queue.usageEdit: 'Usage: /queue edit <number> <new prompt>'
+slashCmd.core.queue.usageRemove: 'Usage: /queue rm <number>'
+slashCmd.core.queue.updated: 'Абноўлены элемент чаргі {0}: {1}'
+slashCmd.core.queue.usageMove: 'Usage: /queue move <from> <to>'
+slashCmd.core.queue.moveOutOfRange: 'Перамяшчэнне ў чарзе па-за межамі. Бягучы памер: {0}'
+slashCmd.core.queue.moved: Элемент чаргі {0} перамешчаны ў {1}.
+slashCmd.core.queue.usageAdd: 'Usage: /queue add <prompt>'
+slashCmd.core.queue.gatewayFifo: Шлюз выконвае запыты з чаргі ў парадку іх адпраўкі; замест гэтага адрэдагуйце або выдаліце адзін.
+slashCmd.core.queue.alreadyStarted: Элемент чаргі {0} ужо запушчаны; ён выконваецца так, як быў адпраўлены.
+slashCmd.core.steer.usage: 'usage: /steer <prompt>'
+slashCmd.core.steer.noActiveTurnQueued: 'няма актыўнага ходу — у чарзе на наступны: "{0}"'
+slashCmd.core.steer.queued: 'кіраванне ў чарзе — прыйдзе пасля наступнага выкліку інструмента: "{0}"'
+slashCmd.core.steer.rejected: кіраванне адхілена — няма актыўнага ходу, у чарзе на наступны ход
+slashCmd.core.undo.nothing: няма чаго адмяняць
+slashCmd.core.undo.undidOne: адменена {0} паведамленне
+slashCmd.core.undo.undidOther: адменена {0} паведамленняў
+slashCmd.core.retry.nothing: няма чаго паўтарыць
+slashCmd.core.rewind.nothing: няма да чаго адкаціцца
+slashCmd.core.rewind.noPrevious: Няма папярэдняга паведамлення для рэдагавання.
+slashCmd.core.rewind.editNotSent: '↺ рэдагаванне не адпраўлена: сесія змянілася перад адкатам, таму нічога не выдалена (↑ вяртае тэкст)'
+slashCmd.core.rewind.editNotSentUnknown: '↺ рэдагаванне не адпраўлена: сесія змянілася, пакуль адкат выконваўся, таму ён мог быць ужыты; праверце тую сесію (↑ вяртае тэкст)'
+slashCmd.core.rewind.cancelled: ↺ Адкат скасаваны; нічога не выдалена.
+slashCmd.core.rewind.imagesKeptAsNotes: '{0} выяў не ўдалося паўторна далучыць: файлы шлюза не чытаюцца на гэтай машыне, таму нататкі пра выявы застаюцца ў тэксце'
+slashCmd.core.rewind.unsupported: /rewind патрабуе агульны шлюз (hermes serve)
+slashCmd.core.rewind.done: адкатана да запыту {0} (выдалена {1} паведамленняў)
+slashCmd.core.rewind.forked: адгалінавана перад запытам {0} — адрэдагуйце запыт і націсніце Enter, каб адправіць
+slashCmd.core.busy.replying: сесія занятая — Hermes усё яшчэ адказвае. Спачатку спыніце бягучы адказ (кнопка Stop або Ctrl+C у тэрмінале), затым выканайце /{0}.
+slashCmd.core.busy.compressing: сесія занятая — выконваецца /compress; выканайце /{0}, калі ён завершыцца.
+slashCmd.debug.widgetsReload.loaded: 'загружана: {0}'
+slashCmd.debug.widgetsReload.none: карыстальніцкія віджэты не знойдзены
+slashCmd.debug.widgetsReload.summary: віджэты — {0}
+slashCmd.debug.heapdump.writing: запіс дампа купы (куча {0} · rss {1})…
+slashCmd.debug.heapdump.failed: 'не ўдалося стварыць дамп купы: {0}'
+slashCmd.debug.heapdump.unknownError: невядомая памылка
+slashCmd.debug.heapdump.heapPath: 'дамп купы: {0}'
+slashCmd.debug.heapdump.diagPath: 'дыягностыка: {0}'
+slashCmd.debug.themeInfo.panelTitle: Тэма
+slashCmd.debug.themeInfo.osc11Background: фон OSC-11
+slashCmd.debug.themeInfo.noReply: (няма адказу)
+slashCmd.debug.themeInfo.unset: (не зададзена)
+slashCmd.debug.themeInfo.detectedMode: выяўлены рэжым
+slashCmd.debug.themeInfo.light: светлая
+slashCmd.debug.themeInfo.dark: цёмная
+slashCmd.debug.mem.panelTitle: Памяць
+slashCmd.debug.mem.heapUsed: выкарыстана куча
+slashCmd.debug.mem.heapTotal: агульная куча
+slashCmd.debug.mem.external: знешняя
+slashCmd.debug.mem.arrayBuffers: буферы масіваў
+slashCmd.debug.mem.rss: rss
+slashCmd.debug.mem.uptime: час працы
+slashCmd.debug.mem.seconds: '{0}с'
+slashCmd.setup.setup.done: наладка завершана — запуск сесіі…
+slashCmd.ops.stop.stoppedOne: спынены {0} фонавы працэс
+slashCmd.ops.stop.stoppedOther: спынена {0} фонавых працэсаў
+slashCmd.ops.reloadMcp.confirmRequired: /reload mcp патрабуе зацвярджэння
+slashCmd.ops.reloadMcp.reloaded: серверы MCP перазагружаны
+slashCmd.ops.reloadMcp.reloadedAlways: серверы MCP перазагружаны · будучы /reload mcp будзе выконвацца без зацвярджэння
+slashCmd.ops.reloadMcp.complete: перазагрузка завершана
+slashCmd.ops.reloadEnv.reloadedOne: перазагружаны .env (абноўлена {0} зменная)
+slashCmd.ops.reloadEnv.reloadedOther: перазагружаны .env (абноўлена {0} зменных)
+slashCmd.ops.reloadEnv.usage: 'выкарыстанне: /reload [mcp [now|always]|skills]'
+slashCmd.ops.browser.usage: 'выкарыстанне: /browser [connect|disconnect|status] [url] · пастаянна: задайце browser.cdp_url у config.yaml'
+slashCmd.ops.browser.checking: праверка аддаленай адладкі браўзера сямейства Chromium на {0}...
+slashCmd.ops.browser.connected: 'браўзер падключаны: {0}'
+slashCmd.ops.browser.urlUnavailable: (URL недаступны)
+slashCmd.ops.browser.notConnected: браўзер не падключаны (паспрабуйце /browser connect <url> або задайце browser.cdp_url у config.yaml)
+slashCmd.ops.browser.disconnected: браўзер адключаны
+slashCmd.ops.browser.connectedLive: Браўзер падключаны да актыўнага браўзера сямейства Chromium праз CDP
+slashCmd.ops.browser.endpoint: 'Канцавая кропка: {0}'
+slashCmd.ops.browser.nextCallUsesEndpoint: наступны выклік інструмента браўзера выкарыстае гэтую канцавую кропку CDP
+slashCmd.ops.rollback.noSession: няма актыўнай сесіі — няма што адкочваць
+slashCmd.ops.rollback.notEnabled: кантрольныя кропкі не ўключаны
+slashCmd.ops.rollback.noneFound: кантрольныя кропкі не знойдзены
+slashCmd.ops.rollback.listTitle: Кантрольныя кропкі адкату
+slashCmd.ops.rollback.noMetadata: (няма метаданых)
+slashCmd.ops.rollback.usageDiff: 'выкарыстанне: /rollback diff <checkpoint>'
+slashCmd.ops.rollback.noChanges: няма змен з гэтай кантрольнай кропкі
+slashCmd.ops.rollback.diffTitle: Адрозненні адкату
+slashCmd.ops.rollback.failed: 'не ўдалося адкаціць: {0}'
+slashCmd.ops.rollback.unknownError: невядомая памылка
+slashCmd.ops.rollback.workspaceTarget: працоўная прастора
+slashCmd.ops.rollback.restoredDetail: адноўлена
+slashCmd.ops.rollback.restored: 'адкат аднавіў {0}: {1}'
+slashCmd.ops.rollback.keptUserEdits: "↷ Захаваны вашы ручныя праўкі: {0}\nВыкарыстоўвайце /rollback <N> --all, каб аднавіць і іх."
+slashCmd.ops.rollback.keptOversize: '↷ Захавана (занадта вялікае для кантрольных кропак, няма захаванай копіі для вяртання): {0}'
+slashCmd.ops.rollback.failedDeletes: '⚠️ Не ўдалося выдаліць (пакінута на месцы): {0}'
+slashCmd.ops.rollback.morePaths: ' (+{0} яшчэ)'
+slashCmd.ops.agents.paused: дэлегаванне · прыпынена
+slashCmd.ops.agents.resumed: дэлегаванне · адноўлена
+slashCmd.ops.agents.statePaused: прыпынена
+slashCmd.ops.agents.stateActive: актыўна
+slashCmd.ops.agents.status: дэлегаванне · {0} · ліміты d{1}/{2}
+slashCmd.ops.replay.noneOnDisk: няма архіваваных дрэў запуску на дыску для гэтай сесіі
+slashCmd.ops.replay.subagentsLabel: '{0} субагентаў'
+slashCmd.ops.replay.archivedTitle: Архіваваныя дрэвы запуску
+slashCmd.ops.replay.usageLoad: 'выкарыстанне: /replay load <path>'
+slashCmd.ops.replay.snapshotEmpty: здымак пусты або нечытэльны
+slashCmd.ops.replay.noneThisSession: у гэтай сесіі няма завершаных дрэў запуску · паспрабуйце /replay list
+slashCmd.ops.replay.indexOutOfRange: 'replay: індэкс па-за межамі 1..{0} · выкарыстоўвайце /replay list для дыска'
+slashCmd.ops.replayDiff.usage: 'выкарыстанне: /replay-diff <a> <b>  (напр. /replay-diff 1 2 для двух апошніх)'
+slashCmd.ops.replayDiff.unresolved: 'replay-diff: не ўдалося вызначыць індэксы · у гісторыі {0} запісаў'
+slashCmd.ops.reloadSkills.reloaded: скілы перазагружаны
+slashCmd.ops.reloadSkills.pageTitle: Перазагрузіць скілы
+slashCmd.ops.pluginsUpdate.running: праверка абнаўленняў усталяваных плагінаў…
+slashCmd.ops.pluginsUpdate.title: 'Абнаўленні плагінаў:'
+slashCmd.ops.pluginsUpdate.updated: ✓ абноўлена
+slashCmd.ops.pluginsUpdate.current: = ужо актуальна
+slashCmd.ops.pluginsUpdate.failed: ✗ памылка
+slashCmd.ops.pluginsUpdate.needsReview: '! патрабуе праверкі'
+slashCmd.ops.pluginsUpdate.skipped: 'прапушчана {0}: {1}'
+slashCmd.ops.pluginsUpdate.none: Няма абнаўленняў плагінаў для прымянення.
+slashCmd.ops.pluginsUpdate.review: Праверце іх з дапамогай `hermes plugins update <name>` у тэрмінале.
+slashCmd.ops.slashWorker.warning: 'папярэджанне: {0}'
+slashCmd.ops.slashWorker.skillsNoOutput: '/skills: няма вываду'
+slashCmd.ops.slashWorker.skillsTitle: Скілы
+slashCmd.ops.slashWorker.pluginsNoOutput: '/plugins: няма вываду'
+slashCmd.ops.slashWorker.pluginsTitle: Плагіны
+slashCmd.ops.slashWorker.toolsNoOutput: '/tools: няма вываду'
+slashCmd.ops.slashWorker.toolsTitle: Інструменты
+slashCmd.ops.skills.listTitle: Скілы
+slashCmd.ops.skills.usageInspect: 'выкарыстанне: /skills inspect <name>'
+slashCmd.ops.skills.unknownSkill: 'невядомы скіл: {0}'
+slashCmd.ops.skills.rowName: Назва
+slashCmd.ops.skills.rowCategory: Катэгорыя
+slashCmd.ops.skills.rowPath: Шлях
+slashCmd.ops.skills.inspectTitle: Скіл
+slashCmd.ops.skills.usageSearch: 'выкарыстанне: /skills search <query>'
+slashCmd.ops.skills.noResults: 'няма вынікаў для: {0}'
+slashCmd.ops.skills.searchTitle: 'Пошук: {0}'
+slashCmd.ops.skills.usageInstall: 'выкарыстанне: /skills install <name or url>'
+slashCmd.ops.skills.installing: усталяванне {0}…
+slashCmd.ops.skills.installed: усталяваны {0}
+slashCmd.ops.skills.installFailed: памылка ўсталявання
+slashCmd.ops.skills.usageBrowse: 'выкарыстанне: /skills browse [page]  (старонка павінна быць дадатным лікам)'
+slashCmd.ops.skills.fetching: загрузка супольных скілаў (сканаванне 6 крыніц, можа заняць ~15 с)…
+slashCmd.ops.skills.noneOnPage: няма скілаў на старонцы {0}
+slashCmd.ops.skills.noneOnPageWithTotal: няма скілаў на старонцы {0} (усяго {1})
+slashCmd.ops.skills.pageOf: старонка {0} з {1}
+slashCmd.ops.skills.skillsTotal: усяго {0} скілаў
+slashCmd.ops.skills.browseMore: /skills browse {0} каб убачыць больш
+slashCmd.ops.skills.browseTitle: Прагляд скілаў
+slashCmd.ops.skills.browseTitlePage: Прагляд скілаў — с{0}
+slashCmd.ops.tools.usage: 'выкарыстанне: /tools {0} <name> [name ...]'
+slashCmd.ops.tools.builtinExample: 'убудаваны набор інструментаў: /tools {0} web'
+slashCmd.ops.tools.mcpExample: 'інструмент MCP: /tools {0} github:create_issue'
+slashCmd.ops.tools.disabled: 'адключана: {0}'
+slashCmd.ops.tools.enabled: 'уключана: {0}'
+slashCmd.ops.tools.unknownToolsets: 'невядомыя наборы інструментаў: {0}'
+slashCmd.ops.tools.missingServers: 'адсутнічаюць серверы MCP: {0}'
+slashCmd.ops.tools.sessionReset: сесія скінута. Новая канфігурацыя інструментаў актыўная.
+slashCmd.wake.usage: 'выкарыстанне: /wake [on|off|status]'
+slashCmd.wake.reason.disabled: адключана (config wake_word.enabled)
+slashCmd.wake.reason.disabledElsewhere: адключана на іншай паверхні
+slashCmd.wake.reason.disabledForSurface: прывязана да іншай паверхні (config wake_word.surface)
+slashCmd.wake.reason.notOwner: слухач належыць іншай паверхні
+slashCmd.wake.reason.owned: слухач належыць іншай паверхні
+slashCmd.wake.reason.unavailable: недаступна
+slashCmd.wake.reason.unknown: невядома
+slashCmd.wake.ownedBy: належыць {0}
+slashCmd.wake.withHint: '{0} — {1}'
+slashCmd.wake.notStarted: 'wake: не запушчана — {0}'
+slashCmd.wake.forPhrase: для «{0}»
+slashCmd.wake.listening: 'wake: слухае{0}'
+slashCmd.wake.micSilent: ⚠ мікрафон перадае толькі цішыню
+slashCmd.wake.offOwnedBy: 'wake: тут выключана · слухач належыць {0}{1}'
+slashCmd.wake.unavailable: 'wake: недаступна'
+slashCmd.wake.off: 'wake: выключана{0} · /wake on каб актываваць'
+slashCmd.wake.enabledInConfig: уключана ў канфігурацыі
+slashCmd.wake.disabledInConfig: адключана ў канфігурацыі
+slashCmd.wake.listenerOff: 'wake: слухач выключаны{0}'
+slashCmd.wake.notOwnerStop: слухач не належыць гэтай паверхні
+slashCmd.wake.notRunning: не запушчана
+slashCmd.wake.notSavedInConfig: 'не ўдалося захаваць наладу: {0}'
+slashCmd.wake.nothingToStop: 'wake: няма чаго спыняць — {0}{1}'
+slashCmd.session.bg.started: bg {0} запушчана
+slashCmd.session.bg.usage: /bg <prompt>
+slashCmd.session.branch.branched: адгалінавана → {0}
+slashCmd.session.btw.answering: btw {0} — адказ са здымка размовы
+slashCmd.session.btw.usage: /btw <question>
+slashCmd.session.busy.mode: 'рэжым уводу пры занятасці: {0}'
+slashCmd.session.busy.usage: 'выкарыстанне: /busy [queue|steer|interrupt|status]'
+slashCmd.session.compress.compressedOne: сціснута {0} паведамленне
+slashCmd.session.compress.compressedOther: сціснута {0} паведамленняў
+slashCmd.session.compress.nothing: няма чаго сціскаць
+slashCmd.session.compress.tokSuffix: ' · {0} ток'
+slashCmd.session.fast.mode: 'хуткі рэжым: {0}'
+slashCmd.session.fast.usage: 'выкарыстанне: /fast [normal|fast|ultrafast|status|on|off|toggle]'
+slashCmd.session.indicator.current: 'індыкатар: {0}'
+slashCmd.session.indicator.switched: індыкатар → {0}
+slashCmd.session.indicator.usage: 'выкарыстанне: /statusbar indicator [{0}]'
+slashCmd.session.model.cancel: Скасаваць
+slashCmd.session.model.confirmStale: 'Мадэль не пераключана: сесія змянілася, пакуль прыйшло пацверджанне; запусціце /model яшчэ раз.'
+slashCmd.session.model.confirmTitle: Пацвердзіць пераключэнне мадэлі на {0}
+slashCmd.session.model.deferredRefused: пераключэнне мадэлі на {0} не ўдалося ({1}); пакідаю бягучую мадэль
+slashCmd.session.model.expensiveDetail: Гэтая мадэль мае незвычайна высокую вядомую цану.
+slashCmd.session.model.expensiveTitle: Выбар дарагой мадэлі
+slashCmd.session.model.invalidResponse: 'памылка: несапраўдны адказ: пераключэнне мадэлі'
+slashCmd.session.model.switchAnyway: Усё роўна пераключыць
+slashCmd.session.model.switched: мадэль → {0}
+slashCmd.session.model.switchedDeferred: мадэль → {0} (прымяніцца ў наступным ходзе)
+slashCmd.session.personality.changed: 'персанальнасць: {0}'
+slashCmd.session.personality.changedCleared: 'персанальнасць: {0} · транскрыпт ачышчаны'
+slashCmd.session.personality.defaultValue: па змаўчанні
+slashCmd.session.pet.noOutput: '/pet: няма вываду'
+slashCmd.session.pet.warning: "папярэджанне: {0}\n{1}"
+slashCmd.session.reasoning.current: 'разважанне: {0}'
+slashCmd.session.reasoning.currentWithDisplay: 'разважанне: {0} · адлюстраванне {1}'
+slashCmd.session.sessions.busyGuardAction: пераключыць сесіі
+slashCmd.session.skin.current: 'скін: {0}'
+slashCmd.session.skin.defaultValue: па змаўчанні
+slashCmd.session.skin.switched: скін → {0}
+slashCmd.session.theme.current: 'тэма: {0}'
+slashCmd.session.theme.switched: тэма → {0}
+slashCmd.session.theme.usage: 'выкарыстанне: /theme [auto|light|dark]'
+slashCmd.session.usage.balanceTitle: Баланс
+slashCmd.session.usage.compressions: 'Сцісканні: {0}'
+slashCmd.session.usage.cacheCold: 'Кэш промпта: халодны (наступнае паведамленне паўторна апрацуе ўвесь промпт)'
+slashCmd.session.usage.cacheLive: 'Кэш промпта: актыўны, засталося {0}'
+slashCmd.session.usage.context: 'Кантэкст: {0} / {1} ({2}%)'
+slashCmd.session.usage.cta: Запусціце /billing upgrade, каб змяніць план · /billing topup, каб папоўніць баланс
+slashCmd.session.usage.freeNote: '> Бясплатны · толькі бясплатныя мадэлі. Запусціце /billing upgrade, каб атрымаць доступ да платных мадэляў.'
+slashCmd.session.usage.freePlan: Бясплатны
+slashCmd.session.usage.lowBalanceFallback: менш за $5
+slashCmd.session.usage.lowNote: '! Нізкі баланс · засталося {0}. Запусціце /billing topup або /billing upgrade.'
+slashCmd.session.usage.noCalls: пакуль няма выклікаў API
+slashCmd.session.usage.nousBalanceTitle: Баланс Nous
+slashCmd.session.usage.plan: 'План: {0}'
+slashCmd.session.usage.planRenews: 'План: {0} · аднаўляецца {1}'
+slashCmd.session.usage.rowApiCalls: Выклікі API
+slashCmd.session.usage.rowInputTokens: Токены ўводу
+slashCmd.session.usage.rowModel: Мадэль
+slashCmd.session.usage.rowOutputTokens: Токены вываду
+slashCmd.session.usage.rowTotalTokens: Усяго токенаў
+slashCmd.session.usage.usageTitle: Выкарыстанне
+slashCmd.session.verbose.current: 'падрабязна: {0}'
+slashCmd.session.voice.disabled: Галасавы рэжым адключаны.
+slashCmd.session.voice.enabled: Галасавы рэжым уключаны
+slashCmd.session.voice.enabledWithTts: Галасавы рэжым уключаны (TTS уключаны)
+slashCmd.session.voice.off: ВЫКЛ.
+slashCmd.session.voice.offHint: '  /voice off  каб адключыць галасавы рэжым'
+slashCmd.session.voice.on: УКЛ.
+slashCmd.session.voice.recordHint: '  {0} каб пачаць/спыніць запіс'
+slashCmd.session.voice.requirements: '  Патрабаванні:'
+slashCmd.session.voice.statusMode: '  Рэжым:       {0}'
+slashCmd.session.voice.statusRecordKey: '  Клавіша запісу: {0}'
+slashCmd.session.voice.statusTitle: Статус галасавога рэжыму
+slashCmd.session.voice.statusTts: '  TTS:        {0}'
+slashCmd.session.voice.ttsDisabled: Галасавы TTS адключаны.
+slashCmd.session.voice.ttsEnabled: Галасавы TTS уключаны.
+slashCmd.session.voice.ttsHint: '  /voice tts  каб пераключыць маўленчы вывад'
+slashCmd.session.yolo.off: yolo выкл.
+slashCmd.session.yolo.on: yolo укл.
+slashCmd.subscription.billingUnreachable: Не ўдалося звязацца з сэрвісам білінгу — праверце злучэнне і паўтарыце.
+slashCmd.subscription.manageUrlFailed: Не ўдалося сфарміраваць URL кіравання — ці наладжаны ваш партал?
+slashCmd.subscription.notLoggedIn: Вы не ўвайшлі ў Nous Portal — выканайце /portal, каб увайсці, затым /billing upgrade.
+slashCmd.subscription.openBrowserFailedManage: Не ўдалося адкрыць браўзер — перайдзіце на старонку падпіскі ўручную па {0}
+slashCmd.subscription.openBrowserFailedPortal: Не ўдалося адкрыць браўзер — перайдзіце па {0}, каб завяршыць.
+slashCmd.subscription.openingManage: Адкрываем старонку падпіскі ў браўзеры — завяршыце там, затым паўторна выканайце /billing upgrade.
+slashCmd.subscription.openingPortal: Адкрываем партал у браўзеры — завяршыце там, затым паўторна выканайце /billing upgrade.
+slashCmd.topup.charge.authenticationRequired: 🔴 Ваш банк патрабуе праверкі (3DS). Завяршыце яе на партале, каб завяршыць гэтую пакупку.
+slashCmd.topup.charge.cardDeclined: 🔴 Ваша карта адхілена. Паспрабуйце іншую карту на партале.
+slashCmd.topup.charge.couldNotCheck: '🔴 Не ўдалося праверыць спісанне: {0}'
+slashCmd.topup.charge.couldNotCheckFallback: памылка
+slashCmd.topup.charge.creditsFallback: Крэдыты
+slashCmd.topup.charge.failedReason: 🔴 Спісанне не прайшло ({0}).
+slashCmd.topup.charge.paymentMethodExpired: 🔴 Тэрмін дзеяння вашай карты скончыўся. Абнавіце яе на партале.
+slashCmd.topup.charge.settled: ✅ {0} дададзена.
+slashCmd.topup.charge.submitted: 💳 Спісанне адправлена — пацвярджаем разлік…
+slashCmd.topup.charge.timedOut: 🟡 Апрацоўка ўсё яшчэ ідзе праз 5 хвілін — гэта тайм-аўт, а не памылка. Праверце /billing topup або партал крыху пазней.
+slashCmd.topup.charge.unconfirmed: 🟡 Вынік апошняга спісання не пацверджаны — праверце баланс/гісторыю перад паўторам.
+slashCmd.topup.error.autoTopUpDisabledFailures: Аўтапапаўненне было адключана пасля паўторных няўдалых спісанняў. Выпраўце праблему з картай, затым уключыце яго зноў у /billing topup → Auto-reload.
+slashCmd.topup.error.consentRequired: Гэта дзеянне патрабуе аднаразовага пацвярджэння карты і кроку згоды на партале, перш чым працягнуць.
+slashCmd.topup.error.generic: 🔴 {0}
+slashCmd.topup.error.genericFallback: Запыт білінгу не выкананы.
+slashCmd.topup.error.idempotencyConflict: 🔴 Гэты ключ спісання ўжо выкарыстаны для іншай сумы. Пачніце новае папаўненне.
+slashCmd.topup.error.insufficientScope: Для гэтага патрэбна дазволенае аддаленае выдаткоўванне. Пачніце папаўненне, каб дазволіць яго, затым паўтарыце.
+slashCmd.topup.error.monthlyCapExceeded: 🔴 Дасягнуты месячны ліміт выдаткаў.
+slashCmd.topup.error.monthlyCapExceededRemaining: 🔴 Дасягнуты месячны ліміт выдаткаў — засталося ${0} свабоднага ліміту.
+slashCmd.topup.error.noPaymentMethod: 💳 Пакуль няма захаванай карты для спісанняў з тэрмінала. Наладзьце яе на партале (аднаразовыя пакупкі крэдытаў не захоўваюць карту для паўторнага выкарыстання).
+slashCmd.topup.error.orgAccessDenied: Гэты токен не прывязаны да арганізацыі, якой вы можаце кіраваць. Увайдзіце з патрэбнай арганізацыяй або кіруйце гэтым на партале.
+slashCmd.topup.error.portal: 'Партал: {0}'
+slashCmd.topup.error.rateLimited: 🟡 Зараз занадта шмат спісанняў{0}. Гэта не памылка плацяжу.
+slashCmd.topup.error.remoteSpendingDisabled: Аддаленае выдаткоўванне адключана для гэтага акаўнта — адміністратар білінгу можа ўключыць яго на старонцы Hermes Agent у партале.
+slashCmd.topup.error.retryIn: ' (паспрабуйце зноў праз ~{0} хв)'
+slashCmd.topup.error.revokedByAdmin: Адміністратар спыніў аддаленае выдаткоўванне для гэтага тэрмінала.
+slashCmd.topup.error.revokedByYou: Вы спынілі аддаленае выдаткоўванне для гэтага тэрмінала.
+slashCmd.topup.error.revokedReconnect: '{0} Перападключыцеся, каб аднавіць — выканайце /portal, каб паўторна аўтарызаваць гэты тэрмінал.'
+slashCmd.topup.error.roleRequired: Для папаўнення сродкаў патрэбны чалавек з правамі білінгу (уладальнік, адміністратар або фінансавы адміністратар), або кіруйце гэтым на партале.
+slashCmd.topup.error.sessionRevoked: Ваша сесія завершана. Выканайце /portal, каб увайсці зноў.
+slashCmd.topup.error.stripeUnavailable: 🟡 Stripe зараз мае праблемы — паспрабуйце зноў крыху пазней{0}.
+slashCmd.topup.error.upgradeCapExceeded: 🔴 Дасягнуты дзённы ліміт змены плана (5 на арганізацыю) — паспрабуйце заўтра або кіруйце гэтым на партале.
+slashCmd.topup.notLoggedIn: 💳 Вы не ўвайшлі ў Nous Portal — выканайце /portal, каб увайсці, затым /billing topup.
+slashCmd.topup.billingUsage: 'выкарыстанне: /billing [topup|upgrade]'
+slashCmd.topup.openingPortal: 'Адкрываем партал: {0}'
+slashCmd.topup.validate.invalid: Увядзіце суму ў доларах, напр. 100 (макс. 2 знакі пасля коскі).
+slashCmd.topup.validate.maximum: Максімум — ${0}.
+slashCmd.topup.validate.minimum: Мінімум — ${0}.
+slashCmd.topup.validate.notPositive: Сума павінна быць большай за $0.
+userMessages.details: 'Падрабязнасці: {0}'
+userMessages.backend.restarting: Hermes нечакана спыніўся — перазапускаем і зноў адкрываем ваш чат (адказ, які ствараўся, страчаны).
+userMessages.backend.restartingActivity: Hermes нечакана спыніўся · перазапуск…
+userMessages.backend.connectionLost: Злучэнне з Hermes страчана — перападключаемся і зноў адкрываем ваш чат…
+userMessages.backend.connectionLostActivity: злучэнне страчана · перападключэнне…
+userMessages.backend.gaveUpTitle: Hermes спыніўся, і яго не ўдалося перазапусціць. Ваш чат захаваны.
+userMessages.backend.gaveUpTitleWithCode: Hermes спыніўся (код выхаду {0}), і яго не ўдалося перазапусціць. Ваш чат захаваны.
+userMessages.backend.gaveUpReconnect: Hermes працягвае спрабаваць перападключыцца ў фоне і зноў адкрые гэты чат, калі гэта ўдасца; калі не, увядзіце /resume.
+userMessages.backend.gaveUpLogs: Увядзіце /logs для поўнага журнала або /quit і выканайце `hermes doctor`, каб праверыць усталяванне.
+userMessages.backend.gaveUpActivity: Hermes спыніўся · /logs для падрабязнасцей
+userMessages.backend.reconnecting: паўтор праз {0}с
+userMessages.backend.reconnectingAttempt: паўтор праз {0}с (спроба {1})
+userMessages.backend.slowStart: 'Hermes запускаецца даўжэй, чым звычайна. Усё яшчэ чакаем… Калі ён так і не падключыцца: /logs пакажа апошні вывад бэкэнда; /quit і выканайце `hermes doctor`.'
+userMessages.backend.slowStartStatus: усё яшчэ запускаецца…
+userMessages.backend.stderrProblem: Унутры Hermes нешта пайшло не так · /logs для падрабязнасцей
+userMessages.backend.stderrProblemNamed: Унутры Hermes нешта пайшло не так ({0}) · /logs для падрабязнасцей
+userMessages.rpc.shellBackendRefused: '!commands выконваюцца на хасце шлюза, але тэрмінальны бэкэнд гэтай сесіі — {0}, таму каманда не была выканана. Папрасіце агента выканаць яе замест гэтага; тэрмінал агента працуе ўнутры {0}.'
+userMessages.rpc.shellBackendRefusedUnnamed: '!commands выконваюцца на хасце шлюза, але тэрмінальны бэкэнд гэтай сесіі не лакальны, таму каманда не была выканана. Папрасіце агента выканаць яе замест гэтага.'
+userMessages.rpc.methodUnavailable: Гэты бэкэнд Hermes не прадастаўляе {0}, таму гэта не было зроблена.
+userMessages.rpc.versionSkew: Тэрмінальны інтэрфейс і бэкэнд Hermes не сінхранізаваны (розныя версіі). Выканайце /update або выйдзіце і выканайце `hermes update`, затым зноў запусціце TUI.
+userMessages.rpc.sessionNotFound: 'Гэты чат больш не прывязаны да бэкэнда (ён прастойваў або бэкэнд перазапусціўся). Ваша гісторыя захавана: увядзіце /resume, каб зноў яго адкрыць.'
+userMessages.rpc.launchCredentialsChanged: Гэты чат больш не можа выкарыстоўваць ключ API, з якім ён быў запушчаны (ён змяніўся або быў выдалены), таму гэта не было зроблена. Чат ніколі не пераключаецца на іншы ключ самастойна. Увядзіце /new, каб пачаць новы чат з вашым бягучым ключом.
+userMessages.rpc.sessionReadOnly: Гэты чат — захаваная гісторыя, якую Hermes можа паказаць, але не працягнуць, таму ваша паведамленне не было выканана. Выкарыстоўвайце /new, каб пачаць новы чат.
+userMessages.rpc.sessionHasChildren: Гэты чат мае даччыныя сесіі (напрыклад, запускі субагентаў), якія таксама былі б выдалены разам з ім, таму ён не быў выдалены.
+userMessages.rpc.notConnected: Hermes зараз не падключаны, таму гэта не было адпраўлена. Ён перападключыцца аўтаматычна; пачакайце крыху і паспрабуйце зноў або ўвядзіце /logs, калі гэта працягваецца.
+userMessages.rpc.noReply: Hermes занадта доўга адказвае; магчыма, ён заняты. Пачакайце крыху і паспрабуйце зноў; калі гэта паўтараецца, увядзіце /logs і паведаміце апошнія радкі.
+userMessages.rpc.disconnected: Злучэнне з Hermes страчана. Яно аўтаматычна перападключыцца; пачакайце трохі і паспрабуйце зноў.
+userMessages.rpc.connectionChanged: Пакуль гэта выконвалася, Hermes перападключыўся. Паспрабуйце зноў.
+userMessages.rpc.unreachable: Hermes недаступны. Калі ён не вернецца, выйдзіце і запусціце `hermes doctor`.
+userMessages.rpc.restarting: Hermes перазапускаецца. Пачакайце трохі і паспрабуйце зноў.
+userMessages.rpc.slashTimedOut: '/{0} не завяршылася: памочнік каманды перавысіў час чакання. Паспрабуйце зноў; калі гэта паўтараецца, увядзіце /logs і паведаміце апошнія радкі.'
+userMessages.rpc.slashCrashed: '/{0} не завяршылася: памочнік каманды аварыйна завяршыўся. Паспрабуйце зноў; увядзіце /logs, каб убачыць трасіроўку.'
+userMessages.turn.notAnswered: '{0}. Ваша паведамленне засталося без адказу.'
+userMessages.turn.withProvider: '{0} ({1})'
+userMessages.turn.code.auth.title: Правайдэр мадэлі адхіліў API-ключ
+userMessages.turn.code.auth.hint: Выпраўце ключ праз /model, потым /retry.
+userMessages.turn.code.authPermanent.title: Правайдэр мадэлі адхіліў API-ключ
+userMessages.turn.code.authPermanent.hint: Выпраўце ключ праз /model, потым /retry.
+userMessages.turn.code.billing.title: Правайдэр мадэлі паведамляе, што сродкі скончыліся
+userMessages.turn.code.billing.hint: Папоўніце рахунак або пераключыцеся праз /model.
+userMessages.turn.code.billingUnverified.title: Правайдэр мадэлі паведамляе, што сродкі скончыліся
+userMessages.turn.code.billingUnverified.hint: Папоўніце рахунак або пераключыцеся праз /model.
+userMessages.turn.code.contentPolicyBlocked.title: Правайдэр мадэлі адхіліў гэты запыт (палітыка змесціва)
+userMessages.turn.code.contentPolicyBlocked.hint: Перафармулюйце і адпраўце зноў.
+userMessages.turn.code.contextOverflow.title: Размова занадта доўгая для гэтай мадэлі
+userMessages.turn.code.contextOverflow.hint: Запусціце /compress, потым /retry.
+userMessages.turn.code.dataPolicyDenied.title: Гэтая мадэль можа навучацца на вашых даных, а ў гэтым чаце ёсць вынік падключанай праграмы
+userMessages.turn.code.dataPolicyDenied.hint: Пераключыцеся на мадэль без навучання праз /model або пачніце новы чат праз /new.
+userMessages.turn.code.formatError.title: Правайдэр мадэлі адхіліў фармат запыту
+userMessages.turn.code.formatError.hint: Паспрабуйце /retry; калі гэта паўтараецца, пераключыцеся праз /model.
+userMessages.turn.code.formatError.hintNoRetry: Выберыце іншую мадэль праз /model; калі гэта паўтараецца, пераключыцеся праз /model.
+userMessages.turn.code.localRuntimeUnavailable.title: Лакальны сервер мадэлі не запушчаны
+userMessages.turn.code.localRuntimeUnavailable.hint: Паспрабуйце /retry, калі ён запусціцца, або пераключыцеся праз /model.
+userMessages.turn.code.localRuntimeUnavailable.hintNoRetry: Запусціце лакальны сервер мадэлі (праграма Hermes для працоўнага стала або `hermes model` → Лакальныя мадэлі) або пераключыцеся праз /model.
+userMessages.turn.code.modelNotFound.title: Правайдэр мадэлі не ведае гэтай мадэлі
+userMessages.turn.code.modelNotFound.hint: Выберыце іншую мадэль праз /model.
+userMessages.turn.code.overloaded.title: Правайдэр мадэлі перагружаны
+userMessages.turn.code.overloaded.hint: Пачакайце трохі, потым /retry.
+userMessages.turn.code.payloadTooLarge.title: Запыт быў занадта вялікім для гэтай мадэлі
+userMessages.turn.code.payloadTooLarge.hint: Запусціце /compress, потым /retry.
+userMessages.turn.code.providerPolicyBlocked.title: Правайдэр мадэлі адхіліў гэты запыт (палітыка рахунку)
+userMessages.turn.code.providerPolicyBlocked.hint: Пераключыцеся праз /model.
+userMessages.turn.code.rateLimit.title: Правайдэр мадэлі абмяжоўвае частату запытаў
+userMessages.turn.code.rateLimit.hint: Пачакайце трохі, потым /retry.
+userMessages.turn.code.serverError.title: У правайдэра мадэлі ўзнікла ўнутраная памылка
+userMessages.turn.code.serverError.hint: Пачакайце трохі, потым /retry.
+userMessages.turn.code.sslCertVerification.title: Не ўдалося праверыць злучэнне з правайдэрам мадэлі (TLS)
+userMessages.turn.code.sslCertVerification.hint: Праверце сертыфікат эндпоінта, потым /retry.
+userMessages.turn.code.timeout.title: Правайдэр мадэлі не адказаў своечасова
+userMessages.turn.code.timeout.hint: Паспрабуйце /retry; калі гэта паўтараецца, пераключыцеся праз /model.
+userMessages.turn.code.timeout.hintNoRetry: Выберыце іншую мадэль праз /model; калі гэта паўтараецца, пераключыцеся праз /model.
+userMessages.turn.code.upstreamBlocked.title: Брандмаўэр/CDN перад правайдэрам мадэлі заблакаваў запыт
+userMessages.turn.code.upstreamBlocked.hint: Задайце User-Agent праз extra_headers правайдэра або пераключыцеся праз /model.
+userMessages.turn.code.upstreamRateLimit.title: Правайдэр мадэлі абмяжоўвае частату запытаў
+userMessages.turn.code.upstreamRateLimit.hint: Пачакайце трохі, потым /retry.
+userMessages.turn.layer.auth.title: Правайдэр мадэлі адхіліў уліковыя даныя
+userMessages.turn.layer.auth.hint: Выпраўце іх праз /model, потым /retry.
+userMessages.turn.layer.billing.title: Правайдэр мадэлі паведамляе, што сродкі скончыліся
+userMessages.turn.layer.billing.hint: Папоўніце рахунак або пераключыцеся праз /model.
+userMessages.turn.layer.disk.title: Дыск поўны, таму Hermes не змог захаваць ход
+userMessages.turn.layer.disk.hint: Вызваліце месца, потым /retry.
+userMessages.turn.layer.endpoint.title: Ваш кастам-эндпоінт мадэлі не адказаў
+userMessages.turn.layer.endpoint.hint: Праверце, ці працуе эндпоінт, потым /retry.
+userMessages.turn.layer.gateway.title: Hermes сутыкнуўся з унутранай памылкай падчас выканання гэтага ходу
+userMessages.turn.layer.gateway.hint: Адпраўце /retry; увядзіце /logs, каб убачыць трасіроўку.
+userMessages.turn.layer.gateway.hintNoRetry: Выберыце іншую мадэль праз /model; увядзіце /logs, каб убачыць трасіроўку.
+userMessages.turn.layer.provider.title: Правайдэр мадэлі вярнуў памылку
+userMessages.turn.layer.provider.hint: Адпраўце /retry або пераключыцеся праз /model.
+userMessages.turn.layer.provider.hintNoRetry: Выберыце іншую мадэль праз /model або пераключыцеся праз /model.
+userMessages.turn.layer.streaming.title: Злучэнне з правайдэрам мадэлі абарвалася падчас адказу
+userMessages.turn.layer.streaming.hint: Адпраўце /retry.
+userMessages.turn.layer.streaming.hintNoRetry: Выберыце іншую мадэль праз /model.
+userMessages.turn.fallback.title: Запыт не ўдаўся
+userMessages.turn.fallback.hint: Адпраўце /retry або пераключыцеся праз /model.
+userMessages.turn.fallback.hintNoRetry: Выберыце іншую мадэль праз /model або пераключыцеся праз /model.
+userMessages.promptTimeout.secret: 'Запыт сакрэтнага ўводу закрыты: адказу своечасова не было, таму крок, які яго патрабаваў, быў прапушчаны. Адпраўце запыт зноў, калі будзеце гатовыя ўвесці яго.'
+userMessages.promptTimeout.sudo: 'Запыт пароля закрыты: адказу своечасова не было, таму каманда была прапушчана. Адпраўце запыт зноў, калі будзеце гатовыя ўвесці яго.'
+userMessages.promptTimeout.vaultCode: 'Запыт кода праверкі закрыты: адказу своечасова не было, таму ўваход быў прапушчаны. Адпраўце запыт зноў, калі ў вас будзе код.'
+userMessages.promptTimeout.vaultSaveLogin: 'Запыт захавання ўваходу закрыты: адказу своечасова не было, таму нічога не захавалася. Адпраўце запыт зноў, калі будзеце гатовыя.'
+userMessages.promptTimeout.vaultUnlockPrompt: 'Запыт разблакіроўкі закрыты: адказу своечасова не было, таму менеджар пароляў застаўся заблакаваным. Адпраўце запыт зноў, калі будзеце гатовыя разблакіраваць яго.'
+userMessages.credential.currentProvider: цяперашні правайдэр
+userMessages.credential.missingKey: Для {0} не зададзены API-ключ, таму паведамленні не будуць адпраўляцца. Увядзіце /model, выберыце {0} і ўстаўце ключ (або запусціце /setup).
+userMessages.skills.noneInstalled: Скілы яшчэ не ўсталяваныя. Увядзіце /skills browse, каб убачыць каталог, або /skills install <name>.
+common.yes: так
+common.no: не
+common.cancel: адмена
+common.unknown: невядома
+session.status.setupRequired: патрабуецца наладка
+session.status.setupRunning: наладка выконваецца…
+session.status.startingAgent: запуск агента…
+session.status.waitingForInput: чаканне ўводу…
+session.status.switchingSession: пераключэнне сесіі…
+session.status.resuming: аднаўленне…
+session.status.interrupting: перапыненне…
+session.status.reconnecting: перападключэнне…
+session.status.restarting: перазапуск…
+session.status.stopped: спынена
+session.status.closingSession: закрыццё сесіі…
+session.status.approvalNeeded: патрабуецца зацвярджэнне
+session.status.sudoPasswordNeeded: патрабуецца пароль sudo
+session.status.secretInputNeeded: патрабуецца сакрэтны ўвод
+session.status.unlockVault: разблакіраваць {0}
+session.status.saveLogin: захаваць уваход для {0}
+session.status.verificationCode: код праверкі для {0}
+session.common.invalidResponse: 'няправільны адказ: {0}'
+session.common.interpolationFailed: 'не адпраўлена: {!…} не змог выканацца ({0}) — увод захаваны'
+session.lifecycle.newLiveSessionStarted: пачата новая жывая сесія
+session.lifecycle.backgroundFinished: фонавая сесія "{0}" завяршыла свой ход · Ctrl+X для пераключэння
+session.lifecycle.backgroundWaiting: фонавая сесія "{0}" чакае вашага адказу · Ctrl+X для пераключэння
+session.lifecycle.sessionTitleSet: 'назва сесіі ўсталявана: {0}'
+session.lifecycle.titleQueuedSuffix: ' (у чарзе, пакуль сесія ініцыялізуецца)'
+session.lifecycle.failedToSetTitle: 'не ўдалося ўсталяваць назву сесіі: {0}'
+session.lifecycle.switchSessions: пераключыць сесіі
+session.lifecycle.interruptBeforeSwitch: перапыніце бягучы ход, перш чым паспрабаваць {0}
+session.main.failedToStartLiveSession: не ўдалося запусціць новую жывую сесію
+session.main.invalidModelSwitchResponse: 'няправільны адказ: пераключэнне мадэлі'
+session.main.modelSwitched: мадэль → {0}
+session.main.widgetLive: віджэт /{0} актыўны — увядзіце /{0}, каб адкрыць
+session.main.widgetRemoved: віджэт /{0} выдалены (файл выдалены)
+session.main.widgetFailedToLoad: 'не ўдалося загрузіць віджэт {0}: {1}'
+session.main.clarifyQuestionsOne: '{0} пытанне'
+session.main.clarifyQuestionsOther: '{0} пытанняў'
+session.main.skipped: (прапушчана)
+session.main.voiceRec: ● ЗАПІС
+session.main.voiceStt: ◉ STT
+session.main.voiceOn: голас уключаны
+session.main.voiceOff: голас выключаны
+session.main.voiceTtsSuffix: ' [tts]'
+session.approval.denied: адмоўлена
+session.approval.approved: зацверджана ({0})
+session.input.dashboardNewSession: запуск новага чату на панэлі...
+session.input.voiceStillTranscribing: 'голас: яшчэ транскрыбуецца; паспрабуйце пазней'
+session.input.voiceModeOff: 'голас: рэжым выключаны — уключыце праз /voice on'
+session.input.voiceError: 'памылка голасу: {0}'
+session.input.sudoCancelled: sudo скасавана
+session.input.secretCancelled: увод сакрэту скасаваны
+session.input.vaultStaysLocked: '{0} застаецца заблакаваным'
+session.input.loginNotSaved: уваход для {0} не захаваны
+session.input.codeSkipped: код праверкі для {0} прапушчаны
+session.input.failedToOpenEditor: не ўдалося адкрыць рэдактар
+session.input.failedToOpenEditorWith: 'не ўдалося адкрыць рэдактар: {0}'
+session.input.yoloNeedsSession: yolo патрабуе актыўную сесію
+session.input.yoloOn: yolo уключаны
+session.input.yoloOff: yolo выключаны
+session.input.yoloToggleFailed: не ўдалося пераключыць yolo
+session.turn.interrupted: перапынена
+session.request.dangerousCommand: небяспечная каманда
+session.handoff.launching: запуск `hermes {0}`…
+session.handoff.launchError: 'памылка запуску hermes: {0}'
+session.handoff.exitedWithCode: hermes {0} завяршыўся з кодам {1}
+session.handoff.stillNoProvider: правайдэр усё яшчэ не настроены
+gatewayMsg.status.recoveringSession: аднаўленне сесіі…
+gatewayMsg.status.forgingSession: стварэнне сесіі…
+gatewayMsg.status.resumingMostRecent: аднаўленне апошняй…
+gatewayMsg.status.protocolWarning: папярэджанне пратаколу
+gatewayMsg.startup.querySkipped: 'запыт пры запуску прапушчаны: няма актыўнай сесіі'
+gatewayMsg.startup.imageAttachFailed: 'не ўдалося далучыць выяву пры запуску: {0}'
+gatewayMsg.startup.commandCatalogUnavailable: 'каталог каманд недаступны: {0}'
+gatewayMsg.clarify.timedOut: час выйшаў
+gatewayMsg.agents.workingNudge: субагенты працуюць · /agents для жывога прагляду
+gatewayMsg.goal.complete: ✓ мэта дасягнута
+gatewayMsg.goal.continuing: ↻ мэта працягваецца
+gatewayMsg.goal.paused: ⏸ мэта прыпынена
+gatewayMsg.billing.openLinkRemoteSpending: '💳 Адкрыйце гэтую спасылку, каб дазволіць Remote Spending:'
+gatewayMsg.billing.enterCode: 'Калі будзе запытана, увядзіце код: {0}'
+gatewayMsg.voice.stopPhrase: 'голас: стоп-фраза — галасавы чат завершаны'
+gatewayMsg.voice.noSpeechLimit: 'голас: маўленне не выяўлена 3 разы, бесперапынны рэжым спынены'
+gatewayMsg.wake.otherProfile: "фраза абуджэння для профілю '{0}' — запусціце: hermes -p {0} --tui"
+gatewayMsg.wake.failed: 'абуджэнне: {0}'
+gatewayMsg.protocol.noiseDetected: выяўлены шум пратаколу · /logs для прагляду
+gatewayMsg.protocol.noise: 'шум пратаколу: {0}'
+gatewayMsg.moa.refs: 'MoA: спасылкі {0}/{1}'
+gatewayMsg.moa.aggregating: 'MoA: агрэгацыя…'
+gatewayMsg.error.unknown: невядомая памылка
+libText.gateway.restarting: шлюз перазапускаецца
+libText.gateway.exited: шлюз завяршыў працу
+libText.gateway.exitedWithCode: шлюз завяршыў працу ({0})
+libText.gateway.websocketUnavailable: websocket шлюза недаступны
+libText.gateway.websocketConnectionFailed: не ўдалося падключыцца да websocket шлюза
+libText.gateway.websocketClosedDuringConnect: websocket шлюза закрыты ({0}) падчас падключэння
+libText.gateway.websocketClosed: websocket шлюза закрыты
+libText.gateway.websocketClosedWithCode: websocket шлюза закрыты ({0})
+libText.gateway.websocketStartupFailed: не ўдалося запусціць websocket шлюза
+libText.gateway.attachUrlChanged: URL далучэння шлюза зменены
+libText.gateway.closed: шлюз закрыты
+libText.gateway.error: 'памылка шлюза: {0}'
+libText.terminalSetup.mustRunLocally: Наладку тэрмінала {0} трэба выканаць на лакальнай машыне, а не ў сесіі SSH.
+libText.terminalSetup.settingsPathUnknown: Не ўдалося вызначыць шлях да налад {0} на гэтай платформе.
+libText.terminalSetup.keybindingsNotArray: "{0} keybindings.json не з'яўляецца масівам JSON: {1}"
+libText.terminalSetup.readFailed: 'Не ўдалося прачытаць прывязкі клавіш {0}: {1}'
+libText.terminalSetup.conflicts: 'Існуючыя прывязкі клавіш тэрмінала будуць канфліктаваць у {0}: {1}'
+libText.terminalSetup.alreadyConfigured: Прывязкі клавіш тэрмінала {0} ужо настроены.
+libText.terminalSetup.addedOne: Дададзена {0} {1} прывязка клавіш тэрмінала
+libText.terminalSetup.addedOther: Дададзена {0} {1} прывязак клавіш тэрмінала
+libText.terminalSetup.migratedOne: перанесена {0} састарэлая прывязка на кадаванне CSI u
+libText.terminalSetup.migratedOther: перанесена {0} састарэлых прывязак на кадаванне CSI u
+libText.terminalSetup.summaryIn: '{0} у {1}'
+libText.terminalSetup.configureFailed: 'Не ўдалося наладзіць скароты тэрмінала {0}: {1}'
+libText.terminalSetup.noSupportedIde: 'Не выяўлены падтрымліваны тэрмінал IDE. Падтрымліваюцца: VS Code, Cursor, Windsurf.'
+libText.terminalParity.ideSetup: Выяўлены тэрмінал {0} · запусціце /terminal-setup для найлепшай сумяшчальнасці Cmd+Enter / адмены
+libText.terminalParity.appleTerminal: Выяўлены Apple Terminal · выкарыстоўвайце /paste для запаснога варыянту буфера абмену толькі з выявамі, і паспрабуйце Ctrl+A / Ctrl+E / Ctrl+U, калі Cmd+←/→/⌫ перапісваецца
+libText.terminalParity.tmux: Выяўлены tmux · капіраванне/устаўка буфера абмену выкарыстоўвае passthrough, калі даступна; allow-passthrough паляпшае надзейнасць OSC52
+libText.terminalParity.remote: Выяўлена сесія SSH · тэкставы буфер абмену можа перадавацца праз OSC52, але буфер выяў і шляхі лакальных здымкаў экрана ўсё яшчэ залежаць ад машыны, на якой запушчаны Hermes
+libText.billingDialog.dismiss: Закрыць
+libText.billingDialog.topUp: Папоўніць
+libText.billingDialog.nousDetail: Ваш баланс крэдытаў Nous вычарпаны — папоўніце, каб працягнуць.
+libText.billingDialog.nousTitle: Крэдыты Nous скончыліся
+libText.billingDialog.yourProvider: ваш правайдэр
+libText.billingDialog.openBillingPage: Адкрыць старонку білінгу
+libText.billingDialog.switchProvider: Змяніць правайдэра
+libText.billingDialog.providerDetail: '{0} паведамляе, што вашы крэдыты або білінг вычарпаны.'
+libText.billingDialog.providerTitle: Крэдыты скончыліся · {0}
+libText.billingDialog.limitTitle: Дасягнуты ліміт
+libText.billingDialog.limitOpenTopup: Адкрыць /billing topup
+libText.billingDialog.limitSwitchTo: Пераключыцца на {0}
+libText.billingDialog.limitCreditsAdd: Або папоўніць крэдыты праз /billing topup.
+libText.billingDialog.limitCreditsBoth: Або папоўніць крэдыты і ўключыць Keep going у /billing topup.
+libText.billingDialog.limitCreditsUse: Або ўключыць Keep going у /billing topup, каб выкарыстоўваць свае крэдыты.
+libText.subagentTree.agentsOne: '{0} агент'
+libText.subagentTree.agentsOther: '{0} агентаў'
+libText.subagentTree.toolsOne: '{0} інструмент'
+libText.subagentTree.toolsOther: '{0} інструментаў'
+libText.subagentTree.tokens: '{0} ток'
+libText.text.showingLiveTail: паказваецца жывы хвост
+libText.text.omittedLinesChars: '[{0}; прапушчана {1} радкоў / {2} сімвалаў]'
+libText.text.omittedChars: '[{0}; прапушчана {1} сімвалаў]'
+libText.text.argsLabel: Аргументы
+libText.text.resultLabel: Вынік
+libText.text.errorLabel: Памылка
+libText.text.pasteLinesChip: '[{0} радкоў]'
+libText.text.clarifyHead: спытаць ({0} пытанняў)
+libText.text.clarifyAnswered: ✓ {0} → {1}
+libText.text.clarifyUnanswered: · {0} (няма адказу)
+libText.text.clarifyReason: ({0})
+libText.agentRows.starting: Запуск…
+libText.agentRows.agent: агент
+libText.agentRows.resultReady: вынік гатовы
+libText.messages.messageFallback: (паведамленне)
+libText.messages.longMessage: '{0} [доўгае паведамленне]'
+libText.messages.modelChanged: мадэль зменена
+libText.messages.resumedInterruptedTurn: працягнуты перарваны ход
+libText.messages.personalityChanged: асоба зменена
+libText.messages.backgroundProcessFinished: фонавы працэс завершаны
+libText.messages.backgroundAgentWorkFinished: праца фонавага агента завершана
+libText.messages.backgroundAgentsFinishedOne: '{0} фонавы агент завяршыў працу'
+libText.messages.backgroundAgentsFinishedOther: '{0} фонавых агентаў завяршылі працу'
+libText.attachments.imageToken: '[[ Выява {0} ]]'
+libText.attachments.audioToken: '[[ Аудыя: {0} ]]'
+libText.attachments.videoToken: '[[ Відэа: {0} ]]'
+libText.completion.unavailable: завяршэнне недаступна
+libText.completion.unavailableMeta: недаступна
+pickers.common.error: 'памылка: {0}'
+pickers.common.invalidResponse: 'няправільны адказ: {0}'
+pickers.common.moreAbove: ' ↑ яшчэ {0}'
+pickers.common.moreBelow: ' ↓ яшчэ {0}'
+pickers.common.filter: 'фільтр: {0}'
+pickers.common.typeToFilter: увядзіце для фільтра
+pickers.model.loading: загрузка мадэляў…
+pickers.model.noProviders: няма даступных правайдэраў
+pickers.model.failedToSaveKey: не ўдалося захаваць ключ
+pickers.model.pasteKeyToActivate: устаўце {0}, каб актываваць
+pickers.model.runHermesModelToConfigure: запусціце `hermes model`, каб наладзіць
+pickers.model.escQCancelHint: Esc/q скасаваць
+pickers.model.reasoning.none: няма (адключыць разважанне)
+pickers.model.reasoning.keepCurrent: Пакінуць бягучы ўзровень
+pickers.model.key.title: Наладзіць {0}
+pickers.model.key.pasteBelow: Устаўце ніжэй свой API-ключ (захоўваецца ў ~/.hermes/.env)
+pickers.model.key.empty: (пуста)
+pickers.model.key.saving: захаванне…
+pickers.model.key.hint: Enter захаваць · Ctrl+U ачысціць · Esc назад
+pickers.model.disconnect.title: Адключыць {0}?
+pickers.model.disconnect.removesCredentials: Гэта выдаліць захаваныя ўліковыя даныя для {0}.
+pickers.model.disconnect.reauthLater: Вы можаце пазней паўторна аўтэнтыфікавацца, выбраўшы яго зноў.
+pickers.model.disconnect.disconnecting: адключэнне…
+pickers.model.disconnect.hint: y/Enter пацвердзіць · n/Esc скасаваць
+pickers.model.provider.title: Выберыце правайдэра (крок 1/3)
+pickers.model.provider.subtitle: Поўныя ID мадэляў на наступным кроку · Enter, каб працягнуць
+pickers.model.provider.current: 'Бягучы: {0}'
+pickers.model.provider.unknown: (невядома)
+pickers.model.provider.noKey: (няма ключа)
+pickers.model.provider.needsSetup: (патрабуе налады)
+pickers.model.provider.modelCountOne: '{0} мадэль'
+pickers.model.provider.modelCountOther: '{0} мадэляў'
+pickers.model.provider.filterHint: увядзіце для фільтра · ↑/↓ выбар
+pickers.model.provider.warning: 'папярэджанне: {0}'
+pickers.model.provider.noMatches: няма адпаведных правайдэраў
+pickers.model.provider.hint: ↑/↓ выбар · Enter выбраць · ^d адключыць · Esc ачысціць/назад · q зачыніць
+pickers.model.plan.free: Бясплатны
+pickers.model.plan.basis: 1× = цана {0}
+pickers.model.plan.sectionRecommended: Рэкамендавана
+pickers.model.plan.sectionOther: Іншыя мадэлі
+pickers.model.plan.resetsIn: скідаецца праз {0}
+pickers.model.plan.limitReached: ліміт {0} дасягнуты
+pickers.model.plan.limitNames.day: дзённы
+pickers.model.plan.limitNames.month: месячны
+pickers.model.plan.limitNames.top_tier: месячны для вялікіх мадэляў
+pickers.model.plan.limitNames.week: тыднёвы
+pickers.model.plan.limitThenCredits: платныя мадэлі цяпер выкарыстоўваюць вашы крэдыты (аплата па меры выкарыстання)
+pickers.model.plan.limitThenCreditsLarge: Вялікія мадэлі цяпер выкарыстоўваюць вашы крэдыты (аплата па меры выкарыстання)
+pickers.model.plan.limitThenWait: да таго часу толькі бясплатныя мадэлі
+pickers.model.plan.limitThenWaitLarge: Вялікія мадэлі прыпынены да таго часу
+pickers.model.persist.label: 'захоўваць: {0}'
+pickers.model.persist.scopeGlobal: глабальна
+pickers.model.persist.scopeSession: сесія
+pickers.model.persist.toggleHint: ' · ^g пераключыць'
+pickers.model.persist.onlySuffix: ' толькі'
+pickers.model.effort.title: Намаганне разважання (крок 3/3)
+pickers.model.effort.subtitle: "{0} · прымяняецца пры пераключэнні (той жа аб'ём) · Esc назад"
+pickers.model.effort.hint: ↑/↓ выбраць · Enter пераключыць · Esc назад · q зачыніць
+pickers.model.modelStage.title: Выберыце мадэль (крок 2/3)
+pickers.model.modelStage.subtitle: '{0} · Esc назад'
+pickers.model.modelStage.unknownProvider: (невядомы правайдэр)
+pickers.model.modelStage.noMatches: няма мадэляў пад фільтр
+pickers.model.modelStage.noneListed: няма мадэляў для гэтага правайдэра
+pickers.model.modelStage.hint: ↑/↓ выбраць · Enter далей · Esc ачысціць/назад · q зачыніць
+pickers.model.modelStage.emptyHint: Esc назад · q зачыніць
+pickers.session.title: Сесіі
+pickers.session.loading: загрузка сесій…
+pickers.session.modelUnknown: мадэль?
+pickers.session.currentOrDefault: бягучая/па змаўчанні
+pickers.session.liveSessionsOne: '{0} актыўная сесія'
+pickers.session.liveSessionsOther: '{0} актыўных сесій'
+pickers.session.counts: '{0} актыўных · {1} можна працягнуць'
+pickers.session.age.today: сёння
+pickers.session.age.yesterday: учора
+pickers.session.age.daysAgo: '{0} дз. таму'
+pickers.session.status.idle: прастойвае
+pickers.session.status.starting: запускаецца
+pickers.session.status.waiting: чакае
+pickers.session.status.working: працуе
+pickers.session.errors.couldNotLoadResumable: не ўдалося загрузіць сесіі для працягу
+pickers.session.errors.alreadyClosed: сесія ўжо была зачынена
+pickers.session.errors.notAttached: гэты выгляд не прывязаны да той сесіі — нічога не зачынена
+pickers.session.row.new: новая
+pickers.session.row.draft: ✎ чарнавік
+pickers.session.row.startNew: Пачаць новую актыўную сесію
+pickers.session.row.current: бягучая
+pickers.session.row.untitled: (без назвы)
+pickers.session.row.closing: зачыняецца…
+pickers.session.row.deleting: выдаляецца…
+pickers.session.row.pressDAgain: націсніце d яшчэ раз, каб выдаліць
+pickers.session.row.messageCount: '{0} паведамл.'
+pickers.session.noOtherSessions: іншых сесій няма — Enter на +new, каб пачаць
+pickers.session.promptLabel: 'запыт › '
+pickers.session.draftModel: 'мадэль: {0}'
+pickers.session.selectNewPrefix: 'Выберыце '
+pickers.session.newRowMarker: +new
+pickers.session.selectNewSuffix: ' каб увесці запыт'
+pickers.session.hint.resumableLabel: 'Можна працягнуць:'
+pickers.session.hint.resume: ' працягнуць · '
+pickers.session.hint.delete: ' выдаліць'
+pickers.session.hint.newRowLabel: 'Новы радок:'
+pickers.session.hint.typePrompt: ' увесці запыт · '
+pickers.session.hint.start: ' пачаць · '
+pickers.session.hint.model: ' мадэль'
+pickers.session.hint.sessionRowLabel: 'Радок сесіі:'
+pickers.session.hint.switch: ' пераключыць · '
+pickers.session.hint.close: ' зачыніць'
+pickers.session.hint.move: ' перамясціць · '
+pickers.session.hint.new: ' новая · '
+pickers.session.hint.refresh: ' абнавіць · '
+pickers.pet.title: Петы
+pickers.pet.loading: загрузка петаў…
+pickers.pet.adopting: удачарэнне…
+pickers.pet.petCountOne: '{0} пет'
+pickers.pet.petCountOther: '{0} петаў'
+pickers.pet.noMatches: няма петаў, што адпавядаюць "{0}"
+pickers.pet.noneAvailable: няма даступных петаў
+pickers.pet.officialTag: ' · афіцыйны'
+pickers.pet.escCancelHint: Esc скасаваць
+pickers.pet.hint: ↑/↓ выбраць · Enter удачарыць · увядзіце для фільтра · Esc скасаваць
+hubs.list.moreAbove: ' ↑ яшчэ {0}'
+hubs.list.moreBelow: ' ↓ яшчэ {0}'
+hubs.list.errorLine: 'памылка: {0}'
+hubs.agents.title.spawnTree: Дрэва спаўнаў
+hubs.agents.title.pausedSuffix: ' · ⏸ прыпынена'
+hubs.agents.title.lastTurn: Апошні ход
+hubs.agents.title.replay: Паўтор {0}/{1}
+hubs.agents.title.finishedAt: ' · завершана {0}'
+hubs.agents.caps: ліміты d{0}/{1}
+hubs.agents.inheritModel: наследаваць
+hubs.agents.subagentFallback: субагент
+hubs.agents.empty: У гэтым ходзе няма субагентаў. Выклічце delegate_task, каб запоўніць дрэва.
+hubs.agents.timeline: Храналогія
+hubs.agents.processes: Працэсы
+hubs.agents.sort.depthFirst: парадак спаўну
+hubs.agents.sort.durationDesc: найпавольнейшыя
+hubs.agents.sort.status: статус
+hubs.agents.sort.toolsDesc: самыя актыўныя
+hubs.agents.filter.all: усе
+hubs.agents.filter.failed: няўдалыя
+hubs.agents.filter.leaf: лісты
+hubs.agents.filter.running: якія выконваюцца
+hubs.agents.status.completed: завершана
+hubs.agents.status.error: памылка
+hubs.agents.status.failed: няўдала
+hubs.agents.status.interrupted: перарвана
+hubs.agents.status.queued: у чарзе
+hubs.agents.status.running: выконваецца
+hubs.agents.status.timeout: тайм-аўт
+hubs.agents.section.budget: Бюджэт
+hubs.agents.section.files: Файлы
+hubs.agents.section.toolCalls: Выклікі інструментаў
+hubs.agents.section.output: Вывад
+hubs.agents.section.progress: Прагрэс
+hubs.agents.section.summary: Зводка
+hubs.agents.detail.depth: глыбіня
+hubs.agents.detail.model: мадэль
+hubs.agents.detail.toolsets: наборы інструментаў
+hubs.agents.detail.tools: інструменты
+hubs.agents.detail.toolsValue: '{0} (паддрэва {1})'
+hubs.agents.detail.subtree: паддрэва
+hubs.agents.detail.subtreeValueOne: '{0} агент · d{1} · ⚡{2}'
+hubs.agents.detail.subtreeValueOther: '{0} агентаў · d{1} · ⚡{2}'
+hubs.agents.detail.elapsed: прайшло
+hubs.agents.detail.iteration: ітэрацыя
+hubs.agents.detail.apiCalls: выклікі API
+hubs.agents.detail.tokens: токены
+hubs.agents.detail.tokensValue: '{0} уваход · {1} выхад'
+hubs.agents.detail.reasoningSuffix: ' · {0} разважанне'
+hubs.agents.detail.subtreeTokens: токены паддрэва
+hubs.agents.detail.filesMore: …+{0} яшчэ
+hubs.agents.diff.title: Розніца рэплею
+hubs.agents.diff.subtitle: базавы супраць кандыдата · esc/q зачыніць
+hubs.agents.diff.baseline: A · базавы
+hubs.agents.diff.candidate: B · кандыдат
+hubs.agents.diff.delta: Δ
+hubs.agents.diff.agents: агенты
+hubs.agents.diff.tools: інструменты
+hubs.agents.diff.depth: глыбіня
+hubs.agents.diff.duration: працягласць
+hubs.agents.diff.tokens: токены
+hubs.agents.flash.turnFinished: ход завершаны · аглядайце свабодна · q зачыніць
+hubs.agents.flash.replayLocked: рэжым рэплею — кіраванне адключана
+hubs.agents.flash.killing: спыняем {0}
+hubs.agents.flash.notFound: 'не знойдзена: {0}'
+hubs.agents.flash.killFailed: 'не ўдалося спыніць: {0}'
+hubs.agents.flash.killingSubtreeOne: спыняем паддрэва · {0} вузел
+hubs.agents.flash.killingSubtreeOther: спыняем паддрэва · {0} вузлоў
+hubs.agents.flash.spawningPaused: стварэнне прыпынена
+hubs.agents.flash.spawningResumed: стварэнне адноўлена
+hubs.agents.flash.pauseFailed: не ўдалося прыпыніць
+hubs.agents.flash.liveTurn: жывы ход
+hubs.agents.flash.replay: рэплей · {0}/{1}
+hubs.agents.hint.controlsLocked: ' · кіраванне заблакавана'
+hubs.agents.hint.controls: ' · e кіраваць · t сачыць · x спыніць · X паддрэва · p {0}'
+hubs.agents.hint.pause: прыпыніць
+hubs.agents.hint.resume: аднавіць
+hubs.agents.hint.footerReplay: Enter/d дэталі · e кіраваць · x спыніць · Esc назад
+hubs.agents.hint.footerLive: Enter/t сачыць · d дэталі · e кіраваць · x спыніць · Esc назад
+hubs.agents.hint.listNavReplay: Enter/→ дэталі
+hubs.agents.hint.listNavLive: Enter сачыць · d/→ дэталі
+hubs.agents.hint.list: ↑↓/jk рух · g/G верх/ніз · {0}{1} · s сартаванне:{2} · f фільтр:{3}{4} · q зачыніць
+hubs.agents.hint.history: ' · [ / ] гісторыя {0}/{1}'
+hubs.agents.hint.detail: ↑↓/jk пракрутка · PgUp/PgDn старонка · g/G верх/ніз · Esc/← назад да спісу{0} · q зачыніць
+hubs.agentsPanel.running: '{0} працуюць'
+hubs.agentsPanel.done: '{0} завершана'
+hubs.agentsPanel.liveAgents: '{0} актыўных агентаў'
+hubs.agentsPanel.procs: '{0} працэсаў'
+hubs.agentsPanel.procsDone: '{0} завершана'
+hubs.agentsPanel.moreHidden: ' · +{0} яшчэ'
+hubs.agentsPanel.processes: Працэсы
+hubs.agentsPanel.collapsedHint: ' · Ctrl+T разгарнуць · Ctrl+R аднавіць'
+hubs.agentsPanel.expandedHint: ' · Ctrl+T разгарнуць · Ctrl+R згарнуць'
+hubs.agentControls.queued: У чарзе для дачэрняга агента — будзе ўжыта на наступнай мяжы інструмента.
+hubs.agentControls.notQueued: 'Не ў чарзе: дачэрні агент завершыўся або больш не прымае кіраванне.'
+hubs.agentControls.notQueuedError: 'Не ў чарзе: {0}'
+hubs.agentControls.steerTitle: Кіраваць {0}
+hubs.agentControls.steerIntro: Кіраванне ставіцца ў чаргу на наступнай мяжы інструмента; бягучая праца не перарываецца.
+hubs.agentControls.queueing: Даданне ў чаргу…
+hubs.agentControls.steerHint: Enter у чаргу · Esc назад · чарнавік асноўнага поля ўводу захаваны
+hubs.agentControls.loadingTranscript: Загрузка жывога транскрыпта…
+hubs.agentControls.truncatedPrefix: '[апошнія 16 KiB]'
+hubs.agentControls.transcriptUnavailable: Жывы транскрыпт недаступны; дачэрні агент мог завершыцца. Прагрэс і вывад застаюцца ніжэй.
+hubs.agentControls.transcriptRefreshFailed: Не ўдалося абнавіць жывы транскрыпт.
+hubs.agentControls.transcriptTitle: Жывы транскрыпт
+hubs.skills.title: Хаб скілаў
+hubs.skills.loading: загрузка скілаў…
+hubs.skills.loadingOne: загрузка…
+hubs.skills.installing: усталяванне…
+hubs.skills.selectCategory: выберыце катэгорыю
+hubs.skills.categoryRow: '{0} · {1} скілаў'
+hubs.skills.skillCount: '{0} скіл(ы)'
+hubs.skills.emptyCategory: у гэтай катэгорыі няма скілаў
+hubs.skills.pathLine: 'шлях: {0}'
+hubs.skills.hintCancel: Esc/q скасаваць
+hubs.skills.hintCategory: ↑/↓ выбар · Enter адкрыць · 1-9,0 хутка · Esc/q скасаваць
+hubs.skills.hintSkill: ↑/↓ выбар · Enter адкрыць · 1-9,0 хутка · Esc назад · q зачыніць
+hubs.skills.hintSkillEmpty: Esc назад · q зачыніць
+hubs.skills.hintActions: i пераправерыць · x пераўсталяваць · Enter/Esc назад · q зачыніць
+hubs.plugins.title: Хаб плагінаў
+hubs.plugins.loading: загрузка плагінаў…
+hubs.plugins.updating: абнаўленне…
+hubs.plugins.empty: плагіны не ўсталяваны
+hubs.plugins.installHint: 'усталяваць: hermes plugins install owner/repo'
+hubs.plugins.status.disabled: адключаны
+hubs.plugins.status.notEnabled: не ўключаны
+hubs.plugins.bundledTag: ' [убудаваны]'
+hubs.plugins.userScope: '{0} плагін(ы) карыстальніка'
+hubs.plugins.bundledSuffix: ' · +{0} убудаваных (Tab)'
+hubs.plugins.allScope: усе {0} плагінаў
+hubs.plugins.hintClose: Esc/q зачыніць
+hubs.plugins.hintList: ↑/↓ выбар · Enter/Space пераключыць · Tab карыстальнік/усе · 1-9,0 хутка · Esc/q зачыніць
+secure.sudo.title: патрабуецца пароль sudo
+secure.secret.forEnvVar: для {0}
+secure.vault.unlockTitle: Разблакаваць {0} для гэтай сесіі
+secure.vault.unlockHint: майстар-пароль · схаваны · перадаецца толькі ў CLI кіраўніка · Esc пакідае зачыненым
+secure.vault.saveTitle: Захаваць ваш лагін {0}
+secure.vault.saveIdentifierHint: email або імя карыстальніка · далей пароль · Esc або пустое поле прапускае захаванне
+secure.vault.savePasswordTitle: Пароль для {0}
+secure.vault.savePasswordHint: схаваны · зашыфраваны на гэтай машыне для {0} · ніколі не паказваецца мадэлі
+secure.vault.codeTitle: Код праверкі для {0}
+secure.vault.codeHint: уводзіцца толькі на старонцы · ніколі не паказваецца мадэлі · Esc прапускае
+content.verbs.browser: прагляд
+content.verbs.clarify: удакладненне
+content.verbs.create_file: стварэнне файла
+content.verbs.delegate_task: дэлегаванне
+content.verbs.delete_file: выдаленне файла
+content.verbs.execute_code: выкананне кода
+content.verbs.image_generate: генерацыя
+content.verbs.list_files: пералік
+content.verbs.memory: запамінанне
+content.verbs.patch: праўка
+content.verbs.read_file: чытанне
+content.verbs.run_command: запуск
+content.verbs.search_code: пошук
+content.verbs.search_files: пошук
+content.verbs.terminal: тэрмінал
+content.verbs.web_extract: выманне
+content.verbs.web_search: пошук
+content.verbs.write_file: запіс
+content.fortunes.fortune01: вы на адзін чысты рэфактарынг ад яснасці
+content.fortunes.fortune02: маленькае перайменаванне сёння прадухіліць вялізны баг заўтра
+content.fortunes.fortune03: ваша наступнае каміт-паведамленне будзе бездакорным
+content.fortunes.fortune04: краёвы выпадак, які вы ігнаруеце, ужо вырашаны ў вашай галаве
+content.fortunes.fortune05: мінімальны дыф — максімальны спакой
+content.fortunes.fortune06: сёння смелыя выдаленні лепш за новыя абстракцыі
+content.fortunes.fortune07: патрэбны хелпер ужо ёсць у вашым кодзе
+content.fortunes.fortune08: вы паспееце выпусціць, перш чым перадумванне вас дагоніць
+content.fortunes.fortune09: тэсты вось-вось выратуюць вашага будучага сябе
+content.fortunes.fortune10: ваша інтуіцыя слушна падазроная да той адной галіны
+content.legendaryFortunes.legendary01: 'легендарны дроп: праўка ў адзін радок, з першай спробы'
+content.legendaryFortunes.legendary02: 'легендарны дроп: кожны няўстойлівы тэст праходзіць чыста'
+content.legendaryFortunes.legendary03: 'легендарны дроп: ваш дыф вучыць сам па сабе'
+content.faces.face01: (｡•́︿•̀｡)
+content.faces.face02: (◔_◔)
+content.faces.face03: (¬‿¬)
+content.faces.face04: ( •_•)>⌐■-■
+content.faces.face05: (⌐■_■)
+content.faces.face06: (´･_･`)
+content.faces.face07: ◉_◉
+content.faces.face08: (°ロ°)
+content.faces.face09: ( ˘⌣˘)♡
+content.faces.face10: ヽ(>∀<☆)☆
+content.faces.face11: ٩(๑❛ᴗ❛๑)۶
+content.faces.face12: (⊙_⊙)
+content.faces.face13: (¬_¬)
+content.faces.face14: ( ͡° ͜ʖ ͡°)
+content.faces.face15: ಠ_ಠ
+content.setup.title: Патрабуецца налада
+content.setup.intro: Hermes патрэбны правайдэр мадэлі, перш чым TUI зможа пачаць сесію.
+content.setup.actions: Дзеянні
+content.setup.setupRow: запусціць майстар першаснай налады на месцы (дадае правайдэра)
+content.setup.modelRow: выбраць мадэль (патрэбна сесія — спачатку дадайце правайдэра)
+content.setup.exitRow: выйсці і запусціць `hermes setup` уручную
+content.setup.footer: У дашбордзе старонка Models задае прадвызначэнне профілю; у Desktop гэта Settings -> Models.
+chatBits.branding.tagFull: Nous Research · Веснік лічбавых багоў
+chatBits.branding.tagMid: Веснік лічбавых багоў
+chatBits.branding.scanningSkills: сканаванне скілаў
+chatBits.branding.moreCategories: (і яшчэ {0} катэгорый…)
+chatBits.branding.moreToolsets: (і яшчэ {0} набораў інструментаў…)
+chatBits.branding.toolsOne: '{0} інструмент'
+chatBits.branding.toolsOther: '{0} інструментаў'
+chatBits.branding.lazy: (лянівы)
+chatBits.branding.disabled: адключана
+chatBits.branding.connecting: падключэнне
+chatBits.branding.configured: наладжана
+chatBits.branding.failed: памылка
+chatBits.branding.noSystemPrompt: Сістэмны промпт не загружаны.
+chatBits.branding.sessionLabel: 'Сесія: '
+chatBits.branding.availableTools: Даступныя інструменты
+chatBits.branding.availableSkills: Даступныя скілы
+chatBits.branding.inCategoriesOne: у {0} катэгорыі
+chatBits.branding.inCategoriesOther: у {0} катэгорыях
+chatBits.branding.systemPrompt: Сістэмны промпт
+chatBits.branding.charsSuffix: — {0} сімвалаў
+chatBits.branding.mcpServers: MCP-серверы
+chatBits.branding.connected: падключана
+chatBits.branding.toolsSummary: '{0} інструментаў'
+chatBits.branding.skillsSummary: '{0} скілаў'
+chatBits.branding.mcpSummary: '{0} MCP'
+chatBits.branding.helpHint: /help для камандаў
+chatBits.branding.commitsBehindOne: '! {0} каміт ззаду'
+chatBits.branding.commitsBehindOther: '! {0} камітаў ззаду'
+chatBits.branding.runPrefix: ' - запусціце '
+chatBits.branding.toUpdate: ' каб абнавіць'
+chatBits.thinking.thinking: Разважанне
+chatBits.thinking.toolCalls: Выклікі інструментаў
+chatBits.thinking.progress: Прагрэс
+chatBits.thinking.spawned: Запушчана
+chatBits.thinking.spawnTree: Дрэва запускаў
+chatBits.thinking.activity: Актыўнасць
+chatBits.thinking.subagentFallback: Субагент {0}
+chatBits.thinking.statusQueued: у чарзе
+chatBits.thinking.statusRunning: выконваецца
+chatBits.thinking.toolsOne: '{0} інструмент'
+chatBits.thinking.toolsOther: '{0} інструментаў'
+chatBits.thinking.tokShort: '{0} ток'
+chatBits.thinking.subtreeTools: +{0}т суб
+chatBits.thinking.spawnedSuffix: d{0} · усяго {1}
+chatBits.thinking.drafting: падрыхтоўка...
+chatBits.thinking.analyzingToolOutput: аналіз выніку інструмента…
+chatBits.thinking.argsHeader: 'Аргументы:'
+chatBits.thinking.approxTokens: ~{0} токенаў
+chatBits.thinking.approxTotal: ~{0} усяго
+chatBits.thinking.agentsToMonitor: (/agents для назірання)
+chatBits.thinking.agentsHint: (/agents)
+chatBits.messageLine.emptyToolResult: (пусты вынік інструмента)
+chatBits.messageLine.systemMessage: (сістэмнае паведамленне)
+chatBits.messageLine.chars: '{0} сімв.'
+chatBits.messageLine.longMessage: '[доўгае паведамленне]'
+chatBits.messageLine.pasteSection: 'Устаўлены тэкст #{0}'
+chatBits.messageLine.pasteSectionShowHint: '{0} радкоў · клік або Ctrl+P, каб паказаць'
+chatBits.messageLine.pasteSectionHideHint: '{0} радкоў · клік або Ctrl+P, каб схаваць'
+chatBits.messageLine.response: Адказ
+chatBits.todo.title: Задачы
+chatBits.todo.incompleteOne: · незавершана · {0} яшчэ чакае
+chatBits.todo.incompleteOther: · незавершана · {0} яшчэ чакае/у працы
+chatBits.queued.header: у чарзе ({0})
+chatBits.queued.editing: ' · рэдагаванне {0} · Ctrl+X выдаліць · Esc скасаваць'
+chatBits.queued.more: …і яшчэ {0}
+chatBits.entry.noTty: 'hermes-tui: няма TTY'
+chatBits.entry.memoryDump: 'hermes-tui: {0} памяці ({1}) — аўта-дамп купы → {2}'
+chatBits.entry.dumpFailed: (не ўдалося)
+chatBits.entry.exitingOom: 'hermes-tui: выхад, каб пазбегнуць OOM; перазапусціце для аднаўлення'
+chatBits.entry.heapClimbing: 'hermes-tui: купа хутка расце ({0}) — вялікі вынік інструмента або доўгая сесія могуць нагружаць памяць'
+billing.common.cancel: Скасаваць
+billing.common.back: Назад
+billing.common.manageOnPortal: Кіраваць на партале
+billing.common.noSavedCard: Няма захаванай карты
+billing.common.payment: 'Аплата: {0}'
+billing.common.invalid: няправільна
+billing.overview.title: Папоўніць · баланс {0}
+billing.overview.org: 'Арг.: {0}'
+billing.overview.autoReloadOn: 'Аўтапапаўненне: укл. (ніжэй {0} → {1})'
+billing.overview.autoReloadOff: 'Аўтапапаўненне: выкл.'
+billing.overview.needsBillingPermissions: Дзеянні з білінгам патрабуюць кагосьці з правамі білінгу (уладальнік, адмін або фінансавы адмін).
+billing.overview.remoteSpendingOff: Аддаленыя выдаткі выкл. для гэтай арг. — адмін білінгу можа ўключыць іх на старонцы Hermes Agent у партале.
+billing.overview.addFunds: Дадаць сродкі
+billing.overview.autoReload: Аўтапапаўненне
+billing.overview.monthlyLimit: Месячны ліміт
+billing.overview.card: 'Карта: {0}'
+billing.overview.noCardHint: Няма захаванай карты — «Дадаць сродкі» дапаможа дадаць яе.
+billing.overview.hint: ↑/↓ выбар · 1-{0} хуткі выбар · Enter пацвердзіць · Esc зачыніць
+billing.buy.title: Дадаць сродкі
+billing.buy.addCardOnPortal: Дадаць карту на партале
+billing.buy.checkAgain: Я дадаў — праверыць яшчэ раз
+billing.buy.customAmount: Іншая сума…
+billing.buy.refreshFailed: Не ўдалося абнавіць стан білінгу — паспрабуйце яшчэ раз праз момант.
+billing.buy.cardFound: '✓ Карта знойдзена: {0} — выберыце суму.'
+billing.buy.stillNoCard: Усё яшчэ няма захаванай карты — скончыце даданне на партале, потым праверце яшчэ раз.
+billing.buy.invalidPreset: Няправільны прасет.
+billing.buy.invalidAmount: Няправільная сума.
+billing.buy.addCardThenCheckAgain: Дадайце карту на старонцы білінгу, потым вярніцеся і выберыце «праверыць яшчэ раз».
+billing.buy.portalLinkFailed: Не ўдалося стварыць спасылку на партал — ваш партал наладжаны?
+billing.buy.enterCustomAmount: 'Увядзіце іншую суму:'
+billing.buy.typingHint: Enter пацвердзіць · Esc назад
+billing.buy.noSavedCardLine: Няма захаванай карты.
+billing.buy.addCardOnce: Дадайце карту адзін раз на старонцы білінгу партала — пасля гэтага можна папаўняць прама з тэрмінала.
+billing.buy.checkingForCard: Праверка карты…
+billing.buy.hint: ↑/↓ выбар · 1-{0} хуткі выбар · Enter пацвердзіць · Esc назад
+billing.confirm.title: Пацвердзіць куплю
+billing.confirm.total: 'Усяго: {0}'
+billing.confirm.portalCardCharged: З вашай карты, захаванай на партале, будуць спісаны сродкі.
+billing.confirm.authorization: Пацвярджаючы, вы дазваляеце Nous Research спісаць сродкі з вашай карты.
+billing.confirm.payNow: Аплаціць {0} зараз
+billing.confirm.hint: ↑/↓ выбар · Enter пацвердзіць · Y/N хутка · Esc назад
+billing.keepGoing.title: Працягваць на крэдытах?
+billing.keepGoing.body: Выкарыстоўваць крэдыты, калі ўключаны аб'ём вычарпаецца.
+billing.keepGoing.offNote: 'Выкл.: Hermes чакае скіду.'
+billing.keepGoing.turnOn: Уключыць
+billing.keepGoing.rowTurnOn: 'Працягваць на крэдытах: уключыць'
+billing.keepGoing.rowTurnOff: 'Працягваць на крэдытах: выключыць'
+billing.keepGoing.onLine: "Працягваць на крэдытах: укл. (выкарыстоўвае крэдыты, калі ўключаны аб'ём вычарпаецца)"
+billing.keepGoing.offLine: 'Працягваць на крэдытах: выкл. (Hermes чакае скіду)'
+billing.keepGoing.turnedOn: "✅ Працягваць на крэдытах: укл. Выкарыстоўвае крэдыты, калі ўключаны аб'ём вычарпаецца."
+billing.keepGoing.turnedOff: '✅ Працягваць на крэдытах: выкл. Hermes чакае скіду.'
+billing.stepUp.openingBrowser: Адкрываем браўзер, каб дазволіць аддаленыя выдаткі…
+billing.stepUp.notAllowed: '! Не ўдалося дазволіць аддаленыя выдаткі — гэта павінен ухваліць хтосьці з правамі білінгу (уладальнік, адмін або фінансавы адмін). З вашай карты не спісаны сродкі.'
+billing.stepUp.allowedResuming: ✓ Аддаленыя выдаткі дазволены — працягваем вашу куплю.
+billing.stepUp.stillNeedsApproval: '! Аддаленыя выдаткі ўсё яшчэ патрабуюць ухвалы — запусціце /billing topup, каб паспрабаваць яшчэ раз. З вашай карты не спісаны сродкі.'
+billing.stepUp.declined: Сродкі не спісаны. Запусціце /billing topup, калі хочаце дазволіць аддаленыя выдаткі.
+billing.stepUp.title: Дазволіць аддаленыя выдаткі
+billing.stepUp.waitingForBrowser: Чакаем ваш браўзер…
+billing.stepUp.approveInPage: Ухваліце на старонцы, якая толькі што адкрылася.
+billing.stepUp.heldHere: Ваша папаўненне на {0} чакае тут і працягнецца, калі вы скончыце.
+billing.stepUp.escCancel: Esc скасаваць
+billing.stepUp.grantedTitle: Аддаленыя выдаткі дазволены
+billing.stepUp.readyToFinish: Ваша папаўненне на {0} гатова да завяршэння.
+billing.stepUp.pressEnterToResume: Націсніце Enter, каб працягнуць
+billing.stepUp.grantedHint: Enter працягнуць · Esc скасаваць
+billing.stepUp.resuming: Працягваем ваша папаўненне на {0}…
+billing.stepUp.promptTitle: Аднаразовая наладка
+billing.stepUp.promptBody: Каб спісваць сродкі з гэтага тэрмінала, адзін раз дазвольце аддаленыя выдаткі.
+billing.stepUp.promptDetail: Гэта адкрые браўзер для аўтарызацыі, потым ваша папаўненне на {0} працягнецца прама тут.
+billing.stepUp.allow: Дазволіць аддаленыя выдаткі
+billing.stepUp.notNow: Не зараз
+billing.stepUp.promptHint: ↑/↓ выбар · Enter пацвердзіць · Y/N хутка · Esc скасаваць
+billing.autoReload.title: Аўтапапаўненне
+billing.autoReload.description: Аўтаматычна папаўняць баланс, калі ён нізкі.
+billing.autoReload.aDifferentCard: іншая картка
+billing.autoReload.yourCard: ваша картка
+billing.autoReload.manageCardOnPortal: Выкарыстаць захаваную картку — кіраваць на партале
+billing.autoReload.agreeAndTurnOn: Пагадзіцца і ўключыць
+billing.autoReload.turnOff: Выключыць
+billing.autoReload.thresholdError: 'Парог: {0}'
+billing.autoReload.reloadToError: 'Папаўняць да: {0}'
+billing.autoReload.reloadToMustExceedThreshold: Сума папаўнення павінна быць большай за парог.
+billing.autoReload.noCardManageOnPortal: 🔴 Няма захаванай карткі — кіруйце аплатай на партале.
+billing.autoReload.turnedOn: '✅ Аўтапапаўненне ўключана: ніжэй за {0} → папаўняць да {1}.'
+billing.autoReload.turnedOff: ✅ Аўтапапаўненне выключана.
+billing.autoReload.cardOnFile: 'Захаваная картка: {0}'
+billing.autoReload.distinctCardWarning: ⚠ Аўтапапаўненне спаганяе з {0} — не з вашай захаванай карткі.
+billing.autoReload.thresholdLabel: 'Калі баланс апускаецца ніжэй за:'
+billing.autoReload.reloadToLabel: 'Папаўняць баланс да:'
+billing.autoReload.authorization: Пацвярджаючы, вы дазваляеце Nous Research спаганяць {0}, калі баланс апускаецца ніжэй за парог. Выключыць можна ў любы час тут або на партале.
+billing.autoReload.hint: ↑/↓ перамяшчэнне · Tab змяніць поле · Enter далей/пацвердзіць · Esc назад
+billing.limit.title: Месячны ліміт выдаткаў
+billing.limit.usage: Выкарыстана {0} з {1} у гэтым месяцы
+billing.limit.usageDefaultCeiling: Выкарыстана {0} з {1} у гэтым месяцы (ліміт па змаўчанні)
+billing.limit.noCapVisible: Месячны ліміт не паказаны (кіруецца на партале).
+billing.limit.readOnly: Месячны ліміт усталёўваецца на партале — тут паказаны толькі для чытання.
+billing.limit.hint: ↑/↓ выбар · 1-{0} хуткі выбар · Enter пацвердзіць · Esc назад
+subscription.shared.periodEndFallback: канец разліковага перыяду
+subscription.shared.thisPlan: гэты план
+subscription.shared.yourNewPlan: ваш новы план
+subscription.shared.yourPlan: ваш план
+subscription.shared.theSelectedPlan: выбраны план
+subscription.shared.freePlan: Бясплатны
+subscription.shared.back: Назад
+subscription.shared.close: Закрыць
+subscription.shared.cancel: Скасаваць
+subscription.shared.manageOnPortal: Кіраваць на партале
+subscription.result.genericError: Нешта пайшло не так. Паспрабуйце яшчэ раз або кіруйце на партале.
+subscription.result.upgradeUnconfirmed: Не ўдалося пацвердзіць абнаўленне — з вашай карткі маглі спагнаць сродкі, а маглі і не. Запусціце /billing upgrade яшчэ раз, каб праверыць план, перш чым паўтарыць.
+subscription.result.verifyCard: Калі ласка, пацвердзіце картку на партале, каб завяршыць гэтае абнаўленне.
+subscription.result.cardDeclinedTryDifferent: Ваша картка адхілена — паспрабуйце іншую картку на партале.
+subscription.result.alreadyOn: Вы ўжо на {0}.
+subscription.result.upgraded: Абноўлена да {0}. Новыя месячныя крэдыты з'явяцца праз імгненне.
+subscription.result.requiresAction: Гэтае абнаўленне патрабуе дадатковай праверкі (3DS). Завяршыце яго на партале.
+subscription.result.paymentFailed: Ваша картка адхілена. Абнавіце спосаб аплаты на партале і паспрабуйце яшчэ раз.
+subscription.result.scopeStillDenied: Remote Spending усё яшчэ не актыўны для гэтага тэрмінала — аўтарызацыя не спрацавала. Паўтарыце або зрабіце гэтую змену на партале.
+subscription.result.couldNotPreview: Не ўдалося папярэдне прагледзець гэтую змену.
+subscription.result.cancellationScheduled: Запланавана — ваш план застаецца актыўным да канца разліковага перыяду, потым скасоўваецца. Сёння нічога не змяняецца.
+subscription.result.changeScheduled: Запланавана — ваш план не змяняецца сёння. Вы захоўваеце бягучы план да канца разліковага перыяду, потым ён зменіцца.
+subscription.result.resumed: Чаканая змена скасавана — вы застаецеся на бягучым плане.
+subscription.stepUpDenial.sessionRevoked: Ваша сесія скончылася — запусціце /portal, каб увайсці зноў, потым паўтарыце змену.
+subscription.stepUpDenial.remoteSpendingRevoked: Remote spending спынены для гэтага тэрмінала — перападключыцеся з партала, потым паўтарыце.
+subscription.stepUpDenial.rateLimited: Занадта шмат спроб — пачакайце імгненне, потым паспрабуйце яшчэ раз.
+subscription.stepUpDenial.notAllowed: Remote Spending не дазволены — хтосьці з правамі кіравання аплатай (уладальнік, адмін або фінансавы адмін) павінен гэта ўхваліць. Вы таксама можаце зрабіць гэтую змену на партале.
+subscription.status.freePlan: 'План: Бясплатны · толькі бясплатныя мадэлі'
+subscription.status.plan: 'План: {0}'
+subscription.status.transition: ' → {0}'
+subscription.status.left: ' · засталося {0}'
+subscription.status.renews: ' · працягнецца {0}'
+subscription.status.viewOnly: ' · толькі прагляд'
+subscription.status.cancels: скасоўваецца
+subscription.overview.scheduledChange: ⏳ Запланаваная змена
+subscription.overview.keepUntilThen: Вы захоўваеце {0} (і яго крэдыты) да таго часу.
+subscription.overview.freeNudge: Платныя мадэлі патрабуюць падпіскі. Аформіце яе, каб атрымаць доступ.
+subscription.overview.lowNudge: Нізкі баланс · засталося {0}. Папоўніце або абнавіце да перапынку падчас запуску.
+subscription.overview.lowNudgeAmountFallback: менш за $5
+subscription.overview.noPortalUrl: 🔴 Няма URL партала — кіруйце падпіскай на партале Nous.
+subscription.overview.keepPlanUndo: Пакінуць {0} (скасаваць гэтую змену)
+subscription.overview.changePlan: Змяніць план
+subscription.overview.cancelSubscription: Скасаваць падпіску
+subscription.overview.tierRow: '{0} · {1}/мес'
+subscription.overview.creditsPerMonth: ' · ${0} крэдытаў/мес'
+subscription.overview.startSubscription: Аформіць падпіску
+subscription.overview.org: 'Арг.: {0}'
+subscription.overview.hint: ↑/↓ выбар · Enter пацвердзіць · Esc зачыніць
+subscription.picker.title: Змяніць план
+subscription.picker.current: 'Бягучы: {0}. Выберыце план, каб убачыць эфект перад пацвярджэннем.'
+subscription.picker.noOtherPlans: Зараз няма іншых планаў для пераходу.
+subscription.picker.tierRow: '{0} · {1}/мес · {2}'
+subscription.picker.upgrade: абнаўленне
+subscription.picker.downgrade: паніжэнне
+subscription.picker.hint: ↑/↓ выбар · Enter прагляд · Esc назад
+subscription.confirm.titleCancellation: Пацвердзіць скасаванне
+subscription.confirm.titleChange: Пацвердзіць змену плана
+subscription.confirm.chipChargedNow: спагнана зараз
+subscription.confirm.chipScheduled: запланавана · не сёння
+subscription.confirm.working: Працую…
+subscription.confirm.payAndUpgrade: Аплаціць {0} і абнавіць зараз
+subscription.confirm.upgradeNowProrated: Абнавіць зараз (прапарцыйная аплата)
+subscription.confirm.scheduleChangeTo: Запланаваць змену на {0}
+subscription.confirm.cancelBody: Скасаваць {0} — ён застаецца актыўным да {1}, потым не будзе працягвацца.
+subscription.confirm.cancelKeepCredits: Вы захоўваеце рэшту крэдытаў за гэты перыяд. Вы можаце аднавіць падпіску да яго заканчэння.
+subscription.confirm.upgradeTo: Абнавіць да {0}.
+subscription.confirm.chargedNow: З вас спаганяюць {0} зараз (прапарцыйна).
+subscription.confirm.chargedProrated: З вас спаганяюць прапарцыйную суму зараз.
+subscription.confirm.creditsDelta: 'Змена месячных крэдытаў: {0}.'
+subscription.confirm.cardCharged: '{0} — картка вашай падпіскі — будзе спагнана.'
+subscription.confirm.cardChargedGeneric: Картка вашай падпіскі будзе спагнана.
+subscription.confirm.scheduledBody: Змена на {0} — уступіць у сілу {1}. Зараз без аплаты; вы захоўваеце бягучы план да таго часу.
+subscription.confirm.noOp: Вы ўжо на {0} — няма чаго змяняць.
+subscription.confirm.blockedFallback: Гэтую змену нельга зрабіць тут — кіруйце ёю на партале.
+subscription.confirm.hint: ↑/↓ выбар · Enter пацвердзіць · Esc назад
+subscription.resultScreen.titleApplying: Прымяняецца…
+subscription.resultScreen.titleStillApplying: Яшчэ прымяняецца
+subscription.resultScreen.titleDone: Гатова
+subscription.resultScreen.titleFailed: Не ўдалося завяршыць
+subscription.resultScreen.stillApplying: Ваша абнаўленне паспяховае і яшчэ прымяняецца — абнавіце праз момант.
+subscription.resultScreen.rerunHint: Перазапусціце /billing upgrade у любы час, каб прагледзець яго.
+subscription.resultScreen.openPortalToFinish: Адкрыйце партал, каб завяршыць
+subscription.resultScreen.hint: ↑/↓ выбар · Enter · Esc зачыніць
+subscription.stepUp.title: Аддаленае расходванне
+subscription.stepUp.promptBody: Для змены плана трэба, каб для гэтага тэрмінала было дазволена аддаленае расходванне. Дазвольце яго тут, потым працягніце.
+subscription.stepUp.promptNote: Хтосьці з правамі на білінг (уладальнік, адмін або фінансавы адмін) адобрыць гэта адзін раз у браўзеры.
+subscription.stepUp.waiting: Адкрываем ваш браўзер для зацвярджэння… завяршыце там, потым вярніцеся — нічога не спісваецца, пакуль вы не працягнеце.
+subscription.stepUp.granted: Аддаленае расходванне дазволена. Працягніце, каб завяршыць змену.
+subscription.stepUp.resuming: Прымяняем вашу змену…
+subscription.stepUp.allow: Дазволіць аддаленае расходванне
+subscription.stepUp.continue: Працягнуць
+subscription.stepUp.continueChange: Працягнуць змену
+subscription.stepUp.hintWaiting: Чакаем зацвярджэння… · Esc скасаваць
+subscription.stepUp.hintWorking: Працуем…
+subscription.stepUp.hint: ↑/↓ выбар · Enter · Esc назад
+subscription.team.title: Камандная падпіска
+subscription.team.orgFallback: камандная арганізацыя
+subscription.team.body: Гэты тэрмінал падключаны да {0}. Каманды працуюць на агульным балансе · выкарыстоўвайце /billing topup, каб дадаць сродкі.
+subscription.team.personalNote: Асабістыя падпіскі знаходзяцца ў вашым асабістым акаўнце.
+subscription.team.hint: Enter/Esc зачыніць
+connection.verb.authorize: Аўтарызаваць
+connection.verb.connect: Падключыць
+connection.verb.disable: Адключыць
+connection.verb.enable: Уключыць
+connection.verb.install: Усталяваць
+connection.verb.reconnect: Перападключыць
+connection.verb.remove: Выдаліць
+connection.verb.update: Абнавіць
+connection.launch.runs: 'Запускі: {0}'
+connection.launch.connectsTo: 'Падключаецца да: {0}'
+connection.launch.previously: 'Раней: {0}'
+connection.launch.workingDir: 'Працоўная дырэкторыя: {0}'
+connection.launch.env: 'Асяроддзе: {0}'
+connection.launch.scrollHint: ({0}-{1}/{2} · PgUp/PgDn)
+connection.namedAccount: Hermes назваў гэты акаўнт {0} як {1}. Пераймянуйце яго ў любы час.
+connection.header.account: '{0} · {1}'
+connection.header.moreToAnswer: Пасля гэтага трэба адказаць яшчэ на {0}.
+connection.field.set: Задаць
+connection.field.required: Патрабуецца {0}.
+connection.selector.skip: Прапусціць
+connection.selector.tryAgain: Паспрабаваць яшчэ раз
+connection.failure.expired: Спасылка састарэла.
+connection.failure.failed: Гэта не спрацавала.
+connection.status.finishing: Завяршаем…
+connection.status.working: Працуем…
+connection.status.pending: У чаканні…
+connection.authorized.title: Аўтарызавана. Інструменты недаступныя.
+connection.authorized.continue: Працягнуць
+connection.authorized.hint: Enter або Esc працягнуць
+connection.hint.finishing: Esc зачыніць · Ctrl+C спыніць ход
+connection.hint.browser: Enter адкрыць у браўзеры · Esc прапусціць · Ctrl+C спыніць ход
+connection.hint.working: Esc прапусціць · Ctrl+C спыніць ход
+connection.hint.retry: ←/→ выбар · Enter пацвердзіць · Esc прапусціць · Ctrl+C спыніць ход
+connection.hint.form: ↑/↓ або Tab перамяшчэнне · ←/→ выбар · Enter пацвердзіць · Esc прапусціць · Ctrl+C спыніць ход
+connection.notice.answerNotDelivered: Гэты адказ не дайшоў да Hermes. Паспрабуйце яшчэ раз.
+connection.notice.restartFailed: Hermes не змог запусціць гэта зноў. Паспрабуйце яшчэ раз.
+connection.notice.browserDidNotOpen: Браўзер не адкрыўся. Скапіруйце спасылку вышэй.
+journey.title: Падарожжа
+journey.subtitle: набытыя скілы і ўспаміны з часам
+journey.closeHint: Esc/q зачыніць
+journey.error: 'памылка: {0}'
+journey.loading: збіраем вашу карту навучання…
+journey.empty: Пакуль няма навучання — вашы набытыя скілы і ўспаміны пачнуць адлюстроўвацца тут, калі вы будзеце карыстацца Hermes.
+journey.noDetail: Дадатковых дэталяў пакуль не запісана.
+journey.notice.cannotEdit: нельга рэдагаваць
+journey.notice.noChanges: няма змен
+journey.confirmDelete: выдаліць {0}? y/N
+journey.slice.skillsOne: '{0} скіл'
+journey.slice.skillsOther: '{0} скілаў'
+journey.slice.memoriesOne: '{0} успамін'
+journey.slice.memoriesOther: '{0} успамінаў'
+journey.hint.item: ↑↓/jk пракрутка · PgUp/PgDn старонка · e рэдагаваць · d выдаліць · Esc/← назад · q зачыніць
+journey.hint.move: ↑↓/jk перамяшчэнне
+journey.hint.open: Enter/→ адкрыць
+journey.hint.edit: e рэдагаваць
+journey.hint.delete: d выдаліць
+journey.hint.topBottom: g/G верх/ніз
+journey.hint.close: q зачыніць
+canonical.controls.modelUsage: 'выкарыстанне: /model <model> [--provider <provider>] [--session]'
+canonical.controls.unsupportedModelOption: 'непадтрыманая кананічная опцыя мадэлі: {0}'
+canonical.controls.identityUnavailable: ідэнтычнасць выканання сесіі недаступная; перападключыцеся перад рэдагаваннем
+canonical.controls.compressedStale: сціснуты транскрыпт састарэў; адкрыйце сесію зноў
+canonical.controls.compressed: ✓ транскрыпт сціснуты
+canonical.controls.notAvailable: /{0} яшчэ недаступна на агульным шлюзе
+canonical.controls.launchToolsets: 'наборы інструментаў зафіксаваны пры запуску сесіі: {0}'
+canonical.controls.retryUnsupported: '/retry: паўтор не падтрымлівае медыя або невядомыя часткі змесціва'
+canonical.submit.correction: выпраўленне {0}
+canonical.submit.correctionRejected: выпраўленне адхілена — увод захаваны
+canonical.submit.admissionNotConfirmed: прыём не пацверджаны — увод захаваны; выкарыстоўвайце Alt+K, каб паўтарыць з той жа ідэнтычнасцю
+canonical.submit.statusAdmissionUnconfirmed: прыём не пацверджаны
+canonical.submit.executionUnconfirmed: 'статус выканання не пацверджаны: {0}'
+canonical.submit.legacyDelivery: надзейны прыём недаступны для гэтай сесіі — выкарыстоўваецца састарэлая дастаўка
+canonical.submit.legacyUnconfirmed: састарэлая дастаўка не пацверджана — увод захаваны; праверце сесію перад адпраўкай новага ўводу
+canonical.submit.legacyUnconfirmedWith: 'састарэлая дастаўка не пацверджана: {0} — увод захаваны; праверце сесію перад адпраўкай новага ўводу'
+canonical.submit.statusDeliveryUnconfirmed: дастаўка не пацверджана
+canonical.submit.deliveryNotResent: дастаўка не пацверджана — праверце сесію перад адпраўкай новага ўводу; захаваны ўвод не быў адпраўлены паўторна
+canonical.submit.busyTextOnly: папраўкі ў рэжыме занятасці прымаюць толькі тэкст — увод выявы захаваны; адпраўце яго праз /queue
+canonical.submit.inputRetained: 'увод захаваны: {0} — Alt+K паўтарае тую ж адпраўку'
+canonical.submit.imageNotSubmitted: 'выява не адпраўлена: {0} — увод захаваны'
+canonical.submit.statusImageNotSubmitted: выява не адпраўлена
+canonical.submit.interruptFailed: 'перапыненне не ўдалося: {0}'
+canonical.submit.startupQuerySwitched: 'запыт пры запуску прапушчаны: актыўная сесія змянілася'
+canonical.queue.unconfirmedPrefix: '[не пацверджана · Alt+K паўтор] '
+canonical.queue.serverRow: '[{0}] {1}'
+canonical.queue.lostRow: '[прыпынена: страчана пры перазапуску · ↑ выбар, Ctrl+X адхіліць] {0}'
+canonical.queue.discardFailed: 'не ўдалося адхіліць: {0}'
+canonical.queue.journalCleanupFailed: 'увод дастаўлены; ачыстка журнала не ўдалася: {0}'
+canonical.queue.notSavedQueueKept: 'увод не захаваны: {0} — чарга захавана'
+canonical.queue.notSavedOrderNotRestored: 'увод не захаваны: {0} — чарга захавана тут, але яе захаваны парадак не ўдалося аднавіць'
+canonical.queue.notSavedDraftKept: 'увод не захаваны: {0} — чарнавік захаваны'
+canonical.queue.statusInputNotSaved: увод не захаваны
+canonical.queue.unknownExecution: невядомае выкананне — Ctrl+X, каб адхіліць перад паўторам
+canonical.queue.invalidRecord: 'Няправільны запіс чакаючага ўводу: {0}'
+canonical.queue.clipboardImageFailed: 'не ўдалося атрымаць выяву з буфера абмену: {0}'
+canonical.queue.pasteNotApplied: 'устаўка адкінута: чарнавік, у які яна ўстаўлялася, знік'
+canonical.queue.imagesNotRestored: '{0} выяў з рэдагаванага запыту не далучаны паўторна (чарнавік змяніўся)'
+canonical.images.unsupported: 'Непадтрымліваемая выява: чакаюцца байты PNG, JPEG, GIF або WebP'
+canonical.images.tooLarge: Выява перавышае ліміт загрузкі 20 MiB
+canonical.images.notFound: 'Выява не знойдзена: {0}'
+canonical.images.noOwnerPath: Загрузка выявы не вярнула шлях уласніка
+canonical.launch.noTuiPolicy: шлюз не падтрымлівае палітыку сесіі tui; абнавіце/перазапусціце шлюз
+canonical.launch.unsupportedOptions: 'шлюз не падтрымлівае параметры запуску TUI: {0}'
+canonical.launch.noSourcePolicy: шлюз не падтрымлівае палітыку сесіі {0}; абнавіце/перазапусціце шлюз
+canonical.launch.unsupportedSessionOptions: 'шлюз не падтрымлівае гэтыя параметры сесіі: {0}'
+canonical.launch.invalidToolProgress: 'няправільны HERMES_TUI_TOOL_PROGRESS: {0}'
+connectors.title: Акаўнты канектараў
+connectors.loading: загрузка акаўнтаў…
+connectors.empty: Пакуль няма акаўнтаў канектараў. Націсніце a, каб дадаць.
+connectors.unnamedTag: (без назвы)
+connectors.retiredFolded: '{0} спыненых (Tab, каб паказаць)'
+connectors.retiredShown: '{0} спыненых паказана (Tab, каб схаваць)'
+connectors.status.active: актыўны
+connectors.status.expired: пратэрмінаваны
+connectors.status.failed: няўдалы
+connectors.status.inactive: неактыўны
+connectors.status.pending: у чаканні
+connectors.status.retired: спынены
+connectors.status.revoked: адкліканы
+connectors.rename.title: Перайменаваць акаўнт {0} {1}
+connectors.rename.hint: Enter захаваць · Esc скасаваць
+connectors.add.pickApp: Да якой праграмы дадаць акаўнт?
+connectors.add.pickHint: ↑/↓ выбар · Enter выбраць · Esc скасаваць
+connectors.add.noApps: Няма даступных канектараў для дадання.
+connectors.add.name: Назвіце новы акаўнт {0}
+connectors.add.nameHint: Enter падключыць · Esc скасаваць
+connectors.link.title: Падключыць акаўнт {0} {1}
+connectors.link.reconnectTitle: Перападключыць акаўнт {0} {1}
+connectors.link.waiting: Чакаем, пакуль вы завершыце ў браўзеры…
+connectors.link.hint: Enter адкрыць у браўзеры · Esc спыніць чаканне
+connectors.link.starting: Запуск…
+connectors.remove.confirm: Выдаліць акаўнт {0} {1}? Гэта выведзе Hermes з гэтага акаўнта.
+connectors.notice.connected: Акаўнт {0} {1} падключаны.
+connectors.notice.renamed: Перайменаваны ў {1} ({0}).
+connectors.notice.removed: Выдалены акаўнт {0} {1}.
+connectors.notice.notConnected: '{0} не падключыўся. Паспрабуйце яшчэ раз.'
+connectors.notice.stopped: Чаканне спынена. Спасылка ўсё яшчэ працуе, пакуль не скончыцца тэрмін яе дзеяння.
+connectors.notice.waitEnded: 'Чаканне спынена: тэрмін дзеяння спасылкі скончыўся. Спіс паказвае стан акаўнта.'
+connectors.notice.nameInvalid: Выкарыстоўвайце 1–32 малыя літары, лічбы або -, пачынаючы з літары або лічбы.
+connectors.notice.nameTaken: Гэтая назва ўжо выкарыстоўваецца.
+connectors.notice.retiredNoReconnect: Спынены акаўнт нельга перападключыць. Дадайце іншы акаўнт.
+connectors.notice.browserDidNotOpen: Браўзер не адкрыўся. Скапіруйце спасылку вышэй.
+connectors.hint: r перайменаваць · a дадаць · c перападключыць · x выдаліць · Tab спыненыя · Esc/q зачыніць
+connectors.hintHealthy: r перайменаваць · a дадаць · x выдаліць · Tab спыненые · Esc/q зачыніць
+connectors.errorLine: 'памылка: {0}'

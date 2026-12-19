@@ -161,6 +161,14 @@ def fetch_compare_branch(git_cmd: list[str], root: Path, branch: str, depth_args
     branches. ``main`` prefers upstream as the canonical reference; other branches go straight
     to origin, because a fork's branch usually has no upstream counterpart.
     """
+    from hermes_cli.update_source import configured_repo_url
+    url = configured_repo_url()
+    if url:
+        # Check the actual target without changing origin or its tracking refs.
+        ref = f"refs/hermes/update-check/{branch}"
+        print(f"→ Checking configured repository ({branch})...")
+        return _git(git_cmd, root, ["fetch", *depth_args, "--no-tags", url, f"+refs/heads/{branch}:{ref}"],
+                    **_uc()._no_prompt_git_kwargs()), ref
     if branch == "main":
         # A local probe (~6 ms) spares non-fork installs a failed network fetch (~0.3-1 s).
         if _git(git_cmd, root, ["remote", "get-url", "upstream"]).returncode == 0:
@@ -210,7 +218,9 @@ def report_shallow_verdict(git_cmd: list[str], root: Path, compare_branch: str) 
     from hermes_cli.config import recommended_update_command
     from hermes_cli.source_check import _github_compare_behind
 
-    counted = _github_compare_behind(head_sha, target_sha)
+    from hermes_cli.update_source import configured_repository
+    repo = configured_repository()
+    counted = _github_compare_behind(head_sha, target_sha, repo) if repo else _github_compare_behind(head_sha, target_sha)
     if counted == 0:
         # Local commits on top of the remote tip — not behind.
         print("✓ Already up to date.")
@@ -251,7 +261,8 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
     from hermes_cli.update_cmd_common import _record_stop
 
     if getattr(args, "branch", None):
-        return f"origin/{branch}", None, False, None
+        from hermes_cli.update_source import configured_repository
+        return f"origin/{branch}", None, False, configured_repository()
     root = _uc()._m().PROJECT_ROOT
     selected = _uc()._update_run_channel(args)
     original = deepcopy(channel_record(read_channel_config(Path(request["home"])), root))

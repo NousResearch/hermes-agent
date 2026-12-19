@@ -134,7 +134,7 @@ class SlashCommandsMixin:
                     run_deferred = state.release(clear_command=True)
                 if run_deferred:
                     try:
-                        self._shutdown_memory_for_state(state)
+                        state.shutdown_memory()
                     except Exception:
                         logger.warning(
                             "Deferred memory shutdown failed after /%s on ACP session %s",

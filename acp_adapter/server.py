@@ -764,21 +764,9 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         next_cursor = sessions[-1].session_id if has_more and sessions else None
         return ListSessionsResponse(sessions=sessions, next_cursor=next_cursor)
 
-    @staticmethod
-    def _shutdown_memory_for_state(state: SessionState) -> None:
-        shutdown = getattr(state.agent, "shutdown_memory_provider", None)
-        if not callable(shutdown):
-            return
-        # Forward the transcript so on_session_end sees the real conversation, not an empty list.
-        session_msgs = getattr(state.agent, "_session_messages", None)
-        if isinstance(session_msgs, list):
-            shutdown(session_msgs)
-        else:
-            shutdown()
-
     async def _run_memory_shutdown(self, state: SessionState, session_id: str, loop: asyncio.AbstractEventLoop) -> None:
         try:
-            await loop.run_in_executor(_executor, self._shutdown_memory_for_state, state)
+            await loop.run_in_executor(_executor, state.shutdown_memory)
         except Exception:
             logger.warning("Memory shutdown failed while closing ACP session %s", session_id, exc_info=True)
 

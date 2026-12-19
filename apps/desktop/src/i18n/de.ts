@@ -1806,7 +1806,13 @@ export const deOverrides = {
       windowX11FrameUnavailable: 'X11-Fensterrahmen nicht überprüfbar. Verwende einen Fenstermanager mit eigenem Rahmen pro Fenster oder sende nur Text.',
       windowX11Unavailable: 'Fenster können nicht aufgelistet werden. Prüfe, ob X11 oder XWayland läuft und xprop und xwininfo installiert sind.',
       windowListFailed: 'Offene Fenster konnten nicht aufgelistet werden.',
-      windowReattach: 'Das Fensterbild wurde nicht gesendet. Hänge das Fenster erneut an, um es mitzuschicken.'
+      windowReattach: 'Das Fensterbild wurde nicht gesendet. Hänge das Fenster erneut an, um es mitzuschicken.',
+      regionSelect: 'Bereich…',
+      regionSource: 'Aus',
+      regionHint: 'Ziehe über den Teil, der gesendet werden soll. Enter hängt ihn an; Esc behält das ganze Fenster.',
+      regionAttach: 'Bereich anhängen',
+      regionCancel: 'Ganzes Fenster behalten',
+      regionFailed: 'Der Bereich konnte nicht ausgeschnitten werden. Das ganze Fenster bleibt angehängt.'
     },
     credentials: {
       pasteKey: 'Schlüssel einfügen',

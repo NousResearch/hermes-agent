@@ -1806,7 +1806,13 @@ export const esOverrides = {
       windowX11FrameUnavailable: 'No se pueden verificar los marcos de X11. Usa un gestor que asigne un marco a cada ventana o envía solo texto.',
       windowX11Unavailable: 'No se pueden listar las ventanas. Comprueba que X11 o XWayland esté activo y que xprop y xwininfo estén instalados.',
       windowListFailed: 'No se pudieron listar las ventanas abiertas.',
-      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.'
+      windowReattach: 'La imagen de la ventana no se envió. Vuelve a adjuntar la ventana para incluirla.',
+      regionSelect: 'Región…',
+      regionSource: 'De',
+      regionHint: 'Arrastra sobre la parte que quieres enviar. Enter la adjunta; Esc conserva la ventana completa.',
+      regionAttach: 'Adjuntar región',
+      regionCancel: 'Conservar ventana completa',
+      regionFailed: 'No se pudo recortar esa región. La ventana completa sigue adjunta.'
     },
     credentials: {
       pasteKey: 'Pegar clave',

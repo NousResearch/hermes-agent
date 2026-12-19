@@ -1381,7 +1381,13 @@ export const en: Translations = {
       windowX11FrameUnavailable: 'Cannot verify X11 window frames. Use a window manager that gives each window its own frame, or send text only.',
       windowX11Unavailable: 'Cannot list windows. Check that X11 or XWayland is running and xprop and xwininfo are installed.',
       windowListFailed: 'Could not list open windows.',
-      windowReattach: 'The window image was not sent. Attach the window again to include it.'
+      windowReattach: 'The window image was not sent. Attach the window again to include it.',
+      regionSelect: 'Region…',
+      regionSource: 'From',
+      regionHint: 'Drag over the part to send. Enter attaches it; Esc keeps the whole window.',
+      regionAttach: 'Attach region',
+      regionCancel: 'Keep whole window',
+      regionFailed: 'That region could not be cut out. The whole window is still attached.'
     },
     credentials: {
       pasteKey: 'Paste key',

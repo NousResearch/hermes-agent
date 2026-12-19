@@ -1213,7 +1213,13 @@ export const jaOverrides = {
       windowX11FrameUnavailable: 'X11 のウィンドウ枠を確認できません。各ウィンドウに個別の枠を割り当てるウィンドウマネージャーを使うか、テキストのみを送信してください。',
       windowX11Unavailable: 'ウィンドウを一覧表示できません。X11 または XWayland が動作中で、xprop と xwininfo がインストールされているか確認してください。',
       windowListFailed: '開いているウィンドウを一覧表示できませんでした。',
-      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。'
+      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。',
+      regionSelect: '範囲…',
+      regionSource: '元',
+      regionHint: '送信する部分をドラッグで囲みます。Enter で添付、Esc でウィンドウ全体のままにします。',
+      regionAttach: '範囲を添付',
+      regionCancel: 'ウィンドウ全体のまま',
+      regionFailed: 'その範囲を切り出せませんでした。ウィンドウ全体が添付されたままです。'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',

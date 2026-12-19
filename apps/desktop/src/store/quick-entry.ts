@@ -148,6 +148,8 @@ export interface QuickEntryWindowAttachment {
   id: string
   label: string
   preview: string
+  /** Pixel size of the selected part when only a region of the window is attached. */
+  region?: { height: number; width: number }
 }
 
 /** What a quick-window submit carries back to the primary renderer. */

@@ -13,9 +13,13 @@ The first argument to `Hook` or `OutputHook` is the name in `provides_hooks`. Th
 
 ## approval [#approval]
 
+Approval request and resolution observer hooks.
+
 `from hermes_sdk import approval` or `from hermes_sdk.hooks import approval`
 
 ### approval.requested [#approval-requested]
+
+An approval is being evaluated. Automatic and coalesced decisions need not display a prompt. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(approval.requested)`.
 
@@ -28,6 +32,8 @@ See [`Hook`](./hook-types.md#hook), [`ApprovalRequested`](./hook-types.md#approv
 
 ### approval.resolved [#approval-resolved]
 
+An approval outcome is reported, including timeouts or cancellation. Do not assume one response per request notification. Dispatch: inline. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(approval.resolved)`.
 
 ```python
@@ -39,9 +45,13 @@ See [`Hook`](./hook-types.md#hook), [`ApprovalReported`](./hook-types.md#approva
 
 ## command [#command]
 
+Slash command dispatch hooks.
+
 `from hermes_sdk import command` or `from hermes_sdk.hooks import command`
 
 ### command.before_dispatch [#command-before_dispatch]
+
+A recognized slash command reaches canonical dispatch on CLI or gateway. Busy-agent shortcuts bypass this hook. Dispatch: bounded. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(command.before_dispatch)`.
 
@@ -54,9 +64,13 @@ See [`Hook`](./hook-types.md#hook), [`CommandSeen`](./hook-types.md#command-seen
 
 ## curator [#curator]
 
+Curator lifecycle observer hooks.
+
 `from hermes_sdk import curator` or `from hermes_sdk.hooks import curator`
 
 ### curator.finished [#curator-finished]
+
+A curator pass saved both reports. A scheduled attempt alone does not emit this event. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(curator.finished)`.
 
@@ -69,9 +83,13 @@ See [`Hook`](./hook-types.md#hook), [`CuratorFinished`](./hook-types.md#curator-
 
 ## gateway [#gateway]
 
+Gateway message ingress, admission, platform, and room hooks.
+
 `from hermes_sdk import gateway` or `from hermes_sdk.hooks import gateway`
 
 ### gateway.admitted [#gateway-admitted]
+
+An eligible message has been admitted to its profile, possibly before durable commit. Dispatch: awaited-bounded. Result: first `Handled` consumes the message, even without a reply; otherwise normal dispatch continues.
 
 Subscribe with `@plugin.on(gateway.admitted)`.
 
@@ -84,6 +102,8 @@ See [`Hook`](./hook-types.md#hook), [`Admitted`](./hook-types.md#admitted), [`Ha
 
 ### gateway.before_dispatch [#gateway-before_dispatch]
 
+A message arrives. Messaging ingress can run before sender authorization; do not assume a trusted identity or session. Dispatch: awaited. Result: first recognized action wins (`Skip`, `RewriteText`, or `Allow`); an explicit `Allow` ends selection, unlike `None`.
+
 Subscribe with `@plugin.on(gateway.before_dispatch)`.
 
 ```python
@@ -94,6 +114,8 @@ handler(ctx: HookContext, event: Inbound) -> Skip | RewriteText | Allow | None
 See [`Hook`](./hook-types.md#hook), [`Inbound`](./hook-types.md#inbound), [`GatewayAction`](./hook-types.md#gateway-action), [`Skip`](./hook-types.md#skip), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow), [`HookContext`](./plugin.md#hook-context).
 
 ### gateway.platform_event [#gateway-platform_event]
+
+A platform emits an authorized, normalized event. Interpret the payload by platform and event type, not as an adapter object. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(gateway.platform_event)`.
 
@@ -106,6 +128,8 @@ See [`Hook`](./hook-types.md#hook), [`PlatformEvent`](./hook-types.md#platform-e
 
 ### gateway.room.member_activity [#gateway-room-member_activity]
 
+A room member emits a live message, tool, request, or error event. Correlate by room, thread, and member; this is not the durable room log. Dispatch: stream-queue. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(gateway.room.member_activity)`.
 
 ```python
@@ -117,9 +141,13 @@ See [`Hook`](./hook-types.md#hook), [`RoomActivity`](./hook-types.md#room-activi
 
 ## input [#input]
 
+Human-input wait observer hooks. Note: shadows Python's builtin `input` when imported directly.
+
 `from hermes_sdk import input` or `from hermes_sdk.hooks import input`
 
 ### input.requested [#input-requested]
+
+Hermes starts waiting for a person. Track this wait by its own request ID, not an approval or prompt ID. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(input.requested)`.
 
@@ -132,6 +160,8 @@ See [`Hook`](./hook-types.md#hook), [`HumanWaitStarted`](./hook-types.md#human-w
 
 ### input.resolved [#input-resolved]
 
+A wait ends. The outcome describes how it ended, not what the person entered. Dispatch: inline. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(input.resolved)`.
 
 ```python
@@ -143,14 +173,18 @@ See [`Hook`](./hook-types.md#hook), [`HumanWaitEnded`](./hook-types.md#human-wai
 
 ## kanban [#kanban]
 
+Deprecated Kanban board dispatch, task, and worker observer hooks.
+
 `from hermes_sdk import kanban` or `from hermes_sdk.hooks import kanban`
 
 ### kanban.dispatch.tick [#kanban-dispatch-tick]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. A dispatch pass finished outside the board lock; distinguish a skipped lock from an idle board and a productive pass. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.dispatch.tick)`.
 
 ```python
-kanban.dispatch.tick: Hook[DispatchTick, None] = Hook('on_kanban_dispatch_tick', DispatchTick)
+kanban.dispatch.tick: Hook[DispatchTick, None] = Hook('on_kanban_dispatch_tick', DispatchTick, (), deprecated=True)
 handler(ctx: HookContext, event: DispatchTick) -> None
 ```
 
@@ -158,10 +192,12 @@ See [`Hook`](./hook-types.md#hook), [`DispatchTick`](./hook-types.md#dispatch-ti
 
 ### kanban.task.blocked [#kanban-task-blocked]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. A task entered the blocked state; reporting a reason does not schedule a retry. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.task.blocked)`.
 
 ```python
-kanban.task.blocked: Hook[TaskBlocked, None] = Hook('kanban_task_blocked', TaskBlocked)
+kanban.task.blocked: Hook[TaskBlocked, None] = Hook('kanban_task_blocked', TaskBlocked, (), deprecated=True)
 handler(ctx: HookContext, event: TaskBlocked) -> None
 ```
 
@@ -169,10 +205,12 @@ See [`Hook`](./hook-types.md#hook), [`TaskBlocked`](./hook-types.md#task-blocked
 
 ### kanban.task.claimed [#kanban-task-claimed]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. The dispatcher claimed a task; the worker has not necessarily started. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.task.claimed)`.
 
 ```python
-kanban.task.claimed: Hook[TaskClaimed, None] = Hook('kanban_task_claimed', TaskClaimed)
+kanban.task.claimed: Hook[TaskClaimed, None] = Hook('kanban_task_claimed', TaskClaimed, (), deprecated=True)
 handler(ctx: HookContext, event: TaskClaimed) -> None
 ```
 
@@ -180,10 +218,12 @@ See [`Hook`](./hook-types.md#hook), [`TaskClaimed`](./hook-types.md#task-claimed
 
 ### kanban.task.completed [#kanban-task-completed]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. A completion committed; treat the optional summary as handoff data, not a command. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.task.completed)`.
 
 ```python
-kanban.task.completed: Hook[TaskCompleted, None] = Hook('kanban_task_completed', TaskCompleted)
+kanban.task.completed: Hook[TaskCompleted, None] = Hook('kanban_task_completed', TaskCompleted, (), deprecated=True)
 handler(ctx: HookContext, event: TaskCompleted) -> None
 ```
 
@@ -191,10 +231,12 @@ See [`Hook`](./hook-types.md#hook), [`TaskCompleted`](./hook-types.md#task-compl
 
 ### kanban.task.updated [#kanban-task-updated]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. A task edit committed outside claim, complete, and block transitions; changed fields are names, not new values. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.task.updated)`.
 
 ```python
-kanban.task.updated: Hook[TaskUpdated, None] = Hook('on_kanban_task_updated', TaskUpdated)
+kanban.task.updated: Hook[TaskUpdated, None] = Hook('on_kanban_task_updated', TaskUpdated, (), deprecated=True)
 handler(ctx: HookContext, event: TaskUpdated) -> None
 ```
 
@@ -202,10 +244,12 @@ See [`Hook`](./hook-types.md#hook), [`TaskUpdated`](./hook-types.md#task-updated
 
 ### kanban.worker.claim_reclaimed [#kanban-worker-claim_reclaimed]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. An expired claim was reclaimed; extending the claim of a live worker does not count. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.worker.claim_reclaimed)`.
 
 ```python
-kanban.worker.claim_reclaimed: Hook[StaleClaim, None] = Hook('on_kanban_worker_stale_claim', StaleClaim)
+kanban.worker.claim_reclaimed: Hook[StaleClaim, None] = Hook('on_kanban_worker_stale_claim', StaleClaim, (), deprecated=True)
 handler(ctx: HookContext, event: StaleClaim) -> None
 ```
 
@@ -213,10 +257,12 @@ See [`Hook`](./hook-types.md#hook), [`StaleClaim`](./hook-types.md#stale-claim),
 
 ### kanban.worker.exited [#kanban-worker-exited]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. A sweep detected a worker exit; worker status and task completion are distinct. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.worker.exited)`.
 
 ```python
-kanban.worker.exited: Hook[WorkerExited, None] = Hook('on_kanban_worker_exited', WorkerExited)
+kanban.worker.exited: Hook[WorkerExited, None] = Hook('on_kanban_worker_exited', WorkerExited, (), deprecated=True)
 handler(ctx: HookContext, event: WorkerExited) -> None
 ```
 
@@ -224,10 +270,12 @@ See [`Hook`](./hook-types.md#hook), [`WorkerExited`](./hook-types.md#worker-exit
 
 ### kanban.worker.spawned [#kanban-worker-spawned]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. A worker PID was recorded; keep the callback short because the dispatcher can still hold the board lock. Dispatch: transition. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(kanban.worker.spawned)`.
 
 ```python
-kanban.worker.spawned: Hook[WorkerSpawned, None] = Hook('on_kanban_worker_spawned', WorkerSpawned)
+kanban.worker.spawned: Hook[WorkerSpawned, None] = Hook('on_kanban_worker_spawned', WorkerSpawned, (), deprecated=True)
 handler(ctx: HookContext, event: WorkerSpawned) -> None
 ```
 
@@ -235,9 +283,13 @@ See [`Hook`](./hook-types.md#hook), [`WorkerSpawned`](./hook-types.md#worker-spa
 
 ## model [#model]
 
+Main model request, auxiliary call, error classification, and output hooks.
+
 `from hermes_sdk import model` or `from hermes_sdk.hooks import model`
 
 ### model.classify_error [#model-classify_error]
+
+A failed call needs a recovery classification. Keep provider error details out of logs. Dispatch: inline. Result: first valid reason wins; omitted recovery hints differ from `False`; `None` defers to the provider and built-in classification.
 
 Subscribe with `@plugin.on(model.classify_error)`.
 
@@ -250,6 +302,8 @@ See [`Hook`](./hook-types.md#hook), [`ClassifyFailure`](./hook-types.md#classify
 
 ### model.output [#model-output]
 
+A final reply is ready for persistence or recovery. Only this hook supports `hold_stream=True`. Dispatch: bounded. Result: decline with `None` (not `""`); when SDK subscribers run on an unheld turn or hold the stream, nonempty strings chain in registration order; on a held turn an SDK callback failure withholds the reply.
+
 Subscribe with `@plugin.on(model.output)`.
 
 ```python
@@ -260,6 +314,8 @@ handler(ctx: HookContext, event: ModelOutput) -> str | None
 See [`OutputHook`](./hook-types.md#output-hook), [`ModelOutput`](./hook-types.md#model-output), [`HookContext`](./plugin.md#hook-context).
 
 ### model.auxiliary.finished [#model-auxiliary-finished]
+
+An auxiliary attempt returns, errors, or is cancelled. A returned stream is not a final token; usage may still be unavailable. Dispatch: bounded. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(model.auxiliary.finished)`.
 
@@ -272,6 +328,8 @@ See [`Hook`](./hook-types.md#hook), [`AuxFinished`](./hook-types.md#aux-finished
 
 ### model.auxiliary.started [#model-auxiliary-started]
 
+An auxiliary task such as titling starts a physical attempt. Scheduled work may have no parent turn. Dispatch: bounded. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(model.auxiliary.started)`.
 
 ```python
@@ -282,6 +340,8 @@ handler(ctx: HookContext, event: AuxSending) -> None
 See [`Hook`](./hook-types.md#hook), [`AuxSending`](./hook-types.md#aux-sending), [`HookContext`](./plugin.md#hook-context).
 
 ### model.request.failed [#model-request-failed]
+
+Hermes reports an attempt error or refusal before recovery. A response and a later refusal may concern the same attempt. Dispatch: bounded. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(model.request.failed)`.
 
@@ -294,6 +354,8 @@ See [`Hook`](./hook-types.md#hook), [`ApiFailed`](./hook-types.md#api-failed), [
 
 ### model.request.finished [#model-request-finished]
 
+A main response has been normalized. Read usage when present; absence does not mean zero tokens. Dispatch: bounded. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(model.request.finished)`.
 
 ```python
@@ -304,6 +366,8 @@ handler(ctx: HookContext, event: ApiReceived) -> None
 See [`Hook`](./hook-types.md#hook), [`ApiReceived`](./hook-types.md#api-received), [`HookContext`](./plugin.md#hook-context).
 
 ### model.request.started [#model-request-started]
+
+A main request has passed request middleware. An execution wrapper can still change what reaches the provider. Dispatch: bounded. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(model.request.started)`.
 
@@ -316,9 +380,13 @@ See [`Hook`](./hook-types.md#hook), [`ApiSending`](./hook-types.md#api-sending),
 
 ## review [#review]
 
+Automatic background memory and skill review hooks.
+
 `from hermes_sdk import review` or `from hermes_sdk.hooks import review`
 
 ### review.before_start [#review-before_start]
+
+Fires once per automatic memory/skill review (never `/refine`), after the review fork is built and before its first request. Dispatch: bounded (Python plugins only, fail-open). Result: `SkipSkills()` drops skill review (skipping a skill-only review or running a combined review memory-only); `None` reviews as configured.
 
 Subscribe with `@plugin.on(review.before_start)`.
 
@@ -331,9 +399,13 @@ See [`Hook`](./hook-types.md#hook), [`BackgroundReview`](./hook-types.md#backgro
 
 ## session [#session]
 
+Session lifecycle and viewer prompt hooks.
+
 `from hermes_sdk import session` or `from hermes_sdk.hooks import session`
 
 ### session.close [#session-close]
+
+A session reaches a boundary or closes. Gateway delivery is best effort. Dispatch: inline. Result: collects every nonblank `Notice` in registration order to display separately; notices cannot veto closure.
 
 Subscribe with `@plugin.on(session.close)`.
 
@@ -346,6 +418,8 @@ See [`Hook`](./hook-types.md#hook), [`SessionClosing`](./hook-types.md#session-c
 
 ### session.compacted [#session-compacted]
 
+History compaction committed. Use the live session ID; a previous ID is present only after rotation. Token counts can be absent. Dispatch: bounded. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(session.compacted)`.
 
 ```python
@@ -356,6 +430,8 @@ handler(ctx: HookContext, event: Compacted) -> None
 See [`Hook`](./hook-types.md#hook), [`Compacted`](./hook-types.md#compacted), [`HookContext`](./plugin.md#hook-context).
 
 ### session.deleted [#session-deleted]
+
+Sessions were removed. A retention pass can report several IDs together. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(session.deleted)`.
 
@@ -368,6 +444,8 @@ See [`Hook`](./hook-types.md#hook), [`SessionsDeleted`](./hook-types.md#sessions
 
 ### session.opened [#session-opened]
 
+A local session opens for creation or resume. Overlapping opens can coalesce; the first turn has its own wait budget. Dispatch: bounded. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(session.opened)`.
 
 ```python
@@ -378,6 +456,8 @@ handler(ctx: HookContext, event: SessionOpened) -> None
 See [`Hook`](./hook-types.md#hook), [`SessionOpened`](./hook-types.md#session-opened), [`HookContext`](./plugin.md#hook-context).
 
 ### session.reset [#session-reset]
+
+A new session replaces the previous one. Not every reset reports both old and new IDs. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(session.reset)`.
 
@@ -390,6 +470,8 @@ See [`Hook`](./hook-types.md#hook), [`SessionReset`](./hook-types.md#session-res
 
 ### session.started [#session-started]
 
+Hermes builds a fresh prompt with persistence enabled. Reconnecting to a session need not rebuild its prompt. Dispatch: bounded. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(session.started)`.
 
 ```python
@@ -400,6 +482,8 @@ handler(ctx: HookContext, event: SessionStarted) -> None
 See [`Hook`](./hook-types.md#hook), [`SessionStarted`](./hook-types.md#session-started), [`HookContext`](./plugin.md#hook-context).
 
 ### session.prompt.opened [#session-prompt-opened]
+
+The session owner opens a prompt for viewers. Parameters are redacted; observing an ID does not grant permission to answer. Dispatch: prompt-queue. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(session.prompt.opened)`.
 
@@ -412,6 +496,8 @@ See [`Hook`](./hook-types.md#hook), [`PromptOpened`](./hook-types.md#prompt-open
 
 ### session.prompt.settled [#session-prompt-settled]
 
+The owner removes or settles a prompt. Match by prompt ID and session; the answer is not included. Dispatch: prompt-queue. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(session.prompt.settled)`.
 
 ```python
@@ -423,9 +509,13 @@ See [`Hook`](./hook-types.md#hook), [`PromptSettled`](./hook-types.md#prompt-set
 
 ## skill [#skill]
 
+Skill lifecycle observer hooks.
+
 `from hermes_sdk import skill` or `from hermes_sdk.hooks import skill`
 
 ### skill.lifecycle [#skill-lifecycle]
+
+A skill operation such as loading, creating, patching, or archiving succeeds. This is not a filesystem watch. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(skill.lifecycle)`.
 
@@ -438,14 +528,18 @@ See [`Hook`](./hook-types.md#hook), [`SkillChanged`](./hook-types.md#skill-chang
 
 ## stream [#stream]
 
+Deprecated model streaming observer hooks.
+
 `from hermes_sdk import stream` or `from hermes_sdk.hooks import stream`
 
 ### stream.delta [#stream-delta]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. Visible text arrives (reasoning deltas require explicit opt-in); observers cannot edit what is displayed. Dispatch: stream-queue. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(stream.delta)`.
 
 ```python
-stream.delta: Hook[StreamDelta, None] = Hook('on_stream_delta', StreamDelta)
+stream.delta: Hook[StreamDelta, None] = Hook('on_stream_delta', StreamDelta, (), deprecated=True)
 handler(ctx: HookContext, event: StreamDelta) -> None
 ```
 
@@ -453,10 +547,12 @@ See [`Hook`](./hook-types.md#hook), [`StreamDelta`](./hook-types.md#stream-delta
 
 ### stream.ended [#stream-ended]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. The streaming attempt returns or encounters an error; its text can differ from the final transformed reply. Dispatch: stream-queue. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(stream.ended)`.
 
 ```python
-stream.ended: Hook[StreamEnded, None] = Hook('on_stream_end', StreamEnded)
+stream.ended: Hook[StreamEnded, None] = Hook('on_stream_end', StreamEnded, (), deprecated=True)
 handler(ctx: HookContext, event: StreamEnded) -> None
 ```
 
@@ -464,10 +560,12 @@ See [`Hook`](./hook-types.md#hook), [`StreamEnded`](./hook-types.md#stream-ended
 
 ### stream.started [#stream-started]
 
+Deprecated: existing plugins continue to work, but new plugin PRs cannot subscribe to this hook. A streaming attempt begins; start and delta queues drain independently. Dispatch: stream-queue. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(stream.started)`.
 
 ```python
-stream.started: Hook[StreamStarted, None] = Hook('on_stream_start', StreamStarted)
+stream.started: Hook[StreamStarted, None] = Hook('on_stream_start', StreamStarted, (), deprecated=True)
 handler(ctx: HookContext, event: StreamStarted) -> None
 ```
 
@@ -475,9 +573,13 @@ See [`Hook`](./hook-types.md#hook), [`StreamStarted`](./hook-types.md#stream-sta
 
 ## subagent [#subagent]
 
+Delegated subagent lifecycle observer hooks.
+
 `from hermes_sdk import subagent` or `from hermes_sdk.hooks import subagent`
 
 ### subagent.started [#subagent-started]
+
+The parent requests a child run after attaching it. Execution and a matching stop are not guaranteed. Dispatch: inline. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(subagent.started)`.
 
@@ -490,6 +592,8 @@ See [`Hook`](./hook-types.md#hook), [`ChildRequested`](./hook-types.md#child-req
 
 ### subagent.stopped [#subagent-stopped]
 
+The parent finalizes a child result. Tool history summarizes activity rather than exposing a raw trace. Dispatch: inline. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(subagent.stopped)`.
 
 ```python
@@ -501,9 +605,13 @@ See [`Hook`](./hook-types.md#hook), [`ChildFinished`](./hook-types.md#child-fini
 
 ## terminal [#terminal]
 
+Terminal command output transform hooks.
+
 `from hermes_sdk import terminal` or `from hermes_sdk.hooks import terminal`
 
 ### terminal.transform_output [#terminal-transform_output]
+
+Terminal output has been annotated but not yet truncated. Dispatch: bounded. Result: when SDK subscribers are present, `ReplaceOutput` strings (including `""`) chain in registration order; subsequent length and cleanup rules still apply.
 
 Subscribe with `@plugin.on(terminal.transform_output)`.
 
@@ -516,9 +624,13 @@ See [`Hook`](./hook-types.md#hook), [`TerminalOutput`](./hook-types.md#terminal-
 
 ## tool [#tool]
 
+Tool proposal, execution, and result hooks.
+
 `from hermes_sdk import tool` or `from hermes_sdk.hooks import tool`
 
 ### tool.before_call [#tool-before_call]
+
+A proposed tool call reaches policy evaluation after `tool.edit_args`, legacy callbacks, and final argument validation. Dispatch: guard (phase `decide`). Result: return `ToolBlock`, `RequestApproval`, or `None`; blocks beat approval requests, and requesting approval never grants it.
 
 Subscribe with `@plugin.on(tool.before_call)`.
 
@@ -531,6 +643,8 @@ See [`Hook`](./hook-types.md#hook), [`ToolProposed`](./hook-types.md#tool-propos
 
 ### tool.edit_args [#tool-edit_args]
 
+A proposed tool call enters the edit phase before legacy callbacks and `tool.before_call`. Unrepresentable payloads are skipped here. Dispatch: guard (phase `edit`). Result: return `ModifyArgs` to shallow-merge patches in registration order before final validation, or `None` to abstain.
+
 Subscribe with `@plugin.on(tool.edit_args)`.
 
 ```python
@@ -541,6 +655,8 @@ handler(ctx: HookContext, event: ToolProposed) -> ModifyArgs | None
 See [`Hook`](./hook-types.md#hook), [`ToolProposed`](./hook-types.md#tool-proposed), [`ModifyArgs`](./hook-types.md#modify-args), [`HookContext`](./plugin.md#hook-context).
 
 ### tool.finished [#tool-finished]
+
+A call produced an outcome. Blocked or failed calls can arrive without a start. Use `tool.transform_result` to change text. Dispatch: bounded. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(tool.finished)`.
 
@@ -553,6 +669,8 @@ See [`Hook`](./hook-types.md#hook), [`ToolFinished`](./hook-types.md#tool-finish
 
 ### tool.started [#tool-started]
 
+An authorized call is about to run. Use this instead of a guard for metrics; it does not guarantee completion. Dispatch: bounded. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(tool.started)`.
 
 ```python
@@ -563,6 +681,8 @@ handler(ctx: HookContext, event: ToolStarted) -> None
 See [`Hook`](./hook-types.md#hook), [`ToolStarted`](./hook-types.md#tool-started), [`HookContext`](./plugin.md#hook-context).
 
 ### tool.transform_result [#tool-transform_result]
+
+A result is headed for model context after outcome observers. Early returns can bypass this step. Dispatch: bounded. Result: when SDK subscribers are present, `ReplaceResult` strings (including `""`) chain in registration order; all declines preserve the original result.
 
 Subscribe with `@plugin.on(tool.transform_result)`.
 
@@ -575,9 +695,13 @@ See [`Hook`](./hook-types.md#hook), [`ToolResultReady`](./hook-types.md#tool-res
 
 ## transcription [#transcription]
 
+Speech transcription override hooks.
+
 `from hermes_sdk import transcription` or `from hermes_sdk.hooks import transcription`
 
 ### transcription.before_start [#transcription-before_start]
+
+The speech provider is selected but has not yet run. The recording and provider are fixed. Dispatch: inline. Result: last string wins independently for model, language, and prompt; empty language or prompt clears it.
 
 Subscribe with `@plugin.on(transcription.before_start)`.
 
@@ -590,9 +714,13 @@ See [`Hook`](./hook-types.md#hook), [`Transcribing`](./hook-types.md#transcribin
 
 ## turn [#turn]
 
+Agent turn lifecycle hooks.
+
 `from hermes_sdk import turn` or `from hermes_sdk.hooks import turn`
 
 ### turn.before_start [#turn-before_start]
+
+Hermes assembles turn input, not each provider retry. Context accompanies the user message rather than editing the system prompt. Dispatch: bounded. Result: first nonblank `BlockTurn` veto wins; otherwise `AddContext` contributions join in order separated by blank lines.
 
 Subscribe with `@plugin.on(turn.before_start)`.
 
@@ -605,6 +733,8 @@ See [`Hook`](./hook-types.md#hook), [`TurnInput`](./hook-types.md#turn-input), [
 
 ### turn.before_verify [#turn-before_verify]
 
+The agent edited code and is about to finish, below the verification nudge limit. Dispatch: bounded. Result: first nonblank `ContinueTurn` message keeps the turn going; otherwise it finishes.
+
 Subscribe with `@plugin.on(turn.before_verify)`.
 
 ```python
@@ -615,6 +745,8 @@ handler(ctx: HookContext, event: VerifyStop) -> ContinueTurn | None
 See [`Hook`](./hook-types.md#hook), [`VerifyStop`](./hook-types.md#verify-stop), [`ContinueTurn`](./hook-types.md#continue-turn), [`HookContext`](./plugin.md#hook-context).
 
 ### turn.end [#turn-end]
+
+A turn ends or an interrupted session is cleaned up. The `InterruptedCleanup` variant may lack a turn ID; do not count these as unique sessions. Dispatch: bounded. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(turn.end)`.
 
@@ -627,6 +759,8 @@ See [`Hook`](./hook-types.md#hook), [`TurnEnded`](./hook-types.md#turn-ended), [
 
 ### turn.interim_message [#turn-interim_message]
 
+An interim message is selected for delivery. Check whether it already streamed before displaying it again. Dispatch: stream-queue. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(turn.interim_message)`.
 
 ```python
@@ -638,6 +772,8 @@ See [`Hook`](./hook-types.md#hook), [`InterimMessage`](./hook-types.md#interim-m
 
 ### turn.interrupted [#turn-interrupted]
 
+The gateway interrupts a running agent. This is not a guarantee that all background work has stopped. Dispatch: inline. Result: observer-only (returns ignored).
+
 Subscribe with `@plugin.on(turn.interrupted)`.
 
 ```python
@@ -648,6 +784,8 @@ handler(ctx: HookContext, event: LoopStopped) -> None
 See [`Hook`](./hook-types.md#hook), [`LoopStopped`](./hook-types.md#loop-stopped), [`HookContext`](./plugin.md#hook-context).
 
 ### turn.reply_ready [#turn-reply_ready]
+
+A nonempty, uninterrupted reply reaches finalization after transformation with persistence enabled. This is not an API attempt counter. Dispatch: bounded. Result: observer-only (returns ignored).
 
 Subscribe with `@plugin.on(turn.reply_ready)`.
 

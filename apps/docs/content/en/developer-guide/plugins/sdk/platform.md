@@ -26,6 +26,9 @@ class ChatInfo:
 
 Authorized human Discord DM text, without client, attachments or raw event.
 
+Experimental: subject to replacement by generic ingress in a follow-up and
+not covered by the SDK no-removal ratchet.
+
 `from hermes_sdk.platform import DirectMessage`
 
 ```python
@@ -40,6 +43,9 @@ class DirectMessage:
 ## GraphNotification [#graph-notification]
 
 Verified Graph change, without client state, routing config or the raw webhook body.
+
+Experimental: subject to replacement by generic ingress in a follow-up and
+not covered by the SDK no-removal ratchet.
 
 `from hermes_sdk.platform import GraphNotification`
 
@@ -78,12 +84,14 @@ class Outbound:
 
 ## Platform [#platform]
 
-Declare a text transport for one profile. Supply functions or bound methods.
+Declare an outbound-text-only transport for one profile. Supply functions or bound methods.
 
-`available` checks dependencies with zero arguments or the plugin's services.
-`connect` receives a reconnect flag
-and returns whether the connection succeeded. The gateway calls `disconnect`
-when it stops the adapter. Use plugin setup for activation-wide resources.
+`Platform` currently supports outbound text delivery only (no generic
+inbound message or media attachment contract). `available` checks
+dependencies with zero arguments or the plugin's services. `connect`
+receives a reconnect flag and returns whether the connection succeeded. The
+gateway calls `disconnect` when it stops the adapter. Use plugin setup for
+activation-wide resources.
 
 `from hermes_sdk.platform import Platform`
 
@@ -104,6 +112,9 @@ See [`Services`](./plugin.md#services), [`Outbound`](./platform.md#outbound), [`
 ## PlatformHandler [#platform-handler]
 
 One typed listener bound by the gateway when the adapter connects.
+
+Experimental: subject to replacement by generic ingress in a follow-up and
+not covered by the SDK no-removal ratchet.
 
 `from hermes_sdk.platform import PlatformHandler`
 

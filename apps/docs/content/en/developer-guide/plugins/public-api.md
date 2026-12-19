@@ -66,6 +66,7 @@ with a name allows that one name only.
 | `hermes_sdk.platform` | whole module | developer-guide / plugins docs |
 | `hermes_sdk.providers` | whole module | developer-guide / plugins docs |
 | `hermes_sdk.surface` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.testing` | whole module | developer-guide / plugins docs |
 | `hermes_secret_port` | whole module | developer-guide / plugins docs |
 | `hermes_state` | `AsyncSessionDB` | developer-guide / plugins docs |
 | `hermes_state` | `DEFAULT_DB_PATH` | developer-guide / plugins docs |

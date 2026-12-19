@@ -56,6 +56,14 @@ class LlmService(Protocol): ...
 LlmService.complete(messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
 ```
 
+## MediaKind [#media-kind]
+
+`from hermes_sdk import MediaKind`
+
+```python
+MediaKind = Literal['audio', 'images', 'videos']
+```
+
 ## ModelServices [#model-services]
 
 Storage for a model package. Resolve the directory inside each provider call.
@@ -98,6 +106,18 @@ A sign-in operation Hermes could not complete. The message is safe to show the u
 
 ```python
 OAuthError(message: str, reason: OAuthFailure = 'failed')
+```
+
+See [`OAuthFailure`](./plugin.md#oauth-failure).
+
+## OAuthFailure [#oauth-failure]
+
+`refused`: an undeclared client or host, or a sign-in nobody can answer. `failed`: retry later.
+
+`from hermes_sdk import OAuthFailure`
+
+```python
+OAuthFailure = Literal['sign_in_required', 'refused', 'failed']
 ```
 
 ## OAuthResponse [#oauth-response]
@@ -175,6 +195,16 @@ Remove the stored grant from this profile. `False` when there was none.
 OAuthService.sign_out(client: str) -> bool
 ```
 
+## OAuthState [#oauth-state]
+
+`sign_in_needed`: the plugin changed its `oauth:` entry since the user signed in.
+
+`from hermes_sdk import OAuthState`
+
+```python
+OAuthState = Literal['signed_in', 'signed_out', 'sign_in_needed', 'revoked']
+```
+
 ## OAuthStatus [#oauth-status]
 
 The stored sign-in for one declared client, without any token.
@@ -184,6 +214,8 @@ The stored sign-in for one declared client, without any token.
 ```python
 OAuthStatus(client: str, state: OAuthState, expires_at: float | None = None)
 ```
+
+See [`OAuthState`](./plugin.md#oauth-state).
 
 ### OAuthStatus.signed_in [#oauth-status-signed-in]
 
@@ -625,9 +657,10 @@ class Services:
     redaction: RedactionService
     policy: PolicyService
     oauth: OAuthService
+    state: StateService
 ```
 
-See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service), [`PolicyService`](./plugin.md#policy-service), [`OAuthService`](./plugin.md#oauth-service).
+See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service), [`PolicyService`](./plugin.md#policy-service), [`OAuthService`](./plugin.md#oauth-service), [`StateService`](./plugin.md#state-service).
 
 ### Services.has_provider [#services-has-provider]
 
@@ -657,6 +690,8 @@ Put `MEDIA:<path>` on its own line in a reply to deliver a file from it.
 ```python
 Services.media_dir(kind: MediaKind) -> Path
 ```
+
+See [`MediaKind`](./plugin.md#media-kind).
 
 ## SessionService [#session-service]
 
@@ -739,6 +774,34 @@ Release an acquired resource even if a later setup step fails.
 SetupContext.on_cleanup(callback: Callable[[], None]) -> None
 ```
 
+## StateService [#state-service]
+
+Read, write and delete durable JSON key/value state owned by this plugin.
+
+`from hermes_sdk import StateService`
+
+```python
+class StateService(Protocol): ...
+```
+
+### StateService.get [#state-service-get]
+
+```python
+StateService.get(key: str, default: object = None) -> object
+```
+
+### StateService.set [#state-service-set]
+
+```python
+StateService.set(key: str, value: object) -> None
+```
+
+### StateService.delete [#state-service-delete]
+
+```python
+StateService.delete(key: str) -> None
+```
+
 ## ToolCall [#tool-call]
 
 The calling chat and its optional task. A task can change within one chat.
@@ -797,21 +860,14 @@ These local type names describe callbacks and declarations. They are not imports
 
 ```python
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
-_F = TypeVar('_F', bound=Callable[..., object])
 ModelFactory = Callable[[ModelServices], 'ProviderProfile']
 SpeechFactory = Callable[[Services], 'TTSProvider | TranscriptionProvider']
 Setup = Callable[[SetupContext], Callable[[], None] | None]
-_Setup = TypeVar('_Setup', bound=Setup)
-_Output = TypeVar('_Output', bound=OutputHandler)
-_Event = TypeVar('_Event')
-_Answer = TypeVar('_Answer')
 Handler = Callable[[HookContext, _Event], _Answer]
 RpcHandler = Callable[[RpcContext, Mapping[str, object]], object]
 CliScalar = str | int | float | bool
-CliValue = CliScalar | tuple[CliScalar, ...] | None
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]
 CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | None]
-Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc
 DirectHandler = Callable[[DirectMessage], Awaitable[None]]
 GraphHandler = Callable[[GraphNotification], Awaitable[None]]
 Provider = BrowserProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource

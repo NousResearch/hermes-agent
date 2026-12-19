@@ -25,7 +25,29 @@ ModelOutput(
 )
 ```
 
+## ACTIVE_HOOKS [#active-hooks]
+
+Native names of the 41 active non-deprecated hooks.
+
+`from hermes_sdk.hooks import ACTIVE_HOOKS`
+
+```python
+ACTIVE_HOOKS: frozenset[str] = frozenset(hook.name for hook in _BY_PHASE.values() if not hook.deprecated)
+```
+
+## DEPRECATED_HOOKS [#deprecated-hooks]
+
+Native names of the 11 deprecated legacy hooks (8 Kanban, 3 stream).
+
+`from hermes_sdk.hooks import DEPRECATED_HOOKS`
+
+```python
+DEPRECATED_HOOKS: frozenset[str] = frozenset(hook.name for hook in _BY_PHASE.values() if hook.deprecated)
+```
+
 ## AddContext [#add-context]
+
+Append context text alongside the user message for the current turn.
 
 `from hermes_sdk.hooks import AddContext`
 
@@ -34,6 +56,8 @@ AddContext(text: str)
 ```
 
 ## Admitted [#admitted]
+
+Snapshot of a gateway message admitted to a profile.
 
 `from hermes_sdk.hooks import Admitted`
 
@@ -54,6 +78,8 @@ See [`SessionKey`](./hook-types.md#session-key), [`Arguments`](./hook-types.md#a
 
 ## Allow [#allow]
 
+Explicitly allow an inbound gateway message and stop further gateway selection.
+
 `from hermes_sdk.hooks import Allow`
 
 ```python
@@ -61,6 +87,8 @@ Allow()
 ```
 
 ## ApiFailed [#api-failed]
+
+Model attempt error or refusal snapshot emitted before recovery.
 
 `from hermes_sdk.hooks import ApiFailed`
 
@@ -95,6 +123,8 @@ ApiFailed(
 See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments).
 
 ## ApiReceived [#api-received]
+
+Normalized main model response snapshot emitted after a provider call.
 
 `from hermes_sdk.hooks import ApiReceived`
 
@@ -142,6 +172,8 @@ ApiRequestId = NewType('ApiRequestId', str)
 
 ## ApiSending [#api-sending]
 
+Main model request snapshot emitted after request middleware.
+
 `from hermes_sdk.hooks import ApiSending`
 
 ```python
@@ -179,6 +211,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## Approval [#approval]
 
+Common fields for approval request and resolution snapshots.
+
 `from hermes_sdk.hooks import Approval`
 
 ```python
@@ -203,6 +237,8 @@ Approval(
 See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id).
 
 ## ApprovalReported [#approval-reported]
+
+Snapshot emitted when an approval outcome is reported.
 
 `from hermes_sdk.hooks import ApprovalReported`
 
@@ -231,6 +267,8 @@ ApprovalReported(
 See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id), [`Json`](./hook-types.md#json).
 
 ## ApprovalRequested [#approval-requested]
+
+Snapshot emitted when an approval check is being evaluated.
 
 `from hermes_sdk.hooks import ApprovalRequested`
 
@@ -294,6 +332,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## Aux [#aux]
 
+Common fields for auxiliary model task attempt snapshots.
+
 `from hermes_sdk.hooks import Aux`
 
 ```python
@@ -323,6 +363,8 @@ Aux(
 See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id).
 
 ## AuxFinished [#aux-finished]
+
+Auxiliary model outcome snapshot emitted on return, error, or cancellation.
 
 `from hermes_sdk.hooks import AuxFinished`
 
@@ -364,6 +406,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## AuxSending [#aux-sending]
 
+Auxiliary model request snapshot emitted when an attempt starts.
+
 `from hermes_sdk.hooks import AuxSending`
 
 ```python
@@ -401,6 +445,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## BackgroundReview [#background-review]
 
+Routing snapshot passed to `review.before_start` before an automatic review fork runs.
+
 `from hermes_sdk.hooks import BackgroundReview`
 
 ```python
@@ -423,6 +469,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## BlockTurn [#block-turn]
 
+Veto a turn in `turn.before_start` with an explanation message.
+
 `from hermes_sdk.hooks import BlockTurn`
 
 ```python
@@ -430,6 +478,8 @@ BlockTurn(message: str)
 ```
 
 ## Call [#call]
+
+Common fields for tool-call lifecycle snapshots.
 
 `from hermes_sdk.hooks import Call`
 
@@ -453,6 +503,8 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## Child [#child]
 
+Common parent and child coordinates for delegated subagent snapshots.
+
 `from hermes_sdk.hooks import Child`
 
 ```python
@@ -470,6 +522,8 @@ Child(
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
 ## ChildFinished [#child-finished]
+
+Snapshot emitted when a parent session finalizes a child subagent result.
 
 `from hermes_sdk.hooks import ChildFinished`
 
@@ -493,6 +547,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## ChildRequested [#child-requested]
 
+Snapshot emitted when a parent session requests and attaches a child subagent.
+
 `from hermes_sdk.hooks import ChildRequested`
 
 ```python
@@ -514,6 +570,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## Classification [#classification]
 
+Recovery classification and optional retry/fallback hints for a failed model API call.
+
 `from hermes_sdk.hooks import Classification`
 
 ```python
@@ -531,6 +589,8 @@ Classification(
 See [`FailoverReason`](./hook-types.md#failover-reason), [`InputJson`](./hook-types.md#input-json).
 
 ## ClassifyFailure [#classify-failure]
+
+Failed model call details passed to `model.classify_error` for recovery classification.
 
 `from hermes_sdk.hooks import ClassifyFailure`
 
@@ -556,6 +616,8 @@ See [`Arguments`](./hook-types.md#arguments).
 
 ## CommandSeen [#command-seen]
 
+Observed slash command snapshot emitted before canonical dispatch.
+
 `from hermes_sdk.hooks import CommandSeen`
 
 ```python
@@ -575,6 +637,8 @@ CommandSeen(
 See [`SessionKey`](./hook-types.md#session-key).
 
 ## Compacted [#compacted]
+
+Snapshot emitted after conversation history compaction commits.
 
 `from hermes_sdk.hooks import Compacted`
 
@@ -597,6 +661,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## ContinueTurn [#continue-turn]
 
+Keep a turn running in `turn.before_verify` with a continuation message.
+
 `from hermes_sdk.hooks import ContinueTurn`
 
 ```python
@@ -613,6 +679,8 @@ ConversationId = NewType('ConversationId', str)
 
 ## CuratorFinished [#curator-finished]
 
+Snapshot emitted after a curator pass writes both reports.
+
 `from hermes_sdk.hooks import CuratorFinished`
 
 ```python
@@ -625,6 +693,8 @@ CuratorFinished(
 ```
 
 ## DispatchTick [#dispatch-tick]
+
+Snapshot emitted after a Kanban dispatch pass finishes outside the board lock.
 
 `from hermes_sdk.hooks import DispatchTick`
 
@@ -652,6 +722,8 @@ Event(*, present: frozenset[str] = frozenset(), empty_ids: frozenset[str] = froz
 ```
 
 ## FailoverReason [#failover-reason]
+
+Canonical recovery classification returned by `model.classify_error`.
 
 `from hermes_sdk.hooks import FailoverReason`
 
@@ -704,6 +776,8 @@ See [`Skip`](./hook-types.md#skip), [`RewriteText`](./hook-types.md#rewrite-text
 
 ## Handled [#handled]
 
+Consume an admitted gateway message, optionally sending a reply.
+
 `from hermes_sdk.hooks import Handled`
 
 ```python
@@ -722,6 +796,7 @@ Hook(
     event: type[_E_co],
     actions: tuple[type, ...] = (),
     phase: Literal['observe', 'transform', 'edit', 'decide'] = 'observe',
+    deprecated: bool = False,
 )
 ```
 
@@ -740,6 +815,8 @@ Hook.restore(data: dict[str, object]) -> _E_co
 ```
 
 ## HumanWaitEnded [#human-wait-ended]
+
+Snapshot emitted when a human-input wait ends with an outcome.
 
 `from hermes_sdk.hooks import HumanWaitEnded`
 
@@ -762,6 +839,8 @@ See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#ses
 
 ## HumanWaitStarted [#human-wait-started]
 
+Snapshot emitted when Hermes begins waiting for human input.
+
 `from hermes_sdk.hooks import HumanWaitStarted`
 
 ```python
@@ -781,6 +860,8 @@ HumanWaitStarted(
 See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
 
 ## Inbound [#inbound]
+
+Inbound gateway message snapshot passed to `gateway.before_dispatch`.
 
 `from hermes_sdk.hooks import Inbound`
 
@@ -811,6 +892,8 @@ InputJson: TypeAlias = bool | int | float | str | None | list['InputJson'] | tup
 
 ## InterimMessage [#interim-message]
 
+Interim assistant message selected for delivery mid-turn.
+
 `from hermes_sdk.hooks import InterimMessage`
 
 ```python
@@ -832,6 +915,8 @@ InterimMessage(
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
 ## InterruptedCleanup [#interrupted-cleanup]
+
+`TurnEnded` variant emitted when cleaning up an interrupted session without a turn ID.
 
 `from hermes_sdk.hooks import InterruptedCleanup`
 
@@ -871,6 +956,8 @@ class InvalidResult(TypeError): ...
 
 ## Job [#job]
 
+Common fields for deprecated Kanban task and worker lifecycle events.
+
 `from hermes_sdk.hooks import Job`
 
 ```python
@@ -898,6 +985,8 @@ Json: TypeAlias = bool | int | float | str | None | tuple['Json', ...] | Mapping
 
 ## LoopStopped [#loop-stopped]
 
+Snapshot emitted when the gateway interrupts a running agent loop.
+
 `from hermes_sdk.hooks import LoopStopped`
 
 ```python
@@ -924,6 +1013,8 @@ MemberId = NewType('MemberId', str)
 
 ## ModifyArgs [#modify-args]
 
+Shallow-merge a nonempty mapping of replacements into a proposed tool call's arguments.
+
 `from hermes_sdk.hooks import ModifyArgs`
 
 ```python
@@ -933,6 +1024,8 @@ ModifyArgs(patch: Mapping[str, InputJson])
 See [`InputJson`](./hook-types.md#input-json).
 
 ## Notice [#notice]
+
+Display a non-vetoing notice when a session reaches finalization.
 
 `from hermes_sdk.hooks import Notice`
 
@@ -952,6 +1045,7 @@ OutputHook(
     event: type[_E_co],
     actions: tuple[type, ...] = (),
     phase: Literal['observe', 'transform', 'edit', 'decide'] = 'observe',
+    deprecated: bool = False,
 )
 ```
 
@@ -970,6 +1064,8 @@ OutputHook.restore(data: dict[str, object]) -> _E_co
 ```
 
 ## PlatformEvent [#platform-event]
+
+Normalized, authorized event envelope emitted by a gateway platform.
 
 `from hermes_sdk.hooks import PlatformEvent`
 
@@ -996,6 +1092,8 @@ PluginId = NewType('PluginId', str)
 
 ## Prompt [#prompt]
 
+Common fields for gateway viewer prompt lifecycle snapshots.
+
 `from hermes_sdk.hooks import Prompt`
 
 ```python
@@ -1013,6 +1111,8 @@ Prompt(
 See [`SessionId`](./hook-types.md#session-id).
 
 ## PromptOpened [#prompt-opened]
+
+Snapshot emitted when a session owner opens a viewer prompt with redacted parameters.
 
 `from hermes_sdk.hooks import PromptOpened`
 
@@ -1033,6 +1133,8 @@ See [`SessionId`](./hook-types.md#session-id), [`Arguments`](./hook-types.md#arg
 
 ## PromptSettled [#prompt-settled]
 
+Snapshot emitted when a session owner settles or removes a viewer prompt.
+
 `from hermes_sdk.hooks import PromptSettled`
 
 ```python
@@ -1052,6 +1154,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## ReplaceOutput [#replace-output]
 
+Replace captured terminal command output before length truncation.
+
 `from hermes_sdk.hooks import ReplaceOutput`
 
 ```python
@@ -1060,6 +1164,8 @@ ReplaceOutput(text: str)
 
 ## ReplaceResult [#replace-result]
 
+Replace a tool result before it enters model context.
+
 `from hermes_sdk.hooks import ReplaceResult`
 
 ```python
@@ -1067,6 +1173,8 @@ ReplaceResult(text: str)
 ```
 
 ## RequestApproval [#request-approval]
+
+Require interactive user approval before executing a tool call.
 
 `from hermes_sdk.hooks import RequestApproval`
 
@@ -1084,6 +1192,8 @@ RequestId = NewType('RequestId', str)
 
 ## RewriteText [#rewrite-text]
 
+Replace the text of an inbound gateway message before dispatch.
+
 `from hermes_sdk.hooks import RewriteText`
 
 ```python
@@ -1091,6 +1201,8 @@ RewriteText(text: str)
 ```
 
 ## RoomActivity [#room-activity]
+
+Live runtime activity snapshot from a hosted room member.
 
 `from hermes_sdk.hooks import RoomActivity`
 
@@ -1131,6 +1243,8 @@ SenderId = NewType('SenderId', str)
 
 ## SessionClosing [#session-closing]
 
+Snapshot emitted when a session reaches finalization or a boundary.
+
 `from hermes_sdk.hooks import SessionClosing`
 
 ```python
@@ -1164,6 +1278,8 @@ SessionKey = NewType('SessionKey', str)
 
 ## SessionOpened [#session-opened]
 
+Snapshot emitted when a local session is created or resumed.
+
 `from hermes_sdk.hooks import SessionOpened`
 
 ```python
@@ -1180,6 +1296,8 @@ SessionOpened(
 See [`SessionId`](./hook-types.md#session-id).
 
 ## SessionReset [#session-reset]
+
+Snapshot emitted when a new session replaces the previous one.
 
 `from hermes_sdk.hooks import SessionReset`
 
@@ -1200,6 +1318,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## SessionStarted [#session-started]
 
+Snapshot emitted when Hermes builds a fresh prompt for a persistent session.
+
 `from hermes_sdk.hooks import SessionStarted`
 
 ```python
@@ -1216,6 +1336,8 @@ SessionStarted(
 See [`SessionId`](./hook-types.md#session-id).
 
 ## SessionsDeleted [#sessions-deleted]
+
+Snapshot emitted after one or more sessions are deleted.
 
 `from hermes_sdk.hooks import SessionsDeleted`
 
@@ -1234,6 +1356,8 @@ SessionsDeleted(
 See [`SessionId`](./hook-types.md#session-id).
 
 ## SkillChanged [#skill-changed]
+
+Snapshot emitted when a skill lifecycle operation succeeds.
 
 `from hermes_sdk.hooks import SkillChanged`
 
@@ -1257,6 +1381,8 @@ See [`Json`](./hook-types.md#json), [`TaskId`](./hook-types.md#task-id), [`Sessi
 
 ## Skip [#skip]
 
+Skip dispatching an inbound gateway message, with an optional reason.
+
 `from hermes_sdk.hooks import Skip`
 
 ```python
@@ -1274,6 +1400,8 @@ SkipSkills()
 ```
 
 ## StaleClaim [#stale-claim]
+
+Snapshot emitted when an expired Kanban task claim is reclaimed.
 
 `from hermes_sdk.hooks import StaleClaim`
 
@@ -1297,6 +1425,8 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## Stream [#stream]
 
+Common coordinates for streaming attempt and interim-message snapshots.
+
 `from hermes_sdk.hooks import Stream`
 
 ```python
@@ -1316,6 +1446,8 @@ Stream(
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
 ## StreamDelta [#stream-delta]
+
+Incremental text or reasoning chunk emitted on `stream.delta` (deprecated).
 
 `from hermes_sdk.hooks import StreamDelta`
 
@@ -1339,6 +1471,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-i
 
 ## StreamEnded [#stream-ended]
 
+Snapshot emitted when a deprecated streaming attempt completes or fails.
+
 `from hermes_sdk.hooks import StreamEnded`
 
 ```python
@@ -1361,6 +1495,8 @@ StreamEnded(
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
 ## StreamStarted [#stream-started]
+
+Snapshot emitted when a deprecated streaming attempt begins.
 
 `from hermes_sdk.hooks import StreamStarted`
 
@@ -1390,6 +1526,8 @@ SubagentId = NewType('SubagentId', str)
 
 ## TaskBlocked [#task-blocked]
 
+Snapshot emitted when a Kanban task enters the blocked state.
+
 `from hermes_sdk.hooks import TaskBlocked`
 
 ```python
@@ -1410,6 +1548,8 @@ See [`TaskId`](./hook-types.md#task-id).
 
 ## TaskClaimed [#task-claimed]
 
+Snapshot emitted when the Kanban dispatcher claims a task (before spawn).
+
 `from hermes_sdk.hooks import TaskClaimed`
 
 ```python
@@ -1428,6 +1568,8 @@ TaskClaimed(
 See [`TaskId`](./hook-types.md#task-id).
 
 ## TaskCompleted [#task-completed]
+
+Snapshot emitted when a Kanban task completion commits.
 
 `from hermes_sdk.hooks import TaskCompleted`
 
@@ -1457,6 +1599,8 @@ TaskId = NewType('TaskId', str)
 
 ## TaskUpdated [#task-updated]
 
+Snapshot emitted when a Kanban task row is edited outside claim, complete, or block.
+
 `from hermes_sdk.hooks import TaskUpdated`
 
 ```python
@@ -1476,6 +1620,8 @@ TaskUpdated(
 See [`TaskId`](./hook-types.md#task-id).
 
 ## TerminalOutput [#terminal-output]
+
+Annotated terminal command output snapshot before truncation.
 
 `from hermes_sdk.hooks import TerminalOutput`
 
@@ -1505,6 +1651,8 @@ ThreadId = NewType('ThreadId', str)
 
 ## ToolBlock [#tool-block]
 
+Block a proposed tool call with a required nonempty message.
+
 `from hermes_sdk.hooks import ToolBlock`
 
 ```python
@@ -1530,6 +1678,8 @@ ToolDecision: TypeAlias = ToolBlock | RequestApproval
 See [`ToolBlock`](./hook-types.md#tool-block), [`RequestApproval`](./hook-types.md#request-approval).
 
 ## ToolFinished [#tool-finished]
+
+Completed, failed, or blocked tool call outcome snapshot.
 
 `from hermes_sdk.hooks import ToolFinished`
 
@@ -1559,6 +1709,8 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## ToolProposed [#tool-proposed]
 
+Proposed tool call passed to `tool.edit_args` and `tool.before_call`.
+
 `from hermes_sdk.hooks import ToolProposed`
 
 ```python
@@ -1581,6 +1733,8 @@ ToolProposed(
 See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
 
 ## ToolResultReady [#tool-result-ready]
+
+Tool result snapshot headed for model context in `tool.transform_result`.
 
 `from hermes_sdk.hooks import ToolResultReady`
 
@@ -1609,6 +1763,8 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## ToolStarted [#tool-started]
 
+Authorized tool call snapshot emitted right before execution.
+
 `from hermes_sdk.hooks import ToolStarted`
 
 ```python
@@ -1631,6 +1787,8 @@ ToolStarted(
 See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
 
 ## TracedCall [#traced-call]
+
+Tool-call snapshot carrying the optional middleware rewrite trace.
 
 `from hermes_sdk.hooks import TracedCall`
 
@@ -1655,6 +1813,8 @@ See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id
 
 ## Transcribing [#transcribing]
 
+Speech transcription configuration snapshot passed before the provider runs.
+
 `from hermes_sdk.hooks import Transcribing`
 
 ```python
@@ -1672,6 +1832,8 @@ Transcribing(
 
 ## TranscriptionOverrides [#transcription-overrides]
 
+Override model, language, or prompt for a selected speech transcription provider.
+
 `from hermes_sdk.hooks import TranscriptionOverrides`
 
 ```python
@@ -1679,6 +1841,8 @@ TranscriptionOverrides(model: str | None = None, language: str | None = None, pr
 ```
 
 ## Turn [#turn]
+
+Common session, turn, model, and platform coordinates for turn snapshots.
 
 `from hermes_sdk.hooks import Turn`
 
@@ -1708,6 +1872,8 @@ TurnAction: TypeAlias = BlockTurn | AddContext
 See [`BlockTurn`](./hook-types.md#block-turn), [`AddContext`](./hook-types.md#add-context).
 
 ## TurnEnded [#turn-ended]
+
+Snapshot emitted when a turn ends or an interrupted session is cleaned up.
 
 `from hermes_sdk.hooks import TurnEnded`
 
@@ -1745,6 +1911,8 @@ TurnId = NewType('TurnId', str)
 
 ## TurnInput [#turn-input]
 
+Assembled user message and history snapshot passed to `turn.before_start`.
+
 `from hermes_sdk.hooks import TurnInput`
 
 ```python
@@ -1769,6 +1937,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## TurnReply [#turn-reply]
 
+Finalized, uninterrupted assistant reply snapshot emitted to `turn.reply_ready`.
+
 `from hermes_sdk.hooks import TurnReply`
 
 ```python
@@ -1792,6 +1962,8 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 ## VerifyStop [#verify-stop]
 
+Snapshot emitted before finishing a coding turn with changed paths.
+
 `from hermes_sdk.hooks import VerifyStop`
 
 ```python
@@ -1813,6 +1985,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## Wait [#wait]
 
+Common fields for human-input wait lifecycle snapshots.
+
 `from hermes_sdk.hooks import Wait`
 
 ```python
@@ -1832,6 +2006,8 @@ Wait(
 See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
 
 ## WorkerExited [#worker-exited]
+
+Snapshot emitted when a sweep detects a Kanban worker exit.
 
 `from hermes_sdk.hooks import WorkerExited`
 
@@ -1856,6 +2032,8 @@ WorkerExited(
 See [`TaskId`](./hook-types.md#task-id).
 
 ## WorkerSpawned [#worker-spawned]
+
+Snapshot emitted after a Kanban worker PID is recorded.
 
 `from hermes_sdk.hooks import WorkerSpawned`
 

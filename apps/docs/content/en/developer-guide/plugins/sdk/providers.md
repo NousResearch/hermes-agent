@@ -9,6 +9,14 @@ description: "Provider interfaces in the Python plugin SDK."
 
 [Python plugin SDK reference](./index.md)
 
+Provider contracts lazily re-exported from Hermes core via PEP 562.
+
+These symbols are host-owned base classes and helpers from `agent.*` and
+`providers.base`, matching what native registries and host proxies accept.
+Importing the module itself stays lightweight, while resolving any exported
+name requires the Hermes Agent host at runtime. Ownership inversion into pure
+SDK-owned ABCs is planned as a follow-up.
+
 Use `Plugin.provider(instance)` for provider instances and `Plugin.memory(factory)` for memory. See [`ProviderProfile`](./provider-profile.md#provider-profile) for model providers.
 
 ## BrowserProvider [#browser-provider]

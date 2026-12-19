@@ -3,6 +3,7 @@
   "pagesIndex": "index",
   "pages": [
     "sdk-guide",
+    "sdk-migration",
     "sdk",
     "../plugin-llm-access",
     "../observer-hooks",

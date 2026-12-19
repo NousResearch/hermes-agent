@@ -22,6 +22,7 @@ PAGES = {
     "providers": "Provider interfaces",
     "provider-profile": "Model provider profile",
     "surface": "Approvals, prompts and session settings",
+    "testing": "Offline testing harness",
 }
 
 
@@ -225,7 +226,10 @@ def generate() -> dict[str, str]:
             )
         if page == "middleware":
             blocks.append(summary(sdk["middleware"]))
+        if page == "testing":
+            blocks.append(summary(sdk["testing"]))
         if page == "providers":
+            blocks.append(summary(sdk["providers"]))
             blocks.append(
                 "Use `Plugin.provider(instance)` for provider instances and `Plugin.memory(factory)` "
                 "for memory. See " + links["ProviderProfile"] + " for model providers."
@@ -237,7 +241,10 @@ def generate() -> dict[str, str]:
                 declaration(key, obj)
                 for path in ("plugin", "commands", "platform", "providers")
                 for key, obj in sdk[path].members.items()
-                if isinstance(obj, griffe.Attribute) and key != "__all__"
+                if isinstance(obj, griffe.Attribute)
+                and not key.startswith("_")
+                and key != "Extension"
+                and key not in links
             ]
             blocks.extend(
                 [
@@ -266,7 +273,7 @@ def main() -> int:
     errors = []
     sidebar = OUTPUT.parent / "meta.json"
     pages = json.loads(sidebar.read_text(encoding="utf-8"))["pages"]
-    for entry in ("sdk-guide", "sdk"):
+    for entry in ("sdk-guide", "sdk-migration", "sdk"):
         if pages.count(entry) != 1:
             errors.append(f"List {entry} exactly once in {sidebar}")
     for page in sorted(OUTPUT.rglob("*")):

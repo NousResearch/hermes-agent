@@ -272,3 +272,41 @@ describe('message.complete auth error surface enrichment', () => {
     })
   })
 })
+
+describe('message.complete interrupted reason', () => {
+  it('never puts the wait sentinel in the reply text', () => {
+    const ctx = context('message.complete')
+    ctx.payload = {
+      error: 'Operation interrupted: waiting for model response (1.2s elapsed).',
+      status: 'interrupted'
+    }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    const finalText = vi.mocked(ctx.deps.completeAssistantMessage).mock.calls[0]?.[1]
+    expect(finalText).toBe('')
+  })
+
+  it('uses a reasoned system error line for an interrupted complete', () => {
+    const ctx = context('message.complete')
+    ctx.payload = {
+      error: 'Operation interrupted: system stop (gateway shutdown).',
+      status: 'interrupted'
+    }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    const finalText = vi.mocked(ctx.deps.completeAssistantMessage).mock.calls[0]?.[1]
+    expect(finalText).toBe('Operation interrupted: system stop (gateway shutdown).')
+  })
+
+  it('never paints a plain user-stop line as the assistant reply', () => {
+    const ctx = context('message.complete')
+    ctx.payload = {
+      error: 'Operation interrupted: stopped by user.',
+      status: 'interrupted'
+    }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    const finalText = vi.mocked(ctx.deps.completeAssistantMessage).mock.calls[0]?.[1]
+    expect(finalText).toBe('')
+  })
+})

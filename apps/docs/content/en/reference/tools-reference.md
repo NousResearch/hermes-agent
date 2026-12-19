@@ -141,7 +141,11 @@ Registered when the agent is either (a) spawned by the kanban dispatcher (`HERME
 
 ## `mobile_device` toolset (Hermes Mobile plugin) [#mobile_device-toolset-hermes-mobile-plugin]
 
-These tools come from the official **Hermes Mobile** plugin (`hermes-mobile-app-connector`), which is installed by default on Hermes 0.23.6 and newer. They reach a phone paired with the Hermes Agent mobile app. The tools are registered whether or not a phone is paired, but every agent starts with no device access: the user grants each capability (Calendar, Reminders, Health, Contacts, location, alarms) per agent on the phone, and can narrow or revoke it there at any time. See [Phone access through Hermes Mobile](../user-guide/features/tools.md#phone-access-through-hermes-mobile) for pairing and privacy.
+These tools come from the official **Hermes Mobile** plugin (`hermes-mobile-app-connector`), which is installed by default on Hermes 0.23.6 and newer. They reach a phone paired with the Hermes Agent mobile app. The tools are registered whether or not a phone is paired, but agents are only offered them once a paired phone shares at least one capability, and every agent starts with no device access: the user grants each capability (Calendar, Reminders, Health, Contacts, location, alarms) per agent on the phone, and can narrow or revoke it there at any time. See [Phone access through Hermes Mobile](../user-guide/features/tools.md#phone-access-through-hermes-mobile) for pairing and privacy.
+
+:::note[Device Access is not in the current mobile apps]
+The public Hermes Mobile apps (iOS and Android 1.0) do not include the **Device Access** screen, so a phone cannot share Calendar, Reminders, Health, Contacts, location or alarms with an agent yet. Pairing for push notifications works as usual. Agents are only offered the tools below once a paired phone shares at least one capability, so on these app versions they stay hidden and nothing breaks.
+:::
 
 | Tool | Grant needed | Result |
 |------|--------------|--------|

@@ -1,12 +1,12 @@
 name: lancedb-suite
 repo: https://github.com/3L0935/hermes-lancedb-memory-suite
-sha: 9875794a8b8478edf4fffd02ad7c11165ca33a30
+sha: 2d3f92d881d849e5f03bb40f76960302d63c6f9e
 subdir: "plugin"
 description: Local-first LanceDB vector memory with a strict write contract, calibrated abstention, typed relations, conflict tracking and a retrieval-quality gate. Ships its memory-writing skill. Requires local Ollama + nomic-embed-text.
 maintainer: 3L0935
 tier: community
 category: memory
-version: "1.10.0"
+version: "1.10.1"
 docs_url: https://github.com/3L0935/hermes-lancedb-memory-suite#readme
 platforms: [linux, macos]
 capabilities:

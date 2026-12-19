@@ -75,29 +75,39 @@ export function useActiveTabVisible(
       return
     }
 
+    // Right-to-left strips start at the right edge, and Chromium counts their
+    // scrollLeft from 0 down to -max: measure from the start edge and flip the sign.
+    const sign = getComputedStyle(scroller).direction === 'rtl' ? -1 : 1
+
     const target = () => {
       // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
       // scroller itself isn't positioned), so offsets would be measured against
       // the wrong origin.
       const view = scroller.getBoundingClientRect()
       const rect = tab.getBoundingClientRect()
-      const tabStart = rect.left - view.left + scroller.scrollLeft
+      const scrolled = sign * scroller.scrollLeft
+      const tabStart = (sign > 0 ? rect.left - view.left : view.right - rect.right) + scrolled
 
-      return tabStripScrollLeft({
-        clientWidth: scroller.clientWidth,
-        last,
-        scrollLeft: scroller.scrollLeft,
-        scrollWidth: scroller.scrollWidth,
-        tabEnd: tabStart + rect.width,
-        tabStart
-      })
+      return (
+        sign *
+        tabStripScrollLeft({
+          clientWidth: scroller.clientWidth,
+          last,
+          scrollLeft: scrolled,
+          scrollWidth: scroller.scrollWidth,
+          tabEnd: tabStart + rect.width,
+          tabStart
+        })
+      )
     }
 
-    const reveal = () => {
-      const next = target()
+    // Within a pixel counts as there: at fractional zoom the browser rounds the
+    // offset it was given (323 reads back as 323.2).
+    const inView = () => Math.abs(target() - scroller.scrollLeft) < 1
 
-      if (next !== scroller.scrollLeft) {
-        scroller.scrollLeft = next
+    const reveal = () => {
+      if (!inView()) {
+        scroller.scrollLeft = target()
       }
     }
 
@@ -114,7 +124,7 @@ export function useActiveTabVisible(
     // until the user scrolls the active tab out of view.
     let following = true
     const onScroll = () => {
-      following = target() === scroller.scrollLeft
+      following = inView()
     }
     const observer = new ResizeObserver(() => {
       if (following) {

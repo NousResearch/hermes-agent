@@ -80,3 +80,20 @@ it('leaves the strip where the user scrolled it', () => {
 
   expect(strip.scrollLeft).toBe(0)
 })
+
+it('keeps following at a fractional zoom, where the offset reads back rounded', () => {
+  // At 125% the browser stores 300 as 300.2 and fires its own scroll event for the write.
+  let stored = 0
+  vi.spyOn(HTMLElement.prototype, 'scrollLeft', 'get').mockImplementation(() => stored)
+  vi.spyOn(HTMLElement.prototype, 'scrollLeft', 'set').mockImplementation(value => {
+    stored = value + 0.2
+  })
+  const strip = mountStrip()
+  strip.dispatchEvent(new Event('scroll'))
+
+  tabWidth = 140
+  contentWidth = 640
+  act(() => resize())
+
+  expect(strip.scrollLeft).toBeCloseTo(340.2)
+})

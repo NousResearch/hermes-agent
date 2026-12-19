@@ -50,17 +50,23 @@ export function checkDistBuilt(distDir) {
   // index.html alone isn't enough — vite emits hashed JS into dist/assets.
   // An index.html with no script bundle still blank-pages.
   const assetsDir = join(distDir, "assets")
-  const hasAssets =
-    existsSync(assetsDir) &&
-    statSync(assetsDir).isDirectory() &&
-    readdirSync(assetsDir).some(name => name.endsWith(".js"))
-  if (!hasAssets) {
+  const jsAssets =
+    existsSync(assetsDir) && statSync(assetsDir).isDirectory()
+      ? readdirSync(assetsDir).filter(name => name.endsWith(".js"))
+      : []
+  if (jsAssets.length === 0) {
     return { ok: false, error: `dist/assets has no built JS bundle (expected vite output under ${assetsDir})` }
   }
 
-  const routerContextAssets = readdirSync(assetsDir)
-    .filter(name => name.endsWith(".js"))
-    .filter(name => readFileSync(join(assetsDir, name), "utf8").includes(ROUTER_CONTEXT_ERROR))
+  // Scan every emitted JS asset once for both singleton-context invariants instead
+  // of re-reading ~20 MB of chunks from disk for each invariant separately.
+  const routerContextAssets = []
+  const queryClientContextAssets = []
+  for (const name of jsAssets) {
+    const text = readFileSync(join(assetsDir, name), "utf8")
+    if (text.includes(ROUTER_CONTEXT_ERROR)) routerContextAssets.push(name)
+    if (text.includes(QUERY_CLIENT_CONTEXT_ERROR)) queryClientContextAssets.push(name)
+  }
 
   if (routerContextAssets.length > 1) {
     return {
@@ -68,10 +74,6 @@ export function checkDistBuilt(distDir) {
       error: `react-router context invariant found in multiple JS assets: ${routerContextAssets.join(", ")}`
     }
   }
-
-  const queryClientContextAssets = readdirSync(assetsDir)
-    .filter(name => name.endsWith(".js"))
-    .filter(name => readFileSync(join(assetsDir, name), "utf8").includes(QUERY_CLIENT_CONTEXT_ERROR))
 
   if (queryClientContextAssets.length > 1) {
     return {

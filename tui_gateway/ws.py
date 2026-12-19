@@ -189,8 +189,27 @@ _TOKEN_COALESCE_S = 0.033
 # starlette stays optional at import time; fall back to a generic sentinel.
 try:
     from starlette.websockets import WebSocketDisconnect as _WebSocketDisconnect
+    from starlette.websockets import WebSocketState as _WebSocketState
 except ImportError:  # pragma: no cover - starlette is a required install path
     _WebSocketDisconnect = Exception  # type: ignore[assignment]
+    _WebSocketState = None  # type: ignore[assignment]
+
+# Close reason recorded when the client left while a reply was in flight: an ordinary departure, not a fault.
+_PEER_GONE_REASON = "client_disconnect(peer_gone)"
+
+
+def ws_peer_gone(ws: Any, exc: BaseException | None = None) -> bool:
+    """True when a failed send/receive on *ws* only means the client already left.
+
+    A disconnect exception or Starlette's client-side close latch proves departure. Its application-side
+    latch is ambiguous: it is also set by a server-initiated close. The transport separately remembers
+    a failed send that raised WebSocketDisconnect for subsequent receive failures."""
+    if _WebSocketState is None:
+        return False
+    if isinstance(exc, _WebSocketDisconnect):
+        return True
+    gone = _WebSocketState.DISCONNECTED
+    return getattr(ws, "client_state", None) == gone
 
 
 class WSTransport:
@@ -237,6 +256,8 @@ class WSTransport:
         # One socket close per transport: the send-deadline path and abort() both reach for a 1011,
         # and under load both fire — latched on the loop thread so the peer gets a single close frame.
         self._close_scheduled = False
+        # Set when a send failed only because the client had already left (see ws_peer_gone).
+        self._peer_gone = False
 
     def _on_loop(self) -> bool:
         try:
@@ -315,6 +336,11 @@ class WSTransport:
         """The WebSocket this transport writes to (what sign-out tracks a browser tab by)."""
         return self._ws
 
+    @property
+    def peer_gone(self) -> bool:
+        """True once a send failed because the client had already closed the socket."""
+        return self._peer_gone
+
     async def write_async(self, obj: dict) -> bool:
         """Send from the owning loop; awaits until the frame is on the wire. Buffered tokens are flushed
         ahead of it in the SAME batch so nothing slips between."""
@@ -376,7 +402,12 @@ class WSTransport:
                 except Exception as exc:
                     # Latch while holding the writer lock so queued batches observe the failure first.
                     self._closed = True
-                    _log.warning("ws send failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
+                    if ws_peer_gone(self._ws, exc):
+                        # The client closed with this frame in flight: a departure, logged once by handle_ws.
+                        self._peer_gone = True
+                        _log.debug("ws send to departed peer=%s", self._peer)
+                    else:
+                        _log.warning("ws send failed peer=%s", self._peer)
                     return
 
     def close(self) -> None:  # loop thread (handle_ws finally), so the TimerHandle is safe
@@ -515,7 +546,7 @@ def _start_backend_liveness() -> None:
 
 
 class _SendFailed(Exception):
-    """Raised by handle_ws._reply when a reply could not be written: ends the read loop."""
+    """Raised by ``_WSDispatchLanes.reply`` when a reply could not be written: ends the read loop."""
 
 
 class _LaneStalled(Exception):
@@ -604,14 +635,23 @@ class _WSDispatchLanes:
         if not self.send_failed.done():
             self.send_failed.set_result(None)
 
-    async def reply(self, frame: dict, reason: str, msg: str, *args: Any) -> None:
-        """write_async; on failure record *reason* (never over a stall), log *msg* and raise _SendFailed."""
+    async def reply(self, frame: dict, reason: str) -> None:
+        """write_async; on failure record *reason* (never over a stall) and raise _SendFailed.
+
+        A client that left with the reply in flight is a departure: DEBUG, and its close reason is kept."""
         assert self.transport is not None
         if not await self.transport.write_async(frame):
+            if self.transport.peer_gone:
+                # The send only failed because the client is gone: quiet, and any earlier close
+                # reason (a disconnect code the reader recorded) survives the in-flight reply.
+                if not self.lane_stalled and self.disconnect_reason == "connected":
+                    self.disconnect_reason = _PEER_GONE_REASON
+                _log.debug("ws reply to departed client peer=%s", self.peer)
+                raise _SendFailed
             if not self.lane_stalled:
                 self.disconnect_reason = reason
             self.send_failures += 1
-            _log.warning(msg, *args)
+            _log.warning("ws reply send failed peer=%s reason=%s", self.peer, reason)
             raise _SendFailed
 
     @staticmethod
@@ -637,12 +677,10 @@ class _WSDispatchLanes:
         except Exception:
             self.dispatch_crashes += 1
             _log.exception("ws dispatch crash peer=%s id=%s method=%s", self.peer, req_id, req_method)
-            await self.reply(self.error(-32603, "internal error", req_id), "send_failed_after_dispatch_crash",
-                             "ws dispatch-crash reply send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
+            await self.reply(self.error(-32603, "internal error", req_id), "send_failed_after_dispatch_crash")
             return
         if resp is not None:
-            await self.reply(resp, "send_failed_after_response",
-                             "ws response send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
+            await self.reply(resp, "send_failed_after_response")
 
     # -- lanes -------------------------------------------------------------------------------------
 
@@ -959,6 +997,22 @@ class _WSDispatchLanes:
                 _log.error("ws control dispatcher failed peer=%s", self.peer, exc_info=failure)
 
 
+def _ready_send_failure(transport: WSTransport, peer: str) -> tuple[str, int]:
+    """(close reason, send failures to count) for a gateway.ready frame that could not be sent."""
+    if transport.peer_gone:
+        return _PEER_GONE_REASON, 0
+    _log.error("ws ready frame send failed peer=%s", peer)
+    return "ready_send_failed", 1
+
+
+def _receive_failure_reason(ws: Any, current: str, peer: str, exc: Exception, *, peer_gone: bool = False) -> str:
+    """Preserve an earlier close reason for a departed peer; report real receive errors."""
+    if peer_gone or ws_peer_gone(ws, exc):
+        return _PEER_GONE_REASON if current == "connected" else current
+    _log.error("ws receive failed peer=%s", peer)
+    return "receive_failed"
+
+
 async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: str | None = None,
                     operator: bool = False) -> None:
     """Run one WebSocket session. Wire-compatible with ``tui_gateway.entry``. *auth_identity* is the server-minted
@@ -1021,9 +1075,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         # desktop app and web dashboard reach the agent via this sidecar, not entry.main()).
         _start_backend_liveness()
         if not ready_ok:
-            lanes.disconnect_reason = "ready_send_failed"
-            lanes.send_failures += 1
-            _log.error("ws ready frame send failed peer=%s", peer)
+            lanes.disconnect_reason, failed = _ready_send_failure(transport, peer)
+            lanes.send_failures += failed
             return
 
         lanes.start()
@@ -1037,9 +1090,9 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except _WebSocketDisconnect as exc:
                 lanes.disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
                 break
-            except Exception:
-                lanes.disconnect_reason = "receive_failed"
-                _log.exception("ws receive failed peer=%s", peer)
+            except Exception as exc:  # health: allow BLE001 -- receive boundary; exception details can contain secrets
+                lanes.disconnect_reason = _receive_failure_reason(
+                    ws, lanes.disconnect_reason, peer, exc, peer_gone=transport.peer_gone)
                 break
             line = raw.strip()
             if not line:
@@ -1050,13 +1103,11 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except json.JSONDecodeError as exc:
                 parse_errors += 1
                 _log.warning("ws parse error peer=%s index=%d error=%s payload=%r", peer, messages, exc, line[:_WS_LOG_PAYLOAD_PREVIEW])
-                await lanes.reply(lanes.error(-32700, "parse error", None), "send_failed_after_parse_error",
-                                  "ws parse-error reply send failed peer=%s", peer)
+                await lanes.reply(lanes.error(-32700, "parse error", None), "send_failed_after_parse_error")
                 continue
             if isinstance(req, dict) and req.get("method") == "gateway.ping":
                 req_id = req.get("id")
-                await lanes.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
-                                  "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
+                await lanes.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat")
                 continue
             await lanes.queue_request(req, received_at=received_at)
     except (_SendFailed, _LaneStalled):

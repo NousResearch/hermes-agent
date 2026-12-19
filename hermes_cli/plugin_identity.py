@@ -32,9 +32,9 @@ from typing import Any, Iterator, Optional
 _FOREIGN_HARNESS_MANIFEST_DIRS = frozenset({
     ".claude-plugin", ".codex-plugin", ".cursor-plugin", ".devin-plugin", ".kimi-plugin",
 })
-# An installer's staging copy beside the plugins it replaces (``plugins_cmd_install``): read as a category, it
-# would answer to the plugin's own name mid-install.
-_STAGING_PREFIXES = (".install-", ".update-")
+# A staging copy beside the plugins it replaces (install, update, re-pin preview): read as a category, it
+# would answer to the plugin's own name mid-operation.
+_STAGING_PREFIXES = (".install-", ".update-", ".repin-preview-")
 
 
 def is_skipped_plugin_dir(name: str) -> bool:
@@ -42,7 +42,8 @@ def is_skipped_plugin_dir(name: str) -> bool:
     __MACOSX__, …) can raise PermissionError when walked and take down every later tool call
     (#86996); foreign-harness dirs hold another tool's manifest convention; staging dirs are transient."""
     return ((name.startswith("__") and name.endswith("__")) or name in _FOREIGN_HARNESS_MANIFEST_DIRS
-            or name.startswith(_STAGING_PREFIXES))
+            or name.startswith(_STAGING_PREFIXES)
+            or (name.startswith(".") and ".remove-" in name[1:]))
 
 
 def tree_key(prefix: str, dir_name: str, manifest_name: str) -> str:

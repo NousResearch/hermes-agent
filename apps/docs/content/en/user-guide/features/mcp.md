@@ -998,12 +998,18 @@ The 5-minute default timeout mirrors the gateway approval default so users on as
 Some MCP servers can notify an agent when something happens upstream (a new email, an incident, a
 new item in a feed) through the `events/*` methods of the
 [MCP events design sketch](https://github.com/modelcontextprotocol/experimental-ext-triggers-events/blob/main/docs/design-sketch-proposal.md).
-The proposal is still a working-group draft. Hermes implements its **webhook** delivery mode: the
-server POSTs each event to the gateway's [webhook listener](../messaging/webhooks.mdx), and every
-event starts an agent run like any other webhook route.
+The proposal is still a working-group draft. Hermes implements two of its delivery modes, and both
+end at the gateway's [webhook listener](../messaging/webhooks.mdx), where every event starts an agent
+run like any other webhook route:
 
-Turn it on per server, and tell Hermes the public HTTPS address of the webhook listener (servers
-reject plain-HTTP callbacks, so put a TLS-terminating reverse proxy or tunnel in front of port 8644):
+- **webhook**, when the listener has a public HTTPS address: the server POSTs each event to it.
+- **poll**, when it has none: Hermes calls `events/poll` at the interval the server asks for (never
+  more than once a second), and posts each event it gets to the local listener, signed with the
+  subscription's secret. No tunnel or reverse proxy is needed.
+
+Turn it on per server and enable the webhook listener. Add `public_url` for webhook delivery (servers
+reject plain-HTTP callbacks, so put a TLS-terminating reverse proxy or tunnel in front of port 8644);
+leave it out to poll:
 
 ```yaml
 mcp_servers:
@@ -1015,7 +1021,7 @@ platforms:
   webhook:
     enabled: true
     extra:
-      public_url: "https://hermes.example.com"
+      public_url: "https://hermes.example.com"   # leave out to poll instead
 ```
 
 The server then gets three more utility tools:
@@ -1028,7 +1034,8 @@ The server then gets three more utility tools:
 - `unsubscribe_event`: cancel a subscription
 
 Each subscription is stored as a dynamic webhook route (`hermes webhook list` shows it) with its own
-`whsec_` signing secret; the grant and the replay cursor are kept beside it in
+`whsec_` signing secret; `list_event_types` shows whether it is polled or delivered by webhook. The
+grant and the replay cursor are kept beside it in
 `mcp_event_subscriptions.json`, so the route itself only changes when you resubscribe with different
 instructions or a different destination. Hermes answers the server's signed verification challenge, deduplicates
 events by `eventId`, and refreshes the subscription before the lifetime the server granted runs out
@@ -1038,7 +1045,11 @@ connection resubscribes it. A refresh the server refuses
 for good (access revoked, event type removed, arguments no longer valid) removes the route; other
 failures are retried with back-off. Turning the route off in the webhook dashboard lets the
 subscription lapse, and turning it back on resubscribes it. If the server ends a subscription,
-Hermes removes the route and tells the `deliver` target. Events only arrive while
+Hermes removes the route and tells the `deliver` target. A polled subscription keeps its cursor in the
+same file and moves it only after every event in a batch reached the listener, so events polled while
+the listener was down are polled again; the listener drops repeats by `eventId`. A poll the server
+refuses for good removes the route, like a refused refresh. Unsubscribing a polled subscription
+sends nothing to the server, which keeps no state for it. Events only arrive while
 `hermes gateway run` is running. The event payload reaches the run whole, up to 32,000 characters
 of JSON, with a note when it is cut. Event payloads are external data: event runs use the same
 constrained webhook toolset as other webhook routes.
@@ -1046,7 +1057,7 @@ The listener's per-route rate limit (`platforms.webhook.extra.rate_limit`, 30 a 
 applies to event deliveries too; raise it for a busy event type, since a server may not retry a
 rejected delivery.
 
-Not supported yet: the `poll` and `push` delivery modes, and subscriptions made from a secondary
+Not supported yet: the `push` delivery mode, and subscriptions made from a secondary
 agent under `gateway.multiplex_profiles`.
 
 ## Running Hermes as an MCP server

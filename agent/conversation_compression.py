@@ -1145,14 +1145,10 @@ def run_compress_context_with_progress_timeout(
     # the Desktop for 10 minutes per turn).
     if request_exceeds_window:
         ceiling = idle
-    # Preserve pre-hard-cap budgets so deterministic fallback keeps its independent budget
-    # after clearing hard_deadline_monotonic.
-    unclamped_ceiling = ceiling
-    unclamped_idle = idle
+    unclamped_ceiling, unclamped_idle = ceiling, idle
     wait_started = time.monotonic()
-    if precommit_deadline_monotonic is None:
-        precommit_deadline_monotonic = wait_started + ceiling
-    precommit_deadline_monotonic = min(precommit_deadline_monotonic, hard_deadline_monotonic or float("inf"))
+    deadline = wait_started + ceiling if precommit_deadline_monotonic is None else precommit_deadline_monotonic
+    precommit_deadline_monotonic = min(deadline, hard_deadline_monotonic or float("inf"))
     ceiling = min(ceiling, float(precommit_deadline_monotonic) - wait_started)
     if ceiling <= 0:
         if fence is not None:

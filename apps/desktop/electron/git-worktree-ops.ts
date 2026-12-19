@@ -254,6 +254,38 @@ async function mainRoot(gitBin, cwd) {
   return main ? main.path : cwd
 }
 
+// Keep `.worktrees/` out of the repo's `git status` without editing a tracked
+// file: an unignored linked worktree shows up as an untracked embedded repo
+// (`?? .worktrees/`) that a `git add -A` stages as a gitlink. Writes the
+// local-only `$GIT_COMMON_DIR/info/exclude`, never `.gitignore`; no-op when git
+// already ignores the directory. Same rule as hermes_cli/worktree_ops.py
+// `ensure_worktrees_excluded`. Best effort: never fails the worktree.
+async function ensureWorktreesExcluded(gitBin: string, root: string): Promise<void> {
+  try {
+    if (await gitOk(gitBin, ['check-ignore', '-q', '.worktrees/'], root)) {
+      return
+    }
+
+    const commonDir = await gitLine(gitBin, ['rev-parse', '--path-format=absolute', '--git-common-dir'], root)
+
+    if (!commonDir) {
+      return
+    }
+
+    const exclude = path.join(commonDir, 'info', 'exclude')
+    const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8').replace(/^\uFEFF/, '') : ''
+
+    if (existing.split(/\r?\n/).includes('.worktrees/')) {
+      return
+    }
+
+    fs.mkdirSync(path.dirname(exclude), { recursive: true })
+    fs.appendFileSync(exclude, `${existing && !existing.endsWith('\n') ? '\n' : ''}.worktrees/\n`)
+  } catch {
+    // An exclude we could not write is not worth failing the worktree over.
+  }
+}
+
 function uniqueDir(base) {
   let dir = base
   let n = 1
@@ -329,6 +361,7 @@ async function addExistingBranchWorktree(gitBin, root, name, space) {
   }
 
   await space(remote ? requested : branch)
+  await ensureWorktreesExcluded(gitBin, root)
   const dir = uniqueDir(path.join(root, '.worktrees', slugify(branch)))
 
   if (remote) {
@@ -379,6 +412,7 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
 
   const slug = slugify(opts.name || `work-${Date.now().toString(36)}`)
   const branch = sanitizeBranch(opts.branch) || `hermes/${slug}`
+  await ensureWorktreesExcluded(gitBin, root)
   const dir = uniqueDir(path.join(root, '.worktrees', slug))
 
   const args = ['worktree', 'add', '-b', branch, dir]

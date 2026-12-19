@@ -18,7 +18,7 @@ from typing import Optional
 from typing import TYPE_CHECKING
 import contextlib
 
-from hermes_cli.worktree_ops import release_lsp_clients
+from hermes_cli.worktree_ops import ensure_worktrees_excluded, release_lsp_clients
 from utils.git import run_git
 
 if TYPE_CHECKING:
@@ -64,6 +64,12 @@ def _git(repo_root: Path, *args: str, timeout: int) -> subprocess.CompletedProce
     if guarded is None:
         return subprocess.CompletedProcess(["git", "-C", str(repo_root), *args], 1, "", FILTER_DISCOVERY_FAILED)
     return run_git(["-C", str(repo_root), *args], cwd=None, env=guarded[1], timeout=timeout, git=guarded[0])
+
+
+def _git_stdout(args: list[str], cwd: str) -> Optional[str]:
+    """:func:`_git` in the ``git_out`` shape :func:`ensure_worktrees_excluded` takes."""
+    result = _git(Path(cwd), *args, timeout=10)
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 def _has_active_children(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -686,6 +692,10 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
         return
     target.parent.mkdir(parents=True, exist_ok=True)
+    if _path_key(target.parent) == _path_key(repo_root / ".worktrees"):
+        # Same rule as `hermes -w` and subagent isolation: an unignored `.worktrees/` shows up as an
+        # untracked embedded repo in the board repo's `git status`.
+        ensure_worktrees_excluded(str(repo_root), git_out=_git_stdout)
     if _git_branch_exists(repo_root, branch_name):
         args = ["worktree", "add", str(target), branch_name]
     else:

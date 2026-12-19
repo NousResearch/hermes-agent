@@ -55,9 +55,9 @@ def test_parent_completion_never_delivered_to_delegate_child(
         child._ensure_db_session()
         db.messages.append(SessionId(child.session_id), NewMessage(role="assistant", content="Inspection complete"))
 
-        owner = {"session_key": owner_key, "agent": None, "running": False,
+        owner = {"session_key": owner_key, "agent": SimpleNamespace(), "running": False,
                  "history_lock": threading.RLock()}
-        child_ui = {"session_key": child.session_id, "agent": None, "running": False,
+        child_ui = {"session_key": child.session_id, "agent": SimpleNamespace(), "running": False,
                     "history_lock": threading.RLock()}
         monkeypatch.setattr(server, "_sessions", {"parent-ui": owner, "child-ui": child_ui})
         # Keep the real profile-aware DB context and resolver; only select the

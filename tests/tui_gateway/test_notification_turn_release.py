@@ -22,7 +22,7 @@ DELEGATION = {"type": "async_delegation", "delegation_id": "deleg-1", "session_k
 
 
 def _claimed_session() -> dict:
-    session = {"history_lock": threading.RLock(), "running": False, "history": []}
+    session = {"history_lock": threading.RLock(), "running": False, "history": [], "agent": SimpleNamespace()}
     assert server._notif_claim_turn(session) is True
     return session
 
@@ -74,7 +74,7 @@ def test_a_completion_batch_that_cannot_be_prepared_hands_the_turn_back(monkeypa
         monkeypatch.setattr("agent.completion_notices.rendering.ProcessNotificationBatch.render",
                             lambda self, registry: (_ for _ in ()).throw(ValueError("bad payload")))
     started = _no_turn(monkeypatch)
-    session = {"history_lock": threading.RLock(), "running": False, "history": []}
+    session = {"history_lock": threading.RLock(), "running": False, "history": [], "agent": SimpleNamespace()}
 
     server._notif_dispatch_completions("sid", session, [(e, "t") for e in events],
                                        SimpleNamespace(completion_queue=queue.Queue()), None)
@@ -125,7 +125,7 @@ def test_the_poller_thread_survives_a_dispatch_that_raises(monkeypatch):
         stop.set()
 
     monkeypatch.setattr(server, "_notif_handle_ready", _handle_ready)
-    session = {"history_lock": threading.RLock(), "running": False, "history": []}
+    session = {"history_lock": threading.RLock(), "running": False, "history": [], "agent": SimpleNamespace()}
     worker = threading.Thread(target=server._notification_poller_scoped_loop, args=(stop, "sid", session), daemon=True)
     worker.start()
     worker.join(timeout=10)

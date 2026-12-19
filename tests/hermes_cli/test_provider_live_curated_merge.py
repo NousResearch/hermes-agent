@@ -57,10 +57,11 @@ class TestGenericProviderLiveCuratedMerge:
         # No duplicates for models present in both.
         assert result.count("glm-5") == 1
 
-    def test_no_models_dropped_either_direction(self):
-        """Every live AND curated model survives the merge for both modes."""
+    def test_no_models_dropped_for_curated_first_and_live_first_drops_stale_curated(self):
+        """Curated-first providers keep every live AND curated model; live-first providers
+        trust a healthy live fetch instead of resurrecting curated-only retired ids (#169390)."""
         live = ["a", "b"]
-        # zai = curated-first
+        # zai = curated-first: curated-only "c" survives alongside live models.
         with (
             patch("providers.get_provider_profile", return_value=self._make_profile(live)),
             patch(
@@ -72,7 +73,7 @@ class TestGenericProviderLiveCuratedMerge:
             zai_result = set(provider_model_ids("zai"))
         assert {"a", "b", "c"} <= zai_result
 
-        # opencode-zen = live-first
+        # opencode-zen = live-first: curated-only "c" is NOT resurrected on a healthy live fetch.
         with (
             patch("providers.get_provider_profile", return_value=self._make_profile(live)),
             patch(
@@ -81,8 +82,31 @@ class TestGenericProviderLiveCuratedMerge:
             ),
             patch.dict("hermes_cli.models._PROVIDER_MODELS", {"opencode-zen": ["c", "b"]}),
         ):
-            zen_result = set(provider_model_ids("opencode-zen"))
-        assert {"a", "b", "c"} <= zen_result
+            zen_result = provider_model_ids("opencode-zen")
+        assert zen_result == ["a", "b"]
+
+    def test_opencode_go_healthy_live_fetch_drops_delisted_curated_models(self):
+        """#169390: a healthy live fetch for opencode-go must not union retired curated-only
+        models (e.g. glm-5, hy3) back into the /model picker."""
+        assert "opencode-go" in _LIVE_FIRST_PICKER_PROVIDERS
+        live = ["hy4", "kimi-k3", "omen-alpha"]
+
+        with (
+            patch("providers.get_provider_profile", return_value=self._make_profile(live)),
+            patch(
+                "hermes_cli.auth.resolve_api_key_provider_credentials",
+                return_value={"api_key": "k", "base_url": ""},
+            ),
+            patch.dict(
+                "hermes_cli.models._PROVIDER_MODELS",
+                {"opencode-go": ["glm-5", "hy3", "kimi-k3"]},
+            ),
+        ):
+            result = provider_model_ids("opencode-go")
+
+        assert result == ["hy4", "kimi-k3", "omen-alpha"]
+        assert "glm-5" not in result
+        assert "hy3" not in result
 
     def test_opencode_go_merge_does_not_resurrect_delisted_model(self):
         """#95914 bug class, end-to-end through provider_model_ids with the REAL curated floor:

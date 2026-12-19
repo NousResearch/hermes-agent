@@ -1234,6 +1234,32 @@ def _drive_nonzero_crash(conn, tid, fake_pid):
 
 
 @pytest.mark.platforms("linux")
+def test_protocol_violation_retry_does_not_assume_worker_tools(kanban_home):
+    # Regression for #163810: the reaper knows that the card is still running,
+    # but has no record of the lifecycle tools available to this worker.
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="custom finalizer job", assignee="worker")
+        log_path = kb.worker_log_path(tid)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("I saved the draft before exiting.\n", encoding="utf-8")
+        _drive_protocol_violation(conn, tid, 991004)
+        run = conn.execute(
+            "SELECT error FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1", (tid,)
+        ).fetchone()
+        assert run is not None
+        error = run["error"]
+        assert "protocol violation" in error
+        assert "task is still running" in error
+        assert "without recording an outcome counts as a failed run" in error
+        assert "I saved the draft before exiting." in error
+        assert not any(name in error for name in (
+            "kanban_complete", "kanban_block", "kanban_request_review"
+        ))
+        assert kb.get_task(conn, tid).status == "ready"
+        assert any(e.kind == "protocol_violation" for e in kb.list_events(conn, tid))
+
+
+@pytest.mark.platforms("linux")
 def test_protocol_violation_budget_not_consumed_by_other_failures(kanban_home):
     """Mixed failure kinds must not consume the violation retry budget.
 

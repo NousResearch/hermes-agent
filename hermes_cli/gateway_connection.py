@@ -16,6 +16,7 @@ import logging
 import queue
 import threading
 import time
+from concurrent.futures import CancelledError
 
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
                                        GatewayClientError, GatewayRPCError, cli_reply_surface)
@@ -35,6 +36,18 @@ RESUME_GONE = RESUME_REFUSALS | {"profile_mismatch"}
 _KEY_NOT_TAKEN = frozenset({"admission_conflict", "permission_denied"})
 # Pending rows a session's state keeps after the owner stops listing them (a turn's frames are read later).
 _REMEMBERED_ROWS = 256
+# Uploads an owner also queues for a later plain submit unless the socket carrying them declared, with
+# ``runtime.describe``, that its submits name their attachments (``gateway/session_images.py``).
+_UPLOADS = frozenset({"image.attach_bytes", "media.attach_bytes"})
+_DESCRIBE_BUDGET = 10
+
+
+class UploadNotDeclared(GatewayClientError):
+    """An upload refused before it was sent: its socket could not declare explicit attachments."""
+
+    def __init__(self, reason):
+        super().__init__(f"The gateway could not confirm it is ready for attachments ({reason}); nothing was "
+                         "sent. Send the message with its attachments again.")
 
 
 class CallStopped(GatewayClientError):
@@ -256,6 +269,7 @@ class GatewayConnection:
         # (client, epoch) of the open socket, swapped as one: a caller never pairs a socket with
         # another life's epoch (``call_tagged``).
         self._live = None
+        self._declared_epoch = None  # the socket life whose owner heard ``runtime.describe``
         self.loop = None
         self._thread = None
         self._ready = threading.Event()
@@ -550,9 +564,30 @@ class GatewayConnection:
         if live is None or loop is None:
             raise GatewayClientError(NOT_SENT)
         client, epoch = live
+        if method in _UPLOADS and self._declared_epoch != epoch:
+            self._declare_explicit_attachments(client, loop, epoch)
+            if self._live is not live:  # that socket died after declaring: never upload elsewhere
+                raise UploadNotDeclared("connection lost")
         if method in ("prompt.submit", "prompt.replace_queued") and not params.get("finite"):
             params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
+
+    def _declare_explicit_attachments(self, client, loop, epoch):
+        """``runtime.describe`` on the socket the upload is about to use, once per socket life, so that
+        owner never queues the upload for a later plain submit (a turn abandoned after staging would hand
+        it to the next text-only prompt). Only an owner without the verb keeps its legacy queue; any other
+        failure raises :class:`UploadNotDeclared` and the upload is not sent (the next one asks again)."""
+        try:
+            asyncio.run_coroutine_threadsafe(client.rpc("runtime.describe", _timeout=_DESCRIBE_BUDGET),
+                                             loop).result(_DESCRIBE_BUDGET + 5)
+        except GatewayRPCError as exc:
+            if not exc.unknown_method:
+                raise UploadNotDeclared(str(exc)) from exc
+        except (GatewayClientError, CancelledError) as exc:
+            raise UploadNotDeclared("connection lost") from exc
+        except TimeoutError as exc:
+            raise UploadNotDeclared("no answer") from exc
+        self._declared_epoch = epoch
 
     def call_until(self, method, wake, **params):
         """``call`` with no answer deadline, for a verb that lasts as long as the work it runs (a plugin

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import os
 import tempfile
@@ -136,18 +137,51 @@ def _activation_check(mode: str) -> Callable[[], bool]:
 CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
 
 
+def _record_target(log_path: str, tid: Any) -> None:
+    if isinstance(tid, str) and tid:
+        try:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(f"{tid}\n")
+        except OSError:
+            pass
+
+
+def _created_tabs(helpers: Any) -> set[str]:
+    # The daemon atomically publishes owner state before replying. Ownership alone is not
+    # creation: switch_tab can attach to a user's blank tab that new_tab(url) then reuses.
+    try:
+        state = json.loads(helpers.ipc.state_path(helpers.NAME).read_text(encoding="utf-8-sig"))
+        created = state.get(helpers.OWNER, {}).get("created")
+        return set(created) if isinstance(created, list) else set()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+
+
+def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
+    # Since 0.1.16 new_tab uses daemon IPC rather than cdp. Track its reply before
+    # goto_url runs so a failed navigation doesn't strand the newly created tab.
+    send = helpers._send
+
+    def tracked_send(req, *args, **kwargs):
+        if req.get("meta") != "new_tab":
+            return send(req, *args, **kwargs)
+        reuse = req.get("reuse")
+        before = _created_tabs(helpers) if reuse else set()
+        result = send(req, *args, **kwargs)
+        tid = result.get("target_id")
+        if not reuse or tid in _created_tabs(helpers) - before:
+            _record_target(log_path, tid)
+        return result
+
+    return tracked_send
+
+
 def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:
     """Wrap ``cdp`` to append every ``Target.createTarget`` target ID to ``log_path``."""
     def tracked_cdp(method, *args, **kwargs):
         result = cdp(method, *args, **kwargs)
         if method == "Target.createTarget" and isinstance(result, dict):
-            tid = result.get("targetId")
-            if isinstance(tid, str) and tid:
-                try:
-                    with open(log_path, "a", encoding="utf-8") as fh:
-                        fh.write(f"{tid}\n")
-                except OSError:
-                    pass
+            _record_target(log_path, result.get("targetId"))
         return result
     return tracked_cdp
 
@@ -161,6 +195,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     log_path = os.environ.get(CREATED_TARGETS_ENV, "")
     if log_path and callable(getattr(helpers, "cdp", None)):
         helpers.cdp = make_cdp(helpers.cdp, log_path)
+        if callable(getattr(helpers, "_send", None)):
+            helpers._send = _track_new_tabs(helpers, log_path)
     check = _activation_check(activate)
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,

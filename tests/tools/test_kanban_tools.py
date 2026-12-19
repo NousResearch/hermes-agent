@@ -1169,13 +1169,20 @@ def test_create_subscribes_gateway_session(monkeypatch, worker_env):
     assert s["user_id_alt"] == "alt-user-9"
     assert s["chat_type"] == "forum"
     assert s["delivery_mode"] == "notify+wake"
+    import json as _json
+    # t_6caebbef: origin subs carry the completed/blocked wake opt-in on the row.
+    assert set(_json.loads(s["delivery_metadata"]["wake_kinds"])) == {"completed", "blocked"}
 
 
 def test_create_subscribes_tui_session_via_session_key(monkeypatch, worker_env):
     """TUI / desktop sessions don't have a platform/chat_id (single
     local channel), but the parent process exports HERMES_SESSION_KEY.
-    We should still auto-subscribe, with platform='tui' and
-    chat_id=<key>."""
+    We should still auto-subscribe — and since t_6caebbef with
+    platform='local' (the gateway serves no "tui" adapter, so tui-stamped
+    rows were dead letters: 228 "on local/" wakes vs ZERO "on tui/") and
+    chat_id=<key>. The origin sub must be notify+wake AND carry the
+    completed/blocked wake_kinds opt-in (the 2026-11-30 wake gate otherwise
+    drops those kinds silently)."""
     from tools import kanban_tools as kt
     monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
     monkeypatch.delenv("HERMES_SESSION_CHAT_ID", raising=False)
@@ -1195,10 +1202,12 @@ def test_create_subscribes_tui_session_via_session_key(monkeypatch, worker_env):
 
     subs = _sub_index(_list_subs_for_task(new_tid))
     assert len(subs) == 1
-    assert subs[0]["platform"] == "tui"
+    assert subs[0]["platform"] == "local"
     assert subs[0]["chat_id"] == "tui-session-abc"
     assert subs[0]["chat_type"] == "dm"
-    assert subs[0]["delivery_mode"] == "notify"
+    assert subs[0]["delivery_mode"] == "notify+wake"
+    import json as _json
+    assert set(_json.loads(subs[0]["delivery_metadata"]["wake_kinds"])) == {"completed", "blocked"}
 
 
 def test_create_does_not_subscribe_in_cli_session(monkeypatch, worker_env):
@@ -1253,7 +1262,7 @@ def test_create_tui_subscription_binds_to_live_session_after_compaction_fork(mon
 
     subs = _sub_index(_list_subs_for_task(d["task_id"]))
     assert len(subs) == 1
-    assert subs[0]["platform"] == "tui"
+    assert subs[0]["platform"] == "local"  # t_6caebbef: key-only surface stamps local, not tui
     assert subs[0]["chat_id"] == live
 
 

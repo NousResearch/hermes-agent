@@ -59,6 +59,45 @@ class WakeNotAccepted(RuntimeError):
         self.permanent = False
 
 
+def local_wake_receipt_gap(config: Any, profile: Optional[str], session_id: Any) -> Optional[str]:
+    """Classify a LOCAL wake refused with ``storage_unavailable`` (t_85e419ce), for logging only.
+
+    ``'unadopted'`` — an owner-owned pre-gateway row carrying no gateway receipt: a browser
+    surface (webapp/side pane) created the chat and only a native client makes the first claim,
+    so the wake retries every notifier tick until the host runs ``hermes sessions adopt``
+    (``hermes_cli/sessions_adopt.py``, the documented owner-side fix). ``'gone'`` — no session
+    row exists at all: the subscription targets a deleted/never-created chat. ``None`` — neither:
+    a transient refusal (compression catch-up pending) whose retry clears on its own, so the
+    caller keeps the silent backoff. Never raises: an unreadable store reads as transient.
+    """
+    from pathlib import Path
+    if not session_id:
+        return None
+    home = None
+    try:
+        if profile:
+            from gateway.run import _multiplex_profile_homes
+            home = dict(_multiplex_profile_homes(config)).get(str(profile))
+        if home is None:
+            from hermes_constants import get_hermes_home
+            home = get_hermes_home()
+        from persistence_assembly import open_persistence_reader
+        from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+        with open_persistence_reader(Path(home)) as store:
+            row = store.sessions.get(str(session_id))
+            if row is None:
+                return "gone"
+            if profile and row.profile_name and row.profile_name != str(profile):
+                return None
+            marks = store.bindings.binding_marks(str(session_id))
+    except Exception as exc:
+        logger.debug("wake: local receipt-gap lookup failed for %s: %s", session_id, exc)
+        return None
+    if marks.policy or marks.legacy:
+        return None  # a receipt exists — the refusal is a transient catch-up, stay silent
+    return "unadopted" if row.source in LEGACY_LOCAL_SOURCES else None
+
+
 def session_owned_by_profile(config: Any, profile: Optional[str], session_id: Any) -> bool:
     """True when a stateless (``api_server``) destination's raw session id is canonically owned by
     served *profile*'s own session store.
@@ -156,7 +195,14 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
                                           category | _local_receipt(source, display_text)):
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except AuthorityRefusal as exc:
-                raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
+                _wna = WakeNotAccepted(str(exc), reason=exc.reason)
+                if exc.field == 'receipt_row_absent':
+                    # Proven final (read succeeded, mint point can never run): same contract
+                    # run_notifications proves via refusal_proven_permanent. storage_unavailable
+                    # itself stays OUT of PERMANENT_REFUSAL_REASONS — a transient storage fault
+                    # must remain retryable; only the proven-absent field marks final.
+                    _wna.permanent = True
+                raise _wna from exc
         synth_event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,
                                    metadata={"notification_category": notification_category})
         synth_event.set_turn_origin("kanban_wake")

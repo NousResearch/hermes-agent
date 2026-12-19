@@ -315,7 +315,7 @@ _SPECS = [
         _arg("--new-contract", required=True,
              help="New completion contract: local-only, OWNER/REPO, or exact GitHub PR URL"),
         _arg("--expected-hash", required=True,
-             help="SHA-256 of the currently stored completion contract (from task JSON)"),
+             help="SHA-256 from hermes kanban show <id> --json"),
     ], help="CAS-amend a task's completion contract with a durable before-image"),
     _cmd("block", [
         _TASK_ID,

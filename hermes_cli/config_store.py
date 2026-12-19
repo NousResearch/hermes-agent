@@ -193,7 +193,8 @@ def managed_key_refusal(key: str, action: str = "set") -> Optional[str]:
         return None
     return (
         f"Cannot {action} '{key}': it is managed by your administrator "
-        f"({_config._managed_source('config.yaml')}) and cannot be changed. "
+        f"({managed_scope.managed_key_source(key) or _config._managed_source('config.yaml')}) "
+        "and cannot be changed. "
         "Contact your administrator to modify it."
     )
 

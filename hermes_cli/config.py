@@ -1859,11 +1859,7 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
         user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:
         user_sig = None
-    managed_dir = managed_scope.get_managed_dir()
-    try:
-        managed_sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
-    except OSError:
-        managed_sig = (0, 0, 0, 0, "")
+    managed_sig = managed_scope.managed_config_signature()
     if ignore_user:
         return None, (0, 0, 0, 0, "", *managed_sig)
     if user_sig is None and managed_sig == (0, 0, 0, 0, ""):

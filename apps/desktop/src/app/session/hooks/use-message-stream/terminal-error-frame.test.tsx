@@ -65,7 +65,7 @@ describe('terminal error message.complete frames', () => {
     expect(bubble?.pending).toBe(false)
   })
 
-  it.each(['stream', 'sealed', 'empty', 'bare first', 'sealed bare first'])('shows one failure for a %s abort', async shape => {
+  it.each(['stream', 'longer detail', 'sealed', 'empty', 'bare first', 'sealed bare first'])('shows one failure for a %s abort', async shape => {
     mountStream()
     await start()
     const text = shape === 'empty' ? '' : 'Already visible'
@@ -80,8 +80,9 @@ describe('terminal error message.complete frames', () => {
     if (shape.endsWith('bare first')) {
       await bare()
     }
-    await completeWithError({ text: '', error })
-    expect(lastAssistant()?.error).toBe(error)
+    const detail = shape === 'longer detail' ? 'Stream closed' : error
+    await completeWithError({ text: '', error: detail })
+    expect(lastAssistant()?.error).toBe(detail)
     if (!shape.endsWith('bare first')) {
       await bare()
     }

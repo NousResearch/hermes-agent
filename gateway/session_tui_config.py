@@ -186,6 +186,13 @@ def _authorize_write(connection, ref, params):
 # and its voice-engine pick: config.yaml leaves with main's validation.
 _DISPLAY_TOGGLE_KEYS = frozenset({'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'})
 
+# /reasoning full|all -> display.reasoning_full: True; clamp|collapse|short -> False.
+# Mirrors tui_gateway/methods_config_set.py::_REASONING_DISPLAY_WORDS for the canonical path.
+_REASONING_FULL_WORDS = {
+    'full': True, 'all': True,
+    'clamp': False, 'collapse': False, 'short': False,
+}
+
 
 async def config_set(connection, ref, params):
     key = params.get('key')
@@ -411,6 +418,15 @@ async def _set_command_setting(connection, ref, params):
     from gateway.run import _profile_runtime_scope
     from hermes_constants import parse_reasoning_effort
     from gateway.slash_commands_model import _REASONING_DISPLAY_TOGGLES
+    # full/clamp mirror the CLI's reasoning_full toggle: write display.reasoning_full to config.yaml
+    # and return without touching the effort level or the session mutation path.
+    if value in _REASONING_FULL_WORDS:
+        new_value = _REASONING_FULL_WORDS[value]
+        def _write_reasoning_full(cfg):
+            _display(cfg)['reasoning_full'] = new_value
+            return {'value': 'full' if new_value else 'clamp'}, ('display.reasoning_full',)
+        await asyncio.to_thread(_write_profile_config, connection, _write_reasoning_full)
+        return {'key': 'reasoning', 'value': 'full' if new_value else 'clamp', 'scope': scope}
     if value not in _REASONING_DISPLAY_TOGGLES and value != 'reset' and parse_reasoning_effort(value) is None:
         raise AuthorityRefusal('invalid_params')
     if scope == 'global' and parse_reasoning_effort(value) is not None:

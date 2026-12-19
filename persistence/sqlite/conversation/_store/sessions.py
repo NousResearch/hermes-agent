@@ -1383,7 +1383,7 @@ def list_sessions_rich(
         id_needle = (id_query or "").strip().lower()
         search_needle = (search_query or "").strip().lower()
         seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
-            "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
+            "s.id IN (SELECT parent_session_id FROM sessions WHERE parent_session_id IS NOT NULL)"])
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
         query = f"""
                 WITH RECURSIVE chain(root_id, cur_id) AS (

@@ -337,7 +337,8 @@ class WorkerControls:
 
     def approval(self, data):
         from approval.gate import observe_gateway_settle
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
+                  'scanner_description'}
         prompt_id = data['request_id']
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
 

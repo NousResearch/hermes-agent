@@ -267,6 +267,7 @@ export function useComposerSubmit({
         return
       }
 
+      restoreReply()
       stashAt(restoreScope, text, submittedAttachments)
       // Restored with its identity: Enter on this exact draft retries the same send.
       rememberDraftRetry?.(restoreScope, draftRetry(submissionId, text, submittedAttachments))
@@ -283,9 +284,8 @@ export function useComposerSubmit({
     // The callback gets the scope the send ended up in (a new chat's session.create may have
     // re-homed it) and this send's identity, so a re-queued request is the same message.
     const rejected = () => {
-      restoreReply()
-
       if (onRejected) {
+        restoreReply()
         onRejected(restoreScope, submissionId)
       } else if (!displayKind) {
         restore()

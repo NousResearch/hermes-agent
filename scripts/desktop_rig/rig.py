@@ -313,7 +313,18 @@ def summary(run: Run) -> dict:
 
 
 def gc(days: float) -> dict:
-    """Drop cached trees unused for *days* and finished run dirs older than that."""
+    """Drop cached trees unused for *days* and finished run dirs older than that.
+
+    One collector at a time: a second gc would race the first over the same stamps and run dirs.
+    """
+    try:
+        with trees.claim(".gc"):
+            return _gc(days)
+    except trees.SlotBusy:
+        return {"removed_trees": [], "removed_runs": [], "failed": [], "skipped": "another gc is running"}
+
+
+def _gc(days: float) -> dict:
     cutoff = time.time() - days * 86400
     in_use = {row["tree"] for run in live_runs() for row in run.state.get("legs", []) + run.state.get("machines", [])}
     removed_trees, removed_runs, failed = [], [], []

@@ -237,6 +237,35 @@ export function buildTextSendPayload(text, { replyTo, messageStore, mentions } =
   return { content, options };
 }
 
+export function buildReactionPayload({ chatId, messageId, emoji, fromMe = false, messageStore } = {}) {
+  if (!chatId) throw new Error('chatId is required');
+  if (!messageId) throw new Error('messageId is required');
+  // An empty string is a valid emoji here: WhatsApp retracts an existing
+  // reaction when the react text is ''. Only a missing field is an error.
+  if (emoji === undefined || emoji === null) {
+    throw new Error('emoji is required (use "" to remove a reaction)');
+  }
+  // A remembered message's own key carries fromMe and a group's participant. The store is
+  // keyed by id alone, so an id from another chat is refused rather than reacted to.
+  const known = messageStore?.get(messageId);
+  if (known?.key) {
+    const target = normalizeWhatsAppId(chatId);
+    const owners = [known.key.remoteJid, known.key.remoteJidAlt].filter(Boolean).map(normalizeWhatsAppId);
+    if (!owners.includes(target)) throw new Error('that message is not in this chat');
+    return { react: { text: String(emoji), key: known.key } };
+  }
+  return {
+    react: {
+      text: String(emoji),
+      key: {
+        remoteJid: chatId,
+        fromMe: fromMe === true || fromMe === 'true',
+        id: messageId,
+      },
+    },
+  };
+}
+
 export function buildLocationPayload({ latitude, longitude, name, address } = {}) {
   const lat = Number(latitude);
   const lon = Number(longitude);

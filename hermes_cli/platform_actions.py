@@ -66,6 +66,13 @@ async def _discord_add_reaction(adapter: Any, chat_id: str, message_id: str, emo
     return _ok(action="add_reaction")
 
 
+async def _whatsapp_add_reaction(adapter, chat_id, message_id, emoji):
+    result = await adapter.send_reaction(chat_id, message_id, emoji)
+    if result.success:
+        return _ok(action="add_reaction")
+    return _err("action_failed", str(result.error or "whatsapp reaction failed")[:512])
+
+
 async def _telegram_set_thread_title(adapter, chat_id, thread_id, title):
     await adapter.rename_dm_topic(chat_id, int(thread_id), title)
     return _ok(action="set_thread_title")
@@ -78,7 +85,9 @@ async def _discord_set_thread_title(adapter, chat_id, thread_id, title):
 
 
 _VERBS = {
-    "add_reaction": {"telegram": _telegram_add_reaction, "discord": _discord_add_reaction},
+    "add_reaction": {
+        "telegram": _telegram_add_reaction, "discord": _discord_add_reaction, "whatsapp": _whatsapp_add_reaction,
+    },
     "set_thread_title": {"telegram": _telegram_set_thread_title, "discord": _discord_set_thread_title},
 }
 

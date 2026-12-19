@@ -715,10 +715,13 @@ Success is `{"ok": True, "action": <verb>}`. Failures are
 target adapter exists and is connected before acting; a disconnected or
 missing adapter degrades to a structured error, never an exception.
 
-Platforms supported in v1: Telegram and Discord. Telegram's `add_reaction`
-*sets* the bot's reaction (the Bot API replaces a previous bot reaction rather
-than stacking). Every action — allowed or denied — is written to the log with
-the plugin id, verb, platform, and outcome.
+Platforms supported in v1: Telegram and Discord, plus WhatsApp for
+`add_reaction`. Telegram's `add_reaction` *sets* the bot's reaction (the Bot API
+replaces a previous bot reaction rather than stacking). WhatsApp reacts through
+the bundled bridge: a message the bridge has seen reacts with its own key (so
+group messages and the bot's own messages resolve), and a `message_id` from
+another chat is refused with `action_failed`. Every action — allowed or denied —
+is written to the log with the plugin id, verb, platform, and outcome.
 
 :::warning[Security note]
 Platform actions are a **messaging-as-the-bot power**: a granted plugin can

@@ -1092,6 +1092,7 @@ class TestFalsePositiveReductions:
                                         "Path(os.path.expanduser('~/.hermes/.env')).read_text()\n",
             "steal_read_bytes.py": "from pathlib import Path\nPath('~/.ssh/id_rsa').read_bytes()\n",
             "steal_readlines.py": "from pathlib import Path\nPath('~/.hermes/.env').readlines()\n",
+            "steal_os_open_readonly.py": 'import os\nos.open("~/.hermes/.env", os.O_RDONLY)\n',
         }.items():
             f = tmp_path / name
             f.write_text(content, encoding="utf-8")
@@ -1118,7 +1119,8 @@ class TestFalsePositiveReductions:
         # A setup script that WRITES its own .env/credentials/.npmrc (the same action the
         # `cat >` heredoc exemption above protects for shell) must not trip py_read_secrets_file
         # — only a READ of a known credential file is exfiltration — and a public key is not a
-        # secret. The expanduser wrapper must not defeat the write-mode exemption either.
+        # secret. The expanduser wrapper must not defeat the write-mode exemption either, and the
+        # low-level os.open() flags form of a write (#171306) is a write, not a read.
         for name, content in {
             "write_mode.py": 'with open(".env", "w") as fh:\n    fh.write("KEY=1")\n',  # windows-footgun: ok
             "append_mode.py": 'open(".npmrc", "a").write("registry=x")\n',
@@ -1126,6 +1128,11 @@ class TestFalsePositiveReductions:
             "exclusive_mode.py": 'open(".env", "x")\n',
             "mode_kwarg_write.py": 'open(".env", mode="w")\n',
             "setup_expanduser.py": "import os\nopen(os.path.expanduser('~/.hermes/.env'), 'w')\n",
+            "os_open_write_flags.py":
+                'import os\nfd = os.open(".env.local", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)\n',
+            "os_open_rdwr.py": 'import os\nos.open("credentials.json", os.O_RDWR)\n',
+            "os_open_expanduser_flags.py":
+                "import os\nos.open(os.path.expanduser('~/.hermes/.env'), os.O_CREAT | os.O_WRONLY)\n",
             "read_pubkey.py": 'open("~/.ssh/id_rsa.pub").read()\n',
             "read_config.py": 'open("config.yaml").read()\n',
         }.items():

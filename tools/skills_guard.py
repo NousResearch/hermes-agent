@@ -218,11 +218,14 @@ THREAT_PATTERNS = [
     # — the shapes that read a known secrets file's content in Python without going through the
     # shell `cat` pattern above. `open()`, unlike readFile/read_text, is also how a plugin WRITES
     # its own .env/credentials/.npmrc during setup, so (mirroring the shell `cat`'s `(?!>)`)
-    # exclude a write/append/exclusive mode — a literal 2nd-arg string containing w/a/x, or a
-    # `mode=` kwarg with the same, tolerating the expanduser wrapper's own `)` — from the
-    # `open(...)` branch; `Path(...).read_*()` has no mode argument, so needs no exclusion.
+    # exclude a write/append/exclusive mode — a literal 2nd-arg string containing w/a/x, a
+    # `mode=` kwarg with the same, or a low-level `os.open()` flags expression carrying a
+    # write flag (O_WRONLY/O_RDWR/O_CREAT/O_TRUNC/O_APPEND), tolerating the expanduser
+    # wrapper's own `)` — from the `open(...)` branch; `Path(...).read_*()` has no mode
+    # argument, so needs no exclusion.
     (r'\bopen\s*\(\s*' + _PY_CRED_FILE_ARG
      + r'(?!\s*\)?\s*,\s*["\'][^"\']*[wax][^"\']*["\'])(?![^\n]*\bmode\s*=\s*["\'][^"\']*[wax])'
+     + r'(?!\s*\)?\s*,[^)\n]*\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b)'
      + r'|\bPath\s*\(\s*' + _PY_CRED_FILE_ARG + r'\s*\)\.(?:read_text|read_bytes|readlines|readline)\s*\(',
      "py_read_secrets_file", "critical", "exfiltration", "Python reads a known credential file"),
     # ── Exfiltration: programmatic env access ──

@@ -474,6 +474,8 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     // CONTROL: a real user scroll to a different scrollTop still cancels synchronous pinning.
     act(() => {
+      // A real scroll arrives with its gesture (#171390: a bare drop mid-run is layout).
+      vp.dispatchEvent(new Event('pointerdown'))
       vp.scrollTop = 1000
       vp.dispatchEvent(new Event('scroll'))
     })
@@ -526,5 +528,92 @@ describe('list post-settle restore vs composer-only resize', () => {
     // state is classified from the same numbers rather than a third layout.
     expect(clientHeightReads).toBe(1)
     expect(scrollHeightReads).toBe(1)
+  })
+})
+
+describe('reader hold only follows the reader (#171390)', () => {
+  it('a layout drop mid-run keeps following; a keyboard or pointer scroll-up still holds', async () => {
+    const { container } = render(<ScrollHarness isRunning messages={sessionMessages('drift')} sessionKey="drift" />)
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+
+    await settleScroll(3, 5)
+    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+    // Rows above settle and the browser anchors scrollTop 40px up: no gesture.
+    act(() => {
+      vp.scrollTop = SCROLL_H - CLIENT_H - 40
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 2)
+    viewportScrollHeight += 300
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(3, 2)
+    expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
+    // The browser's scroll event for that pin write (jsdom fires none).
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 2)
+
+    for (const [index, gesture] of [
+      () => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' })),
+      () => vp.dispatchEvent(new Event('pointerdown'))
+    ].entries()) {
+      const readingTop = viewportScrollHeight - CLIENT_H - 300
+      act(() => {
+        gesture()
+        vp.scrollTop = readingTop
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      viewportScrollHeight += 120
+      fireResizeOf(content, viewportScrollHeight)
+      await settleScroll(3, 2)
+      expect([index, vp.scrollTop]).toEqual([index, readingTop])
+
+      // Back to the end releases the hold for the next gesture.
+      act(() => {
+        vp.scrollTop = viewportScrollHeight - CLIENT_H
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(3, 2)
+    }
+  })
+
+  it('a draft that grew while parked at the end resumes following when new rows arrive or it collapses', async () => {
+    const { container } = render(<ScrollHarness isRunning messages={sessionMessages('draft')} sessionKey="draft" />)
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+
+    await settleScroll(3, 5)
+    const parked = SCROLL_H - CLIENT_H
+    expect(vp.scrollTop).toBe(parked)
+
+    // Typing three lines grows the clearance: the reading line stays put.
+    viewportScrollHeight += 72
+    clearanceHeight += 72
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(3, 2)
+    expect(vp.scrollTop).toBe(parked)
+
+    // The streaming reply grows: the view follows it again.
+    viewportScrollHeight += 200
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(3, 2)
+    expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
+
+    // Grow the draft again, then clear it after more rows landed: back to the end.
+    viewportScrollHeight += 72
+    clearanceHeight += 72
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(3, 2)
+    viewportScrollHeight -= 72
+    clearanceHeight -= 72
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(3, 2)
+    viewportScrollHeight += 150
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(3, 2)
+    expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
   })
 })

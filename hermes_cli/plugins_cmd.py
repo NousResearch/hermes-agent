@@ -1304,6 +1304,11 @@ def _action_pack(args):
     pack_command(args)
 
 
+def _action_managed(args):
+    from hermes_cli.plugins_cmd_managed import cmd_managed
+    cmd_managed(args)
+
+
 def _action_idle_tasks(args):
     from hermes_cli.plugins_idle_tasks import cmd_idle_tasks
     cmd_idle_tasks(args.name, pause=args.pause, resume=args.resume)
@@ -1341,6 +1346,7 @@ _PLUGIN_ACTIONS = {
     "disable": lambda args: cmd_disable(args.name),
     "capabilities": lambda args: cmd_capabilities(getattr(args, "name", None)),
     "idle-tasks": _action_idle_tasks,
+    "managed": _action_managed,
     "list": lambda args: cmd_list(args),
     "ls": lambda args: cmd_list(args),
     "doctor": lambda args: cmd_plugin_doctor(args.target, ci=getattr(args, "ci", False)),

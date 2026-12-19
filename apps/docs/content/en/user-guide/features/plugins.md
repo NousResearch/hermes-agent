@@ -448,7 +448,23 @@ hermes plugins idle-tasks my-plugin --pause suggest   # stop one until --resume
 hermes plugins check-updates                 # read-only: is any installed plugin outdated?
 hermes plugins adopt my-plugin               # track a self-cloned plugin dir (read its git origin)
 hermes plugins trust-update-url my-plugin    # confirm a changed update_url after review
+hermes plugins managed [--json]              # read-only: packages your team offers or assigns you by default
 ```
+
+### Team-managed packages
+
+When your Nous Portal team manages plugin packages, `hermes plugins managed` shows
+the packages your role can see. Each row says whether the package is only
+**available** to you or **default for you**, which connectors it needs that your
+team does not allow you, and whether it is installed on this machine.
+
+The command only reads. It installs, enables and removes nothing, and it never
+changes a connector rule: a connector your team denies stays denied even after
+you install the package. Install a package yourself with
+`hermes plugins install <package>`; the usual install checks still apply.
+
+It needs a Hermes CLI sign-in (`hermes auth upgrade`). Desktop and mobile app
+sign-ins cannot read the team list yet.
 
 ### Update checks and provenance
 

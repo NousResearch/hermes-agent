@@ -194,7 +194,9 @@ class TestPowerShellPositionalScriptAndAbbreviatedSwitches:
         r"Stop-Process -Name idleproc",
         r"Stop-Service -Name spooler",
         r"wmic shadowcopy list brief",
-        "wmic shadowcopy list && rm x -- delete",
+        # `wmic shadowcopy list && rm x -- delete` moved to
+        # tests/approval/test_approval_relative_delete.py: the rm there removes two paths, so it is
+        # gated by the effect-based rm rule, not by the WMIC one. The WMIC rule is unchanged.
         "cmd /c echo wmic shadowcopy delete",
         "cat access.log | grep -i remove-item",
         # A hyphenated word is not the alias.

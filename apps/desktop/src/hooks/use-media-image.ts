@@ -20,7 +20,8 @@ import { $connection } from '@/store/session'
 // image reads the outgoing frame during render, before layout cleanup removes it.
 // History may regroup the turn around a tool call, so the list owns the frames
 // and each bubble supplies its own ledger key, independent of its renderer id.
-export const ImageFramesContext = createContext<Map<string, CSSProperties> | null>(null)
+export type ImageFrames = Map<string, { style: CSSProperties; users: number }>
+export const ImageFramesContext = createContext<ImageFrames | null>(null)
 export const ImageBubbleContext = createContext<string | null>(null)
 
 /** Keep a frame for one source/owner for its mounted lifetime. Hints are not
@@ -71,7 +72,7 @@ export function useMediaImage(
       frameStyle:
         !dimensions && !preservePendingFrame && isKnownBrokenMediaImage(key)
           ? undefined
-          : (reservations?.get(frameKey) ??
+          : (reservations?.get(frameKey)?.style ??
             ({
               aspectRatio: ratio,
               width: `min(calc(var(--image-preview-height) * ${ratio}), var(--image-preview-max-width), 100%${dimensions ? `, ${dimensions.width}px` : ''})`
@@ -91,9 +92,13 @@ export function useMediaImage(
       return
     }
 
-    reservations.set(frameKey, frameStyle)
+    // A repeated URL shares one frame until the last copy leaves the bubble.
+    const frame = reservations.get(frameKey) ?? { style: frameStyle, users: 0 }
+    frame.users += 1
+    reservations.set(frameKey, frame)
     return () => {
-      if (reservations.get(frameKey) === frameStyle) {
+      frame.users -= 1
+      if (frame.users === 0) {
         reservations.delete(frameKey)
       }
     }

@@ -24,7 +24,7 @@ import {
 
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { ImageFramesContext } from '@/hooks/use-media-image'
+import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
 import { messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
@@ -400,7 +400,7 @@ function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
 }
 
 function TranscriptRows({ children, ledger }: { children: ReactNode; ledger: TranscriptRowKeys }) {
-  const [frames] = useState(() => new Map<string, CSSProperties>())
+  const [frames] = useState<ImageFrames>(() => new Map())
 
   return (
     <TranscriptRowKeysContext value={ledger}>

@@ -24,6 +24,7 @@ pub use compressor::{
     CompressionOutcome, ContextCompressor, MAX_CHILD_BRIEF_CHARS, MAX_HARD_CEILING,
     MAX_TOOL_ARCHIVE_BYTES, PruneReport, RefillWatch, extract_child_brief, format_child_brief,
     hard_ceiling_from_seconds, hard_ceiling_from_value, prune_old_tool_results,
+    prune_tool_results_to_budget,
 };
 pub use delegate::{
     DelegateCancelToken, DelegationStop, IntoSessionId, MAX_OUTPUT_SCHEMA_DEPTH,

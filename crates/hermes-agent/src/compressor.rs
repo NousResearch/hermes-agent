@@ -1156,6 +1156,37 @@ pub fn prune_old_tool_results(
     )
 }
 
+/// Replace oversized older tool results, then prune oldest-first to an aggregate byte budget.
+///
+/// The first pass is identical to [`prune_old_tool_results`]. The second pass sums the retained
+/// content bytes of [`Role::Tool`] messages in `1..messages.len() - keep_recent_messages` and,
+/// while that total exceeds `max_total_tool_bytes`, replaces the oldest tool result not already
+/// pruned by the first pass. Aggregate-pass replacements are made only when their stubs are
+/// strictly smaller than the current content, so compact rows remain unchanged and the pass is
+/// finite. The retained total can therefore remain above the budget when no older row can shrink.
+///
+/// Index `0` and the trailing `keep_recent_messages` messages are never modified. Every
+/// replacement preserves `role`, `tool_call_id`, `name`, `reasoning`, `tool_calls`, and
+/// `created_at`. Both passes share one [`MAX_TOOL_ARCHIVE_BYTES`] budget and archive-directory
+/// initialization; archiving follows the same private-file rules as
+/// [`prune_old_tool_results`]. Payloads beyond the shared cap are still pruned in memory.
+pub fn prune_tool_results_to_budget(
+    messages: &[Message],
+    keep_recent_messages: usize,
+    max_tool_result_bytes: usize,
+    max_total_tool_bytes: usize,
+    archive_dir: Option<&Path>,
+) -> HermesResult<PruneReport> {
+    prune_tool_results_to_budget_with_cap(
+        messages,
+        keep_recent_messages,
+        max_tool_result_bytes,
+        max_total_tool_bytes,
+        archive_dir,
+        MAX_TOOL_ARCHIVE_BYTES,
+    )
+}
+
 fn prune_old_tool_results_with_cap(
     messages: &[Message],
     keep_recent_messages: usize,
@@ -1163,52 +1194,205 @@ fn prune_old_tool_results_with_cap(
     archive_dir: Option<&Path>,
     max_archive_bytes: usize,
 ) -> HermesResult<PruneReport> {
-    let mut archive_dir_ready = match archive_dir {
-        Some(dir) => inspect_existing_archive_dir(dir)?,
-        None => false,
-    };
+    prune_tool_results_with_cap(
+        messages,
+        keep_recent_messages,
+        max_tool_result_bytes,
+        None,
+        archive_dir,
+        max_archive_bytes,
+    )
+}
 
-    let prune_end = messages.len().saturating_sub(keep_recent_messages);
-    let mut out = messages.to_vec();
-    let mut pruned_count = 0usize;
-    let mut bytes_saved = 0usize;
-    let mut archived_paths = Vec::new();
-    let mut total_archived_bytes = 0usize;
+fn prune_tool_results_to_budget_with_cap(
+    messages: &[Message],
+    keep_recent_messages: usize,
+    max_tool_result_bytes: usize,
+    max_total_tool_bytes: usize,
+    archive_dir: Option<&Path>,
+    max_archive_bytes: usize,
+) -> HermesResult<PruneReport> {
+    prune_tool_results_with_cap(
+        messages,
+        keep_recent_messages,
+        max_tool_result_bytes,
+        Some(max_total_tool_bytes),
+        archive_dir,
+        max_archive_bytes,
+    )
+}
 
-    for (index, message) in out.iter_mut().enumerate().take(prune_end).skip(1) {
-        if message.role != Role::Tool || message.content.len() <= max_tool_result_bytes {
-            continue;
-        }
-        let original_bytes = message.content.len();
-        let stub = if let Some(dir) = archive_dir
-            && total_archived_bytes.saturating_add(original_bytes) <= max_archive_bytes
-        {
-            if !archive_dir_ready {
-                ensure_private_archive_dir(dir)?;
-                archive_dir_ready = true;
-            }
-            let archived_path = write_archived_tool_result(dir, index, message.content.as_bytes())?;
-            total_archived_bytes = total_archived_bytes.saturating_add(original_bytes);
-            let stub = format!(
-                "[tool result pruned: {original_bytes} bytes; archived at {}]",
-                archived_path.display()
-            );
-            archived_paths.push(archived_path);
-            stub
-        } else {
-            format!("[tool result pruned: {original_bytes} bytes]")
+fn prune_tool_results_with_cap(
+    messages: &[Message],
+    keep_recent_messages: usize,
+    max_tool_result_bytes: usize,
+    max_total_tool_bytes: Option<usize>,
+    archive_dir: Option<&Path>,
+    max_archive_bytes: usize,
+) -> HermesResult<PruneReport> {
+    let mut pruner = ToolResultPruner::new(messages, archive_dir, max_archive_bytes)?;
+    let oversized_mask = pruner.prune_oversized(keep_recent_messages, max_tool_result_bytes)?;
+    if let Some(max_total_tool_bytes) = max_total_tool_bytes {
+        pruner.prune_to_total_budget(
+            keep_recent_messages,
+            max_total_tool_bytes,
+            &oversized_mask,
+        )?;
+    }
+    Ok(pruner.report)
+}
+
+struct ToolResultPruner<'a> {
+    archive_dir: Option<&'a Path>,
+    archive_dir_ready: bool,
+    max_archive_bytes: usize,
+    total_archived_bytes: usize,
+    report: PruneReport,
+}
+
+impl<'a> ToolResultPruner<'a> {
+    fn new(
+        messages: &[Message],
+        archive_dir: Option<&'a Path>,
+        max_archive_bytes: usize,
+    ) -> HermesResult<Self> {
+        let archive_dir_ready = match archive_dir {
+            Some(dir) => inspect_existing_archive_dir(dir)?,
+            None => false,
         };
-        bytes_saved = bytes_saved.saturating_add(original_bytes.saturating_sub(stub.len()));
-        message.content = stub;
-        pruned_count += 1;
+        Ok(Self {
+            archive_dir,
+            archive_dir_ready,
+            max_archive_bytes,
+            total_archived_bytes: 0,
+            report: PruneReport {
+                messages: messages.to_vec(),
+                ..PruneReport::default()
+            },
+        })
     }
 
-    Ok(PruneReport {
-        messages: out,
-        pruned_count,
-        bytes_saved,
-        archived_paths,
-    })
+    fn prune_oversized(
+        &mut self,
+        keep_recent_messages: usize,
+        max_tool_result_bytes: usize,
+    ) -> HermesResult<Vec<bool>> {
+        let prune_end = self
+            .report
+            .messages
+            .len()
+            .saturating_sub(keep_recent_messages);
+        let mut pruned = vec![false; self.report.messages.len()];
+        for index in 1..prune_end {
+            let should_prune = self.report.messages.get(index).is_some_and(|message| {
+                message.role == Role::Tool && message.content.len() > max_tool_result_bytes
+            });
+            if should_prune
+                && self.prune_message(index, false)?
+                && let Some(was_pruned) = pruned.get_mut(index)
+            {
+                *was_pruned = true;
+            }
+        }
+        Ok(pruned)
+    }
+
+    fn prune_to_total_budget(
+        &mut self,
+        keep_recent_messages: usize,
+        max_total_tool_bytes: usize,
+        pruned: &[bool],
+    ) -> HermesResult<()> {
+        let prune_end = self
+            .report
+            .messages
+            .len()
+            .saturating_sub(keep_recent_messages);
+        let mut total = self
+            .report
+            .messages
+            .iter()
+            .enumerate()
+            .take(prune_end)
+            .skip(1)
+            .filter(|(_, message)| message.role == Role::Tool)
+            .fold(0_usize, |total, (_, message)| {
+                total.saturating_add(message.content.len())
+            });
+
+        for index in 1..prune_end {
+            if total <= max_total_tool_bytes {
+                break;
+            }
+            if pruned.get(index).is_some_and(|was_pruned| *was_pruned) {
+                continue;
+            }
+            let Some(original_bytes) = self
+                .report
+                .messages
+                .get(index)
+                .filter(|message| message.role == Role::Tool)
+                .map(|message| message.content.len())
+            else {
+                continue;
+            };
+            if self.prune_message(index, true)? {
+                let replacement_bytes = self
+                    .report
+                    .messages
+                    .get(index)
+                    .map_or(original_bytes, |message| message.content.len());
+                total = total.saturating_sub(original_bytes.saturating_sub(replacement_bytes));
+            }
+        }
+        Ok(())
+    }
+
+    fn prune_message(&mut self, index: usize, require_savings: bool) -> HermesResult<bool> {
+        let Some(message) = self.report.messages.get_mut(index) else {
+            return Ok(false);
+        };
+        if message.role != Role::Tool {
+            return Ok(false);
+        }
+        let original_bytes = message.content.len();
+        let can_archive = self.archive_dir.is_some()
+            && self.total_archived_bytes.saturating_add(original_bytes) <= self.max_archive_bytes;
+        let mut stub = format!("[tool result pruned: {original_bytes} bytes]");
+        let mut archive = None;
+
+        if can_archive && let Some(dir) = self.archive_dir {
+            let path = dir.join(format!("tool-result-{index}-{}.txt", Uuid::new_v4()));
+            let archived_stub = format!(
+                "[tool result pruned: {original_bytes} bytes; archived at {}]",
+                path.display()
+            );
+            if !require_savings || archived_stub.len() < original_bytes {
+                stub = archived_stub;
+                archive = Some((dir, path));
+            }
+        }
+        if require_savings && stub.len() >= original_bytes {
+            return Ok(false);
+        }
+
+        if let Some((dir, path)) = archive {
+            if !self.archive_dir_ready {
+                ensure_private_archive_dir(dir)?;
+                self.archive_dir_ready = true;
+            }
+            write_archived_tool_result(&path, message.content.as_bytes())?;
+            self.total_archived_bytes = self.total_archived_bytes.saturating_add(original_bytes);
+            self.report.archived_paths.push(path);
+        }
+        self.report.bytes_saved = self
+            .report
+            .bytes_saved
+            .saturating_add(original_bytes.saturating_sub(stub.len()));
+        message.content = stub;
+        self.report.pruned_count = self.report.pruned_count.saturating_add(1);
+        Ok(true)
+    }
 }
 
 /// Removes a freshly created archive file if writing or syncing fails.
@@ -1318,8 +1502,7 @@ fn ensure_private_archive_dir(dir: &Path) -> HermesResult<()> {
     verify_archive_dir_metadata(&meta)
 }
 
-fn write_archived_tool_result(dir: &Path, index: usize, bytes: &[u8]) -> HermesResult<PathBuf> {
-    let path = dir.join(format!("tool-result-{index}-{}.txt", Uuid::new_v4()));
+fn write_archived_tool_result(path: &Path, bytes: &[u8]) -> HermesResult<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1327,13 +1510,13 @@ fn write_archived_tool_result(dir: &Path, index: usize, bytes: &[u8]) -> HermesR
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(unix_nofollow_flag());
     }
-    let file = options.open(&path).map_err(|error| {
+    let file = options.open(path).map_err(|error| {
         HermesError::Io(std::io::Error::new(
             error.kind(),
             format!("create archived tool result: {}", error.kind()),
         ))
     })?;
-    let mut guard = ArchiveFileGuard::new(path.clone());
+    let mut guard = ArchiveFileGuard::new(path.to_path_buf());
     {
         let mut file = file;
         file.write_all(bytes).map_err(|error| {
@@ -1350,7 +1533,7 @@ fn write_archived_tool_result(dir: &Path, index: usize, bytes: &[u8]) -> HermesR
         })?;
     }
     guard.disarm();
-    Ok(path)
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -2019,6 +2202,169 @@ mod tests {
         let untouched = prune_old_tool_results(&tool_at_zero, 0, 10, None).unwrap();
         assert_eq!(untouched.pruned_count, 0);
         assert_eq!(untouched.messages[0].content.len(), 500);
+    }
+
+    fn rich_tool_result(id: &str, content: String) -> Message {
+        let mut message = Message::tool_result(id, "read", content);
+        message.reasoning = Some(format!("reasoning for {id}"));
+        message.tool_calls = vec![ToolCall {
+            id: format!("{id}-metadata"),
+            name: "metadata-call".to_owned(),
+            arguments: serde_json::json!({"preserved": true}),
+        }];
+        message.created_at = time::OffsetDateTime::UNIX_EPOCH;
+        message
+    }
+
+    fn retained_tool_bytes(messages: &[Message], keep_recent_messages: usize) -> usize {
+        let prune_end = messages.len().saturating_sub(keep_recent_messages);
+        messages
+            .iter()
+            .enumerate()
+            .take(prune_end)
+            .skip(1)
+            .filter(|(_, message)| message.role == Role::Tool)
+            .fold(0_usize, |total, (_, message)| {
+                total.saturating_add(message.content.len())
+            })
+    }
+
+    fn assert_tool_metadata_preserved(original: &Message, replacement: &Message) {
+        assert_eq!(replacement.role, original.role);
+        assert_eq!(replacement.tool_call_id, original.tool_call_id);
+        assert_eq!(replacement.name, original.name);
+        assert_eq!(replacement.reasoning, original.reasoning);
+        assert_eq!(replacement.tool_calls, original.tool_calls);
+        assert_eq!(replacement.created_at, original.created_at);
+    }
+
+    #[test]
+    fn aggregate_budget_at_retained_total_matches_legacy_pruning() {
+        let messages = vec![
+            Message::system("SYS"),
+            rich_tool_result("large-1", "x".repeat(120)),
+            rich_tool_result("medium", "m".repeat(80)),
+            rich_tool_result("large-2", "é".repeat(100)),
+            Message::user("latest"),
+        ];
+        let legacy = prune_old_tool_results(&messages, 1, 100, None).unwrap();
+        let retained = retained_tool_bytes(&legacy.messages, 1);
+
+        let budgeted = prune_tool_results_to_budget(&messages, 1, 100, retained, None).unwrap();
+
+        assert!(legacy.pruned_count > 0);
+        assert_eq!(budgeted, legacy);
+    }
+
+    #[test]
+    fn aggregate_budget_prunes_parallel_medium_results_oldest_first() {
+        let calls: Vec<ToolCall> = (0..5)
+            .map(|index| ToolCall {
+                id: format!("parallel-{index}"),
+                name: "read".to_owned(),
+                arguments: serde_json::json!({"index": index}),
+            })
+            .collect();
+        let mut messages = vec![
+            Message::system("SYS"),
+            Message::assistant("parallel calls", None, calls.clone()),
+        ];
+        messages.extend(
+            calls
+                .iter()
+                .map(|call| rich_tool_result(&call.id, "m".repeat(80))),
+        );
+        assert!(
+            messages[2..]
+                .iter()
+                .all(|message| message.content.len() <= 100)
+        );
+
+        let report = prune_tool_results_to_budget(&messages, 0, 100, 260, None).unwrap();
+        let expected_stub = "[tool result pruned: 80 bytes]";
+        let per_result_savings = 80_usize.saturating_sub(expected_stub.len());
+
+        assert_eq!(report.pruned_count, 3);
+        assert_eq!(report.bytes_saved, per_result_savings.saturating_mul(3));
+        assert_eq!(report.messages[1], messages[1]);
+        for (offset, original) in messages[2..].iter().enumerate() {
+            let replacement = &report.messages[offset + 2];
+            assert_tool_metadata_preserved(original, replacement);
+            if offset < 3 {
+                assert_eq!(replacement.content, expected_stub);
+            } else {
+                assert_eq!(replacement, original);
+            }
+        }
+        let retained = retained_tool_bytes(&report.messages, 0);
+        assert!(retained <= 260);
+        assert!(retained.saturating_add(per_result_savings) > 260);
+    }
+
+    #[test]
+    fn aggregate_budget_never_modifies_index_zero_or_recent_messages() {
+        let messages = vec![
+            rich_tool_result("zero", "z".repeat(200)),
+            rich_tool_result("old-1", "a".repeat(80)),
+            rich_tool_result("old-2", "b".repeat(80)),
+            rich_tool_result("recent-1", "r".repeat(200)),
+            rich_tool_result("recent-2", "s".repeat(200)),
+        ];
+
+        let report = prune_tool_results_to_budget(&messages, 2, 100, 0, None).unwrap();
+
+        assert_eq!(report.pruned_count, 2);
+        assert_eq!(report.messages[0], messages[0]);
+        assert_eq!(report.messages[3], messages[3]);
+        assert_eq!(report.messages[4], messages[4]);
+        assert!(retained_tool_bytes(&report.messages, 2) > 0);
+    }
+
+    #[test]
+    fn aggregate_budget_stops_on_compact_and_stubbed_rows() {
+        let messages = vec![
+            Message::system("SYS"),
+            rich_tool_result("compact", "x".to_owned()),
+            rich_tool_result("stubbed", "[tool result pruned: 31 bytes]".to_owned()),
+        ];
+
+        let first = prune_tool_results_to_budget(&messages, 0, 100, 0, None).unwrap();
+        assert_eq!(first.pruned_count, 0);
+        assert_eq!(first.bytes_saved, 0);
+        assert_eq!(first.messages, messages);
+        assert!(retained_tool_bytes(&first.messages, 0) > 0);
+
+        let second = prune_tool_results_to_budget(&first.messages, 0, 100, 0, None).unwrap();
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn aggregate_and_oversized_passes_share_archive_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive_dir = temp.path().join("archive");
+        let oversized = "o".repeat(100);
+        let messages = vec![
+            Message::system("SYS"),
+            rich_tool_result("oversized", oversized.clone()),
+            rich_tool_result("medium-1", "m".repeat(60)),
+            rich_tool_result("medium-2", "n".repeat(60)),
+        ];
+
+        let report =
+            prune_tool_results_to_budget_with_cap(&messages, 0, 64, 0, Some(&archive_dir), 100)
+                .unwrap();
+
+        assert_eq!(report.pruned_count, 3);
+        assert_eq!(report.archived_paths.len(), 1);
+        assert_eq!(fs::read_dir(&archive_dir).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_to_string(&report.archived_paths[0]).unwrap(),
+            oversized
+        );
+        assert_eq!(fs::metadata(&report.archived_paths[0]).unwrap().len(), 100);
+        assert!(report.messages[1].content.contains("archived at "));
+        assert_eq!(report.messages[2].content, "[tool result pruned: 60 bytes]");
+        assert_eq!(report.messages[3].content, "[tool result pruned: 60 bytes]");
     }
 
     #[test]

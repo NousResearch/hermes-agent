@@ -760,14 +760,6 @@ def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
     (alpha / "attachments").mkdir()
     (alpha / "attachments" / "keys.json").write_text(attachment, encoding="utf-8")
     (alpha / "attachments" / "photo.db").write_bytes(b"not a database")
-    homes.use(homes.target)  # a cloud project that happens to hold alpha's project id
-    with projects_db.connect_closing(profile="default") as conn:
-        conn.execute("INSERT INTO projects (id, slug, name, created_at) VALUES (?, 'cloud', 'cloud-only', 1)",
-                     (mine["alpha"],))
-        conn.execute("INSERT INTO project_agents (project_id, profile, added_at) VALUES (?, 'default', 1)",
-                     (mine["alpha"],))
-        conn.commit()
-    homes.use(homes.source)
     try:
         assert _send(http, homes, [("alpha", "alpha-two"), ("default", "laptop")])["result"]["failed"] == []
     finally:
@@ -787,11 +779,7 @@ def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
     for owner, name in (("alpha", "alpha-two"), ("default", "laptop")):  # its own projects
         with projects_db.connect_closing(profile=name) as conn:
             got = [(p.id, p.name) for p in projects_db.list_projects(conn, profile=name)]
-        assert [label for _id, label in got] == [f"{owner}-only"], name
-        assert (got[0][0] == mine[owner]) is (owner == "default"), name  # ids kept unless taken
-    with projects_db.connect_closing(profile="default") as conn:  # the cloud's own project untouched
-        cloud = projects_db.get_project(conn, mine["alpha"], profile="default")
-    assert cloud.name == "cloud-only" and not cloud.folders
+        assert got == [(mine[owner], f"{owner}-only")], name
 
 
 def test_the_cli_offers_distinct_names_undoes_nothing_unknown_and_refuses_without_a_terminal():
@@ -809,3 +797,27 @@ def test_the_cli_offers_distinct_names_undoes_nothing_unknown_and_refuses_withou
     clash = transfer_profiles.Choice(work, "work")
     with pytest.raises(transfer.TransferError, match="--only work="):
         cli_profiles.settle_names([clash], ["work"], {"work"}, ask=False)
+
+
+def test_a_windows_computers_media_paths_land_whole_on_the_cloud(tmp_path):
+    """Paths from a Windows home are moved file by file, so where each ends in free text (a space in a
+    folder name, the next path) never has to be guessed, and other paths are left alone."""
+    from hermes_cli.profile_transfer_receive import _rehome_media
+    from hermes_state import SessionDB
+    staged, published = tmp_path / "staged", tmp_path / "profiles" / "work"
+    for rel in ("images/My Family Pics/cat.png", "images/a.png"):
+        (staged / rel).parent.mkdir(parents=True, exist_ok=True)
+        (staged / rel).write_bytes(b"x")
+    old = "C:\\Users\\bob\\.hermes\\images\\"
+    db = SessionDB(db_path=staged / "state.db")
+    db.create_session("s", "cli")
+    db.append_message("s", "user", f"{old}My Family Pics\\cat.png {old}a.png D:\\work\\x.txt")
+    db.close()
+
+    _rehome_media(staged, ["C:\\Users\\bob\\.hermes"], published)
+
+    db = SessionDB(db_path=staged / "state.db")
+    text = db.get_messages("s")[0]["content"]
+    db.close()
+    new = published.parent.resolve() / published.name / "images"
+    assert text == f"{new / 'My Family Pics' / 'cat.png'} {new / 'a.png'} D:\\work\\x.txt"

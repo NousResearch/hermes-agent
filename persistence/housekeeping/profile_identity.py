@@ -27,36 +27,22 @@ __all__ = [
     "rehome_text",
 ]
 
-_SEGMENT = r"[^\s\"'<>|*?()\[\],;]*"
-#: A path's remainder after a moved prefix: up to whitespace, a quote, a bracket, a comma or a
-#: semicolon; a space continues it only when a later directory separator shows the path goes on
-#: (``My Pics\\cat.png``), so the prose after a path is never taken for it.
-_REST = _SEGMENT + r"(?: [^\s\"'<>|*?()\[\],;/\\]*[/\\]" + _SEGMENT + r")*"
 #: What may come right before a path: anything but a character of a longer path.
 _START = r"(?<![\w.~-])"
 
 
 def rehome_text(text: str, pairs: list[tuple[str, str]]) -> str:
-    """*text* with each path starting with a pair's old prefix moved under its new one, in one pass
-    (the longest prefix wins, so a nested media directory is never split by its parent). A prefix only
-    matches where a path starts (``file://<old home>`` too), never inside a longer one
-    (``/mnt/mirror<old home>/...`` stays), and
-    the rest of the path takes the new prefix's separator: ``C:\\Users\\a\\images\\sub\\cat.png``
-    moved to ``/home/b/images/`` becomes ``/home/b/images/sub/cat.png``."""
+    """*text* with each occurrence of a pair's old text replaced by its new one, in one pass, the
+    longest match winning (a nested media directory, or a single file, is never split by its parent).
+    An old text only matches where a path starts (``file://<old home>`` too), never inside a longer
+    one (``/mnt/mirror<old home>/...`` stays). Nothing past a match is guessed at: a caller moving
+    paths between separators names each file (see ``hermes_cli.profile_transfer_receive``)."""
     live = sorted(((old, new) for old, new in pairs if old in text), key=lambda pair: -len(pair[0]))
     if not live:
         return text
     targets = dict(live)
-    pattern = re.compile(_START + "(" + "|".join(re.escape(old) for old, _new in live) + ")(" + _REST + ")")
-
-    def moved(match: re.Match[str]) -> str:
-        old, rest = match.group(1), match.group(2)
-        new = targets[old]
-        if old[-1:] in "/\\" and new[-1:] in "/\\" and old[-1] != new[-1]:
-            rest = rest.replace(old[-1], new[-1])
-        return new + rest
-
-    return pattern.sub(moved, text)
+    pattern = re.compile(_START + "(?:" + "|".join(re.escape(old) for old, _new in live) + ")")
+    return pattern.sub(lambda match: targets[match.group(0)], text)
 
 
 def profile_namespace(profile: str) -> str:

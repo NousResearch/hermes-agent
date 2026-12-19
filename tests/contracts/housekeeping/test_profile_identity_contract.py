@@ -347,8 +347,9 @@ def test_rehome_paths_rewrites_saved_media_paths_once_and_leaves_the_rest(backen
 
 def test_rehome_paths_reaches_every_stored_copy_in_the_form_it_is_stored(backend, scope_a):
     """The replay copy moves with the shown one, and a path escaped inside structured content (a Windows
-    home's backslashes, a non-ASCII home) matches like a plain one. A moved Windows path takes the new
-    separator all along (``My Pics\\b.png`` too), each of a list of paths moves; a home inside a longer path is not that home."""
+    home's backslashes, a non-ASCII home) matches like a plain one. The longest old text wins (a file
+    named whole over its directory), each path of a list moves, and a home inside a longer path is not
+    that home."""
     from persistence.conversation.messages import NewMessage
     store = backend.open(scope_a)
     sid = SessionId("media-2")
@@ -360,7 +361,9 @@ def test_rehome_paths_reaches_every_stored_copy_in_the_form_it_is_stored(backend
         {"type": "text", "text": f"see {win}My Pics\\b.png, {win}e.png; not /mnt/mirror{accented}d.png"},
         {"type": "image_url", "image_url": {"url": f"{accented}c.png"}}]))
 
-    assert store.profile_identity.rehome_paths({win: "/cloud/w/images/", accented: "/cloud/w/images/"}) == 2
+    moves = {win: "/cloud/w/images/", f"{win}My Pics\\b.png": "/cloud/w/images/My Pics/b.png",
+             accented: "/cloud/w/images/"}
+    assert store.profile_identity.rehome_paths(moves) == 2
     rows = store.messages.read_transcript(sid)
     assert rows[0].content == "@image:/cloud/w/images/a.png"
     assert rows[0].api_content == "[context]\n@image:/cloud/w/images/a.png"

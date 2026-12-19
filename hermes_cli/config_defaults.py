@@ -1666,8 +1666,7 @@ DEFAULT_CONFIG = {
         "denial_breaker_threshold": 3,
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
         # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
-        # {name-or-glob[(arg=glob)]: allow|ask|deny}; strictest match wins (deny > ask > allow); an ask grant
-        # covers only the exact arguments shown (security.md).
+        # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).
         "deny": [], "tools": {},
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],

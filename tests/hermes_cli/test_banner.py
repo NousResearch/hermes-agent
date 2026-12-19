@@ -48,7 +48,11 @@ def test_empty_model_shows_no_model_configured(tmp_path, monkeypatch):
         console = Console(record=True, force_terminal=False, color_system=None, width=160)
         banner.build_welcome_banner(console=console, model="", cwd="/tmp/project", tools=[],
                                     enabled_toolsets=[], provider="auto")
-    assert "no model configured" in console.export_text()
+    output = console.export_text()
+    assert "no model configured" in output
+    assert "LUNZ RESEARCH GROUP" in output
+    assert "Bem-vindo, meu pesquisador de Harvard preferido." in output
+    assert "Rumo ao MIT." in output
 
 
 def test_build_welcome_banner_does_not_center_pad_hero_art():
@@ -74,6 +78,22 @@ def test_build_welcome_banner_does_not_center_pad_hero_art():
 
     hero_line = next(line for line in buf.getvalue().splitlines() if "\u2800X" in line)
     assert hero_line.startswith("\u2502  \u2800X"), repr(hero_line)
+
+
+def test_banner_left_lines_uses_lunz_branding_for_regular_and_moa_models():
+    """Both model-banner branches must use the Lunz branding suffix."""
+    with patch.object(banner, "_moa_aggregator_label", return_value="OpenRouter"):
+        regular = banner._banner_left_lines(
+            "glm-5.3-flash", "/tmp/project", None, None, "custom",
+            accent="cyan", dim="dim",
+        )
+        moa = banner._banner_left_lines(
+            "preset", "/tmp/project", None, None, "moa",
+            accent="cyan", dim="dim",
+        )
+
+    assert any("Lunz Research Group" in line for line in regular)
+    assert any("Lunz Research Group" in line for line in moa)
 
 
 def test_baked_banner_uses_live_identity(monkeypatch):

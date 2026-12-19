@@ -26,6 +26,7 @@ from. LOCAL rows (cron, CLI, TUI) restore from their private receipt and API row
 from datetime import datetime
 
 from gateway.config import Platform
+from gateway.user_device_bridge import release_if_not_local
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 
@@ -207,8 +208,6 @@ def follow_hand_off(authority, source, route, owner, local_owner):
         held = None
     elif local_owner != owner:
         held.source, held.route = source, route
-        if source is None or source.platform != Platform.LOCAL:
-            from gateway.user_device_bridge import release_session_devices
-            release_session_devices(authority, [local_owner])
+        release_if_not_local(authority, local_owner, source)
     if held is not None or owner in authority.sessions:
         authority._publish_route(source, owner, route)

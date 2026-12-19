@@ -275,3 +275,28 @@ def test_snapshot_language_installs_nothing_and_serves_every_surface(config_home
     assert desktop == {"lang": "ja", "surface": "desktop", "messages": {"settings.title": "設定"}}
     assert _call(server, "i18n.install", {"lang": "ja"})["result"] == {"lang": "ja"}
     assert _call(server, "i18n.restore", {})["result"] == {"installed": False}
+
+
+@pytest.mark.parametrize(("staged", "listed"), [
+    ("hermes-language-packs", ["hermes-language-packs"]),  # the reviewed official entry
+    ("community-language-pack", []),  # a snapshot naming any other entry hides nothing
+    (None, []),  # source checkout: no snapshot
+])
+def test_plugin_list_names_only_the_staged_official_pack_as_preinstalled(config_home, monkeypatch, staged, listed):
+    """Desktop's marketplace leaves out what this install already ships: ``plugins.manage list`` names the
+    staged snapshot's catalog entry only when it is the official entry offering its languages."""
+    from tui_gateway import server
+
+    locales = config_home / "bundled-locales"
+    (locales / i18n.SNAPSHOT_DIRNAME / "locales").mkdir(parents=True)
+    (locales / "en.yaml").write_text("hello: Hello\n", encoding="utf-8")
+    if staged:
+        snap = locales / i18n.SNAPSHOT_DIRNAME
+        (snap / "plugin.yaml").write_text(f"name: {staged}\nprovides_locales: [ja]\n", encoding="utf-8")
+        (snap / "locales" / "ja.yaml").write_text("hello: こんにちは\n", encoding="utf-8")
+    monkeypatch.setattr(i18n, "_locales_dir", lambda: locales)
+    i18n.reset_language_cache()
+
+    reply = _call(server, "plugins.manage", {"action": "list"})["result"]
+    assert reply["preinstalled_catalog_names"] == listed
+    assert all(row.get("catalog_name") != "hermes-language-packs" for row in reply["plugins"])  # not installed

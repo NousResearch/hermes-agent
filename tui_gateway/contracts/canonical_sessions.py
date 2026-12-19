@@ -58,6 +58,8 @@ class CanonicalCreateParams(ProfileParams):
     client_env: dict[str, str] | None = None
     # The creating client's self-declared label, echoed as ``session.info.client``; no policy reads it.
     client: CanonicalClientIdentity | None = None
+    # The client's terminal width, as session.resume takes it: the Hermes-Relay app sends it on every create.
+    cols: int | None = None
 
 
 class CanonicalResumeParams(ProfileParams):
@@ -86,6 +88,13 @@ class CanonicalSessionHandle(Result):
     revision: int
     execution_generation: int
     execution_state: Literal['idle', 'running', 'waiting', 'unknown', 'terminal']
+
+
+class CanonicalInterruptResult(CanonicalSessionHandle):
+    """``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue``
+    held queued input but the owner could not store that hold: the turn is stopped and this owner keeps
+    the queue paused, but an owner restart releases it. Absent otherwise."""
+    hold_stored: bool | None = None
 
 
 class CanonicalPendingAdmission(AdmissionStatus):
@@ -119,6 +128,15 @@ class CanonicalPendingPrompt(Result):
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
     timeout_s: int | None = None
+    # A prompt with a deadline: when it opened and when it ends (epoch seconds), and the seconds left as of
+    # this snapshot, so a reconnecting viewer counts down from the original deadline. Absent from an
+    # owner that predates them.
+    created_at: float | None = None
+    deadline_at: float | None = None
+    remaining_s: float | None = None
+    # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
+    # person's next input. Absent from an owner that predates it.
+    restored: bool | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):
@@ -277,6 +295,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # titler input only, never model input.
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # Desktop quote-reply target (HADESK-838), committed per admission as display_v1.reply_to.
+    reply_to: dict[str, JsonValue] | None = None
     # Classic CLI per-turn inputs, committed per admission (``cli_turn_v1``): who wrote the turn
     # (memory attribution only), the model-facing text when it differs from the persisted ``text``
     # (voice prefix, model-switch / skills-reload notes) and a one-turn ``/model --once`` override.
@@ -315,6 +335,8 @@ class CanonicalReplaceQueuedParams(CanonicalSessionParams):
     attachments: list[CanonicalAttachment] | None = None
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # The edited prompt keeps (or sets) its quote target (HADESK-838).
+    reply_to: dict[str, JsonValue] | None = None
 
 
 class CanonicalControlParams(CanonicalSessionParams):
@@ -390,7 +412,7 @@ for _name, _params, _result in (
     ('session.create', CanonicalCreateParams, CanonicalSnapshot),
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
-    ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
+    ('session.interrupt', CanonicalInterruptParams, CanonicalInterruptResult),
     ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),

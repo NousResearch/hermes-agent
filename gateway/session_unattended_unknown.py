@@ -55,6 +55,11 @@ def settle_recovered_unattended(store, epoch) -> int:
     from gateway.session_ingress_media import release_admission_media
     from persistence.core.errors import AuthorityRefusal
     records = store.admissions.list_unknown()
+    # A detached worker this owner could not verify keeps its execution out of every settlement: the
+    # owner's re-check names that session and its remedy, and /discard is refused for it.
+    held = {hold['admission_id'] for hold in store.worker_executions.detached_holds(epoch=epoch)}
+    held_executions = {(r.target_session_id, r.owner_epoch, r.generation) for r in records if r.admission_id in held}
+    records = [r for r in records if (r.target_session_id, r.owner_epoch, r.generation) not in held_executions]
     unattended = _unattended_unknown(records)
     executions = {(row['target_session_id'], row['owner_epoch'], row['generation']) for row in unattended}
     for record in records:

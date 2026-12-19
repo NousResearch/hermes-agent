@@ -209,6 +209,10 @@ const PREVIEW_RELOCK_THRESHOLD_PX = 24
 
 type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number }
 
+// Quoting is prose-only: the markdown surface carries the reply-content marker, not the message
+// container that also wraps tool drawers, reasoning accordions and stopped/error notices.
+const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentProps<'div'>
+
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
   const messageId = useAuiState(s => s.message.id)
@@ -224,7 +228,7 @@ const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestam
   return (
     <>
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
-      <MarkdownText />
+      <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
     </>
   )
 }

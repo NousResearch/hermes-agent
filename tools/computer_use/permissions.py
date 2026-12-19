@@ -48,6 +48,12 @@ def _child_env() -> dict[str, str]:
     except Exception:
         return dict(os.environ)
 
+def _ensure_pinned_daemon(binary: str) -> None:
+    """Start the shared daemon from the pinned CuaDriver.app before a driver verb that proxies to it (macOS only;
+    see ``ensure_standard_daemon_from_pinned_app``, which never raises: a failure leaves the driver's own fallback)."""
+    from tools.computer_use.cua_backend_daemon import ensure_standard_daemon_from_pinned_app  # health: allow PLC0415 -- cua_backend_daemon imports CUA_DRIVER_BUNDLE_ID from this module
+    ensure_standard_daemon_from_pinned_app(binary)
+
 def _run(binary: str, *args: str, timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run([binary, *args], capture_output=True, text=True, encoding='utf-8', errors='replace',
                           timeout=timeout, env=_child_env(), stdin=subprocess.DEVNULL, creationflags=windows_hide_flags(), check=False)
@@ -111,6 +117,7 @@ def computer_use_status(driver_cmd: Optional[str] = None) -> dict[str, Any]:
     if doctor is not None:
         out["checks"] = doctor["checks"]
     if plat == "darwin":
+        _ensure_pinned_daemon(binary)  # `permissions status` would otherwise launch /Applications/CuaDriver.app
         _mac_permissions(binary, out)
         if out["error"] is None:
             out["ready"] = out["accessibility"] is True and out["screen_recording"] is True
@@ -131,6 +138,7 @@ def request_permissions_grant(driver_cmd: Optional[str] = None) -> int:
         return 2
     print("Requesting Accessibility + Screen Recording for CuaDriver.\n"
           f"macOS will show a dialog attributed to CuaDriver ({CUA_DRIVER_BUNDLE_ID}) — approve it, then return here.")
+    _ensure_pinned_daemon(binary)
     try:
         return int(subprocess.run([binary, "permissions", "grant"], env=_child_env(), stdin=subprocess.DEVNULL, check=False).returncode)
     except KeyboardInterrupt:  # pragma: no cover - interactive

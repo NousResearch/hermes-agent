@@ -92,5 +92,18 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Reordenar ${label}`,
   toggle: (label, open) => `${open ? 'Mostrar' : 'Ocultar'} sesiones de ${label}`,
   showAllCount: (count: number) => `Mostrar las ${count} sesiones`,
-  back: 'Todos los proyectos'
+  back: 'Todos los proyectos',
+  shareAgents: 'Compartir con agentes…',
+  shareAgentsTitle: name => `Compartir «${name}»`,
+  shareAgentsHint: 'Elige qué agentes de este equipo pueden ver este proyecto.',
+  shareAgentsRequired: 'Mantén al menos un agente vinculado.',
+  shareAgentsSave: 'Guardar',
+  sharedWith: agents => `Compartido con ${agents}`,
+  deleteSharedTitle: name => `¿Eliminar «${name}»?`,
+  deleteSharedBody:
+    'Este proyecto está compartido con más de un agente. Elimínalo solo de este agente o bórralo para todos los agentes.',
+  removeFromAgent: agent => `Quitar de ${agent}`,
+  deleteForAllAgents: 'Eliminar para todos los agentes',
+  createShareAgents: 'Compartir con agentes',
+  createShareHint: 'Opcional: los agentes marcados también verán este proyecto.'
 }

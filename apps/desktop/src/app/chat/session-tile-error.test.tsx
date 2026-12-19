@@ -1,15 +1,39 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { resolveTranslations } from '@/i18n'
 import { I18nProvider } from '@/i18n/context'
-import { $sessionTiles } from '@/store/session-states'
+import { $gatewayState } from '@/store/session'
+import {
+  $sessionTiles,
+  type SessionTileDelegate,
+  sessionTileDelegate,
+  setSessionTileDelegate
+} from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import { SessionTilePane } from './session-tile'
 
 let disposeLocale: (() => void) | undefined
+
+it('starts a secondary tile before its first socket or roster report', () => {
+  const previous = sessionTileDelegate()
+  const gateway = $gatewayState.get()
+  const resumeTile = vi.fn(() => new Promise<string>(() => {}))
+
+  try {
+    $gatewayState.set('open')
+    setSessionTileDelegate({ resumeTile } as unknown as SessionTileDelegate)
+    $sessionTiles.set([{ ownerRoute: { connectionId: 'remote', profile: 'writer' }, storedSessionId: 'cold' }])
+    render(<SessionTilePane storedSessionId="cold" />)
+    expect(resumeTile).toHaveBeenCalledWith('cold')
+  } finally {
+    cleanup()
+    setSessionTileDelegate(previous as SessionTileDelegate)
+    $gatewayState.set(gateway)
+  }
+})
 
 afterEach(() => {
   cleanup()

@@ -279,6 +279,7 @@ class TestSyncFallbacks:
         assert res["dispatched"] is False
         assert res["success"] is True
         m_run.assert_called_once()   # ran inline on this thread
+        assert m_run.call_args.args[0]["fire_claim"]["by"] == "bg-owner"
 
 class TestInFlightDedupe:
     """Manual runs must not double-fire a job that is already mid-run

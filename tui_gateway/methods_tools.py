@@ -1649,7 +1649,7 @@ def _plugin_rows() -> list[dict]:
     enabled, disabled = pc._get_enabled_set(), pc._get_disabled_set()
     # pins power the desktop's "Update to <pin>" affordance; titles are the server-sentence display
     # names. One live-catalog resolution for the whole listing (see ``catalog_rows_maps``).
-    pins, versions, titles = cat.catalog_rows_maps()
+    pins, versions, titles, defaults = cat.catalog_rows_maps()
     ref_pins = pc._read_install_metadata()  # ``--ref`` installs: pinned_sha so the desktop can show the pin
     # git installs the last update check found behind (the gateway's daily check or `check-updates`); no
     # network here — the listing must stay fast.
@@ -1669,6 +1669,7 @@ def _plugin_rows() -> list[dict]:
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
         _dir_path = Path(str(_dir)) if _dir else None
         portable = pc._is_portable_plugin_dir(_dir)
+        provenance = cat.catalog_row_fields(_dir, pins, versions)
         out.append({
             "name": name, "key": key, "version": str(version or ""), "description": desc or "",
             "source": source, "status": status, "portable": portable,
@@ -1679,7 +1680,8 @@ def _plugin_rows() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
-            **cat.catalog_row_fields(_dir, pins, versions),
+            **provenance,
+            "catalog_default": provenance.get("catalog_name") in defaults,
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),
             **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {})})
@@ -1721,7 +1723,11 @@ def _with_activation(result: dict, name: str) -> dict:
 def _plugins_list(rid, params):
     rows = _plugin_rows()
     user_count = sum(1 for r in rows if r["source"] != "bundled")
-    return _ok(rid, {"plugins": rows, "user_count": user_count, "bundled_count": len(rows) - user_count})
+    # Catalog entries the install already ships (the staged official language pack): Desktop's
+    # marketplace leaves them out of browse and search; picker, installed rows and updates are unchanged.
+    preinstalled = _tools_mod("agent.i18n").preinstalled_catalog_entries()
+    return _ok(rid, {"plugins": rows, "user_count": user_count, "bundled_count": len(rows) - user_count,
+                     "preinstalled_catalog_names": list(preinstalled)})
 
 
 def _plugins_toggle(rid, params):

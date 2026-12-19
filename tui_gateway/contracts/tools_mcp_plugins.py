@@ -755,6 +755,7 @@ class AgentPluginRow(Result):
     servers: list[PluginServerRow]
     catalog_name: str | None = None
     catalog_tier: str | None = None
+    catalog_default: bool | None = None
     installed_sha: str | None = None
     catalog_sha: str | None = None
     catalog_version: str | None = None
@@ -896,7 +897,7 @@ class PluginCheckRow(Result):
 
 
 class PluginsManageResult(Result):
-    """``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name``
+    """``list`` → ``plugins`` + counts + ``preinstalled_catalog_names``; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name``
     (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s
     ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit
     read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the
@@ -911,6 +912,9 @@ class PluginsManageResult(Result):
     plugins: list[AgentPluginRow] | None = None
     user_count: int | None = None
     bundled_count: int | None = None
+    # ``list``: catalog entries this install already ships (the staged official language pack snapshot,
+    # ``agent.i18n.preinstalled_catalog_entries``); a marketplace leaves them out of browse.
+    preinstalled_catalog_names: list[str] | None = None
     ok: bool | None = None
     unchanged: bool | None = None
     restart_required: bool | None = None

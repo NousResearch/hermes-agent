@@ -8,6 +8,9 @@ description: "Add or override UI languages for the CLI, gateway, TUI and Desktop
 
 Native bundles include a read-only snapshot of the official translations, pinned to the same
 revision as the plugin catalog. You can use those languages offline, even on first launch.
+Because that pack is already included, the Desktop plugin Market leaves it out of browse and
+search; choose languages in the language picker instead. If you install the pack as a plugin, it
+appears under Installed with its controls and updates.
 Source checkouts include English and fetch other languages on demand.
 
 Choose a language with `/language` in the CLI or TUI, in the Desktop

@@ -228,6 +228,17 @@ def offered_language_packs() -> dict[str, OfferedPack]:
     return dict(sorted(offered.items()))
 
 
+def preinstalled_catalog_entries() -> tuple[str, ...]:
+    """Official catalog entries this install already ships as the staged snapshot, so a marketplace
+    need not offer them for install. Only a snapshot naming the reviewed official entry that offers its
+    languages counts; a community entry is never covered."""
+    snapshot = pack_snapshot()
+    if snapshot is None:
+        return ()
+    official = {pack.entry for pack in offered_language_packs().values() if pack.tier == _OFFERING_TIERS[0]}
+    return (snapshot.name,) if snapshot.name in official else ()
+
+
 def offered_language_surfaces() -> dict[str, tuple[str, ...]]:
     """``{lang: surfaces}`` view of :func:`offered_language_packs`."""
     return {lang: pack.surfaces for lang, pack in offered_language_packs().items()}
@@ -463,6 +474,7 @@ __all__ = [
     "offered_language_packs",
     "offered_language_surfaces",
     "pack_snapshot",
+    "preinstalled_catalog_entries",
     "reset_language_cache",
     "resolve_language_id",
     "snapshot_serves",

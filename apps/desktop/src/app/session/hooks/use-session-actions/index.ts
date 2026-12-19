@@ -175,6 +175,7 @@ import {
   ambientResumeConnectionId,
   closeSettingsRoute,
   isSameSelectedSession,
+  keepsPaintedResume,
   openResumeGateway,
   primaryResumeParams,
   rememberResolvedResumeOwner,
@@ -1092,12 +1093,11 @@ export function useSessionActions({
         selectedStoredSessionIdRef.current, storedSessionId, activeSessionIdRef.current,
         runtimeIdByStoredSessionIdRef.current.get(storedSessionId), sessionStateByRuntimeIdRef.current, capturedOwner
       )
-
-      // A route change is drift only when it leads AWAY from this session. A
-      // caller that navigates and resumes in one tick (branch → child) starts
-      // here on the previous route; the router commits the target route a
-      // render later, and treating that as drift abandoned the child behind a
-      // "Waking up…" overlay that never cleared.
+      const keepsPaintedTranscript = keepsPaintedResume(
+        resumedSameSelectedSession, selectedStoredSessionIdRef.current, storedSessionId, $messages.get().length,
+        activeSessionIdRef.current, runtimeIdByStoredSessionIdRef.current.get(storedSessionId), sessionStateByRuntimeIdRef.current, capturedOwner
+      )
+      // A route change is drift only when it leads AWAY from this session.
       const isCurrentResume = () =>
         resumeRequestRef.current === requestId &&
         selectedStoredSessionIdRef.current === storedSessionId &&
@@ -1172,7 +1172,7 @@ export function useSessionActions({
         busyRef.current = false
         setBusy(false)
 
-        if (!resumedSameSelectedSession) {
+        if (!keepsPaintedTranscript) {
           setMessages([])
         }
       }
@@ -1802,7 +1802,7 @@ export function useSessionActions({
       // session's transcript would leak into this cold resume ("switching
       // sessions shows the same messages"). Clear it so the loader/prefetch
       // paints fresh; guarded so the normal cold path (already cleared) no-ops.
-      if (!resumedSameSelectedSession && $messages.get().length > 0 && $messages.get() !== provisional.messages) {
+      if (!keepsPaintedTranscript && $messages.get().length > 0 && $messages.get() !== provisional.messages) {
         setMessages([])
       }
 

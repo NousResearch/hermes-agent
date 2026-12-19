@@ -11,7 +11,11 @@ should_compress() / compress() -> on_session_end() at real session boundaries on
 import copy
 import json
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Any, Optional, TypeAlias
 
 from agent.compression_marker import elide_middle
 from agent.redact import redact_sensitive_text
@@ -55,6 +59,117 @@ def automatic_compaction_status_message(
         return None
     text = str(message).strip()
     return CompactionProgressText(text) if text else None
+
+
+class OwnerRole(StrEnum):
+    """What the agent served by an engine instance is doing."""
+
+    PRIMARY = "primary"
+    SUBAGENT = "subagent"
+    BACKGROUND_REVIEW = "background_review"
+
+
+@dataclass(frozen=True, slots=True)
+class ContextOwner:
+    """The agent an engine instance serves, as the host sees it at the moment of the read."""
+
+    session_id: str
+    parent_session_id: str | None
+    role: OwnerRole
+    delegate_depth: int
+
+
+SnapshotValue: TypeAlias = str | int | float | bool | None | tuple["SnapshotValue", ...] | Mapping[str, "SnapshotValue"]
+MessageView: TypeAlias = Mapping[str, SnapshotValue]
+
+
+def _freeze(value: object) -> SnapshotValue:
+    if isinstance(value, Mapping):
+        return row_snapshot({k: v for k, v in value.items() if isinstance(k, str)})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return None
+
+
+def row_snapshot(row: Mapping[str, object]) -> MessageView:
+    return MappingProxyType({key: _freeze(value) for key, value in row.items()})
+
+
+def message_snapshot(messages: Sequence[Mapping[str, object]]) -> tuple[MessageView, ...]:
+    """Detach JSON message data. Opaque runtime objects have no representation in a snapshot."""
+    return tuple(row_snapshot(message) for message in messages)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnSnapshot:
+    messages: tuple[MessageView, ...]
+    usage: MessageView | None
+    turn_id: str | None = None
+    task_id: str | None = None
+    api_call_count: int = 0
+    interrupted: bool = False
+    failed: bool = False
+    turn_exit_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionStarted:
+    """The host is about to call ``compress()`` with ``messages`` for one compaction attempt."""
+
+    attempt_id: str
+    owner: ContextOwner
+    trigger: str
+    messages: tuple[MessageView, ...]
+    approx_tokens: int | None
+    focus_topic: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionEnded:
+    """Whether the host kept the rows ``compress()`` returned for ``started`` as ``session_id``'s history."""
+
+    started: CompactionStarted
+    committed: bool
+    session_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class StockCounts:
+    prompt: int
+    completion: int
+    total: int
+    compressions: int
+
+
+@dataclass(frozen=True, slots=True)
+class StockOperations:
+    open: Callable[[], tuple[int, int, float, int, StockCounts]]
+    should_compress: Callable[[int, int | None], bool]
+    update: Callable[[int, dict[str, object]], StockCounts]
+    compress: Callable[[int, list[dict[str, object]], int | None, str | None, bool, str],
+                       tuple[list[dict[str, object]], StockCounts]]
+
+
+@dataclass(frozen=True, slots=True)
+class EngineHost:
+    """The local factory and the isolated operations are mutually exclusive."""
+
+    _owner: Callable[[], ContextOwner]
+    _local: Callable[[], "ContextEngine"] | None
+    _remote: StockOperations | None
+
+    def owner(self) -> ContextOwner:
+        current = self._owner()
+        return ContextOwner(current.session_id, current.parent_session_id, OwnerRole(current.role), current.delegate_depth)
+
+    def stock_compressor(self) -> "ContextEngine":
+        if self._local is not None:
+            return self._local()
+        if self._remote is None:
+            raise RuntimeError("No stock compressor is bound")
+        return _HostedStock(self._remote)
 
 
 class ContextEngine(ABC):
@@ -194,6 +309,24 @@ class ContextEngine(ABC):
         compress yet" without an LLM call (e.g. transcript entirely protected)."""
         return True
 
+    def bind_host(self, host: EngineHost) -> None:
+        """Receive the owning agent's host handles once, after construction and before ``on_session_start``.
+
+        ``host.owner()`` reads the agent now; its lineage and role can change after construction, so read it
+        when needed. ``host.stock_compressor()`` builds a new built-in compressor configured from
+        ``compression.*`` for the agent's current model, for engines that delegate to the built-in compaction.
+        """
+
+    def on_turn_snapshot(self, turn: TurnSnapshot) -> None:
+        """Observe a finalized turn without holding references into live history."""
+
+    def on_compaction_started(self, event: CompactionStarted) -> None:
+        """The host is about to call ``compress()``; one ``on_compaction_ended`` follows for the same attempt."""
+
+    def on_compaction_ended(self, event: CompactionEnded) -> None:
+        """The attempt's outcome. A manual ``/compress`` whose host commits its own transaction ends
+        when that transaction commits or rolls back."""
+
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Session begins: load persisted state. kwargs may include hermes_home, platform, model."""
 
@@ -264,3 +397,32 @@ class ContextEngine(ABC):
             model, getattr(self, "model_thresholds", {}), self._config_threshold_percent, provider)
         self.threshold_percent = self._base_threshold_percent
         self.threshold_tokens = int(context_length * self.threshold_percent)
+
+
+class _HostedStock(ContextEngine):
+    def __init__(self, ops: StockOperations) -> None:
+        self._ops = ops
+        self._generation, self.context_length, self.threshold_percent, self.threshold_tokens, counts = ops.open()
+        self._sync(counts)
+
+    def _sync(self, counts: StockCounts) -> None:
+        self.last_prompt_tokens = counts.prompt
+        self.last_completion_tokens = counts.completion
+        self.last_total_tokens = counts.total
+        self.compression_count = counts.compressions
+
+    @property
+    def name(self) -> str:
+        return "compressor"
+
+    def update_from_response(self, usage: dict[str, object]) -> None:
+        self._sync(self._ops.update(self._generation, usage))
+
+    def should_compress(self, prompt_tokens: int | None = None) -> bool:
+        return self._ops.should_compress(self._generation, prompt_tokens)
+
+    def compress(self, messages: list[dict[str, object]], current_tokens: int | None = None,
+                 focus_topic: str | None = None, force: bool = False, memory_context: str = "") -> list[dict[str, object]]:
+        rows, counts = self._ops.compress(self._generation, messages, current_tokens, focus_topic, force, memory_context)
+        self._sync(counts)
+        return rows

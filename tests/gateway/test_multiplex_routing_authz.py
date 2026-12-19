@@ -341,7 +341,9 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
     from hermes_cli import env_loader
     from hermes_cli.profile_env import invalidate_env_file_cache
 
-    team_b, _, _ = _vault_allowlist(mux, monkeypatch)
+    from tests.waiting import async_wait_until
+
+    team_b, _, pulls = _vault_allowlist(mux, monkeypatch)
     adapter = mux.team_b
     adapter.set_authorization_check(mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
 
@@ -355,6 +357,13 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
         if cold:
             prefetch._LAST_PREPARED.clear()
 
+    async def pull_in_flight():
+        """A worker reload (``session_tui_ops``'s pull), returned once its source command is running."""
+        started = len(pulls)
+        reload = asyncio.ensure_future(asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b))
+        await async_wait_until(lambda: len(pulls) > started, timeout=10, what="the reload's pull to start")
+        return reload
+
     async def stalled_for(coro):
         gaps, done = [0.0], asyncio.Event()
 
@@ -365,7 +374,7 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
                 now = asyncio.get_running_loop().time()
                 gaps[0], last = max(gaps[0], now - last), now
         tick = asyncio.ensure_future(ticker())
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0)  # the ticker takes its first timestamp
         result = await coro
         done.set()
         await tick
@@ -389,8 +398,7 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
             if state == "reloading":
                 policy(new, 0.4)
                 reset()
-                reload = asyncio.ensure_future(asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b))
-                await asyncio.sleep(0.05)  # the worker's pull is in flight
+                reload = await pull_in_flight()
         verdict, stall = await stalled_for(check(awaited))
         if reload is not None:
             await reload
@@ -421,8 +429,7 @@ def test_sender_checks_never_deny_on_pending_policy_and_only_unawaited_entries_s
             await asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b)
             policy("99,77", 0.4)
             reset()
-            reload = asyncio.ensure_future(asyncio.to_thread(env_loader.hydrate_profile_secret_sources, team_b))
-            await asyncio.sleep(0.05)
+            reload = await pull_in_flight()
             if intake:  # group text from 77 (intake.py): never "Blocked unauthorized user" mid-reload
                 group = NS(from_user=NS(id=77, is_bot=False, username=None, first_name="n"),
                            chat=NS(id=-100001, type="group"), text="hello", message_thread_id=None)

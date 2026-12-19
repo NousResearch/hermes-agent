@@ -1991,7 +1991,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 if profile_home is None:
                     return self._is_user_authorized(source)
                 return _prefetch.authorize_under(  # never denies on pending policy (#152902)
-                    profile_home, lambda: self._is_user_authorized(source), hydrate_secrets=False)
+                    profile_home, lambda: self._is_user_authorized(source), hydrate_secrets=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Canonicalize FIRST (callback sources never went through ``build_source``): the routed
             # profile's pairing store is consulted, allowlists read under the transport home.
             if self._canonicalize(source, primary_home=transport_home) is None:

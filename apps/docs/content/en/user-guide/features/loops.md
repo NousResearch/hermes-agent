@@ -47,7 +47,7 @@ Loop a slash command just as easily:
 /loop 10m /recap
 ```
 
-## The two cadence modes
+## The cadence modes
 
 **Fixed interval — you set the clock.** Give an interval (`30s`, `5m`, `2h`, `1h30m`, or the single-unit spellings `90sec`, `10min`, `1.5h`, `2hours`, `1d`; an optional `every` in front reads the same) and the loop fires on that schedule. Use it when the thing you're watching changes on its own timeline:
 
@@ -62,6 +62,22 @@ Loop a slash command just as easily:
 ```
 
 The rule of thumb: **fixed interval when an external clock drives the work; self-paced when the work drives the rhythm.**
+
+## Calendar wakes
+
+**Calendar — the wall clock sets it.** Open with a five-field cron expression, or quote any schedule [cron jobs](./cron.md) accept, and each wake lands on the schedule's next slot in **this conversation**, not in a fresh cron session:
+
+```
+/loop 0 9 * * 1-5 plan my day from the open threads here
+/loop "weekdays at 9am" plan my day from the open threads here
+/loop "every monday 9am" weekly review --times 4
+```
+
+- Slots use the profile's configured timezone (the same one cron uses), daylight-saving changes included. Weekends and other off-schedule days produce no wake.
+- The first wake is the next slot, never "now"; `/loop resume` also waits for the next slot.
+- A wake that comes due while a reply is still running waits for that reply, then fires once. Slots missed meanwhile (a long reply, a gateway that was down) collapse into that one wake; the schedule then continues from the next slot.
+- `--times`, `--until`, `--forever`, `LOOP_COMPLETE` and the `loops.max_ticks` budget work as for any loop. `loops.min_interval_seconds` does not apply: the schedule sets the spacing.
+- A bare five-field opening counts as a schedule only when cron accepts it and at least one field is not a plain number, so `/loop 1 2 3 4 5 things to check` stays a self-paced prompt. Quote the schedule when in doubt.
 
 ## Stop conditions
 

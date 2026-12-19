@@ -53,6 +53,10 @@ const cadence = (loop: LoopSnapshot) => {
     return 'self-paced'
   }
 
+  if (loop.mode === 'calendar') {
+    return `on ${loop.schedule ?? 'schedule'}`
+  }
+
   const s = loop.interval_seconds
   const every = s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : `${s}s`
 

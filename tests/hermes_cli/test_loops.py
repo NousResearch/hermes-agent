@@ -643,6 +643,78 @@ class TestDispatchLoopCommand:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# Calendar loops (cron schedule, same conversation)
+# ──────────────────────────────────────────────────────────────────────
+
+
+class TestCalendarLoop:
+    def test_weekday_wakes_skip_the_weekend_and_a_busy_reply_defers_one(self, hermes_home, monkeypatch):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        import cron.jobs
+        from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+        zone = ZoneInfo("America/New_York")
+        monkeypatch.setattr(cron.jobs, "get_timezone", lambda: zone)
+        clock = {"now": datetime(2026, 12, 18, 10, 0, tzinfo=zone).timestamp()}  # Friday 10:00
+        monkeypatch.setattr("hermes_cli.loops.time.time", lambda: clock["now"])
+
+        def at(day, hour, minute=0):
+            return datetime(2026, 12, day, hour, minute, tzinfo=zone).timestamp()
+
+        mgr = LoopManager(session_id="cal-1")
+        out = dispatch_loop_command(mgr, "0 9 * * 1-5 plan my day")
+        assert out["created"], out["output"]
+        assert mgr.state.mode == "calendar" and mgr.state.prompt == "plan my day"
+        assert "on 0 9 * * 1-5" in out["output"]
+        assert mgr.state.next_due_at == at(21, 9)  # Monday 09:00: nothing on the weekend
+
+        for day in (18, 19, 20):  # rest of Friday and the whole weekend stay quiet
+            clock["now"] = at(day, 23, 59)
+            assert not mgr.is_due()
+
+        clock["now"] = at(21, 9)
+        wakeup = mgr.fire_tick()
+        assert wakeup and "on 0 9 * * 1-5" in wakeup and "plan my day" in wakeup
+        clock["now"] = at(21, 9, 5)
+        assert mgr.complete_tick("done for today")["status"] == "active"
+        assert mgr.state.next_due_at == at(22, 9)
+
+        # Tuesday's wake lands while a reply is still running past Wednesday 09:00: one late wake,
+        # then the schedule resumes at the next slot after that turn (Thursday), never a burst.
+        clock["now"] = at(23, 10)
+        assert mgr.is_due() and mgr.fire_tick()
+        assert not mgr.is_due()
+        clock["now"] = at(23, 10, 2)
+        mgr.complete_tick("caught up")
+        assert mgr.state.next_due_at == at(24, 9) and mgr.state.ticks_fired == 2
+
+        mgr.pause()
+        clock["now"] = at(24, 12)
+        mgr.resume()  # a calendar loop waits for its next slot instead of firing on resume
+        assert mgr.state.next_due_at == at(25, 9)
+
+        reloaded = LoopManager(session_id="cal-1").state
+        assert (reloaded.mode, reloaded.schedule) == ("calendar", "0 9 * * 1-5")
+
+    @pytest.mark.parametrize(("arg", "mode", "prompt"), [
+        ('"weekdays at 9am" stand-up notes', "calendar", "stand-up notes"),
+        ("0 9 * * MON plan the week --times 4", "calendar", "plan the week"),
+        ("1 2 3 4 5 things to check", "self_paced", "1 2 3 4 5 things to check"),
+        ("5m check the deploy", "interval", "check the deploy"),
+    ])
+    def test_parse_keeps_interval_and_prompt_forms(self, arg, mode, prompt):
+        from hermes_cli.loops import parse_loop_args
+
+        parsed = parse_loop_args(arg)
+        assert parsed["error"] is None and parsed["prompt"] == prompt
+        got = "calendar" if parsed["schedule"] else ("interval" if parsed["interval_seconds"] else "self_paced")
+        assert got == mode
+        assert parse_loop_args('"in 30m" one shot')["error"]
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Command registry
 # ──────────────────────────────────────────────────────────────────────
 

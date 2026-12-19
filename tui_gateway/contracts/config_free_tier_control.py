@@ -864,6 +864,7 @@ class LoopSnapshot(Result):
     deferred_by_goal: bool
     paused_reason: str | None = None
     last_stop_reason: str | None = None
+    schedule: str | None = None  # calendar mode: the schedule as the user wrote it
 
 
 class HeartbeatSnapshot(Result):

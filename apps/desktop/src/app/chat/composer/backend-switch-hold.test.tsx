@@ -31,6 +31,7 @@ import {
   resetFrozenQueuedTransportsForTests
 } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, setGatewayState, setSessionsLoading } from '@/store/session'
 import { clearAllSessionStates } from '@/store/session-states'
@@ -49,6 +50,7 @@ const state: ChatBarState = {
 type Submit = ChatBarProps['onSubmit']
 
 interface View {
+  connection?: ChatBarProps['connection']
   busy?: boolean
   disabled?: boolean
   freshDraftKey?: string
@@ -60,6 +62,7 @@ interface View {
 }
 
 function Harness({
+  connection,
   busy = false,
   disabled = false,
   freshDraftKey,
@@ -82,6 +85,7 @@ function Harness({
         <I18nProvider configClient={null} initialLocale="en">
           <ChatBar
             busy={busy}
+            connection={connection}
             disabled={disabled}
             freshDraftKey={freshDraftKey}
             gateway={null}
@@ -174,6 +178,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  endReplyPause('stored-paused')
   resetBackendTransitionsForTests()
   $activeGatewayProfile.set('default')
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
@@ -190,6 +195,25 @@ afterEach(() => {
 })
 
 describe('Enter while the chat is unavailable', () => {
+  it('does not queue a paused reply on a lost connection', async () => {
+    const chat = { queueSessionKey: 'stored-paused', sessionId: 'rt-paused' }
+    markReplyPaused(chat.queueSessionKey)
+    setGatewayState('closed')
+    const connection = {
+      blocksFullPane: false, connectionLost: true, connectionName: 'Studio', connectionUnusable: true,
+      notice: 'Studio unavailable', resumeExhausted: false, retry: vi.fn()
+    }
+    const { editor, onSubmit, clickSend, send } = mount({ ...chat, connection, disabled: true })
+    await type(editor, 'not a queue request')
+    expect(send()?.disabled).toBe(true)
+    await pressEnter(editor)
+    await clickSend()
+    expect($notifications.get()).toMatchObject([{ message: connection.notice }])
+    expect(composerPlainText(editor)).toBe('not a queue request')
+    expect(getQueuedPrompts(chat.queueSessionKey)).toEqual([])
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it.each([
     { reason: 'reconnecting', disabled: true, sessionLoading: false, message: en.composer.placeholderReconnecting },
     { reason: 'reconnecting while loading a chat', disabled: true, sessionLoading: true, message: en.composer.placeholderReconnecting },

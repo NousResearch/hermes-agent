@@ -106,7 +106,7 @@ import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
-import { pausedReplyControls } from './paused-reply'
+import { pausedReplyControls, queueableReplyPause } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
@@ -609,10 +609,9 @@ export function ChatBar({
   const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
 
   const { t } = useI18n()
+  const connectionUnusable = composerConnectionUnusable(connection)
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
-    gatewayDisabled,
-    profile,
-    composerConnectionUnusable(connection)
+    gatewayDisabled, profile, connectionUnusable
   )
   // Runtime-bound controls (send, model/effort switch, queue actions) stay off
   // while the next chat's runtime is still coming up: the props beside them are
@@ -741,7 +740,7 @@ export function ChatBar({
 
   const hasComposerPayload = hasText || attachments.length > 0
   const { cardWaiting } = useCardWaitingSubmit(sessionId ?? null, busy, hasComposerPayload)
-  const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
+  const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
 
   const { busyAction, canSteer, canSubmit } = deriveBusySubmitState({
     attachmentCount: attachments.length,
@@ -787,6 +786,7 @@ export function ChatBar({
     attachments,
     backendTransition,
     blockPendingPaste,
+    connectionUnusable,
     busy,
     clearDraft,
     disabled,

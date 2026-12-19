@@ -22,6 +22,7 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
+from agent.transcript_share_policy import filter_recall_payload, recall_guard
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
@@ -1039,7 +1040,6 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
         # privacy.restricted_inference: local-only sessions stay out of recall from unrestricted sessions.
-        from agent.transcript_share_policy import filter_recall_payload, recall_guard
         hidden = recall_guard(persistence, current_session_id)
         if hidden is not None and session_id and hidden(session_id):
             return tool_error(f"session '{session_id}' is local-only and privacy.restricted_inference keeps its "

@@ -27,11 +27,18 @@ def trial_pick_provider(params: dict, config: dict) -> str | None:
         return None
     # A cold peer may also offer this ID. A curated fallback cannot prove absence.
     rows = [row for row in catalog['providers'] if row.get('authenticated', True)]
-    providers = {row['slug'] for row in rows if model in row.get('models', ())}
-    unknown = incomplete - providers
-    if len(providers) != 1 or any(row['slug'] in unknown for row in rows):
+    matches = [row for row in rows if model in row.get('models', ())]
+    if len(matches) != 1:
         return None
-    return next(iter(providers))
+    row = matches[0]
+    slug = row['slug']
+    if any(peer['slug'] in incomplete and peer['slug'] != slug for peer in rows):
+        return None
+    if row.get('is_user_defined'):
+        from hermes_cli.runtime_provider_custom import unique_custom_pick
+        if not unique_custom_pick(config, slug, row.get('api_url'), model):
+            return None
+    return slug
 
 
 def resolve_launch_route(params: dict, config: dict) -> dict:

@@ -103,3 +103,31 @@ def test_alias_key_is_a_launch_key_not_durable_policy(home):
     policy = build_policy(params, _config(), private_secrets={})
     assert policy.model == "model-alias" and policy.base_url == "http://127.0.0.1:3/v1"
     assert "sk-alias-literal" not in policy.config_json + policy.request_json
+
+
+def test_trial_custom_pick_must_name_one_runtime_entry(tmp_path, monkeypatch):
+    from gateway.session_local_route import trial_pick_provider
+    from gateway.session_policy import build_policy
+    from hermes_cli import anon_auth
+    from hermes_cli.runtime_provider import frozen_runtime_config, resolve_runtime_provider
+
+    monkeypatch.setattr(anon_auth, "free_tier_route", lambda: True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    entries = [
+        {"name": name, "base_url": f"http://localhost:{11434 + i}/v1", "model": model,
+         "models": [model], "discover_models": False}
+        for i, (name, model) in enumerate(zip(["Lab One", "Lab-One", "Lab-One-2"], ["first", "second", "third"]))
+    ]
+    config = {"model": {"provider": "auto"}, "custom_providers": entries}
+    pick = {"model": "second"}
+    # The picker's suffix for the second row is the third server's real name.
+    assert trial_pick_provider(pick, config) is None
+    assert trial_pick_provider({"model": "first"}, config) is None
+    entries[1]["name"] = "Other"
+    entries[0]["models"].append("second")
+    assert trial_pick_provider(pick, config) is None
+    entries[0]["models"].pop()
+    policy = build_policy(pick, config, inferred_provider=trial_pick_provider(pick, config))
+    with frozen_runtime_config(policy.config()):
+        runtime = resolve_runtime_provider(requested=policy.provider, target_model=policy.model)
+        assert runtime["base_url"] == entries[1]["base_url"]

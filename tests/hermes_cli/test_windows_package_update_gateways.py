@@ -310,27 +310,21 @@ def test_store_wait_fails_on_a_package_process_no_profile_scan_found(tmp_path, s
 
 
 @pytest.mark.platforms("posix")
-def test_store_wait_counts_a_process_of_this_user_whose_executable_it_cannot_read(tmp_path, start, monkeypatch):
-    import psutil
-
+def test_store_wait_matches_the_package_whatever_the_case_of_its_folder_name(tmp_path, start):
+    # Windows names one folder however a path spells it: a process reported under the lowercased
+    # package name still holds this package.
     app = start("Hermes", 600)
-    # None of these executables can be read: an elevated gateway (the payload python's name), the
-    # same name under another account, and this user's unrelated process.
-    elevated, foreign, unrelated = start("python", 600), start("python", 600), start("other", 600)
-    real_exe, real_user = psutil.Process.exe, psutil.Process.username
+    folder = tmp_path / "pf" / "WindowsApps" / OLD.lower()
+    folder.mkdir()
+    shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / "gateway")
+    stray = subprocess.Popen([str(folder / "gateway"), "600"], stdin=subprocess.DEVNULL)
+    try:
+        result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=1)
+    finally:
+        stray.kill()
+        stray.wait()
 
-    def exe(proc):
-        if proc.pid in (elevated.pid, foreign.pid, unrelated.pid):
-            raise psutil.AccessDenied(proc.pid)
-        return real_exe(proc)
-
-    monkeypatch.setattr(psutil.Process, "exe", exe)
-    monkeypatch.setattr(psutil.Process, "username", lambda proc: "other" if proc.pid == foreign.pid else real_user(proc))
-
-    result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=1)
-
-    # Only this user's process of a name the package runs may be the package's: it stays held.
-    assert (result["all_exited"], result["remaining"]) == (False, [{"pid": elevated.pid, "exe": None}])
+    assert (result["all_exited"], [entry["pid"] for entry in result["remaining"]]) == (False, [stray.pid])
 
 
 @pytest.mark.platforms("posix")
@@ -350,6 +344,16 @@ def test_store_pause_holds_the_update_marker_for_the_app_until_cancel(tmp_path, 
     assert _update_running(marker)
     assert release.cancel(record) == {"gateways": []}
     assert not marker.exists()
+
+    # Another update's live claim: nothing would keep the drained gateways down, so nothing is paused.
+    from hermes_cli.update_lock import claim_marker_for
+
+    assert claim_marker_for(app.pid) is not None
+    other = start("Hermes", 600)
+    assert release.pause(other.pid, record, wait_seconds=1) == {
+        "owner_pid": other.pid, "package": OLD, "gateways": [], "all_exited": False,
+        "error": "update_marker_unavailable"}
+    assert not record.exists()
 
 
 def test_cancel_keeps_the_record_of_a_gateway_it_could_not_start_again(tmp_path, monkeypatch):

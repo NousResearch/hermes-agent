@@ -1746,6 +1746,15 @@ def withdraw_marker_claim(body: bytes, *, path: Path | None = None) -> bool:
         return False
 
 
+def marker_holds(body: bytes, *, path: Path | None = None) -> bool:
+    """Whether the marker still holds exactly ``body``: a claim :func:`withdraw_marker_claim` could not remove."""
+    path = path or update_marker_path()
+    try:
+        return _read_bytes(path) == body
+    except OSError:
+        return True  # unreadable: assume it stands, so the caller keeps what withdraws it
+
+
 def _release_marker(path: Path) -> None:
     with marker_mutex(path):
         raw = _read_bytes(path)

@@ -400,8 +400,8 @@ class MessageCompactMixin(MessageBase):
             transcript.recount()
             if model_config_patch is not None:
                 self._merge_model_config(scope, session_id, model_config_patch)
-            if system_prompt is not None:
-                self._backend.sessions.update_system_prompt(session_id, system_prompt)
+            if system_prompt is not None and (session := self._sessions(scope).get(str(session_id))) is not None:
+                session["system_prompt"] = system_prompt
         return CompactionResult(active_count=len(transcript.active()), rows=tuple(row_stamp(row) for row in inserted))
 
     def rewritten_held_row_ids(self, session_id: SessionId, held: Sequence[HeldMessage]) -> tuple[MessageId, ...]:

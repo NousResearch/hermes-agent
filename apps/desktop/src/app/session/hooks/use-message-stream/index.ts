@@ -114,10 +114,10 @@ function continuesInterim(finalText: string, existingText: string) {
   )
 }
 
-function repeatsFailure(message: ChatMessage, error: string, anchorId?: string | null) {
+function repeatsFailure(message: ChatMessage, anchorId?: string | null) {
   // A new start fences off the preceding reply even without a user row.
   // Agent-init errors can carry a longer explanation on the bare event.
-  return message.id !== anchorId && message.error && (message.error === error || !chatMessageText(message).trim())
+  return message.id !== anchorId && Boolean(message.error)
 }
 
 const nextStreamMessageId = (prefix: string) => `${prefix}-${Date.now()}-${++streamMessageSeq}`
@@ -1144,7 +1144,7 @@ export function useMessageStream({
             // A bare `error` event (e.g. the agent build failing) already
             // painted this turn's error card; the turn's terminal error frame
             // is the same failure, so it settles onto that card.
-            const failureRepeatsErrorCard = completionError && repeatsFailure(existing, completionError, state.turnAnchorId)
+            const failureRepeatsErrorCard = completionError && repeatsFailure(existing, state.turnAnchorId)
 
             // The terminal frame names the stored row it settled; this
             // trailing bubble is a still-unsettled display-only interim that
@@ -1355,7 +1355,7 @@ export function useMessageStream({
         // past a newer reply or the prompt that started another turn.
         const tail = prev.findLast(message => message.role === 'user' || (message.role === 'assistant' && !message.hidden))
         const reuseTail = !state.streamId && tail?.role === 'assistant' && (
-          (tail.interim && state.interimBoundaryPending) || repeatsFailure(tail, error, state.turnAnchorId)
+          (tail.interim && state.interimBoundaryPending) || repeatsFailure(tail, state.turnAnchorId)
         )
         const targetId = reuseTail ? tail.id : streamId
 

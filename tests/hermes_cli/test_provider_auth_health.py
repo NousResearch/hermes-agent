@@ -52,6 +52,22 @@ def test_hybrid_verify_newly_minted_returns_healthy_without_probe():
     probe.assert_not_called()
 
 
+def test_codex_checks_use_real_runtime_resolver_signature():
+    with patch(
+        "hermes_cli.auth_codex.resolve_codex_runtime_credentials",
+        autospec=True,
+        return_value={"api_key": "test", "base_url": "https://chatgpt.com/backend-api/codex"},
+    ) as resolve, patch(
+        "hermes_cli.provider_auth_health._probe_codex_active",
+        return_value=("accepted", ""),
+    ), patch("hermes_cli.auth._load_auth_store", return_value={}), \
+         patch("hermes_cli.auth._load_provider_state", return_value={"tokens": {}}), \
+         patch("hermes_cli.auth.read_credential_pool", return_value=[]):
+        assert verify_and_restore_provider_auth("openai-codex").status is AuthHealthStatus.HEALTHY
+        assert evaluate_provider_auth_health("openai-codex").status is AuthHealthStatus.HEALTHY
+        assert resolve.call_count >= 2
+
+
 def test_hybrid_verify_manual_refresh_catches_server_revoked_401():
     def _strict_codex_resolve(*, force_refresh: bool = False, refresh_if_expiring: bool = True,
                               refresh_skew_seconds: int = 300, read_only: bool = False):

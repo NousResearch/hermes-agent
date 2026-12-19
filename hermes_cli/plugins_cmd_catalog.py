@@ -862,20 +862,78 @@ def _render_entries(entries: list[PluginCatalogEntry], console) -> None:
     console.print("[dim]Details:[/dim] hermes plugins info <name>    [dim]Install:[/dim] hermes plugins install <name>")
 
 
-def cmd_search(term: str = "", *, json_output: bool = False) -> None:
-    """Search the curated catalog (name/description/declared tools); empty term = browse everything."""
-    from hermes_cli.plugins_cmd import _console
-    matches = filter_entries(load_catalog_live(), term)
+def _render_org_entries(rows: list, console) -> None:
+    from hermes_cli.plugins_cmd import _table
+    by_index: dict[str, list] = {}
+    for row in rows:
+        by_index.setdefault(row.index, []).append(row)
+    for index, items in by_index.items():
+        table = _table(((("Name", "bold")), ("Visibility", None), ("Description", None), ("Pinned", "dim"),
+                        ("Repo", "dim")), title=f"Organization index: {index} ({items[0].organization}, approved pins)")
+        for r in sorted(items, key=lambda r: r.entry.name):
+            desc = r.entry.description if len(r.entry.description) <= 50 else r.entry.description[:47] + "..."
+            table.add_row(r.entry.name, r.visibility, desc, pin_label(r.entry), r.entry.repo)
+        console.print()
+        console.print(table)
+    console.print("[dim]Organization entries are listed for discovery only; `hermes plugins install <name>` "
+                  "still resolves the curated catalog.[/dim]")
+
+
+def cmd_search(term: str = "", *, json_output: bool = False, org: Optional[str] = None) -> None:
+    """Search the curated catalog (name/description/declared tools) plus every configured organization index's
+    local copy; empty term = browse everything. ``org`` searches that one index only and never falls back to
+    the curated catalog."""
+    from hermes_cli import plugin_catalog_org as org_index
+    from hermes_cli.plugins_cmd import _console, _fail
+    try:
+        indexes = [org_index.find_index(org)] if org else org_index.configured_indexes()
+    except org_index.OrgIndexError as exc:
+        _fail(_console(), f"[red]Error:[/red] {exc}")
+    matches = [] if org else filter_entries(load_catalog_live(), term)
+    org_matches = org_index.search(term, indexes)
     if json_output:
         print(json.dumps({"query": term, "results": [
-            {**e.to_dict(), "needs_newer_hermes": catalog_hermes_error(e)} for e in matches]}, indent=2))
+            {**e.to_dict(), "origin": "curated", "needs_newer_hermes": catalog_hermes_error(e)} for e in matches]
+            + [r.to_dict() for r in org_matches]}, indent=2))
         return
     console = _console()
-    if not matches:
-        console.print(f"[yellow]No catalog entries matched '{term}'[/yellow]" if term
-                      else "[dim]No catalog entries available.[/dim]")
+    if org and not org_matches and not org_index.has_copy(org):
+        console.print(f"[yellow]No local copy of organization index '{org}'.[/yellow] "
+                      f"Download it with `hermes plugins org sync {org}`.")
         return
-    _render_entries(matches, console)
+    if not matches and not org_matches:
+        scope = f"organization index '{org}'" if org else "catalog"
+        console.print(f"[yellow]No {scope} entries matched '{term}'[/yellow]" if term
+                      else f"[dim]No {scope} entries available.[/dim]")
+        return
+    if matches:
+        _render_entries(matches, console)
+    if org_matches:
+        _render_org_entries(org_matches, console)
+
+
+def cmd_org(action: Optional[str], name: Optional[str] = None) -> None:
+    """``hermes plugins org [list|sync|logout]``: manage local copies of organization indexes."""
+    from hermes_cli import plugin_catalog_org as org_index
+    from hermes_cli.plugins_cmd import _console, _fail
+    console = _console()
+    try:
+        if action == "sync":
+            for idx in [org_index.find_index(name)] if name else org_index.configured_indexes():
+                console.print(f"[green]✓[/green] {idx.name}: {org_index.sync(idx)} approved pinned entries")
+            return
+        if action == "logout":  # works for an index already dropped from config.yaml too
+            gone = org_index.purge(name or "")
+            console.print(f"Removed the local copy of '{name}'." if gone else f"No local copy of '{name}' to remove.")
+            return
+    except org_index.OrgIndexError as exc:
+        _fail(console, f"[red]Error:[/red] {exc}")
+    indexes = org_index.configured_indexes()
+    if not indexes:
+        console.print("[dim]No organization indexes configured (plugins.org_indexes in config.yaml).[/dim]")
+    for idx in indexes:
+        console.print(f"{idx.name}  {idx.url}  token: {idx.token_env}  cached entries: "
+                      f"{len(org_index.cached_entries(idx))}")
 
 
 def cmd_info(name: str) -> None:

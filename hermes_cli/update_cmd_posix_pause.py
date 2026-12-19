@@ -690,10 +690,7 @@ def _leave_running(token: dict, entries: list[dict]) -> None:
         if entry.get("ct") is not None:
             _LEFT_PENDING[int(entry["pid"])] = entry["ct"]
             token["left_pending"] = [[pid, ct] for pid, ct in _LEFT_PENDING.items()]
-        pids = {str(entry["pid"])}
-        token["posix_units"] = [u for u in token.get("posix_units") or [] if str(u.get("pid")) not in pids]
-        token["unmapped"] = [u for u in token.get("unmapped") or [] if str(u.get("pid")) not in pids]
-        token["unmapped_pids"] = [p for p in token.get("unmapped_pids") or [] if str(p) not in pids]
+        _drop_attempt_entries(token, [entry])
 
 
 def _disarm(entry: dict) -> None:

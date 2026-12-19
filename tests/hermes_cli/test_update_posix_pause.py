@@ -1708,3 +1708,89 @@ def test_bare_isolated_owner_uses_verified_home_after_sticky_profile_switch(tmp_
     (root / "active_profile").write_text("work\n", encoding="utf-8")
     argv[:] = ["hermes", "-p", "other", "gateway", "run"]
     assert pause._home_of(pid) == str(other)
+
+
+@pytest.mark.platforms("linux")
+def test_leave_running_preserves_prior_isolated_entry_on_recycled_pid(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import (
+        gateway as gw, update_cmd_drain_report as drain_report,
+        update_cmd_posix_pause as pause, update_pause_record as record,
+    )
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    reused_pid, iso2_pid = 52001, 52002
+    home_iso, home_legacy, home_iso2 = tmp_path / "iso", tmp_path / "legacy", tmp_path / "iso2"
+    prior_iso_bare = {
+        "pid": reused_pid, "ct": 10, "home": str(home_iso),
+        "argv": ["hermes", "gateway", "run"], "_isolated_owner": True,
+    }
+    prior_iso_unit = {
+        "kind": "systemd", "scope": "user", "unit": "hermes-gateway-iso.service",
+        "pid": reused_pid, "ct": 10, "home": str(home_iso), "_isolated_owner": True,
+    }
+    token = {
+        **pause._empty_token(),
+        "unmapped": [dict(prior_iso_bare)],
+        "posix_units": [dict(prior_iso_unit)],
+        "unmapped_pids": [reused_pid],
+        "identities": {str(reused_pid): "ct:10"},
+        "resume_needed": True,
+    }
+    legacy_live = {"pid": reused_pid, "argv": ["hermes", "gateway", "run"], "home": str(home_legacy)}
+    iso2_live = {"pid": iso2_pid, "argv": ["hermes", "gateway", "run"], "home": str(home_iso2)}
+
+    monkeypatch.setattr(pause, "_RUN", token)
+    monkeypatch.setattr(pause, "_LEFT_PENDING", {})
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _seen: ([dict(legacy_live), dict(iso2_live)], []))
+    monkeypatch.setattr(pause, "_isolated_owner", lambda e: e["pid"] == iso2_pid)
+    monkeypatch.setattr(pause, "_ask_to_drain", lambda e: (e.__setitem__("_pause_owned", True), True)[1])
+    monkeypatch.setattr(pause, "_alive", lambda pid, ct=None: pid == reused_pid and ct == 99)
+    monkeypatch.setattr(pause, "_disarm", lambda _e: None)
+    monkeypatch.setattr(pause, "_drain_budget", lambda: 1.0)
+    calls = 0
+
+    def _mono() -> float:
+        nonlocal calls
+        calls += 1
+        return 0.0 if calls <= 2 else 10.0
+
+    monkeypatch.setattr(pause, "time", SimpleNamespace(monotonic=_mono, sleep=lambda _s: None))
+    monkeypatch.setattr(drain_report, "drain_progress_reporter", lambda *a, **kw: (lambda: None))
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda p: 99 if p == reused_pid else 50)
+    monkeypatch.setattr(record, "identity", lambda p: {"ct": "ct:99" if p == reused_pid else "ct:50"})
+    monkeypatch.setattr(record, "record_pause", lambda *a, **kw: None)
+    monkeypatch.setattr(record, "mark_stop_requested", lambda *a, **kw: None)
+    monkeypatch.setattr(record, "mark_stop_sent", lambda *a, **kw: None)
+    monkeypatch.setattr(record, "sync", lambda _t: None)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda *a, **kw: "alive")
+    monkeypatch.setattr(drain_report, "report_restart_left_pending", lambda *a, **kw: None)
+    rolled_back: list[dict] = []
+    monkeypatch.setattr(pause, "rollback_cancelled_pause", lambda t: rolled_back.append(json.loads(json.dumps(t))))
+
+    refused = pause.pause_at_commit_point()
+    assert refused and "retry" in refused.lower()
+    assert len(rolled_back) == 1
+    snap = rolled_back[0]
+    assert [(u["pid"], u.get("ct")) for u in snap["unmapped"]] == [(reused_pid, 10), (iso2_pid, 50)]
+    assert [(u["pid"], u.get("ct")) for u in snap["posix_units"]] == [(reused_pid, 10)]
+    assert snap["unmapped_pids"] == [reused_pid, iso2_pid]
+    assert snap["identities"][str(reused_pid)] == "ct:10"
+    assert pause._LEFT_PENDING == {reused_pid: 99}
+
+    # Control: legacy prior entries without _isolated_owner keep PID-wide removal; other PIDs stay.
+    prior_legacy = {"pid": reused_pid, "ct": 10, "home": str(home_legacy)}
+    current_legacy = {"pid": reused_pid, "ct": 99, "home": str(home_legacy)}
+    unrelated = {"pid": 52999, "ct": 77, "home": str(home_iso2)}
+    legacy_token = {
+        **pause._empty_token(),
+        "unmapped": [prior_legacy, current_legacy, unrelated],
+        "posix_units": [{"pid": reused_pid, "ct": 10}],
+        "unmapped_pids": [reused_pid, reused_pid, 52999],
+    }
+    pause._leave_running(legacy_token, [current_legacy])
+    assert legacy_token["unmapped"] == [unrelated]
+    assert legacy_token["posix_units"] == []
+    assert legacy_token["unmapped_pids"] == [52999]

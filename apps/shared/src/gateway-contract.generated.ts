@@ -5465,6 +5465,7 @@ export interface CronStatusResult {
   result: unknown[] | null
   job_flags?: Record<string, unknown> | null
   job?: Record<string, unknown> | null
+  consumes_prepared?: string | null
   [key: string]: unknown
 }
 export interface CronAdmissionParams {

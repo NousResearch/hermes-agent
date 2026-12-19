@@ -381,7 +381,12 @@ publish_stage() { # a long wait the orchestrator is already gating on. No poll
 
 publish() { # terminal event -- the page must render it before teardown
   write_status "$1" "$2"
-  [ -n "$UI_SERVER_PID" ] && sleep 1  # one poll beat to render the state
+  # Relaunch has already happened. Let the panel render success before teardown.
+  if [ -n "$UI_SERVER_PID" ] && [ "$1" = done ]; then
+    sleep 1.5  # 400ms progress poll plus the 900ms exit
+  elif [ -n "$UI_SERVER_PID" ] || { [ -n "$UI_PANEL_PID" ] && [ "$1" = done ]; }; then
+    sleep 1
+  fi
   [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"
 }
 
@@ -436,7 +441,7 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
   local py="$1" panel="$SCRIPT_DIR/update-panel.js"
   [ -n "$py" ] || py="/usr/bin/python3"  # unused by osascript; keeps the wrapper shape
   "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' \
-    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" >>"$LOG" 2>&1 &
+    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" "$SCRIPT_DIR/ui.html" >>"$LOG" 2>&1 &
   UI_PANEL_PID=$!
   sleep 1
   kill -0 "$UI_PANEL_PID" 2>/dev/null || { UI_PANEL_PID=""; return; }

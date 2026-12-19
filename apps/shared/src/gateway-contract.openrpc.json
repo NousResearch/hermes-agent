@@ -18128,6 +18128,18 @@
             ],
             "default": null,
             "title": "Job"
+          },
+          "consumes_prepared": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consumes Prepared"
           }
         },
         "required": [

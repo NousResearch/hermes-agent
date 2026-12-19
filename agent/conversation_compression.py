@@ -2843,9 +2843,8 @@ def _run_summary_dispatch(
                 aux_progress_hook(_progress_hook), compression_deadline_scope(commit_fence),
                 aux_interrupt_protection(cancel_check=_compression_cancel_requested),
             ):
-                # This attempt is now doing real summary work: publish it as the working attempt so later
-                # no-op entry claims (lock sit-outs, gates, the cancelled-fence skip above) cannot supersede
-                # the candidate this run produces (#112482).
+                # Real summary work now: publish it as the working attempt so later no-op entry claims (lock
+                # sit-outs, gates, the cancelled-fence skip above) cannot supersede its candidate (#112482).
                 _mark_compressor_working_attempt(agent.context_compressor, attempt_generation)
                 compressed = compress_keeping_turn(agent, compress_fn, messages, compress_kwargs)
                 # Freeze a hard stop that arrived after the last provider attempt but before session state rotates.

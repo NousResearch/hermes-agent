@@ -1068,8 +1068,23 @@ def _resolve_active_context_length() -> int:
                     return cached_ctx
             except Exception:
                 pass
+        # Pass custom_providers so the per-model `custom_providers[].models.<id>.context_length`
+        # override is honored here too. get_model_context_length applies it at step 0c
+        # (_config_override_context_length), but only when the list is supplied — it defaults
+        # to None, so this gate silently fell back to the generic registry default. Every other
+        # consumer of that override (AIAgent startup, /model switch, resolve_display_context_length,
+        # /info) already passes it; see #15779. Step 0c is config-only, so this adds no network
+        # I/O to the CLI startup path (#46620). Note: this module's own `load_config` returns the
+        # tool-search section, so read the raw config through hermes_config.
+        custom_providers = None
+        try:
+            custom_providers = (hermes_config.load_config() or {}).get("custom_providers")
+        except Exception:
+            logger.debug("custom_providers lookup failed for the tool-search context gate; "
+                         "falling back to registry resolution", exc_info=True)
         return int(get_model_context_length(model_id, base_url=base_url, api_key=api_key,
-                                            config_context_length=config_ctx, provider=provider) or 0)
+                                            config_context_length=config_ctx, provider=provider,
+                                            custom_providers=custom_providers) or 0)
     except Exception as e:
         logger.debug("Could not resolve active context length: %s", e)
         return 0

@@ -1282,6 +1282,7 @@ async def delete_session_message_endpoint(
     profile: Optional[str] = None,
 ):
     """Delete a specific message (or its enclosing exchange) without removing later conversation."""
+    profile = destructive_profile(profile, "DELETE /api/sessions/{session_id}/messages/{message_id}")
     delete_scope = DeleteMessageScope(scope)
 
     def _run(store):

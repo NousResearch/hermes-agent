@@ -367,3 +367,57 @@ def test_reference_backend_matches_sqlite_for_meta_and_archived_tools(tmp_path: 
         assert res_tc.remaining_message_count == 2
         remaining_all = store.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.ALL))
         assert [int(r.id) for r in remaining_all] == [int(meta), int(u2)]
+
+
+def test_delete_exchange_preserves_compressed_summary_row(tmp_path: Path):
+    """Deleting a kept assistant row with scope='exchange' must not consume a preceding _compressed_summary row."""
+    from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    from persistence_assembly import profile_scope
+    from tests.contracts._reference import open_reference_backend
+
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session("sess-comp-ex", source="cli")
+    summary_id = db.append_message(
+        "sess-comp-ex", "user", "[CONTEXT COMPACTION] Summary", _compressed_summary=True,
+    )
+    a_kept = db.append_message("sess-comp-ex", "assistant", "Kept assistant response")
+    u_next = db.append_message("sess-comp-ex", "user", "Next question")
+    a_next = db.append_message("sess-comp-ex", "assistant", "Next answer")
+
+    res = db.delete_message("sess-comp-ex", a_kept, scope="exchange")
+    assert res["deleted_ids"] == [a_kept]
+    assert res["has_compressed_summary"] is True
+    assert res["remaining_message_count"] == 3
+    assert [m["id"] for m in db.get_messages("sess-comp-ex")] == [summary_id, u_next, a_next]
+
+    # Directly targeting the summary row with scope="exchange" removes only the summary row
+    db.create_session("sess-comp-direct", source="cli")
+    s_direct = db.append_message(
+        "sess-comp-direct", "user", "[CONTEXT COMPACTION] Summary", _compressed_summary=True,
+    )
+    a_after = db.append_message("sess-comp-direct", "assistant", "Kept after summary")
+    res_direct = db.delete_message("sess-comp-direct", s_direct, scope="exchange")
+    assert res_direct["deleted_ids"] == [s_direct]
+    assert res_direct["has_compressed_summary"] is False
+    assert [m["id"] for m in db.get_messages("sess-comp-direct")] == [a_after]
+    db.close()
+
+    # Reference backend parity
+    with open_reference_backend() as backend:
+        store = backend.open(profile_scope(home=tmp_path / "ref"))
+        sid = SessionId("ref-comp-ex")
+        store.sessions.create(NewSession(session_id=sid, source="cli"))
+        ref_summary = store.messages.append(
+            sid, NewMessage(role="user", content="[CONTEXT COMPACTION] Summary", compressed_summary=True),
+        )
+        ref_kept = store.messages.append(sid, NewMessage(role="assistant", content="Kept assistant response"))
+        ref_next = store.messages.append(sid, NewMessage(role="user", content="Next question"))
+
+        ref_res = store.messages.delete_message(sid, ref_kept, scope=DeleteMessageScope.EXCHANGE)
+        assert ref_res.deleted_ids == (ref_kept,)
+        assert ref_res.has_compressed_summary is True
+        assert ref_res.remaining_message_count == 2
+        remaining_ref = store.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.ALL))
+        assert [r.id for r in remaining_ref] == [ref_summary, ref_next]

@@ -366,3 +366,97 @@ def test_web_and_cli_delete_uncarried_ancestor_message_through_tip(tmp_path: Pat
         assert parent_secret["id"] in body["deleted_ids"]
         assert len(body["deleted_ids"]) == 2
         assert "SECRET pasted by mistake" not in _display_texts(db, "child")
+
+
+def test_deleting_carried_assistant_exchange_preserves_compressed_summary(store, db, tmp_path):
+    """scope='exchange' on a carried assistant after a _compressed_summary handoff must preserve the summary."""
+    create_session(db, "parent", "cli", model="m")
+    append_message(db, session_id="parent", role="user", content="keep me")
+    append_message(db, session_id="parent", role="assistant", content="SECRET pasted by mistake")
+    parent_rows = [
+        dict(r)
+        for r in db._conn.execute(
+            "SELECT id, role, content, message_uid FROM messages WHERE session_id='parent' ORDER BY id"
+        )
+    ]
+    restored = get_messages_as_conversation(db, "parent")
+    handoff = [
+        {
+            "role": "user",
+            "content": "[CONTEXT COMPACTION] summary",
+            "message_uid": "e" * 32,
+            "_compressed_summary": True,
+        },
+        copy.copy(restored[1]),
+    ]
+    publish_compression_child(
+        db,
+        parent_session_id="parent",
+        child_session_id="child",
+        source="cli",
+        messages=handoff,
+        require_compression_lease=False,
+        watermark=parent_rows[-1]["id"],
+    )
+    append_message(db, session_id="child", role="user", content="later question")
+    append_message(db, session_id="child", role="assistant", content="later answer")
+    child_rows = [
+        dict(r)
+        for r in db._conn.execute(
+            "SELECT id, role, content, _compressed_summary FROM messages WHERE session_id='child' ORDER BY id"
+        )
+    ]
+    parent_secret = next(r for r in parent_rows if r["content"] == "SECRET pasted by mistake")
+    child_summary = next(r for r in child_rows if r["_compressed_summary"])
+    child_secret = next(r for r in child_rows if r["content"] == "SECRET pasted by mistake")
+
+    result = store.messages.delete_message(
+        SessionId("child"), MessageId(child_secret["id"]), scope=DeleteMessageScope.EXCHANGE
+    )
+    assert set(int(i) for i in result.deleted_ids) == {parent_secret["id"], child_secret["id"]}
+    assert result.has_compressed_summary is True
+    assert result.remaining_message_count == 3
+
+    remaining_child_ids = [
+        int(r["id"]) for r in db._conn.execute("SELECT id FROM messages WHERE session_id='child' ORDER BY id")
+    ]
+    assert child_summary["id"] in remaining_child_ids
+    texts = _display_texts(db, "child")
+    assert "SECRET pasted by mistake" not in texts
+    assert "keep me" in texts
+    assert "later answer" in texts
+
+    # Reference backend parity for rotated child exchange deletion
+    with open_reference_backend() as backend:
+        ref_store = backend.open(profile_scope(home=tmp_path / "ref"))
+        parent_sid = SessionId("parent")
+        child_sid = SessionId("child")
+        ref_store.sessions.create(NewSession(session_id=parent_sid, source="cli"))
+        ref_store.messages.append(parent_sid, NewMessage(role="user", content="keep me", message_uid="a" * 32))
+        ref_parent_secret = ref_store.messages.append(
+            parent_sid, NewMessage(role="assistant", content="SECRET pasted by mistake", message_uid="b" * 32)
+        )
+        ref_store.sessions.end(parent_sid, reason="compression")
+        ref_store.sessions.create(NewSession(session_id=child_sid, source="cli", parent_session_id=parent_sid))
+        ref_summary = ref_store.messages.append(
+            child_sid,
+            NewMessage(
+                role="user",
+                content="[CONTEXT COMPACTION] summary",
+                message_uid="e" * 32,
+                compressed_summary=True,
+            ),
+        )
+        ref_child_secret = ref_store.messages.append(
+            child_sid, NewMessage(role="assistant", content="SECRET pasted by mistake", message_uid="b" * 32)
+        )
+        ref_store.messages.append(child_sid, NewMessage(role="user", content="later question"))
+
+        ref_res = ref_store.messages.delete_message(
+            child_sid, ref_child_secret, scope=DeleteMessageScope.EXCHANGE
+        )
+        assert set(ref_res.deleted_ids) == {ref_parent_secret, ref_child_secret}
+        assert ref_res.has_compressed_summary is True
+        assert ref_res.remaining_message_count == 2
+        ref_child_remaining = ref_store.messages.read_transcript(child_sid, TranscriptRead(view=TranscriptView.ALL))
+        assert any(r.id == ref_summary for r in ref_child_remaining)

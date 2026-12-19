@@ -41,18 +41,25 @@ def _extract_tool_call_ids(raw_tool_calls: Any) -> set[str]:
     return ids
 
 
+def _is_exchange_boundary_row(row: Any) -> bool:
+    """True for bookkeeping rows (``system``/``session_meta``/``_compressed_summary``) that must
+    not be absorbed into an adjacent exchange deletion."""
+    return row["role"] in _DELETE_BOOKKEEPING_ROLES or bool(row["_compressed_summary"])
+
+
 def _select_exchange_ids(rows: list[Any], target_idx: int) -> set[int]:
-    """Select the exchange row ids containing *target_idx* without consuming ``system``/``session_meta`` rows."""
+    """Select the exchange row ids containing *target_idx* without consuming ``system``,
+    ``session_meta``, or ``_compressed_summary`` rows."""
     target = rows[target_idx]
-    if target["role"] in _DELETE_BOOKKEEPING_ROLES:
+    if _is_exchange_boundary_row(target):
         return {int(target["id"])}
     start = target_idx
     while start > 0 and rows[start]["role"] != "user":
-        if rows[start - 1]["role"] in _DELETE_BOOKKEEPING_ROLES:
+        if _is_exchange_boundary_row(rows[start - 1]):
             break
         start -= 1
     end = target_idx + 1
-    while end < len(rows) and rows[end]["role"] not in ("user", *_DELETE_BOOKKEEPING_ROLES):
+    while end < len(rows) and rows[end]["role"] != "user" and not _is_exchange_boundary_row(rows[end]):
         end += 1
     return {int(rows[i]["id"]) for i in range(start, end)}
 
@@ -240,8 +247,8 @@ def delete_message(
 ) -> dict[str, Any]:
     """Permanently delete a specific message (or its enclosing user exchange when ``scope='exchange'``)
     from *session_id* or its verified compression ancestors without removing later messages. Preserves
-    tool-call pairing across active and archived rows, preserves interleaved ``system``/``session_meta``
-    bookkeeping rows, removes any compaction-archived and compression-lineage copies sharing
+    tool-call pairing across active and archived rows, preserves ``system``/``session_meta``/
+    ``_compressed_summary`` bookkeeping rows, removes any compaction-archived and compression-lineage copies sharing
     ``message_uid`` (never crossing explicit fork boundaries), recomputes session counters, and bumps
     ``transcript_revision`` in one write transaction under the transcript write guards."""
     if scope not in ("message", "exchange"):

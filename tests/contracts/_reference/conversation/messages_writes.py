@@ -207,8 +207,12 @@ def _ref_expand_delete_ids(rows: list[_StoredRow], seed_ids: set[int]) -> set[in
     return del_ids
 
 
+def _ref_is_exchange_boundary_row(row: _StoredRow) -> bool:
+    return row.message.role in _DELETE_BOOKKEEPING_ROLES or bool(row.message.compressed_summary)
+
+
 def _ref_select_exchange_ids(owner_rows: list[_StoredRow], target_row: _StoredRow) -> set[int]:
-    if target_row.message.role in _DELETE_BOOKKEEPING_ROLES:
+    if _ref_is_exchange_boundary_row(target_row):
         return {int(target_row.id)}
     partition = [
         r for r in owner_rows
@@ -217,11 +221,15 @@ def _ref_select_exchange_ids(owner_rows: list[_StoredRow], target_row: _StoredRo
     target_idx = next(i for i, r in enumerate(partition) if int(r.id) == int(target_row.id))
     start = target_idx
     while start > 0 and partition[start].message.role != "user":
-        if partition[start - 1].message.role in _DELETE_BOOKKEEPING_ROLES:
+        if _ref_is_exchange_boundary_row(partition[start - 1]):
             break
         start -= 1
     end = target_idx + 1
-    while end < len(partition) and partition[end].message.role not in ("user", *_DELETE_BOOKKEEPING_ROLES):
+    while (
+        end < len(partition)
+        and partition[end].message.role != "user"
+        and not _ref_is_exchange_boundary_row(partition[end])
+    ):
         end += 1
     return {int(partition[i].id) for i in range(start, end)}
 

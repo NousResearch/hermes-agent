@@ -128,6 +128,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
     )
     from agent.turn_context_compaction import _reanchor
     from agent.turn_finalizer import _close_transcript_tail
+    from agent.turn_identity_projection import compress_keeping_turn
     from agent.turn_iteration_prep import prepare_iteration
     from gateway.platforms.api_server_turn_boundary import response_turn_start_index
     from persistence_assembly import close_stores_under
@@ -186,18 +187,22 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                     *([steer_user_row("use the staging cluster")] if steer else [])]:
                 append_message(messages, produced)
             agent._persist_session(messages, None)  # the incremental flush issues this turn's output uids
-            if mode == "strip":  # a context engine rebuilding rows from role/content only
-                messages = [{k: m[k] for k in ("role", "content", "display_kind", "tool_calls", "tool_call_id") if k in m}
-                            for m in messages]
-            elif mode == "drop":  # the turn's row summarized away; protected head and the tool tail survive
-                head = messages[:2] if anchor >= 2 and messages[1]["role"] == "assistant" else []
-                messages = head + [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}] + messages[anchor + 1:]
+            def engine(rows, **_kw):
+                if mode == "strip":  # a context engine rebuilding rows from role/content only
+                    return [{k: m[k] for k in ("role", "content", "display_kind", "tool_calls", "tool_call_id") if k in m}
+                            for m in rows]
+                # the turn's row summarized away; protected head and the tool tail (their uids kept) survive
+                head = rows[:2] if anchor >= 2 and rows[1]["role"] == "assistant" else []
+                return head + [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}] + rows[anchor + 1:]
+
+            if mode:  # through the production wrapper: an engine that rebuilt every row is asked for the history alone
+                messages = compress_keeping_turn(agent, engine, messages, {})
             for m in messages if mode else ():  # the compaction write: rows it inserts get uids the store mints
                 m.setdefault("message_uid", mint_uid())
                 m["_db_persisted"] = True
             idx = _reanchor(agent, messages, wire)
             anchor = holder(messages, uid)
-            assert idx == anchor, label
+            assert idx == anchor and (mode != "strip" or anchor >= 0), label
             for produced in [{"role": "assistant", "content": "checking after compaction", "tool_calls": [  # continues
                     {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
                     {"role": "tool", "tool_call_id": "c2", "content": "filesize 243"}]:
@@ -216,7 +221,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
             assert prep.current_turn_user_idx == agent._persist_user_message_idx == anchor, label
             assert all(messages[i].get("content") == pre[i] for i in range(len(pre)) if i != anchor), label
             assert [i for i, m in enumerate(messages) if m.get("platform_message_id") == "pid-current"] == (
-                [anchor] if anchor >= 0 and mode != "strip" else []), label
+                [anchor] if anchor >= 0 else []), label
             if mode is None:  # closed and overridden: still once (a /steer that repeats the text is its own row)
                 assert "\n".join(str(m["content"]) for m in messages if m.get("display_kind") != "steer").count(
                     clean) == unsteered - stripped + 1, label
@@ -253,13 +258,23 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
     (no summary model) folds the pending todo list, and the real loop merges the event onto the composite. The
     earlier ask and its platform id stay put, the event is written once on its own id, and the compressed receipt
     settled into state.db holds the event once, no merge layout, and starts at this turn's reply. Then context
-    engines at turn start: the turn binds only to a projection that keeps the staged uid."""
+    engines at turn start (uid-keeping, uid-dropping, ending on an older identical ask) through a tool round, a
+    worker-landed batch, a /steer and a refusal, and the request-only context of a turn no row proves."""
     import json
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
+    import contextvars
+    import copy
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
     from agent.context_engine import ContextEngine
-    from agent.turn_context import build_api_messages, build_turn_context
+    from agent.message_metadata import append_message, current_turn_token
+    from agent.tool_batch_publication import ConcurrentBatchLanding, _HeldSlot
+    from agent.turn_context import (
+        build_api_messages, build_turn_context, history_before_current_turn, refused_turn_boundary_row_id,
+    )
     from gateway.platforms.api_server import APIServerAdapter
     from gateway.platforms.api_server_turn_boundary import response_turn_start_index
     from gateway.session_results import prepare_result
@@ -289,6 +304,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
         history = [m.as_openai_message() for m in db.messages.read_resume_conversations(sid).model]
         assert history[-1]["display_kind"] == "model_switch"  # restored, unanswered
         agent._session_db_created = True
+        outer = current_turn_token()
         with patch.object(agent, "_save_trajectory"), patch.object(agent, "_cleanup_task_resources"):
             result = agent.run_conversation(notice, conversation_history=history, persist_user_platform_id="pid-new",
                                             persist_user_display_kind="internal_notification")
@@ -313,9 +329,12 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
         assert [m["content"] for m in saved["messages"][response_turn_start_index(history, notice, saved):]] == [
             "new answer"]
 
-        # Engine preflight binds the turn only on provenance (the projection keeps the staged uid). A projection
-        # that rebuilt the rows without uids, or that ends on an older identical ask, proves no row: nothing is
-        # overridden or stored, and the pre_llm_call context still reaches the request's final user message.
+        assert current_turn_token() == outer != agent._current_turn_token  # the token is scoped to its turn
+
+        # Context engines at turn start. A projection that keeps the staged uid binds by it. One that dropped the
+        # staged row is asked again for the history alone and the agent's staged dict is kept, so every shape binds
+        # by identity: pre_llm_call context is sent and stored on every iteration, a /steer and a refusal roll back
+        # exactly this turn, and an older identical ask is never taken.
         class _Tail(ContextEngine):
             name, last_prompt_tokens, compression_count, threshold_tokens, context_length = "tail", 0, 0, 1, 200000
             protect_first_n = protect_last_n = 0
@@ -338,33 +357,70 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                     return [{k: m[k] for k in ("role", "content") if k in m} for m in messages[-4:]]
                 return [dict(m) for m in messages[-4:]]
 
+        call = {"role": "assistant", "content": "checking", "tool_calls": [
+            {"id": c, "type": "function", "function": {"name": "read_file", "arguments": "{}"}} for c in ("a", "b")]}
         image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        def engine_turn(n, shape, ask_now):
+                agent.session_id = engine_sid = f"engine-{n}"
+                seed_session(db, engine_sid, "cli")
+                seed_messages(db, engine_sid, *[{"role": ("user", "assistant")[i % 2], "content": ask_now if i == 6 else str(i) * 200}
+                                                for i in range(8)])
+                restored = [m.as_openai_message() for m in db.messages.read_resume_conversations(engine_sid).model]
+                agent.context_compressor, agent._last_flushed_db_idx = _Tail(shape), len(restored)
+                with patch("hermes_cli.plugins.invoke_hook", return_value=[{"context": "PLUGIN-CTX"}]):
+                    ctx = build_turn_context(
+                        agent=agent, user_message=ask_now, system_message=None, conversation_history=restored, task_id=None,
+                        stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
+                        install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
+                        summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
+                        set_current_write_origin=lambda _o: None,
+                        ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
+                    msgs, idx = ctx.messages, ctx.current_turn_user_idx
+
+                    def wire():
+                        return build_api_messages(agent, msgs, current_turn_user_idx=idx, ext_prefetch_cache="",
+                                                  plugin_user_context=ctx.plugin_user_context, active_system_prompt="SYSTEM")[0]
+
+                    first = wire()
+                    stored_rows = json.dumps([r.as_wire_row() for r in db.messages.read_transcript(engine_sid)])
+                    assert agent._last_compaction_in_place and idx == len(msgs) - 1 and msgs[idx]["message_uid"] == agent._current_turn_message_uid
+                    assert agent._current_turn_message_uid == agent._current_turn_staged["message_uid"], shape  # immutable
+                    assert "PLUGIN-CTX" in json.dumps(first[-1]["content"]) and "PLUGIN-CTX" in stored_rows, shape
+                    assert restored[6]["message_uid"] not in agent._current_turn_uids, shape
+                    append_message(msgs, copy.deepcopy(call))
+                    agent._flush_messages_to_session_db(msgs)
+                    landing = ConcurrentBatchLanding(agent, msgs, "task", None, None)
+                    landing.admitting = False
+                    with ThreadPoolExecutor(max_workers=1) as pool:  # tool rows land from a worker; one is held, flushed ahead
+                        for i in (1, 0):
+                            tool_row = {"role": "tool", "name": "read_file", "tool_call_id": "ab"[i], "content": f"file contents {i}"}
+                            pool.submit(landing._lander(i, _HeldSlot(None) if i else None), tool_row, "", "").result()
+                    assert {m.get("message_uid") for m in msgs[idx + 1:]} <= agent._current_turn_uids, shape
+                    second = wire()  # the next iteration still carries the turn's context, and the prefix is stable
+                    assert second[:len(first)] == first and "PLUGIN-CTX" in json.dumps(second[len(first) - 1]["content"])
+                    assert agent.steer("use staging")
+                    apply_pending_steer_to_tool_results(agent, msgs, 2)
+                    agent._persist_session(msgs, ctx.conversation_history)
+                    clean = history_before_current_turn(msgs, idx, ctx.conversation_history, agent=agent)
+                    boundary = refused_turn_boundary_row_id(msgs, idx, agent=agent)
+                    assert db.messages.retain_refused_turn_for_display(engine_sid, notice="declined", boundary_row_id=boundary)
+                    resumed = json.dumps([m.as_openai_message() for m in db.messages.read_resume_conversations(engine_sid).model])
+                    for kept in (json.dumps(clean), resumed):  # the refused ask, its tool output and the /steer are gone
+                        assert kept.count(ask_now if isinstance(ask_now, str) else "what is this") <= 1, shape  # row 6
+                        assert "file contents" not in kept and "use staging" not in kept and "PLUGIN-CTX" not in kept, shape
+                    # No row proves the turn (a projection without it): the context rides the same projected row, wire
+                    # only, on every iteration until the projection is replaced; the row itself is never touched.
+                    projected = [*({k: m[k] for k in ("role", "content")} for m in restored), {"role": "user", "content": "x"}]
+                    untouched = copy.deepcopy(projected)
+                    msgs, idx = projected, -1
+                    assert "PLUGIN-CTX" in json.dumps(wire()[-1]["content"])
+                    msgs = projected = projected + copy.deepcopy([call, *({"role": "tool", "tool_call_id": c, "content": "r"}
+                                                                           for c in "ab")])
+                    assert "PLUGIN-CTX" in json.dumps(wire()[-4]["content"]), shape  # the projected row, before the round
+                    assert projected[:len(untouched)] == untouched, shape
+
         for n, (shape, ask_now) in enumerate((shape, ask_now) for shape in ("keep", "strip", "repeat") for ask_now in (
                 "continue", [{"type": "text", "text": "what is this"}, image])):
-            agent.session_id = engine_sid = f"engine-{n}"
-            seed_session(db, engine_sid, "cli")
-            seed_messages(db, engine_sid, *[{"role": ("user", "assistant")[i % 2], "content": ask_now if i == 6 else str(i) * 200}
-                                            for i in range(8)])
-            restored = [m.as_openai_message() for m in db.messages.read_resume_conversations(engine_sid).model]
-            agent.context_compressor, agent._last_flushed_db_idx = _Tail(shape), len(restored)
-            with patch("hermes_cli.plugins.invoke_hook", return_value=[{"context": "PLUGIN-CTX"}]):
-                ctx = build_turn_context(
-                    agent=agent, user_message=ask_now, system_message=None, conversation_history=restored, task_id=None,
-                    stream_callback=None, persist_user_message=None, restore_or_build_system_prompt=lambda *a, **k: None,
-                    install_safe_stdio=lambda: None, sanitize_surrogates=lambda s: s,
-                    summarize_user_message_for_log=lambda _m: "ask", set_session_context=lambda _sid: None,
-                    set_current_write_origin=lambda _o: None,
-                    ra=lambda: SimpleNamespace(_set_interrupt=lambda *a, **k: None))
-            wire_msgs, _ = build_api_messages(agent, ctx.messages, current_turn_user_idx=ctx.current_turn_user_idx,
-                                              ext_prefetch_cache="", plugin_user_context=ctx.plugin_user_context,
-                                              active_system_prompt="SYSTEM")
-            stored_rows = json.dumps([r.as_wire_row() for r in db.messages.read_transcript(engine_sid)])
-            assert agent._last_compaction_in_place and "PLUGIN-CTX" in json.dumps(wire_msgs[-1]["content"]), shape
-            assert agent._current_turn_message_uid == agent._current_turn_staged["message_uid"], shape  # immutable
-            if shape == "keep":
-                assert ctx.current_turn_user_idx == len(ctx.messages) - 1 and "PLUGIN-CTX" in stored_rows
-            else:
-                assert ctx.current_turn_user_idx == -1 and "PLUGIN-CTX" not in stored_rows, shape
-                assert restored[6]["message_uid"] not in agent._current_turn_uids, shape
+            contextvars.copy_context().run(engine_turn, n, shape, ask_now)  # its own turn-token context
     finally:
         agent._session_db.close()

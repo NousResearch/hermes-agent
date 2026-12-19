@@ -133,7 +133,8 @@ def _local_receipt(source: Any, display_text: str) -> dict:
 
 async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source: Any = None,
                        notification_category: str = "result", profile: Optional[str] = None,
-                       display_text: str = "") -> None:
+                       display_text: str = "",
+                       token: Optional[str] = None) -> Optional[bool]:
     """Deliver a wake turn to the session behind ``adapter``. ``session_id`` is the RAW session id
     (``X-Hermes-Session-Id`` / state.db key) — required for non-push adapters. ``source`` is the
     ``SessionSource`` for the synthetic event — required for push-capable adapters. ``profile``
@@ -141,7 +142,10 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
     delivered in-process under the caller's profile scope (see ``_self_post_chat_completion``).
     ``display_text`` (collapsed to one line of at most 200 characters; blank means none) becomes the
     card on a LOCAL source's authority-admitted wake, which an idle classic CLI needs to open the turn.
-    Raises on failure so the caller can rewind/retry."""
+    Raises on failure so the caller can rewind/retry. ``token``
+    is the FIFO admission's ``request_id`` (upstream ``admit_route_wake(..., request_id=)``); returns
+    True only when the wake was committed to the session FIFO, the one path whose durable outcome
+    the Kanban notifier can read back."""
     if adapter_supports_push(adapter):
         if source is None:
             raise ValueError("deliver_wake: push-capable adapter requires a SessionSource")
@@ -153,8 +157,9 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
             category = {"notification_category": notification_category} if notification_category != "result" else {}
             try:
                 if await admit_route_wake(runner, adapter, source, text, "kanban-wake",
-                                          category | _local_receipt(source, display_text)):
-                    return  # committed to the session FIFO: never interrupts the admitted turn
+                                          category | _local_receipt(source, display_text),
+                                          request_id=token):
+                    return True  # committed to the session FIFO: never interrupts the admitted turn
             except AuthorityRefusal as exc:
                 raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
         synth_event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,

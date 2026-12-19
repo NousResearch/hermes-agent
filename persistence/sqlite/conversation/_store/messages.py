@@ -29,7 +29,8 @@ from persistence.sqlite.conversation._store.compaction_display import (
 )
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
-    _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies, link_legacy_display_copies)
+    _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies,
+    link_legacy_display_copies, snapshot_display_links)
 from persistence.sqlite.conversation._store.replayed_user import ReplayUserIndex
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
@@ -683,6 +684,7 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
     if expected_active_ids is not None and [
             int(row[0]) for row in conn.execute(_ACTIVE_IDS_SQL, (session_id,))] != expected_active_ids:
         raise RuntimeError("active transcript changed before the rewrite could be persisted")
+    links = snapshot_display_links(conn, session_id) if active_only or archive_dropped else {}
     kept = kept_tool_calls = 0
     if archive_dropped:
         # Only the first len(messages)+1 live rows matter: the prefix to match plus the row whose
@@ -699,6 +701,7 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
     inserted, inserted_tool_calls = _insert_message_rows(holder, conn, session_id, messages[kept:])
     for msg in messages[kept:]:
         _new_occurrence_slot(conn, msg["_row_id"])
+    link_legacy_display_copies(conn, session_id, (links, []))
     conn.execute(f"{_SET_COUNTERS_SQL} WHERE id = ?",
                  (kept + inserted, kept_tool_calls + inserted_tool_calls, session_id))
 
@@ -774,7 +777,7 @@ def _clone_message_rows(holder: StoreHolder, conn, tail_ids: list[int], *, sessi
 def _archive_named_rows(
     holder: StoreHolder, conn, session_id: str, compacted_messages: list[dict[str, Any]], covered: list[int], *,
     tail_count: int, carried_messages: Optional[list[dict[str, Any]]], patched_model_config: Any,
-    patch: bool, merged_away: set[int], originals: dict, legacy: list,
+    patch: bool, merged_away: set[int], originals: dict, legacy: tuple,
 ) -> int:
     """Archive *covered* as summarized and clone every other active row after the new set.
 
@@ -802,8 +805,7 @@ def _archive_named_rows(
     rewind_ids += [row_id for row_id in unseen if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
     last_summarised_ts = _max_active_timestamp(conn, session_id, rewind_ids)
-    # Carried copies keep the durable row's timestamp (#59661), adopted BEFORE the rows below are deactivated:
-    # donors are active rows, else every copy is re-stamped into a second display slot (#155151).
+    # Collect active donors before deactivating them (#155151).
     _carry_uid_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
@@ -824,7 +826,7 @@ def _archive_named_rows(
         inserted += len(clone_ids)
         tool_calls_total += unseen_tool_calls
     _reconcile_display_orders(holder, conn, session_id)
-    link_legacy_display_copies(conn, legacy)
+    link_legacy_display_copies(conn, session_id, legacy)
     conn.execute(
         f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
@@ -950,8 +952,7 @@ def _archive_and_compact_on_conn(
     rewind_ids += [row_id for row_id in tail_ids if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
     last_summarised_ts = _max_active_timestamp(conn, session_id, rewind_ids)
-    # Carried copies keep the durable row's timestamp (#59661), adopted BEFORE the rows below are deactivated:
-    # donors are active rows, else every copy is re-stamped into a second display slot (#155151).
+    # Collect active donors before deactivating them (#155151).
     _carry_uid_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
@@ -968,7 +969,7 @@ def _archive_and_compact_on_conn(
         inserted += len(clone_ids)
         tool_calls_total += tail_tool_calls
     _reconcile_display_orders(holder, conn, session_id)
-    link_legacy_display_copies(conn, legacy)
+    link_legacy_display_copies(conn, session_id, legacy)
     conn.execute(f"{_SET_COUNTERS_SQL}{', model_config = ?' if patch else ''} WHERE id = ?",
         (inserted, tool_calls_total, *((patched_model_config,) if patch else ()), session_id))
     return inserted

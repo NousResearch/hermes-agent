@@ -139,38 +139,64 @@ def _assert_durable_identity(db, folder):
         assert {r["content"]: r["timestamp"] for r in _active(db, sid)} == {"v0": TS, "v1": TS + 10}
 
 
-def _assert_legacy_anchor(db, folder):
+def _assert_legacy_anchor(db, folder, steps, backfill):
     from agent.conversation_compression import _ensure_compressed_has_user_turn
     from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+    from persistence.sqlite._schema import _advance_message_uid_backfill, _delete_meta
+    from persistence.sqlite.conversation._store.search import _search_messages_like_fallback
     from persistence_assembly import open_persistence, profile_scope
 
-    sid = "awaiting-backfill"
+    def fill(conn):
+        _delete_meta(conn, "message_uid_backfill", "message_uid_backfill_id")
+        _advance_message_uid_backfill(db, conn.cursor())
+
+    sid = f"legacy-{steps}-{backfill}"
     create_session(db, sid, source="desktop")
-    first = append_message(db, sid, "user", "question", timestamp=TS)
+    first = append_message(db, sid, "user", "Needle question", timestamp=TS)
     answer = append_message(db, sid, "assistant", "answer", timestamp=TS + 10)
     db._execute_write(lambda c: c.execute("UPDATE messages SET message_uid = NULL WHERE session_id = ?", (sid,)))
     store = open_persistence(profile_scope(home=folder))
+    summaries = []
     try:
-        for generation in range(3):
-            held = get_messages_as_conversation(db, sid)
-            if not generation:
-                compact = [dict(role="assistant", content="summary", _compressed_summary=True)]
+        for generation, action in enumerate("A" + steps):
+            if generation == backfill:
+                db._execute_write(fill)
+            held = get_messages_as_conversation(db, sid, repair_alternation=True)
+            compact = [dict(role="assistant", content=f"summary {generation}", _compressed_summary=True)]
+            if action == "A":
                 assert _ensure_compressed_has_user_turn(held, compact) == "inserted"
+            elif action == "L":  # pre-UID exact display copy
+                compact = [dict(role="user", content="Needle question", timestamp=TS)]
+            elif action in "CU":  # reloaded UID: C rewinds the old row, U leaves it archived
+                compact.insert(0, dict(held[0]))
+            if action == "R":
+                replace_messages(db, sid, held, active_only=True)
             else:
-                compact = [dict(role="user", content="question", timestamp=TS)]
-            covered, unresolved = coverage_for_commit(None, sid, held, persistence=store)
-            commit_compaction(None, store, sid, compact, watermark=_active(db, sid)[-1]["id"],
-                              covered_ids=covered, unresolved_held=unresolved, held_for_cas=held, tail_count=0)
-            current = _active(db, sid)[0]["id"]
-            if not generation:
-                summary = _active(db, sid)[1]["id"]
-            expected = [current, answer, summary]
+                covered, unresolved = coverage_for_commit(None, sid, held, persistence=store)
+                commit_compaction(None, store, sid, compact, watermark=_active(db, sid)[-1]["id"],
+                                  covered_ids=covered, unresolved_held=unresolved, held_for_cas=held, tail_count=0,
+                                  carried_messages=compact[:1] if action == "C" else None)
+            active = _active(db, sid)
+            current = active[0]["id"]
+            if action in "ACU":
+                summaries.append(active[1]["id"])
+            if action == "R" and len(active) > 1:
+                summaries[-1] = active[1]["id"]
+            expected = [current, answer, *summaries]
             page = get_messages(db, sid, include_compacted=True)
-            assert [r["id"] for r in page] == expected
-            assert [r["_row_id"] for r in get_resume_conversations(db, sid)[1]] == expected
+            assert [r["id"] for r in page] == expected, (sid, generation)
+            assert [r["_row_id"] for r in get_resume_conversations(db, sid)[1]] == expected, (sid, generation)
             assert display_message_count(db, sid) == len(expected)
-            assert [r["id"] for r in search_messages(db, "question", session_ids=[sid])] == [current]
-            assert db._read_one("SELECT message_uid FROM messages WHERE id = ?", (first,))[0] is None
+            assert [e["row_id"] for e in get_session_timeline(db, sid)["entries"]] == [current]
+            for search in (search_messages, _search_messages_like_fallback):
+                hits = search(db, "question", session_ids=[sid], limit=10, offset=0, sort="oldest", include_inactive=False,
+                              source_filter=None, exclude_sources=None, role_filter=None)
+                assert [r["id"] for r in hits] == [current]
+            for surface, shown in _surfaces(db, store, sid).items():
+                assert shown == [(current, TS, "Needle question")], (surface, sid, generation, shown)
+            uid = db._read_one("SELECT message_uid FROM messages WHERE id = ?", (first,))[0]
+            assert bool(uid) == (generation >= backfill)
+            assert uid != active[0]["message_uid"]
             _assert_pages(db, sid, [(r["id"], r["timestamp"]) for r in page])
     finally:
         store.close()
@@ -285,7 +311,9 @@ def test_every_read_shows_each_uid_once_at_its_first_slot(tmp_path):
     folder = Path(tmp_path)
     db = StoreHolder(folder / "state.db")
     _assert_lineage_and_search(db)
-    _assert_legacy_anchor(db, folder)
+    for steps in ("LL", "CC", "LCCR", "RCLC", "UCC"):
+        for backfill in (99, 1, 2):
+            _assert_legacy_anchor(db, folder, steps, backfill)
     uid, other = "a" * 32, "b" * 32
     # (archived?, timestamp offset, extra) per stored row; expected [(row index shown, timestamp offset)].
     cases = {

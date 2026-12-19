@@ -94,25 +94,51 @@ def legacy_display_copies(holder, conn, sid, messages, watermark, covered):
             continue
         claimed.add(rid)
         links.append((rid, msg))
-    return links
+    return snapshot_display_links(conn, sid), links
 
 
-def link_legacy_display_copies(conn, links):
-    """Keep exact copies as separate audit rows, with a durable cursor back to
-    the superseded row. The live replay receives its own independently minted UID.
+def snapshot_display_links(conn, sid):
+    """Remember proven forward links before SQLite's visibility/delete triggers
+    reset shared slots. The target's UID survives a rewind of its physical row;
+    the source may still lack a UID or have received a different one at backfill.
     """
-    for rid, msg in links:
-        # Forward slots are reserved for legacy display copies. Keep the archive
-        # intact for raw audit; a rewound tail needs only the reverse cursor link.
+    targets = {}
+    for origin, target, uid in conn.execute(
+            "SELECT a.id, t.id, t.message_uid FROM messages a JOIN messages t ON t.id = a.display_order "
+            "AND t.session_id = a.session_id WHERE a.session_id = ? AND a.active = 0 AND a.compacted = 1 "
+            "AND a.display_order > a.id AND (t.active = 1 OR t.compacted = 1)", (sid,)):
+        targets.setdefault(target, (uid, []))[1].append(origin)
+    return targets
+
+
+def link_legacy_display_copies(conn, sid, legacy):
+    """Retarget each archive to its surviving representative. An explicit copy
+    wins; otherwise retain the old target while visible, then follow its UID to
+    a unique live successor. Never guess between multiple live occurrences.
+    """
+    targets, copies = legacy
+    for rid, msg in copies:
         new = msg["_row_id"]
-        archived = conn.execute("UPDATE messages SET display_order = ? WHERE id = ? AND compacted = 1", (new, rid))
-        if archived.rowcount:
-            # Flatten earlier forward links so a second carry still has just one
-            # representative. Never follow a borrowed backward slot or another session.
-            conn.execute("UPDATE messages SET display_order = ? WHERE display_order = ? AND id < ? "
-                         "AND session_id = (SELECT session_id FROM messages WHERE id = ?) "
-                         "AND (active = 1 OR compacted = 1) AND active = 0", (new, rid, rid, rid))
-        conn.execute("UPDATE messages SET display_order = ? WHERE id = ?", (new if archived.rowcount else rid, new))
+        _, origins = targets.pop(rid, (None, []))
+        archived = conn.execute("SELECT compacted FROM messages WHERE id = ?", (rid,)).fetchone()[0]
+        if archived:
+            origins.append(rid)
+        if origins:
+            targets[new] = (None, origins)
+        else:
+            conn.execute("UPDATE messages SET display_order = ? WHERE id = ?", (rid, new))
+    for target, (uid, origins) in targets.items():
+        if not conn.execute("SELECT 1 FROM messages WHERE id = ? AND session_id = ? "
+                            "AND (active = 1 OR compacted = 1)", (target, sid)).fetchone():
+            if not uid:
+                continue
+            rows = conn.execute("SELECT id FROM messages WHERE session_id = ? AND active = 1 "
+                                "AND message_uid = ? LIMIT 2", (sid, uid)).fetchall()
+            if len(rows) != 1:
+                continue
+            target = rows[0][0]
+        conn.executemany("UPDATE messages SET display_order = ? WHERE id = ? AND display_order IS NOT ?",
+                         [(target, rid, target) for rid in [*origins, target]])
 
 
 def _new_occurrence_slot(conn, row_id: int) -> None:

@@ -716,6 +716,8 @@ declare global {
           roots: string[],
           options?: { maxDepth?: number; enabled?: boolean; excludePaths?: string[] }
         ) => Promise<{ root: string; label: string }[]>
+        /** The `.hermes/commands.json` of the git worktree holding `cwd` (null outside one). */
+        projectCommands?: (cwd: string) => Promise<HermesProjectCommandsFile | null>
       }
       userDevice?: UserDeviceBridge
       terminal: {
@@ -741,6 +743,8 @@ declare global {
           rows?: number
           restoreKey?: string
           resumeOnly?: boolean
+          /** This device only: run one command instead of an interactive shell. */
+          run?: HermesTerminalRun
         }) => Promise<HermesTerminalSession>
         write: (id: string, data: string) => Promise<boolean>
       }
@@ -980,6 +984,26 @@ export interface HermesTerminalSession {
 export interface HermesTerminalExit {
   code: number | null
   signal: string | null
+}
+
+/** A worktree's checked-in terminal command presets, read by main (electron/project-commands.ts). */
+export interface HermesProjectCommandsFile {
+  /** The worktree's top level: where commands run and their results are kept. */
+  root: string
+  /** The repository its worktrees share: what a review trusts. */
+  project: string
+  file: string
+  platform: string
+  /** Null when the worktree has no commands file. */
+  text: null | string
+  sha256: null | string
+  error?: 'too-large'
+}
+
+/** A reviewed preset's one-shot run (`terminal.start`): the shell runs `command` and exits with its status. */
+export interface HermesTerminalRun {
+  command: string
+  env?: Record<string, string>
 }
 
 export interface DesktopVersionInfo {

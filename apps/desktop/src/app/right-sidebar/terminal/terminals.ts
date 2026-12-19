@@ -148,6 +148,17 @@ export interface TerminalEntry {
    *  gateway added later under the same name is another machine: this tab
    *  never reconnects, even after relaunch. */
   gatewayRemoved?: boolean
+  /** A reviewed project command this tab runs once (`project-commands.ts`). The tab keeps its
+   *  output after the command exits and is never restored after a relaunch. */
+  run?: TerminalRun
+}
+
+export interface TerminalRun {
+  /** Worktree root + command id: where the exit status is recorded. */
+  resultKey: string
+  label: string
+  command: string
+  env: Record<string, string>
 }
 
 interface PersistedTerminalEntry {
@@ -249,7 +260,7 @@ function loadPersistedTerminals(): PersistedTerminalState {
 // well before the renderer tears down, so app quit needs no unload hook.
 function persistTerminals(list: readonly TerminalEntry[], activeTerminalId: null | string) {
   const terminals = list
-    .filter(term => term.kind === 'user')
+    .filter(term => term.kind === 'user' && !term.run)
     .map(term => ({
       auto: term.auto,
       ...(term.connectionId ? { connectionId: term.connectionId } : {}),
@@ -317,6 +328,16 @@ export function createTerminal(cwd: string = $currentCwd.get(), gateway?: Termin
   const id = newId()
   const owner = gateway ?? $defaultGateway.get()
   $terminals.set([...$terminals.get(), { id, title: 'Terminal', auto: true, cwd, kind: 'user', ...owner }])
+  frontNewTerminal(id)
+
+  return id
+}
+
+/** Append and focus a tab that runs one reviewed project command in `cwd` on the gateway
+ *  picked in Sessions (main refuses it anywhere but This device). Returns the id. */
+export function createRunTerminal(cwd: string, run: TerminalRun): string {
+  const id = newId()
+  $terminals.set([...$terminals.get(), { id, title: run.label, auto: false, cwd, kind: 'user', run, ...$defaultGateway.get() }])
   frontNewTerminal(id)
 
   return id
@@ -483,6 +504,7 @@ function followSessionCwd(cwd: string) {
 
   const linked = (term: TerminalEntry | undefined) =>
     term?.kind === 'user' &&
+    !term.run &&
     terminalCwd(term) === target &&
     !term.gatewayRemoved &&
     (!host || !term.connectionId || term.connectionId === host)

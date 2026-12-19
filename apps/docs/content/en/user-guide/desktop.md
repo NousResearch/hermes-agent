@@ -418,6 +418,37 @@ A real terminal lives in the right sidebar, next to the file browser:
 - **Shells persist while hidden.** Closing or hiding the panel doesn't kill your shell — every open terminal stays mounted with its scrollback and running processes intact until you explicitly close it.
 - **Add to chat** — select terminal output and send it into the composer as context for your next message.
 
+**Project commands.** A repository can check in the build and test commands you run over and over
+as `.hermes/commands.json` at its root:
+
+```json
+{
+  "commands": [
+    { "id": "test", "label": "Desktop tests", "command": "pnpm test", "cwd": "apps/desktop",
+      "env": { "CI": "1" }, "platforms": ["linux", "darwin"] }
+  ]
+}
+```
+
+When the session's folder is in a git worktree with that file, the chevron under **+** on the
+terminal rail lists them under **Project commands**, each with its folder, the names of the
+environment variables it sets and how its last run in *this* worktree ended (passed, or the exit
+code). `cwd` is a folder inside the worktree (never absolute or `..`); `platforms` (Node names:
+`linux`, `darwin`, `win32`) hides a command elsewhere; `label`, `cwd`, `env` and `platforms` are
+optional. An entry that breaks a rule (including more than 64 `env` settings) is ignored and
+counted, never guessed at or trimmed. A file added while Desktop is open shows up when you return
+to the window or reach for **+**.
+
+Nothing in the file runs until you have reviewed it: the first pick (or **Review project
+commands…**) shows every command with its folder and environment, and **Trust these commands**
+trusts that exact content for the repository and its worktrees on this device. Once the file
+changes, the menu says **Commands changed** and the next run asks for a review again. A picked
+command opens a new terminal tab on This device that runs it once through your terminal shell
+(the same startup files as an interactive tab) and keeps its output after it exits; run it again
+from the menu. Each worktree keeps its own result, so the same test command in two worktrees shows
+two statuses, and every Desktop window shows the same results. A command whose folder does not exist refuses to start rather than running from your
+home folder. Project commands are not offered while the terminal runs on an SSH or remote machine.
+
 **Per-machine terminals.** Each terminal tab runs on the machine it was opened on, and keeps running there
 when you pick another machine in Sessions. **New terminal** (**+** on the terminal rail) opens on the
 machine picked in Sessions. When an SSH machine is registered, the chevron under **+** (or a

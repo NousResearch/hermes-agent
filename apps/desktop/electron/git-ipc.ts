@@ -127,6 +127,11 @@ export function registerGitIpc(deps: GitIpcDeps) {
     (await loadReviewOps()).reviewCreatePr(repoPath, resolveGitBinary(), resolveGhBinary())
   )
 
+  // The worktree's checked-in terminal command presets. Null outside a repo.
+  ipcMain.handle('hermes:git:projectCommands', async (_event, cwd) =>
+    (await import('./project-commands')).readProjectCommandsFile(cwd, resolveGitBinary())
+  )
+
   // Repo-first project discovery: scan bounded roots for git repos (pure fs walk,
   // no native addon). Never throws to the renderer — failures yield an empty list.
   ipcMain.handle('hermes:git:scanRepos', async (_event, roots, options) => {

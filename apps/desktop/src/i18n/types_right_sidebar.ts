@@ -1,3 +1,5 @@
+import type { ProjectCommandsCopy } from './types_project_commands'
+
 // The right sidebar's copy (file tree, folder picker, terminals); `Translations.rightSidebar`.
 export interface RightSidebarTranslations {
   aria: string
@@ -44,6 +46,7 @@ export interface RightSidebarTranslations {
   terminalCloseOthers: string
   terminalCloseAll: string
   terminalNewOn: string
+  projectCommands: ProjectCommandsCopy
   terminalGatewayRemoved: string
   terminalGatewayRemovedBody: string
   terminalGatewayNoShellBody: string

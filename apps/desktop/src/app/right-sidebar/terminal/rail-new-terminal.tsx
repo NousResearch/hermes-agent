@@ -26,6 +26,7 @@ import { $connectionsRegistry } from '@/store/connections'
 import { $bindings } from '@/store/keybinds'
 import { $activeGatewayProfile } from '@/store/profile'
 
+import { ProjectCommandItems, useProjectCommands } from './project-command-items'
 import { $localGateway, $terminalShellGateways, defaultTerminalGateway, shellGatewayFor } from './terminal-gateway'
 import { createTerminal } from './terminals'
 
@@ -52,6 +53,8 @@ export function NewTerminalButton({ className, horizontal = false }: { className
   const sshGateways = useStore($terminalShellGateways)
   const newHint = bindings['view.newTerminal']?.[0]
   const choices: GatewayChoice[] = sshGateways.length ? [...(local ? [local] : []), ...sshGateways] : []
+  const project = useProjectCommands()
+  const menuLabel = choices.length ? t.rightSidebar.terminalNewOn : t.rightSidebar.projectCommands.menu
 
   const button = (
     <button
@@ -76,8 +79,18 @@ export function NewTerminalButton({ className, horizontal = false }: { className
     </Tip>
   )
 
-  if (!choices.length) {
-    return <li className={cn("flex justify-center", horizontal ? "shrink-0" : "w-full")}>{tipped(button)}</li>
+  if (!choices.length && !project.state) {
+    // No menu to open yet: reaching for + re-reads, so a commands file added since shows its chevron.
+    return (
+      <li
+        className={cn("flex justify-center", horizontal ? "shrink-0" : "w-full")}
+        data-slot="terminal-new"
+        onFocus={project.refresh}
+        onPointerEnter={project.refresh}
+      >
+        {tipped(button)}
+      </li>
+    )
   }
 
   const items = (Item: typeof ContextMenuItem | typeof DropdownMenuItem): ReactNode =>
@@ -90,18 +103,22 @@ export function NewTerminalButton({ className, horizontal = false }: { className
 
   return (
     <li className={cn("flex items-center", horizontal ? "shrink-0" : "w-full flex-col")}>
-      <ContextMenu>
-        {tipped(<ContextMenuTrigger asChild>{button}</ContextMenuTrigger>)}
-        <ContextMenuContent>
-          <ContextMenuLabel>{t.rightSidebar.terminalNewOn}</ContextMenuLabel>
-          {items(ContextMenuItem)}
-        </ContextMenuContent>
-      </ContextMenu>
-      <DropdownMenu>
-        <Tip label={t.rightSidebar.terminalNewOn} placement={horizontal ? "toolbar" : "right-rail"}>
+      {choices.length ? (
+        <ContextMenu>
+          {tipped(<ContextMenuTrigger asChild>{button}</ContextMenuTrigger>)}
+          <ContextMenuContent>
+            <ContextMenuLabel>{t.rightSidebar.terminalNewOn}</ContextMenuLabel>
+            {items(ContextMenuItem)}
+          </ContextMenuContent>
+        </ContextMenu>
+      ) : (
+        tipped(button)
+      )}
+      <DropdownMenu onOpenChange={open => open && project.refresh()}>
+        <Tip label={menuLabel} placement={horizontal ? "toolbar" : "right-rail"}>
           <DropdownMenuTrigger asChild>
             <button
-              aria-label={t.rightSidebar.terminalNewOn}
+              aria-label={menuLabel}
               className={cn(className, 'text-(--ui-text-quaternary)', horizontal ? 'h-7 w-4' : 'h-3.5 w-7')}
               data-slot="terminal-new-on"
               type="button"
@@ -111,8 +128,16 @@ export function NewTerminalButton({ className, horizontal = false }: { className
           </DropdownMenuTrigger>
         </Tip>
         <DropdownMenuContent align="start" side={horizontal ? "bottom" : "left"}>
-          <DropdownMenuLabel>{t.rightSidebar.terminalNewOn}</DropdownMenuLabel>
+          {choices.length > 0 && <DropdownMenuLabel>{t.rightSidebar.terminalNewOn}</DropdownMenuLabel>}
           {items(DropdownMenuItem)}
+          {project.state && (
+            <ProjectCommandItems
+              cwd={project.cwd}
+              onReviewed={project.refresh}
+              separated={choices.length > 0}
+              state={project.state}
+            />
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </li>

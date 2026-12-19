@@ -26,6 +26,7 @@ import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
+import { deProjectCommands } from './de_project_commands'
 import { deProjects } from './de_projects'
 import { deReportExport } from './de_report_export'
 import { deSharedMetrics } from './de_shared_metrics'
@@ -5197,6 +5198,7 @@ export const deOverrides = {
     terminalCloseOthers: 'Andere schließen',
     terminalCloseAll: 'Alle schließen',
     terminalNewOn: 'Neues Terminal auf…',
+    projectCommands: deProjectCommands,
     terminalGatewayRemoved: 'Entfernter Gateway',
     terminalGatewayRemovedBody:
       'Der Gateway, auf dem dieses Terminal lief, wurde entfernt; es kann nicht wieder geöffnet werden. Schließe diesen Tab.',

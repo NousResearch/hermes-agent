@@ -1,3 +1,4 @@
+import { arProjectCommands } from './ar_project_commands'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChrome = {
@@ -639,6 +640,7 @@ export const arChrome = {
     loadingFiles: 'جار تحميل الملفات...',
     terminalHide: 'إخفاء الطرفية',
     terminalNewOn: 'طرفية جديدة على…',
+    projectCommands: arProjectCommands,
     terminalGatewayRemoved: 'بوابة محذوفة',
     terminalGatewayRemovedBody:
       'حُذفت البوابة التي كانت تعمل عليها هذه الطرفية، لذا لا يمكن إعادة فتحها. أغلق علامة التبويب هذه.',

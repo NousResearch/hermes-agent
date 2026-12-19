@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantProjectCommands } from './zh-hant_project_commands'
 
 export const zhHantChrome = {
   fileMenu: {
@@ -581,6 +582,7 @@ export const zhHantChrome = {
     terminalCloseOthers: '關閉其他',
     terminalCloseAll: '全部關閉',
     terminalNewOn: '新增終端機於…',
+    projectCommands: zhHantProjectCommands,
     terminalGatewayRemoved: '已移除的閘道',
     terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',

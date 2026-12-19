@@ -8,6 +8,7 @@ Hermes never regenerates, or from a co-located file whose name names the model.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import struct
 from pathlib import Path
@@ -99,6 +100,8 @@ def test_a_declared_projector_survives_every_regeneration(sideloaded, tmp_path):
     gguf = _touch(sideloaded / MODEL)
     projector = _touch(tmp_path / "elsewhere" / "vision.gguf")
     sideload.declare(gguf.stem, "mmproj", projector)
+    other = _touch(sideloaded / "Other-Q4_K_M.gguf")
+    sideload.declare(other.stem, "mmproj", "~no_such_user_hx/projector.gguf")  # a bad hand edit is skipped
     ini = tmp_path / "presets.ini"
 
     for _ in range(2):
@@ -138,6 +141,10 @@ def test_browsing_picks_one_projector_and_head_for_the_chosen_model():
     assert sideload.pick_repo_companions(listing, "Model-Q4_K_M.gguf") == {
         "mmproj": "mmproj-Model-F16.gguf", "mtp_head": "mtp-Model-Q8_0.gguf"}
     assert sideload.pick_repo_companions(["A-Q4_K_M.gguf", "mmproj-B-F16.gguf"], "A-Q4_K_M.gguf") == {}
+    # With two models in the repo a generic projector could be either's: only a named one is taken.
+    two = ["A-Q4_K_M.gguf", "B-Q4_K_M.gguf", "mmproj-F16.gguf"]
+    assert sideload.pick_repo_companions(two + ["mmproj-A-BF16.gguf"], "A-Q4_K_M.gguf") == {"mmproj": "mmproj-A-BF16.gguf"}
+    assert sideload.pick_repo_companions(two, "A-Q4_K_M.gguf") == {}
     assert sideload.pick_repo_companions(["sub/A-Q4_K_M.gguf", "mmproj-F16.gguf", "sub/mmproj-BF16.gguf"],
                                          "sub/A-Q4_K_M.gguf") == {"mmproj": "sub/mmproj-BF16.gguf"}
     # ggml-org's repos ship llama.cpp's default projector name, which names no model.
@@ -145,22 +152,35 @@ def test_browsing_picks_one_projector_and_head_for_the_chosen_model():
                                          "gemma-3-4b-it-Q4_K_M.gguf") == {"mmproj": "mmproj-model-f16.gguf"}
 
 
-def test_deleting_a_model_takes_only_the_companions_hermes_fetched_for_it(sideloaded, tmp_path):
-    fetched = _touch(bootstrap.assets_dir() / "a.mmproj-F16.gguf")
-    shared = _touch(bootstrap.assets_dir() / "a.mtp-Q8_0.gguf")
-    # A catalog model's projector in assets/, declared by hand for a finetune of it.
-    catalogs = _touch(bootstrap.assets_dir() / "mmproj-Qwen3.8-27B-BF16.gguf")
-    users_own = _touch(tmp_path / "keep" / "mmproj.gguf")
-    sideload.declare("a", "mmproj", fetched.name)
-    sideload.declare("a", "mtp_head", shared.name)
-    sideload.declare("b", "mtp_head", shared.name)
-    sideload.declare("c", "mmproj", users_own)
-    sideload.declare("d", "mmproj", catalogs.name)
+@pytest.mark.parametrize("deleted, path, kept", [
+    ("Blue", "Blue.mmproj-F16.gguf", True),                     # Red declares it by another spelling
+    ("Xenon", "Xenon.mmproj-F16.gguf", True),                   # Xenon-Q4_K_M picks it by name
+    ("Qwen3.8-27B-UD-Q4_K_M", "mmproj-Qwen3.8-27B-BF16.gguf", True),  # Custom declares it
+    ("Orion", "Orion.custom.gguf", True),                       # the user's own file
+    ("Zed", "Zed.mmproj-F16.gguf", False),                      # fetched for Zed, used by nobody else
+])
+def test_deleting_a_model_keeps_every_companion_still_in_use(sideloaded, monkeypatch, deleted, path, kept):
+    """A delete removes a companion only when Hermes downloaded it and no remaining model loads it."""
+    from hermes_cli.web_routers import local_models
 
-    assert sideload.forget("a") == [fetched]
-    assert sideload.forget("c") == []
-    assert sideload.forget("d") == []
-    assert set(sideload.load_declared()) == {"b"}
+    monkeypatch.setattr(local_models, "_refresh_runtime", lambda *a, **k: None)
+    assets = bootstrap.assets_dir()
+    for name in ("Blue", "Red", "Xenon", "Xenon-Q4_K_M", "Qwen3.8-27B-UD-Q4_K_M", "Custom", "Orion", "Zed"):
+        _touch(sideloaded / f"{name}.gguf")
+    for name in ("Blue.mmproj-F16.gguf", "Xenon.mmproj-F16.gguf", "Zed.mmproj-F16.gguf"):
+        _touch(assets / name)
+        sideload.declare(name.split(".")[0], "mmproj", name)
+        sideload.record_download(name.split(".")[0], name)
+    _touch(assets / "mmproj-Qwen3.8-27B-BF16.gguf")  # the catalog model's own projector
+    _touch(assets / "Orion.custom.gguf")
+    sideload.declare("Red", "mmproj", "../assets/Blue.mmproj-F16.gguf")
+    sideload.declare("Custom", "mmproj", str(assets / "mmproj-Qwen3.8-27B-BF16.gguf"))
+    sideload.declare("Orion", "mmproj", "Orion.custom.gguf")  # by hand; Hermes never fetched it
+
+    asyncio.run(local_models.local_models_delete(deleted))
+
+    assert not (sideloaded / f"{deleted}.gguf").exists()
+    assert (assets / path).exists() is kept
 
 
 def test_a_sideloaded_model_with_a_projector_reports_vision(sideloaded, monkeypatch):

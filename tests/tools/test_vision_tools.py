@@ -848,6 +848,234 @@ class TestResizeImageForVision:
             assert result.startswith("data:image/jpeg;base64,"), mode
 
 
+class TestAlphaCompositingForJpeg:
+    """Alpha-bearing images resized to JPEG must composite transparency, not strip it.
+
+    Regression guard for the RGBA->JPEG alpha-strip bug: bare ``img.convert("RGB")``
+    discarded the alpha channel, turning unpremultiplied low-alpha WebGL halos
+    (e.g. ``alpha=8``) into 100%-opacity hard-edged disks and making dark/light
+    transparent graphics lose contrast.
+    """
+
+    @staticmethod
+    def _decode_data_url(data_url: str):
+        from io import BytesIO
+        from PIL import Image
+        assert data_url.startswith("data:image/jpeg;base64,")
+        raw = base64.b64decode(data_url.partition(",")[2])
+        return Image.open(BytesIO(raw))
+
+    def test_webgl_low_alpha_halo_composited_not_blown_out(self, tmp_path):
+        """Low-alpha unpremultiplied glow pixels stay faint on black instead of blowing out."""
+        Image = pytest.importorskip("PIL.Image")
+        from PIL import ImageDraw
+        from tools.vision_tools import _flatten_alpha_for_jpeg
+
+        # Simulate WebGL canvas.toDataURL(): (0,0,0,0) empty space, bright core,
+        # and wide low-alpha halo (a=8 -> ~3% opacity, unpremultiplied neon green).
+        img = Image.new("RGBA", (1800, 900), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([100, 100, 700, 800], fill=(40, 255, 80, 8))
+        draw.ellipse([900, 250, 1500, 650], fill=(255, 220, 140, 240))
+
+        flat = _flatten_alpha_for_jpeg(img)
+        assert flat.mode == "RGB"
+        # Empty space stays black; bright core stays bright; low-alpha halo stays faint (~1..10, NOT 255!).
+        assert flat.getpixel((10, 10)) == (0, 0, 0)
+        halo_px = flat.getpixel((400, 450))
+        assert max(halo_px) <= 12, f"low-alpha halo blew out to {halo_px}"
+        core_px = flat.getpixel((1200, 450))
+        assert core_px[0] >= 220 and core_px[1] >= 190
+
+        # End-to-end through _resize_image_for_vision(force_jpeg=True) (>1568px triggers resize).
+        path = tmp_path / "webgl_glow.png"
+        img.save(path, "PNG")
+        data_url = _resize_image_for_vision(
+            path, mime_type="image/png",
+            max_base64_bytes=256 * 1024, max_dimension=1568, force_jpeg=True,
+        )
+        out = self._decode_data_url(data_url)
+        assert max(out.size) <= 1568
+        # In the downscaled JPEG, the halo region (centered at x=200, y=225) must remain dark,
+        # not blown out to neon green (40, 255, 80) as bare convert("RGB") produced.
+        halo_jpeg = out.getpixel((out.width * 400 // 1800, out.height * 450 // 900))
+        assert max(halo_jpeg) <= 20, f"JPEG halo blew out: {halo_jpeg}"
+        core_jpeg = out.getpixel((out.width * 1200 // 1800, out.height * 450 // 900))
+        assert core_jpeg[0] >= 200
+
+    def test_dark_text_on_transparent_composites_onto_white(self, tmp_path):
+        """Dark ink/diagrams on transparent background composite onto white for full contrast."""
+        Image = pytest.importorskip("PIL.Image")
+        from PIL import ImageDraw
+
+        img = Image.new("RGBA", (1800, 600), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([200, 150, 1600, 450], fill=(10, 10, 15, 255))
+        path = tmp_path / "dark_text.png"
+        img.save(path, "PNG")
+
+        data_url = _resize_image_for_vision(
+            path, mime_type="image/png",
+            max_base64_bytes=256 * 1024, max_dimension=1568, force_jpeg=True,
+        )
+        out = self._decode_data_url(data_url)
+        bg_px = out.getpixel((10, 10))
+        ink_px = out.getpixel((out.width // 2, out.height // 2))
+        assert min(bg_px) >= 240, f"expected white backdrop for dark text, got {bg_px}"
+        assert max(ink_px) <= 30, f"expected crisp dark ink, got {ink_px}"
+
+    def test_bright_text_on_transparent_composites_onto_black(self, tmp_path):
+        """White/light icons or text on transparent background composite onto black."""
+        Image = pytest.importorskip("PIL.Image")
+        from PIL import ImageDraw
+
+        img = Image.new("RGBA", (1800, 600), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([200, 150, 1600, 450], fill=(250, 250, 255, 255))
+        path = tmp_path / "white_icon.png"
+        img.save(path, "PNG")
+
+        data_url = _resize_image_for_vision(
+            path, mime_type="image/png",
+            max_base64_bytes=256 * 1024, max_dimension=1568, force_jpeg=True,
+        )
+        out = self._decode_data_url(data_url)
+        bg_px = out.getpixel((10, 10))
+        fg_px = out.getpixel((out.width // 2, out.height // 2))
+        assert max(bg_px) <= 15, f"expected black backdrop for white text, got {bg_px}"
+        assert min(fg_px) >= 230, f"expected crisp white icon, got {fg_px}"
+
+    def test_all_transparency_modes_and_opaque_fast_paths(self):
+        """LA, PA, RGBa, P+tRNS (int & bytes), RGB+tRNS, L+tRNS, empty, and opaque modes."""
+        from io import BytesIO
+        Image = pytest.importorskip("PIL.Image")
+        from PIL import ImageDraw
+        from tools.vision_tools import _flatten_alpha_for_jpeg
+
+        # LA dark foreground -> white backdrop; LA bright foreground -> black backdrop
+        la_dark = Image.new("LA", (100, 100), (0, 0))
+        ImageDraw.Draw(la_dark).rectangle([20, 20, 80, 80], fill=(15, 255))
+        out = _flatten_alpha_for_jpeg(la_dark)
+        assert out.getpixel((5, 5)) == (255, 255, 255) and out.getpixel((50, 50)) == (15, 15, 15)
+
+        la_light = Image.new("LA", (100, 100), (0, 0))
+        ImageDraw.Draw(la_light).rectangle([20, 20, 80, 80], fill=(240, 255))
+        out = _flatten_alpha_for_jpeg(la_light)
+        assert out.getpixel((5, 5)) == (0, 0, 0) and out.getpixel((50, 50)) == (240, 240, 240)
+
+        # PA and premultiplied RGBa
+        base = Image.new("RGBA", (80, 80), (0, 0, 0, 0))
+        ImageDraw.Draw(base).rectangle([20, 20, 60, 60], fill=(240, 200, 160, 128))
+        for mode in ("PA", "RGBa"):
+            out = _flatten_alpha_for_jpeg(base.convert(mode))
+            assert out.mode == "RGB"
+            assert out.getpixel((5, 5)) == (0, 0, 0)
+            mid = out.getpixel((40, 40))
+            assert 100 <= mid[0] <= 135, f"{mode} mid pixel not composited: {mid}"
+
+        # P with int transparency (dark foreground -> white backdrop)
+        p_int = Image.new("P", (60, 60))
+        p_int.putpalette([0, 255, 0, 12, 12, 12] + [0] * 762)
+        p_int.putdata([0] * 1800 + [1] * 1800)
+        buf = BytesIO()
+        p_int.save(buf, format="PNG", transparency=0)
+        buf.seek(0)
+        out = _flatten_alpha_for_jpeg(Image.open(buf))
+        assert out.getpixel((5, 5)) == (255, 255, 255)
+        assert out.getpixel((30, 45)) == (12, 12, 12)
+
+        # P with bytes tRNS table (semi-transparent bright -> black backdrop)
+        p_bytes = Image.new("P", (60, 60))
+        p_bytes.putpalette([0, 0, 0, 240, 200, 160] + [0] * 762)
+        p_bytes.putdata([0] * 1800 + [1] * 1800)
+        buf = BytesIO()
+        p_bytes.save(buf, format="PNG", transparency=bytes([0, 64]))
+        buf.seek(0)
+        out = _flatten_alpha_for_jpeg(Image.open(buf))
+        assert out.getpixel((5, 5)) == (0, 0, 0)
+        assert 50 <= out.getpixel((30, 45))[0] <= 70
+
+        # RGB with tRNS key color & L with tRNS key color
+        rgb_trns = Image.new("RGB", (60, 60), (0, 255, 0))
+        ImageDraw.Draw(rgb_trns).rectangle([15, 15, 45, 45], fill=(10, 10, 10))
+        buf = BytesIO()
+        rgb_trns.save(buf, format="PNG", transparency=(0, 255, 0))
+        buf.seek(0)
+        out = _flatten_alpha_for_jpeg(Image.open(buf))
+        assert out.getpixel((2, 2)) == (255, 255, 255)
+        assert out.getpixel((30, 30)) == (10, 10, 10)
+
+        l_trns = Image.new("L", (60, 60), 0)
+        ImageDraw.Draw(l_trns).rectangle([15, 15, 45, 45], fill=240)
+        buf = BytesIO()
+        l_trns.save(buf, format="PNG", transparency=0)
+        buf.seek(0)
+        out = _flatten_alpha_for_jpeg(Image.open(buf))
+        assert out.getpixel((2, 2)) == (0, 0, 0)
+        assert out.getpixel((30, 30)) == (240, 240, 240)
+
+        # Fully transparent (max_a == 0) does not crash
+        empty = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+        out = _flatten_alpha_for_jpeg(empty)
+        assert out.mode == "RGB" and out.getpixel((0, 0)) == (255, 255, 255)
+
+        # Opaque fast paths preserve exact pixels and modes
+        opaque_rgba = Image.new("RGBA", (32, 32), (17, 29, 43, 255))
+        out = _flatten_alpha_for_jpeg(opaque_rgba)
+        assert out.mode == "RGB" and out.getpixel((0, 0)) == (17, 29, 43)
+
+        opaque_rgb = Image.new("RGB", (32, 32), (17, 29, 43))
+        assert _flatten_alpha_for_jpeg(opaque_rgb) is opaque_rgb
+
+        opaque_l = Image.new("L", (32, 32), 77)
+        assert _flatten_alpha_for_jpeg(opaque_l) is opaque_l
+
+    @pytest.mark.asyncio
+    async def test_native_vision_proactive_resize_composites_alpha(self, tmp_path):
+        """_vision_analyze_native proactive resize uses alpha compositing end-to-end."""
+        Image = pytest.importorskip("PIL.Image")
+        from PIL import ImageDraw
+        from tools.vision_tools import _vision_analyze_native
+
+        img = Image.new("RGBA", (1800, 900), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([100, 100, 700, 800], fill=(30, 250, 60, 6))
+        draw.ellipse([900, 250, 1500, 650], fill=(255, 230, 170, 255))
+        path = tmp_path / "native_alpha.png"
+        img.save(path, "PNG")
+
+        result = await _vision_analyze_native(str(path), "inspect")
+        assert isinstance(result, dict) and result.get("_multimodal") is True
+        url = next(p["image_url"]["url"] for p in result["content"] if p.get("type") == "image_url")
+        out = self._decode_data_url(url)
+        halo_px = out.getpixel((out.width * 400 // 1800, out.height * 450 // 900))
+        assert max(halo_px) <= 18, f"native vision proactive resize blew out halo: {halo_px}"
+
+    def test_crop_region_preserves_alpha_on_pa_and_rgba_premul(self, tmp_path):
+        """_crop_image_region must not strip alpha when cropping PA/RGBa images."""
+        Image = pytest.importorskip("PIL.Image")
+        from tools.vision_tools_image_prep import _crop_image_region
+
+        base = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        base.paste((220, 180, 120, 100), (16, 16, 48, 48))
+        path = tmp_path / "rgba_src.png"
+        base.save(path, "PNG")
+
+        # Exercise the non-(RGB/RGBA/L/LA/P) branch via a PA image returned from Image.open.
+        pa_img = base.convert("PA")
+        with patch("PIL.Image.open", return_value=pa_img):
+            cropped_path, mime, err = _crop_image_region(path, [0, 0, 64, 64])
+        try:
+            assert err is None and mime == "image/png" and cropped_path is not None
+            with Image.open(cropped_path) as cropped:
+                assert "A" in cropped.getbands()
+                assert cropped.getpixel((4, 4))[3] == 0
+                assert 90 <= cropped.getpixel((32, 32))[3] <= 110
+        finally:
+            if cropped_path is not None and cropped_path.exists():
+                cropped_path.unlink()
+
+
 # ---------------------------------------------------------------------------
 # _image_exceeds_dimension — proactive embed-time pixel-cap detector
 # ---------------------------------------------------------------------------

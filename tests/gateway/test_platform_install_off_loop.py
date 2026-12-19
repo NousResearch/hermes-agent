@@ -269,7 +269,8 @@ async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, 
     port binder with no listener of its own and no default one is refused as boot refuses it, and a rescan
     that disables the platform while it installs retires it: it never connects on the config boot read. An
     update pause requested during boot and then cancelled (the production verbs) never strands it: it still
-    connects once the gateway runs."""
+    connects once the gateway runs, as boot would have: the one install's verdict and a cold connect with
+    boot's ``--replace`` (asserted after publication)."""
     listener_without_route = case == "listener_without_route"
     runner, release, installed, installs, slow, _healthy = _boot_with_slow_install(tmp_path, monkeypatch)
     home = _secondary_profile(runner, tmp_path, monkeypatch, slow)
@@ -296,8 +297,10 @@ async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, 
             monkeypatch.setattr(runner, "stop", AsyncMock(), raising=False)
             assert request_service_restart(runner) is True
             release.set()
+            assert await asyncio.to_thread(installed.wait, 10)
             [deferred] = list(runner._deferred_install_tasks)
-            await asyncio.wait_for(asyncio.shield(deferred), timeout=30)  # it saw the pending restart and left
+            await asyncio.sleep(0.5)  # past several of its readiness checks with the restart pending
+            assert not deferred.done(), "a merely pending restart ended the deferred owner"
             assert cancel_update_pause(runner)["cancelled"] is True
         runner._running = True
         if case == "disabled_mid_install":  # the user disables it in a NEW config read while it installs
@@ -309,12 +312,7 @@ async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, 
         release.set()
     await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks, return_exceptions=True), timeout=30)
     assert installs == [True], "the install ran again"
-    if case == "pause_cancelled_mid_boot":  # a live owner took it over and starts it on the running gateway
-        await async_wait_until(lambda: slow in runner._profile_adapters.get("profile-b", {}), timeout=30,
-                               what="the stranded platform's handoff connecting it")
-        assert [c[0] for c in connects] == ["profile-b"]
-        await runner._profile_adapters["profile-b"][slow].disconnect()
-    elif case == "disabled_mid_install":
+    if case == "disabled_mid_install":
         assert slow not in runner._profile_adapters.get("profile-b", {}) and connects == []
         assert runner._secondary_platform_states("profile-b").get("slowdeps") != "connected"
     elif listener_without_route:

@@ -545,7 +545,6 @@ class GatewaySecondaryReconnectMixin:
         from gateway.platform_registry import platform_registry
         from gateway.run import _profile_runtime_scope
         current = asyncio.current_task()
-        stranded = False
         try:
             # One install at a time with every other boot install (a lazy install refuses after 10 s on the
             # shared dependency lock). The turn is held until the installer really returns, even when an
@@ -556,10 +555,7 @@ class GatewaySecondaryReconnectMixin:
                         self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
                             platform_registry.ensure_deps, platform.value)))
             if not await self._await_running():
-                # Startup is aborting, or only a restart is pending (an update pause, which can still be
-                # cancelled while boot runs). Still this platform's owner: hand it to a live retry owner.
-                stranded = self._secondary_slot(profile_name, platform) is current
-                return
+                return  # the gateway is being torn down (an unserve or retire cancels this task instead)
             if self._secondary_slot(profile_name, platform) is not current:
                 return  # retired, unserved or replaced meanwhile: its result is not used
             if not deps_ok:
@@ -570,41 +566,28 @@ class GatewaySecondaryReconnectMixin:
                                                         first_start=replace(first, deps_ok=True))
         finally:
             self._release_secondary_reconnect_slot(profile_name, platform, current)
-            if stranded:
-                # As the launch profile's deferred start hands its slot to the reconnect watcher: a live owner
-                # takes the slot (a rescan still skips the platform; unserve and retire still cancel it), waits
-                # for the gateway to run (a cancelled pause) and queues the usual secondary reconnect, or ends
-                # with the gateway (a restart that goes ahead).
-                bridge = asyncio.create_task(self._resume_stranded_secondary(profile_name, platform),
-                                             name=f"secondary-deferred-resume:{profile_name}:{platform.value}")
-                self._profile_failed_platforms.setdefault(profile_name, {})[platform] = (
-                    self._retain_background_task(bridge))  # ty: ignore[missing-attribute]
 
     def _secondary_slot(self, profile_name: str, platform: Platform):
         return ((self._profile_failed_platforms or {}).get(profile_name) or {}).get(platform)
 
-    async def _resume_stranded_secondary(self, profile_name: str, platform: Platform) -> None:
-        current = asyncio.current_task()
-        try:
-            while not getattr(self, "_running", False):
-                shutdown = getattr(self, "_shutdown_event", None)
-                if isinstance(shutdown, asyncio.Event) and shutdown.is_set():
-                    return
-                await asyncio.sleep(0.2)
-            if self._secondary_slot(profile_name, platform) is current:
-                self._release_secondary_reconnect_slot(profile_name, platform, current)
-                self._schedule_secondary_profile_reconnect(profile_name, platform, None)
-        finally:
-            self._release_secondary_reconnect_slot(profile_name, platform, current)
-
     async def _await_running(self) -> bool:
-        """Wait until boot has finished (a deferred platform starts on the running gateway); False when the
-        gateway stops first."""
+        """Wait until boot has finished: a deferred platform starts on the running gateway. False only on an
+        actual teardown. A restart that is merely pending (an update pause, which can still be cancelled while
+        boot runs) keeps the deferred owner parked with its install verdict and boot's cold-start intent: it
+        must not hand the platform to a plain reconnect, which would reinstall and lose ``--replace``."""
         while not getattr(self, "_running", False):
-            if self._startup_should_abort():  # ty: ignore[missing-attribute]
+            if self._startup_should_abort() and not self._only_a_restart_is_pending():  # ty: ignore[missing-attribute]
                 return False
             await asyncio.sleep(0.2)
         return True
+
+    def _only_a_restart_is_pending(self) -> bool:
+        """``startup_should_abort`` holds only because of a pending, still-cancellable restart."""
+        shutdown = getattr(self, "_shutdown_event", None)
+        return bool(getattr(self, "_restart_requested", False)) and not (
+            getattr(self, "_stop_task", None) is not None or getattr(self, "_draining", False)
+            or getattr(self, "_stop_requested_by_signal", False) or getattr(self, "_planned_takeover_shutdown", False)
+            or (isinstance(shutdown, asyncio.Event) and shutdown.is_set()))
 
     def _note_unbuilt_secondary_platform(self, profile_name: str, platform: Platform, heals: bool) -> None:
         """A secondary platform whose ``_create_adapter`` returned None at startup: say why, stamp its

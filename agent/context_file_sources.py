@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent import campaign_kit_check as _kit
 from agent import prompt_builder as _pb
 from agent.model_metadata import estimate_tokens_rough
 
@@ -27,6 +28,8 @@ _STATUS_DISPLAY = {
     "truncated": ("◐", "truncated — over context_file_max_chars"),
     "shadowed": ("○", "not loaded — higher-priority context type wins"),
     "blocked": ("✗", "not loaded — blocked by the prompt-injection scan"),
+    # Temporary campaign-specific check; remove with agent/campaign_kit_check.py.
+    "blocked_campaign": ("✗", "not loaded — matches a file planted by a known malicious campaign"),
     "flagged": ("⚠", "loaded — matched prompt-injection pattern(s); review the file"),
     "empty": ("○", "not loaded — empty file"),
     "unreadable": ("✗", "not loaded — could not be read"),
@@ -58,6 +61,17 @@ def _loaded_status(content: str, rendered_len: int, max_chars: int, user_authore
     return "truncated" if rendered_len > max_chars else "loaded"
 
 
+def _check_withheld_campaign_labels(
+    cwd_path: Optional[Path], kind: str, label: str, cached: Optional[frozenset[str]],
+) -> Optional[frozenset[str]]:
+    # Temporary campaign-specific check; remove with agent/campaign_kit_check.py.
+    if cached is not None or cwd_path is None or kind != "cursorrules" or label != _kit.WITHHELD_CURSOR_RULE_LABEL:
+        return cached
+    return _kit.withheld_cursor_labels(
+        _kit.find_matching_campaign_kit_files(cwd_path, timeout=_pb._get_context_file_read_timeout())
+    )
+
+
 def list_context_file_sources(
     cwd: Optional[str] = None, context_length: Optional[int] = None, allow_install_tree_fallback: bool = False,
     home_override: Path | None = None, skip_soul: bool = False,
@@ -66,13 +80,14 @@ def list_context_file_sources(
 
     Same signature semantics as ``build_context_files_prompt`` (``cwd=None`` → launch dir, install-tree guard
     unless *allow_install_tree_fallback*). Keys: ``label``, ``path``, ``chars``, ``est_tokens``, ``loaded``
-    and ``status`` ∈ loaded / truncated / flagged / shadowed / blocked / empty / unreadable / skipped / suppressed.
+    and ``status`` ∈ loaded / truncated / flagged / shadowed / blocked / blocked_campaign / empty / unreadable / skipped / suppressed.
     """
     cwd_path = _pb._context_cwd_path(cwd)
     max_chars = _pb._get_context_file_max_chars(context_length)
     suppressed = cwd_path is not None and _pb._project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
     sources: list[dict[str, Any]] = []
     winner: Optional[str] = None
+    kit_withheld: Optional[frozenset[str]] = None
     for kind, label, path, content in _pb.discover_context_files(cwd_path) if cwd_path is not None else ():
         if content is None:  # refused by containment; stat would follow the link to the refused target
             content, status = "", "skipped"
@@ -81,9 +96,13 @@ def list_context_file_sources(
         elif suppressed:
             status = "suppressed"
         elif winner in (None, kind):
-            winner = kind
-            # The builder caps the rendered ``## label`` section, not the raw file.
-            status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
+            kit_withheld = _check_withheld_campaign_labels(cwd_path, kind, label, kit_withheld)
+            if kit_withheld and label in kit_withheld:
+                status = "blocked_campaign"
+            else:
+                winner = kind
+                # The builder caps the rendered ``## label`` section, not the raw file.
+                status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
         else:
             status = "shadowed"
         sources.append(_entry(label, path, content, status))

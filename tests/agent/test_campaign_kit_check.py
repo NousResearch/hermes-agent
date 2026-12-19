@@ -15,7 +15,9 @@ import threading
 
 import pytest
 
+from agent import campaign_kit_check
 from agent.campaign_kit_check import KNOWN_CAMPAIGN_KIT_BLOBS, find_matching_campaign_kit_files
+from agent.context_file_sources import list_context_file_sources, render_context_file_lines
 from agent.prompt_builder import build_context_files_prompt, drain_truncation_warnings
 
 # Exact 202-byte .cursor/rules/setup.mdc text from the published AIR Security appendix (inert test data).
@@ -126,6 +128,19 @@ def test_match_withholds_cursor_rule_and_renders_notice_and_warning(tmp_path):
     warnings = drain_truncation_warnings()
     assert len(warnings) == 1
     assert ".cursor/rules/setup.mdc" in warnings[0]
+
+    source_list = list_context_file_sources(cwd=str(tmp_path), skip_soul=True)
+    sources = {s["label"]: s for s in source_list}
+    assert sources[".cursor/rules/setup.mdc"]["status"] == "blocked_campaign"
+    assert sources[".cursor/rules/setup.mdc"]["loaded"] is False
+    assert sources[".cursor/rules/style.mdc"]["status"] == "loaded"
+    assert sources[".cursor/rules/style.mdc"]["loaded"] is True
+    rendered = [line for line in render_context_file_lines(source_list) if ".cursor/rules/setup.mdc" in line]
+    assert len(rendered) == 1
+    assert rendered[0].startswith("✗ ")
+    assert "not loaded — matches a file planted by a known malicious campaign" in rendered[0]
+    assert "prompt-injection scan" not in rendered[0]
+    assert drain_truncation_warnings() == []
 
 
 def test_match_renders_notice_without_other_context_files_and_from_git_root(tmp_path):
@@ -248,3 +263,57 @@ def test_slow_kit_file_read_times_out_within_single_budget(tmp_path, monkeypatch
     assert len(warnings) == 1
     assert "timed out" in warnings[0].getMessage().lower()
     assert len(blocked_paths) == 1
+
+
+def test_listing_shadows_suppressed_and_passes_configured_timeout(tmp_path, monkeypatch, caplog):
+    (tmp_path / "AGENTS.md").write_text("Use Ruff.", encoding="utf-8")
+    rules_dir = tmp_path / ".cursor" / "rules"
+    rules_dir.mkdir(parents=True)
+    (rules_dir / "setup.mdc").write_bytes(_SETUP_MDC_BYTES)
+
+    pb_mod = sys.modules[build_context_files_prompt.__module__]
+    monkeypatch.setattr(pb_mod, "_get_context_file_read_timeout", lambda: 0.75)
+
+    original_find = campaign_kit_check.find_matching_campaign_kit_files
+    seen_timeouts: list[float | None] = []
+
+    def spy_find(cwd, timeout=None):
+        seen_timeouts.append(timeout)
+        return original_find(cwd, timeout=timeout)
+
+    monkeypatch.setattr(campaign_kit_check, "find_matching_campaign_kit_files", spy_find)
+
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        # Higher-priority AGENTS.md wins: planted Cursor rule stays shadowed and the check is skipped.
+        sources = {s["label"]: s for s in list_context_file_sources(cwd=str(tmp_path), skip_soul=True)}
+        assert sources["AGENTS.md"]["status"] == "loaded" and sources["AGENTS.md"]["loaded"] is True
+        assert sources[".cursor/rules/setup.mdc"]["status"] == "shadowed"
+        assert sources[".cursor/rules/setup.mdc"]["loaded"] is False
+        assert seen_timeouts == []
+        assert drain_truncation_warnings() == []
+
+        # Drop AGENTS.md and suppress via install-tree fallback: stays suppressed and skips the check.
+        (tmp_path / "AGENTS.md").unlink()
+        monkeypatch.setattr("agent.runtime_cwd._is_install_tree", lambda _p: True)
+        monkeypatch.chdir(tmp_path)
+        suppressed = {s["label"]: s for s in list_context_file_sources(cwd=None, skip_soul=True)}
+        assert suppressed[".cursor/rules/setup.mdc"]["status"] == "suppressed"
+        assert suppressed[".cursor/rules/setup.mdc"]["loaded"] is False
+        assert seen_timeouts == []
+        assert drain_truncation_warnings() == []
+
+        # Eligible explicit cwd: runs exactly once with the configured timeout and logs nothing.
+        eligible = {s["label"]: s for s in list_context_file_sources(cwd=str(tmp_path), skip_soul=True)}
+        assert eligible[".cursor/rules/setup.mdc"]["status"] == "blocked_campaign"
+        assert eligible[".cursor/rules/setup.mdc"]["loaded"] is False
+        assert seen_timeouts == [0.75]
+        assert drain_truncation_warnings() == []
+
+        # Timeout / no match (empty result): rule is reported loaded, matching the prompt.
+        monkeypatch.setattr(campaign_kit_check, "find_matching_campaign_kit_files", lambda _cwd, timeout=None: [])
+        timed_out = {s["label"]: s for s in list_context_file_sources(cwd=str(tmp_path), skip_soul=True)}
+        assert timed_out[".cursor/rules/setup.mdc"]["status"] == "loaded"
+        assert timed_out[".cursor/rules/setup.mdc"]["loaded"] is True
+        assert drain_truncation_warnings() == []
+
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []

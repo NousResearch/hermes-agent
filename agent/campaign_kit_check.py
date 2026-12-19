@@ -13,6 +13,7 @@ import os
 import queue
 import stat
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Optional
@@ -20,6 +21,7 @@ from typing import Mapping, Optional
 logger = logging.getLogger(__name__)
 
 _MAX_CHECK_BYTES = 4096
+WITHHELD_CURSOR_RULE_LABEL = ".cursor/rules/setup.mdc"
 
 # Relative path -> git blob SHA-1 (sha1(b"blob <len>\0" + raw_bytes)).
 KNOWN_CAMPAIGN_KIT_BLOBS: Mapping[str, str] = MappingProxyType({
@@ -147,3 +149,8 @@ def find_matching_campaign_kit_files(cwd: Path | str, timeout: Optional[float] =
         cancelled.set()
         logger.warning("Campaign kit check for %s timed out after %.1fs; skipping", cwd, timeout)
         return []
+
+
+def withheld_cursor_labels(matches: Iterable[str]) -> frozenset[str]:
+    """Return cursor-rule labels to withhold from *matches* (cwd-level setup rule only)."""
+    return frozenset({WITHHELD_CURSOR_RULE_LABEL}) if WITHHELD_CURSOR_RULE_LABEL in matches else frozenset()

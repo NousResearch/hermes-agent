@@ -1578,6 +1578,15 @@
   font-size: var(--portal-type-meta-size);
 }
 
+/* A row with a second action lists both at its end, one under the other. */
+:root[data-shell='portal'] .discovery-tray-card-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+}
+
 :root[data-shell='portal'] .discovery-tray-card-action:hover {
   color: var(--portal-text-primary);
 }

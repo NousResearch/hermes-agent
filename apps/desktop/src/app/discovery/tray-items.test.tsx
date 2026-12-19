@@ -3,11 +3,16 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $routineSelection } from '@/app/routines/routines-store'
+import { type BillingApi, BillingApiProvider } from '@/app/settings/billing/api'
+import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
+import type { HermesConnection } from '@/global'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $cronJobs } from '@/store/cron'
 import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
+import { _resetMobileAppPaidPlanForTests } from '@/store/mobile-app-notice'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
+import { $connection } from '@/store/session'
 import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
 
@@ -65,6 +70,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  $connection.set(null)
+  _resetMobileAppPaidPlanForTests()
 })
 
 describe('the routine result in the notifications tray', () => {
@@ -152,6 +159,77 @@ describe('the routine result in the notifications tray', () => {
 
     fireEvent.click(bell())
     expect(within(tray()).queryByText('Daily brief')).toBeNull()
+  })
+})
+
+describe('the Hermes Mobile item in the notifications tray', () => {
+  const subscription = (paid: boolean | null, loggedIn = true): SubscriptionStateResponse => ({
+    can_change_plan: true,
+    context: 'personal',
+    current: null,
+    is_admin: true,
+    logged_in: loggedIn,
+    ok: true,
+    org_id: 'org-1',
+    org_name: 'Org',
+    paid_plan: paid,
+    portal_url: null,
+    role: 'OWNER',
+    tiers: []
+  })
+
+  function renderWithPlan(fetchSubscriptionState: BillingApi['fetchSubscriptionState']) {
+    const openExternal = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal })
+    $connection.set({ baseUrl: 'http://127.0.0.1:9119', isFullscreen: false, mode: 'local' } as HermesConnection)
+
+    render(
+      <BillingApiProvider value={{ fetchSubscriptionState } as BillingApi}>
+        <MemoryRouter initialEntries={['/']}>
+          <NotificationBell />
+          <Routes>
+            <Route element={<p>Settings page</p>} path="/settings" />
+            <Route element={null} path="*" />
+          </Routes>
+        </MemoryRouter>
+      </BillingApiProvider>
+    )
+
+    return openExternal
+  }
+
+  const row = () => within(tray()).getByText(copy.mobileApp.title).closest('article')!
+
+  it('offers a paid Nous Portal subscriber the app and a move to Hermes Cloud', async () => {
+    const openExternal = renderWithPlan(async () => ({ data: subscription(true), ok: true }))
+
+    expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
+    fireEvent.click(bell())
+
+    expect(await within(row()).findByRole('button', { name: copy.mobileApp.cloudAction })).toBeTruthy()
+    expect(within(row()).getByText(copy.mobileApp.cloudDescription)).toBeTruthy()
+    fireEvent.click(within(row()).getByRole('button', { name: copy.mobileApp.action }))
+    expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/mobile')
+
+    fireEvent.click(bell())
+    fireEvent.click(within(row()).getByRole('button', { name: copy.mobileApp.cloudAction }))
+    expect(screen.getByText('Settings page')).toBeTruthy()
+  })
+
+  it.each([
+    ['on Free', async () => ({ data: subscription(false), ok: true as const })],
+    ['signed out', async () => ({ data: subscription(null, false), ok: true as const })],
+    ['when the plan cannot be read', async () => ({ ok: false as const, refusal: { kind: 'transport' as const, message: 'down' } })]
+  ])('offers only the app to a person %s', async (_, fetchSubscriptionState) => {
+    const fetch = vi.fn(fetchSubscriptionState)
+    renderWithPlan(fetch)
+    fireEvent.click(bell())
+
+    await act(async () => {})
+    expect(fetch).toHaveBeenCalled()
+    expect(within(row()).getByRole('button', { name: copy.mobileApp.action })).toBeTruthy()
+    expect(within(row()).getByText(copy.mobileApp.description)).toBeTruthy()
+    expect(within(row()).queryByRole('button', { name: copy.mobileApp.cloudAction })).toBeNull()
   })
 })
 

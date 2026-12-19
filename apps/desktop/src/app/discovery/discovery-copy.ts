@@ -32,6 +32,8 @@ export interface DiscoveryCopy {
   updateItem: { title: string; description: string; action: string }
   /** A routine finished with a result: the card's title is the routine's name, this its line. */
   routineResult: { description: (agent: string, when: string) => string; action: string }
+  /** Hermes Mobile is out. The Cloud lines show only to a person on a paid Nous Portal plan. */
+  mobileApp: { title: string; description: string; action: string; cloudDescription: string; cloudAction: string }
   newVersion: {
     eyebrow: string
     title: string
@@ -85,6 +87,13 @@ const en: DiscoveryCopy = {
   },
   updateItem: { title: 'Update available', description: 'Install when you’re ready', action: 'Update' },
   routineResult: { description: (agent, when) => `${agent} · finished ${when}`, action: 'Open' },
+  mobileApp: {
+    title: 'Hermes Mobile app is here!',
+    description: 'Chat with your agents from your phone, on iOS and Android.',
+    action: 'Get the app',
+    cloudDescription: 'Chat with your agents from your phone. Move them to Hermes Cloud and they’re always on, ready on the app.',
+    cloudAction: 'Move your agents to Hermes Cloud'
+  },
   newVersion: {
     eyebrow: 'Update ready',
     title: 'A new version of Hermes is ready',
@@ -139,6 +148,13 @@ const fr: DiscoveryCopy = {
   },
   updateItem: { title: 'Mise à jour disponible', description: 'Installez quand vous voulez', action: 'Mettre à jour' },
   routineResult: { description: (agent, when) => `${agent} · terminé ${when}`, action: 'Ouvrir' },
+  mobileApp: {
+    title: 'L’app Hermes Mobile est là !',
+    description: 'Discutez avec vos agents depuis votre téléphone, sur iOS et Android.',
+    action: 'Obtenir l’app',
+    cloudDescription: 'Discutez avec vos agents depuis votre téléphone. Déplacez-les vers Hermes Cloud : ils restent toujours actifs, prêts dans l’app.',
+    cloudAction: 'Déplacer vos agents vers Hermes Cloud'
+  },
   newVersion: {
     eyebrow: 'Mise à jour prête',
     title: 'Une nouvelle version de Hermes est prête',
@@ -193,6 +209,13 @@ const de: DiscoveryCopy = {
   },
   updateItem: { title: 'Update verfügbar', description: 'Installier es, wann du willst', action: 'Aktualisieren' },
   routineResult: { description: (agent, when) => `${agent} · fertig ${when}`, action: 'Öffnen' },
+  mobileApp: {
+    title: 'Die Hermes Mobile App ist da!',
+    description: 'Chatte mit deinen Agenten auf deinem Handy, unter iOS und Android.',
+    action: 'App holen',
+    cloudDescription: 'Chatte mit deinen Agenten auf deinem Handy. Zieh sie in die Hermes Cloud um, dann sind sie immer an und in der App bereit.',
+    cloudAction: 'Agenten in die Hermes Cloud umziehen'
+  },
   newVersion: {
     eyebrow: 'Update bereit',
     title: 'Eine neue Version von Hermes ist bereit',
@@ -247,6 +270,13 @@ const es: DiscoveryCopy = {
   },
   updateItem: { title: 'Actualización disponible', description: 'Instálala cuando quieras', action: 'Actualizar' },
   routineResult: { description: (agent, when) => `${agent} · terminado ${when}`, action: 'Abrir' },
+  mobileApp: {
+    title: '¡Ya está aquí la app Hermes Mobile!',
+    description: 'Chatea con tus agentes desde tu teléfono, en iOS y Android.',
+    action: 'Obtener la app',
+    cloudDescription: 'Chatea con tus agentes desde tu teléfono. Muévelos a Hermes Cloud y estarán siempre activos, listos en la app.',
+    cloudAction: 'Mover tus agentes a Hermes Cloud'
+  },
   newVersion: {
     eyebrow: 'Actualización lista',
     title: 'Hay una nueva versión de Hermes lista',
@@ -301,6 +331,13 @@ const ja: DiscoveryCopy = {
   },
   updateItem: { title: 'アップデートあり', description: '準備ができたらインストール', action: 'アップデート' },
   routineResult: { description: (agent, when) => `${agent} · ${when} 完了`, action: '開く' },
+  mobileApp: {
+    title: 'Hermes Mobile アプリが登場！',
+    description: 'iOS と Android のスマートフォンからエージェントとチャットできます。',
+    action: 'アプリを入手',
+    cloudDescription: 'スマートフォンからエージェントとチャットできます。Hermes Cloud に移せば常時稼働し、アプリですぐに使えます。',
+    cloudAction: 'エージェントを Hermes Cloud に移す'
+  },
   newVersion: {
     eyebrow: 'アップデート準備完了',
     title: 'Hermes の新しいバージョンの準備ができました',
@@ -355,6 +392,13 @@ const zh: DiscoveryCopy = {
   },
   updateItem: { title: '有可用更新', description: '准备好时再安装', action: '更新' },
   routineResult: { description: (agent, when) => `${agent} · ${when} 完成`, action: '打开' },
+  mobileApp: {
+    title: 'Hermes Mobile 应用来了！',
+    description: '在 iOS 和 Android 手机上与你的智能体聊天。',
+    action: '获取应用',
+    cloudDescription: '在手机上与你的智能体聊天。把它们迁移到 Hermes Cloud，即可始终在线，在应用中随时可用。',
+    cloudAction: '将智能体迁移到 Hermes Cloud'
+  },
   newVersion: {
     eyebrow: '更新已就绪',
     title: 'Hermes 新版本已就绪',
@@ -409,6 +453,13 @@ const zhHant: DiscoveryCopy = {
   },
   updateItem: { title: '有可用更新', description: '準備好時再安裝', action: '更新' },
   routineResult: { description: (agent, when) => `${agent} · ${when} 完成`, action: '開啟' },
+  mobileApp: {
+    title: 'Hermes Mobile 應用程式來了！',
+    description: '在 iOS 和 Android 手機上與你的代理程式聊天。',
+    action: '取得應用程式',
+    cloudDescription: '在手機上與你的代理程式聊天。將它們移到 Hermes Cloud，就能隨時在線，在應用程式中隨時可用。',
+    cloudAction: '將代理程式移到 Hermes Cloud'
+  },
   newVersion: {
     eyebrow: '更新已就緒',
     title: 'Hermes 新版本已就緒',
@@ -463,6 +514,13 @@ const ru: DiscoveryCopy = {
   },
   updateItem: { title: 'Доступно обновление', description: 'Установите, когда будете готовы', action: 'Обновить' },
   routineResult: { description: (agent, when) => `${agent} · завершено ${when}`, action: 'Открыть' },
+  mobileApp: {
+    title: 'Приложение Hermes Mobile уже здесь!',
+    description: 'Общайтесь со своими агентами с телефона на iOS и Android.',
+    action: 'Скачать приложение',
+    cloudDescription: 'Общайтесь со своими агентами с телефона. Перенесите их в Hermes Cloud — они всегда будут на связи и готовы в приложении.',
+    cloudAction: 'Перенести агентов в Hermes Cloud'
+  },
   newVersion: {
     eyebrow: 'Обновление готово',
     title: 'Новая версия Hermes готова',
@@ -517,6 +575,13 @@ const ar: DiscoveryCopy = {
   },
   updateItem: { title: 'تحديث متاح', description: 'ثبّته عندما تكون جاهزًا', action: 'تحديث' },
   routineResult: { description: (agent, when) => `${agent} · اكتمل ${when}`, action: 'فتح' },
+  mobileApp: {
+    title: 'تطبيق Hermes Mobile متاح الآن!',
+    description: 'تحدث مع وكلائك من هاتفك، على iOS وAndroid.',
+    action: 'احصل على التطبيق',
+    cloudDescription: 'تحدث مع وكلائك من هاتفك. انقلهم إلى Hermes Cloud ليبقوا يعملون دائمًا وجاهزين في التطبيق.',
+    cloudAction: 'انقل وكلاءك إلى Hermes Cloud'
+  },
   newVersion: {
     eyebrow: 'التحديث جاهز',
     title: 'إصدار جديد من Hermes جاهز',

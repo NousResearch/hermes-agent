@@ -93,7 +93,12 @@ function sanitizePersistedAvatarConfig(value: unknown): Omit<PortalAgentAvatarCo
   const raw = value as Record<string, unknown>
   const out: Omit<PortalAgentAvatarConfig, 'image'> = {}
 
-  if (typeof raw.index === 'number' && Number.isInteger(raw.index) && raw.index >= 0 && raw.index < PORTAL_AVATAR_COUNT) {
+  if (
+    typeof raw.index === 'number' &&
+    Number.isInteger(raw.index) &&
+    raw.index >= 0 &&
+    raw.index < PORTAL_AVATAR_COUNT
+  ) {
     out.index = raw.index
   }
 
@@ -190,7 +195,7 @@ export function setPortalAgentAvatar(
 
   const current = $portalAgentAvatars.get()
 
-  const prev = current[key] ?? {}
+  const prev = (Object.hasOwn(current, key) ? current[key] : undefined) ?? {}
   const merged: Omit<PortalAgentAvatarConfig, 'image'> = {
     ...(prev.index !== undefined ? { index: prev.index } : {}),
     ...(prev.inverted !== undefined ? { inverted: prev.inverted } : {}),
@@ -227,11 +232,7 @@ export function setPortalAgentAvatar(
   $portalAgentAvatars.set({ ...current, [key]: sanitized })
 }
 
-export function rekeyPortalAgentAvatar(
-  fromProfile: string,
-  toProfile?: string,
-  connectionId?: null | string
-): void {
+export function rekeyPortalAgentAvatar(fromProfile: string, toProfile?: string, connectionId?: null | string): void {
   const fromKey = portalAgentAvatarKey(fromProfile, connectionId)
   const current = $portalAgentAvatars.get()
   const photos = $portalAgentPhotos.get()
@@ -272,7 +273,7 @@ function storedAvatarFor(
   const key = normalizeProfileKey(profile)
   const scopedKey = portalAgentAvatarKey(key, connectionId)
   const photos = $portalAgentPhotos.get()
-  const base = storedAvatars[scopedKey]
+  const base = Object.hasOwn(storedAvatars, scopedKey) ? storedAvatars[scopedKey] : undefined
   const resolvedPhoto = Object.hasOwn(photos, scopedKey) ? photos[scopedKey] : undefined
 
   if (!base && resolvedPhoto === undefined) {
@@ -303,15 +304,15 @@ export function resolvePortalAgentAvatar(
   const isRemote = portalAgentAvatarKey(key, connectionId) !== key
   const stored = storedAvatarFor(storedAvatars, key, connectionId)
   const parsedShape = parseOrbShape(overrides?.shape)
-  const index = clampAvatarIndex(
-    overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key)
-  )
+  const index = clampAvatarIndex(overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key))
   const inverted = overrides?.inverted ?? parsedShape?.inverted ?? stored?.inverted ?? false
   const image = overrides && 'image' in overrides ? (overrides.image ?? null) : (stored?.image ?? null)
+  const ownProfileColor = Object.hasOwn(profileColors, key) ? profileColors[key] : undefined
   const resolvedColor =
     overrides?.color !== undefined && overrides.color !== null
       ? overrides.color
-      : (stored?.color ?? (isRemote ? resolveProfileColor(key, {}) : (profileColors[key] ?? resolveProfileColor(key, profileColors))))
+      : (stored?.color ??
+        (isRemote ? resolveProfileColor(key, {}) : (ownProfileColor ?? resolveProfileColor(key, profileColors))))
   const mask = portalAgentSwatch(resolvedColor)
 
   return { image, index, inverted, mask }

@@ -2,9 +2,41 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `91dbbc20873b5081cee2561534730979d12fc2f7`
+Pinned commit: `6f415df206dd20882f5a15e69e6466a049460d7b`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `6f415df206dd`
+
+The interval `91dbbc20873b5081cee2561534730979d12fc2f7..6f415df206dd20882f5a15e69e6466a049460d7b` contains **15 non-merge commits** (**15 total** including **0 merge commits**). The individual non-merge commit diffs touch **74 commit-file entries** across **35 distinct files** and sum to **`+3,384/-591`** (**net `+2,793`**); the net tree delta is **35 files**, **`+3,149/-356`** (**net `+2,793`**), with repeated desktop roster and read-state revisions accounting for the lower final gross totals. Neither the individual non-merge diffs nor the final tree delta changes a `.rs`, `skills/`, `optional-skills/`, `locales/`, or `web/` path. No Rust source was changed.
+
+The 15 commits comprise three Python frozen-plugin snapshot fixes, ten Electron desktop roster and read-state changes (including three test-only corrections), and two Windows packaged-terminal fixes. The desktop series scopes roster hydration, activity, unread markers, read boundaries, and deletion cleanup to the owning connection, backend profile, and lineage root before carrying the same qualified state into Classic tabs. The rows below are oldest first and account for every non-merge commit once.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `fac56e584310c` | frozen snapshot exclusions | 2 | `+20/-1` | Aligns snapshot copying with fingerprint traversal by leaving test and evaluation directories out, preventing deep non-runtime files from breaking Windows staging. |
+| `89facf51dc461` | Windows snapshot paths | 2 | `+51/-14` | Uses a 16-hex digest for snapshot slots and extended-length Windows paths for copying, renaming, traversal, and cleanup, covering trees that exceed `MAX_PATH`. |
+| `28508b4544515` | snapshot import path | 2 | `+27/-10` | Returns the extended-length snapshot path for both reused and new copies so imports work with long paths disabled; excludes test and evaluation names only when they are directories. |
+| `f614959e2ba24` | remote roster hydration | 3 | `+142/-18` | Hydrates inactive rows from each owning installation, renders the active roster before slower peer reads, and preserves presentation metadata when those reads are empty or fail. |
+| `8dcc25eacb7d7` | owner-scoped chat state | 14 | `+818/-109` | Reads live turns through the owning gateway and qualifies unread markers by connection, backend profile, and lineage root; limits read-watermark advances and retires the correct marker on open, focus, bulk read, or deletion. |
+| `525508b7ed3e6` | session test fixtures | 3 | `+3/-0` | Test-only: supplies the mark-all-read signal in three session mocks so SDK listeners load without weakening the production subscription. |
+| `10193b7403395` | qualified unread fallback | 5 | `+114/-35` | Decodes qualified unread markers before sidebar and profile fallback so a missing owner cannot transfer a badge to a same-name session on another gateway. |
+| `d57e16bb7ac2e` | deletion unread cleanup | 4 | `+23/-16` | Removes owner-qualified unread entries after successful deletion even without roster metadata, while preserving raw session ids and entries owned by other gateways. |
+| `2eea864a9ea87` | read-state reconciliation | 13 | `+788/-97` | Fences late roster snapshots at read boundaries, reconciles live and polled turns by owner, and distinguishes an observed reply from a finish that has not yet been seen. |
+| `1b16e156bcb17` | acknowledged reply state | 12 | `+1,184/-204` | Reconciles focus and bulk-read acknowledgements with later socket and roster observations; verifies the visible transcript, including folded and paginated histories, before consuming a polled finish. |
+| `c38d892c96231` | desktop test isolation | 2 | `+20/-37` | Test-only: completes connection registration in reclaim and hydration fixtures and gives each hydration case isolated rooms. |
+| `27fed0a24a06f` | profile-routing test isolation | 1 | `+4/-5` | Test-only: establishes the workspace profile switch within its own case instead of depending on an earlier rapid-selection test. |
+| `ff8f2877eae80` | Classic tab unread state | 5 | `+71/-9` | Uses the owner-qualified root marker in both Classic tab layouts and follows route and roster hydration without exposing unread state on a same-name session at another gateway. |
+| `a0efbfb772f7a` | MSIX terminal tool resolution | 3 | `+80/-12` | For Store packages, selects Git Bash from the verified writable copy and substitutes external Git and SSH directories in child paths; the packaged copy remains the fallback when copying is unavailable. |
+| `6f415df206dd2` | MSIX-only Git substitution | 3 | `+39/-24` | Limits Git Bash and Git/SSH writable-copy substitutions to actual MSIX installations, leaving sealed non-Store bundles on packaged tools and preserving the existing Node and Python policy. |
+
+### Rust counterpart review
+
+- **Windows packaged-terminal handling is not mirrored.** Upstream selects a verified writable Git Bash and rewrites Git and SSH path entries only inside an MSIX package, while retaining packaged tools outside that package or when copying is unavailable. `LocalTerminal` instead executes `sh -c` directly (`crates/hermes-terminal/src/local.rs:79-169`), and neither `crates/` nor `web/` contains the upstream package staging, MSIX detection, or path-rewrite policy. These two commits have no direct local target.
+- **Electron desktop chat state is not mirrored.** The ten desktop commits hydrate per-gateway rosters, qualify unread state by owner, reconcile live and polled finishes with explicit reads, and propagate those markers to Classic tabs. The local `web/` package is Vite/React (`web/package.json:9-17`), exposes one configurable gateway and one active session (`web/src/state/useGatewayDashboard.ts:60-88` and `:165-205`), and has no remote roster, owner-qualified unread store, or Electron desktop shell. These changes therefore have no direct Rust or `web/` target.
+- **Frozen-plugin snapshot staging is Python-specific.** The three commits align copy exclusions with fingerprint traversal, shorten the snapshot slot, and use extended-length Windows paths through staging, import, and cleanup. `crates/hermes-providers` contains HTTP transports, routing, credential pooling, and live credential reload (`crates/hermes-providers/src/lib.rs:17-52` and `credential_reload.rs:21-94`), not discovered source trees copied into frozen snapshots; no `web/` equivalent exists. The `MAX_PATH` fixes do not apply without that staging mechanism.
+
+No new Rust follow-up card is recommended from this range. The three groups depend on upstream packaging, desktop state, and Python source-loading mechanisms absent here. No Rust source was changed.
 
 ## Synchronization through `91dbbc20873b`
 

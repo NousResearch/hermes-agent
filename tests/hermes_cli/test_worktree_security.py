@@ -167,6 +167,28 @@ class TestWorktreeIncludePlan:
         finally:
             _force_remove_worktree(info)
 
+    def test_failed_placement_is_named_in_the_cli_summary(self, git_repo, capsys):
+        import cli as cli_mod
+
+        # `gen` is a file at HEAD but a folder in the main checkout: gen/seed.txt cannot be placed.
+        (git_repo / "gen").write_text("tracked\n")
+        subprocess.run(["git", "add", "gen"], cwd=git_repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "gen"], cwd=git_repo, check=True, capture_output=True)
+        subprocess.run(["git", "rm", "-q", "--cached", "gen"], cwd=git_repo, check=True, capture_output=True)
+        (git_repo / "gen").unlink()
+        (git_repo / "gen").mkdir()
+        (git_repo / "gen" / "seed.txt").write_text("seed\n")
+        (git_repo / ".worktreeinclude").write_text("gen/seed.txt\n")
+
+        info = None
+        try:
+            info = cli_mod._setup_worktree(str(git_repo), sync_base=False)
+            assert info is not None
+            out = capsys.readouterr().out
+            assert "Could not be placed" in out and "gen/seed.txt" in out
+        finally:
+            _force_remove_worktree(info)
+
     def test_plan_reports_missing_required_sensitive_and_optional(self, git_repo, tmp_path):
         from hermes_cli.worktree_ops import plan_worktree_includes, worktree_include_is_sensitive
 

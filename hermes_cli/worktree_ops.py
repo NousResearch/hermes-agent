@@ -502,6 +502,11 @@ def _report_worktree_includes(plan: list) -> None:
         _cprint("\033[33m⚠ Missing required inputs (listed in .worktreeinclude, absent in the main checkout): "
                 + ", ".join(missing) + "\033[0m")
         print("  Tests in this worktree may fail until they exist; prefix an entry with ? to mark it optional.")
+    # A failed write never passes silently: Desktop's notice names these too (logger output is not on screen).
+    failed = [i["path"] for i in plan if i["action"] == "skip" and i["reason"] == "failed"]
+    if failed:
+        _cprint("\033[33m⚠ Could not be placed (the worktree was created without them): "
+                + ", ".join(failed) + "\033[0m")
 
 
 def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str, base_label: str):

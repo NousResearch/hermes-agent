@@ -1,0 +1,23 @@
+{
+  "snapshot_date": "2026-12-11",
+  "max_price_age_days": 3,
+  "band": "0.05",
+  "approved_hosts": [
+    "REPLACE-WITH-YOUR-HOSTNAME"
+  ],
+  "targets": {
+    "US equity": "0.45",
+    "International equity": "0.20",
+    "Bonds": "0.27",
+    "Commodities": "0.03",
+    "Cash": "0.05"
+  },
+  "securities": {
+    "VTI": "US equity",
+    "VXUS": "International equity",
+    "BND": "Bonds",
+    "BNDX": "Bonds",
+    "CASH": "Cash",
+    "GLDM": "Commodities"
+  }
+}

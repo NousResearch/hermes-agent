@@ -642,6 +642,38 @@ class TestRemoveFile:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("action", ["edit", "patch", "write_file", "batch"])
+def test_resaving_same_bytes_preserves_skill_activity(tmp_path, monkeypatch, action):
+    """A successful retry must not refresh Curator's clock or manufacture a reuse generation."""
+    from tools import skill_usage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    name = "test-skill"
+
+    def save(text):
+        if action in ("edit", "patch"):
+            args = dict(action=action, content=VALID_SKILL_CONTENT + text)
+        else:
+            args = dict(action="write_file", file_path="references/example.md", file_content=text)
+            if action == "batch":
+                args = dict(action="", operations=[dict(name=name, **args)])
+        result = json.loads(skill_manage(name=name, **args))
+        assert result["success"], result
+        assert "_unchanged" not in result
+
+    with _skill_dir(tmp_path / "skills"):
+        assert json.loads(skill_manage("create", name, content=VALID_SKILL_CONTENT))["success"]
+        skill_usage.bump_use(name)
+        save("First revision.\n")
+        skill_usage.bump_use(name)
+        before = skill_usage.get_record(name)
+        assert before["patch_count"] == before["last_reused_patch_generation"] == 1
+        save("First revision.\n")
+        assert skill_usage.get_record(name) == before
+        save("Other revision.\n")
+        assert skill_usage.get_record(name)["patch_generation"] == 2
+
+
 class TestSkillManageDispatcher:
 
     @pytest.mark.parametrize("op, stray_key, destination", [

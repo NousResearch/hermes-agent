@@ -503,4 +503,5 @@ async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] 
         status = 404 if "not found" in str(err).lower() else 400
         raise HTTPException(status_code=status, detail=err)
     _clear_skills_prompt_cache()
+    result.pop("_unchanged", None)  # Internal Curator bookkeeping, not part of the editor response.
     return result

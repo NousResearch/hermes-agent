@@ -415,6 +415,42 @@ def test_desktop_terminal_approval_batch_does_not_prepare_named_machine_calls(mo
         validate_prepared_terminal({"command": "hostname"})
 
 
+@pytest.mark.parametrize("default", ["agent", "", None])
+def test_desktop_terminal_approval_batch_accepts_the_explicit_default_device(default):
+    """An explicit ``device: "agent"`` is the default, not a different command.
+
+    ``device_dispatch`` strips the key before the registry handler runs, so a prepared batch slot
+    holds args the terminal handler never sees in that shape; the guard must compare on the
+    normalised form instead of failing the whole batch (#171805).
+    """
+    import agent.terminal_approval_batch as tab
+    from agent.terminal_approval_batch import validate_prepared_terminal
+
+    slot = SimpleNamespace(
+        args={"command": "hostname", "device": default},
+        decision={"approved": True},
+        check_cancelled=lambda: None,
+    )
+    token = tab._slot.set(slot)
+    try:
+        def registry_dispatch(args, kwargs):
+            validate_prepared_terminal(args)
+            return "ok"
+
+        # device_dispatch strips "device" before registry.dispatch: the batch must run.
+        assert device_dispatch("terminal", {"command": "hostname", "device": default}, {}, "c1",
+                               registry_dispatch) == "ok"
+        assert slot.decision == {"approved": True}
+
+        # A genuinely different command still invalidates the prepared decision.
+        with pytest.raises(RuntimeError, match="Terminal arguments changed after approval preparation"):
+            device_dispatch("terminal", {"command": "rm -rf build", "device": default}, {}, "c1",
+                            registry_dispatch)
+        assert slot.decision is None
+    finally:
+        tab._slot.reset(token)
+
+
 def test_unsafe_dash_host_is_filtered_and_ssh_command_terminates_options(monkeypatch, tmp_path):
     from terminal_backends.ssh import SSHEnvironment
 

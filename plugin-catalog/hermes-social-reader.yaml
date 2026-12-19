@@ -1,0 +1,21 @@
+name: hermes-social-reader
+repo: https://github.com/itpartypattaya/hermes-social-reader
+sha: fb4d2288bda155bcb2de023a0ebc74e15fbad18a
+description: "Read public discussions without accounts or keys: X posts, threads and replies (FxTwitter; X's embed endpoint and, for single posts, vxtwitter as fallbacks), Reddit threads by link and a subreddit's latest posts (Arctic Shift archive; huge threads through its comment search), Bluesky posts with replies and author feeds (Bluesky's public API, not signed in; authors labelled !no-unauthenticated are left out), public Telegram channels' latest posts, one post and channel search (the channels' web preview on t.me; groups and private channels refused), Hacker News search and threads (Algolia), Habr articles with their comments and Habr's feeds of all articles, a hub, a company blog or an author (the article's public page and RSS on habr.com; no search), App Store reviews (iTunes), public LinkedIn posts, YouTube search and one video's comments with their replies (the user's yt-dlp). One gate script checks every call against its own table of eighteen actions, runs the reader in an isolated process with a short environment, cleans invisible and control characters from post text, pauses a source after it refuses and saves large answers to files. Reading code vendored by allow-list from SamuelZ12/research-sources (MIT) with its account, browser and self-update code left out. Portable Agent Plugins v1 package (plugin.json + skills/); no tools, hooks, middleware or env vars. Disclosure — read-only; sends the URL/ID you give, a subreddit's name, a Bluesky handle or DID, a Telegram channel's name and post number, a Habr article's number, a Habr hub's, company's or author's name and the language asked for, search words and options (HN, App Store, YouTube, Telegram) and the ID of a YouTube video whose comments you ask for to public services: hn.algolia.com, news.ycombinator.com, habr.com, api.fxtwitter.com, cdn.syndication.twimg.com, api.vxtwitter.com, arctic-shift.photon-reddit.com, public.api.bsky.app, t.me, itunes.apple.com, www.linkedin.com and www.youtube.com (search and comments through your own yt-dlp, which opens the video's page and YouTube's web API on www.youtube.com and skips the video streams; missing channel names through www.youtube.com/oembed with video links from the results); only HN, App Store and oEmbed requests follow redirects, and a Habr read follows one move of the article to its company blog on habr.com after waiting 10 seconds (Habr's robots.txt Crawl-delay); these are unofficial routes whose terms apply to the user; no accounts, cookies, keys or browser; keeps rate-limit pauses and read results over 20 KB (they can hold the names and words of the people whose posts or comments were read) in $HERMES_HOME/cache/hermes-social-reader (results deleted after 7 days; Hermes' default home when HERMES_HOME is unset) and reads an optional $HERMES_HOME/hermes-social-reader.json."
+maintainer: itpartypattaya
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/itpartypattaya/hermes-social-reader/blob/fb4d2288bda155bcb2de023a0ebc74e15fbad18a/README.md
+version: "1.3.1"
+image: "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/fb4d2288bda155bcb2de023a0ebc74e15fbad18a/docs/banner.png"
+screenshots:
+- "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/fb4d2288bda155bcb2de023a0ebc74e15fbad18a/docs/flow.png"
+- "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/fb4d2288bda155bcb2de023a0ebc74e15fbad18a/docs/architecture.png"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+

@@ -38,6 +38,8 @@ pub use slack_socket::{
     build_slack_socket_ack, parse_slack_interactive_event, parse_slack_socket_envelope,
 };
 pub use stream::*;
+#[cfg(feature = "media-stt")]
+pub use telegram_media::HermesMediaVoiceTranscriber;
 pub use telegram_media::{
     CachedTelegramMedia, TelegramInboundMediaKind, TelegramInboundMediaRef, TelegramMediaCache,
 };

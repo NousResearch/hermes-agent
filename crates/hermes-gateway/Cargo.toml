@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+media-stt = ["dep:hermes-media"]
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -17,6 +20,7 @@ futures-util.workspace = true
 hermes-agent.workspace = true
 hermes-core.workspace = true
 hermes-cron.workspace = true
+hermes-media = { workspace = true, optional = true }
 hermes-security.workspace = true
 hermes-storage.workspace = true
 hmac.workspace = true

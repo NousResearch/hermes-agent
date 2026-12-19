@@ -932,6 +932,7 @@ dependencies = [
  "hermes-agent",
  "hermes-core",
  "hermes-cron",
+ "hermes-media",
  "hermes-security",
  "hermes-storage",
  "hex",

@@ -258,6 +258,7 @@ function MainModelControls({
 function MainModelActionControl({
   activating,
   apiKeyDraft,
+  controlsDisabled,
   needsSetup,
   onActivateApiKey,
   onApiKeyDraftChange,
@@ -271,6 +272,7 @@ function MainModelActionControl({
 }: {
   activating: boolean
   apiKeyDraft: string
+  controlsDisabled: boolean
   needsSetup: boolean
   onActivateApiKey: () => void
   onApiKeyDraftChange: (value: string) => void
@@ -290,6 +292,7 @@ function MainModelActionControl({
       <ModelSelect
         aria-label={m.model}
         className="w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate"
+        disabled={controlsDisabled}
         models={selectedProviderModels}
         onValueChange={onSelectModel}
         provider={selectedProviderRow}
@@ -301,7 +304,7 @@ function MainModelActionControl({
 
   if (!setupIsApiKey) {
     return (
-      <Button onClick={onStartProviderSetup} size="sm" variant="textStrong">
+      <Button disabled={controlsDisabled} onClick={onStartProviderSetup} size="sm" variant="textStrong">
         {m.setUpProvider(selectedProviderRow?.name ?? m.setupProviderFallback)}
       </Button>
     )
@@ -312,6 +315,7 @@ function MainModelActionControl({
       <Input
         autoComplete="off"
         className={cn('min-w-0', CONTROL_TEXT)}
+        disabled={controlsDisabled}
         onChange={event => onApiKeyDraftChange(event.target.value)}
         onKeyDown={event => {
           if (isSubmitEnter(event)) {
@@ -322,7 +326,7 @@ function MainModelActionControl({
         type="password"
         value={apiKeyDraft}
       />
-      <Button disabled={!apiKeyDraft.trim() || activating} onClick={onActivateApiKey} size="sm">
+      <Button disabled={controlsDisabled || !apiKeyDraft.trim() || activating} onClick={onActivateApiKey} size="sm">
         {activating && <Loader2 className="size-3.5 animate-spin" />}
         {activating ? 'Activating...' : 'Activate'}
       </Button>
@@ -352,11 +356,34 @@ function MainModelSetupNote({
   )
 }
 
+interface MainModelApplyButtonProps {
+  applying: boolean
+  className?: string
+  disabled: boolean
+  onApply: () => void
+  visible: boolean
+}
+
+export function MainModelApplyButton({ applying, className, disabled, onApply, visible }: MainModelApplyButtonProps) {
+  const { t } = useI18n()
+
+  return visible ? (
+    <div className={className ?? 'flex justify-end pt-1'}>
+      <Button disabled={disabled} onClick={onApply} size="sm">
+        {applying && <Loader2 className="size-3.5 animate-spin" />}
+        {applying ? t.settings.model.applying : t.common.apply}
+      </Button>
+    </div>
+  ) : null
+}
+
 export interface MainModelSectionProps {
   activating: boolean
   agentLayout?: boolean
   apiKeyDraft: string
   applying: boolean
+  applyDisabled: boolean
+  controlsDisabled: boolean
   mainDefaults: ReactNode
   mainModel: { model: string; provider: string } | null
   mainNotices: ReactNode
@@ -373,6 +400,7 @@ export interface MainModelSectionProps {
   selectedProviderModels: readonly string[]
   selectedProviderRow?: ModelOptionProvider
   setupIsApiKey: boolean
+  showApply: boolean
   unifiedLayout?: boolean
 }
 
@@ -382,6 +410,8 @@ export function MainModelSection(props: MainModelSectionProps) {
   const {
     agentLayout,
     applying,
+    applyDisabled,
+    controlsDisabled,
     mainDefaults,
     mainModel,
     mainNotices,
@@ -389,10 +419,10 @@ export function MainModelSection(props: MainModelSectionProps) {
     needsSetup,
     onApply,
     onSwitchProvider,
-    selectedModel,
     selectedProvider,
     selectedProviderRow,
     setupIsApiKey,
+    showApply,
     unifiedLayout
   } = props
 
@@ -400,7 +430,11 @@ export function MainModelSection(props: MainModelSectionProps) {
     <>
       <ListRow
         action={
-          <Select onValueChange={onSwitchProvider} value={selectedProviderRow?.slug ?? selectedProvider}>
+          <Select
+            disabled={controlsDisabled}
+            onValueChange={onSwitchProvider}
+            value={selectedProviderRow?.slug ?? selectedProvider}
+          >
             <SelectTrigger
               aria-label={m.provider}
               className={cn(
@@ -425,30 +459,31 @@ export function MainModelSection(props: MainModelSectionProps) {
     </>
   )
 
-  const fields = (
-    <>
-      {!unifiedLayout && <p className="mb-3 text-xs text-muted-foreground">{m.appliesDesc}</p>}
-      {unifiedLayout ? rows : <div className="grid gap-1">{rows}</div>}
-      {!needsSetup && (
-        <div className={unifiedLayout ? 'unified-model-apply-row' : 'flex justify-end pt-1'}>
-          <Button disabled={!selectedProvider || !selectedModel || applying} onClick={onApply} size="sm">
-            {applying && <Loader2 className="size-3.5 animate-spin" />}
-            {applying ? m.applying : t.common.apply}
-          </Button>
-        </div>
-      )}
-      <MainModelSetupNote
-        needsSetup={needsSetup}
-        selectedProviderRow={selectedProviderRow}
-        setupIsApiKey={setupIsApiKey}
-      />
-    </>
+  const apply = (
+    <MainModelApplyButton
+      applying={applying}
+      className={unifiedLayout ? 'unified-model-apply-row' : undefined}
+      disabled={applyDisabled}
+      onApply={onApply}
+      visible={showApply}
+    />
+  )
+  const setupNote = (
+    <MainModelSetupNote
+      needsSetup={needsSetup}
+      selectedProviderRow={selectedProviderRow}
+      setupIsApiKey={setupIsApiKey}
+    />
   )
 
   if (unifiedLayout) {
     return (
       <SettingsGroup description={m.appliesDesc} title={t.settings.subpages.modelMain}>
-        <SettingsCard data-slot="unified-main-model-card">{fields}</SettingsCard>
+        <SettingsCard data-slot="unified-main-model-card">
+          {rows}
+          {apply}
+          {setupNote}
+        </SettingsCard>
         {mainNotices}
       </SettingsGroup>
     )
@@ -463,9 +498,12 @@ export function MainModelSection(props: MainModelSectionProps) {
         label={mainModel?.model || m.model}
         title={m.model}
       >
-        {fields}
+        <p className="mb-3 text-xs text-muted-foreground">{m.appliesDesc}</p>
+        <div className="grid gap-1">{rows}</div>
+        {setupNote}
         {!agentLayout && mainDefaults}
         {!agentLayout && mainNotices}
+        {apply}
       </MainModelControls>
       {/* A closed picker popover must not hide a load or apply failure. */}
       {agentLayout && mainNotices}

@@ -34,6 +34,7 @@ interface ModelSelectProps {
   'aria-label'?: string
   'aria-invalid'?: boolean
   className?: string
+  disabled?: boolean
   /** The provider's catalog row when known: the typed id is remembered under
    *  it and made visible in the pickers. Absent (provider not in the catalog)
    *  the id is still applied, just not remembered. */
@@ -55,6 +56,7 @@ export function ModelSelect({
   'aria-label': ariaLabel,
   'aria-invalid': ariaInvalid,
   className,
+  disabled,
   models,
   onValueChange,
   provider,
@@ -101,6 +103,7 @@ export function ModelSelect({
         aria-label={ariaLabel}
         className={cn(CONTROL_TEXT, 'font-mono')}
         containerClassName={className}
+        disabled={disabled}
         onBlur={remember}
         onChange={event => onValueChange(event.target.value)}
         onKeyDown={event => {
@@ -117,6 +120,7 @@ export function ModelSelect({
           <Button
             aria-label={m.chooseFromList}
             className="pointer-events-auto -my-1.5 -mr-1.5 text-muted-foreground"
+            disabled={disabled}
             onClick={() => setTyping(false)}
             size="icon-xs"
             type="button"
@@ -132,6 +136,7 @@ export function ModelSelect({
 
   return (
     <Select
+      disabled={disabled}
       onValueChange={next => {
         const model = fromItemValue(next)
 

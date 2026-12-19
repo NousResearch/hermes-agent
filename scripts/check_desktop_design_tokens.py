@@ -997,15 +997,16 @@ def _targets_every_element(selector: str) -> bool:
 
 _TRANSITION_TIMING_KEYWORDS = frozenset({
     "ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end",
-    "normal", "allow-discrete", "none",
+    "normal", "allow-discrete",
 })
 _IMPORTANT_RX = re.compile(r"!\s*important\b", re.IGNORECASE)
 _DYNAMIC_DURATION_RX = re.compile(r"\b(?:var|calc)\s*\(", re.IGNORECASE)
 _SHORTHAND_TOKEN_RX = re.compile(r"[a-zA-Z_-][\w-]*\([^)]*\)|[a-zA-Z0-9._%-]+")
 
 
-def _clean_transition_value(value: str) -> str:
-    return _IMPORTANT_RX.sub("", _bare(value)).strip()
+def _clean_transition_value(value: str) -> tuple[str, bool]:
+    is_imp = bool(_IMPORTANT_RX.search(value))
+    return _IMPORTANT_RX.sub("", _bare(value)).strip(), is_imp
 
 
 def _has_nonzero_or_dynamic_time(text: str) -> bool:
@@ -1015,57 +1016,72 @@ def _has_nonzero_or_dynamic_time(text: str) -> bool:
     return bool(_DYNAMIC_DURATION_RX.search(low))
 
 
-def _transition_item_targets_all(item: str) -> bool:
-    """True when one comma-separated ``transition`` shorthand item transitions ``all`` (explicitly or by omission)."""
+def _parse_transition_shorthand_item(item: str) -> tuple[str, str]:
+    """Return ``(property_name, duration_token)`` for one comma-separated ``transition`` shorthand item."""
+    prop = "all"
+    duration = ""
     for tok in _SHORTHAND_TOKEN_RX.findall(item):
         low = tok.lower()
-        if low == "all":
-            return True
-        if low == "none":
-            return False
-        if _TIME.fullmatch(low) or low in _TRANSITION_TIMING_KEYWORDS or low.startswith(("var(", "calc(", "cubic-bezier(", "steps(", "linear(")):
+        if _TIME.fullmatch(low):
+            if not duration:
+                duration = low
             continue
-        return False  # an explicit property name (e.g. `opacity`, `transform`)
-    return True
+        if _DYNAMIC_DURATION_RX.match(low):
+            if not duration:
+                duration = low
+            continue
+        if low[:1].isdigit() or low[:1] == ".":
+            continue
+        if low in _TRANSITION_TIMING_KEYWORDS or low.startswith(("cubic-bezier(", "steps(", "linear(")):
+            continue
+        prop = low
+    return prop, duration or "0s"
 
 
-def _block_targets_all_properties(block: Block) -> bool:
-    """True unless a ``transition-property`` in ``block`` narrows every item to explicit non-``all`` properties."""
-    props = [decl.value for decl in block.decls if decl.prop.lower() == "transition-property"]
-    if not props:
-        return True
-    items = [item.strip().lower() for item in _split_top_level(_clean_transition_value(props[-1]), ",") if item.strip()]
-    return not items or any(item == "all" or _DYNAMIC_DURATION_RX.search(item) for item in items)
-
-
-def _has_nonzero_or_unresolved_duration(prop: str, value: str, *, block_targets_all: bool) -> bool:
-    """True when a universal transition declaration enables ``all`` with a non-zero literal or dynamic token."""
-    cleaned = _clean_transition_value(value)
-    if prop == "transition":
-        return any(
-            _transition_item_targets_all(item) and _has_nonzero_or_dynamic_time(item)
-            for item in _split_top_level(cleaned, ",")
-        )
-    if not block_targets_all:
-        return False
-    return _has_nonzero_or_dynamic_time(cleaned)
+def _effective_block_transitions(block: Block) -> tuple[list[tuple[str, str]], Decl | None]:
+    """Resolve effective ``(property, duration)`` pairs in ``block``, honoring declaration order and ``!important``."""
+    prop_items, prop_imp = ["all"], False
+    dur_items, dur_imp = ["0s"], False
+    last_trigger: Decl | None = None
+    for decl in block.decls:
+        prop = decl.prop.lower()
+        if prop not in ("transition", "transition-property", "transition-duration"):
+            continue
+        cleaned, is_imp = _clean_transition_value(decl.value)
+        parts = [p.strip() for p in _split_top_level(cleaned, ",") if p.strip()]
+        if prop == "transition":
+            parsed = [_parse_transition_shorthand_item(p) for p in parts] or [("all", "0s")]
+            if is_imp or not prop_imp:
+                prop_items, prop_imp = [p for p, _ in parsed], is_imp
+            if is_imp or not dur_imp:
+                dur_items, dur_imp = [d for _, d in parsed], is_imp
+            last_trigger = decl
+        elif prop == "transition-property":
+            if is_imp or not prop_imp:
+                prop_items, prop_imp = [p.lower() for p in parts] or ["all"], is_imp
+        elif prop == "transition-duration":
+            if is_imp or not dur_imp:
+                dur_items, dur_imp = parts or ["0s"], is_imp
+            last_trigger = decl
+    if last_trigger is None:
+        return [], None
+    return [(p, dur_items[i % len(dur_items)]) for i, p in enumerate(prop_items)], last_trigger
 
 
 def universal_transition_findings(rel: str, text: str) -> list[Finding]:
     """A non-zero or token-driven ``transition``/``transition-duration`` targeting ``all`` on ``*``."""
-    if "*" not in text or "transition" not in text:
+    if "*" not in text or "transition" not in text.lower():
         return []
     found: list[Finding] = []
     for block in parse_css(text).walk():
         if not block.is_rule or not any(_targets_every_element(sel) for sel in _effective_selectors(block)):
             continue
-        block_targets_all = _block_targets_all_properties(block)
-        for decl in block.decls:
-            prop = decl.prop.lower()
-            if prop in ("transition", "transition-duration") and _has_nonzero_or_unresolved_duration(
-                prop, decl.value, block_targets_all=block_targets_all
-            ):
-                found.append(Finding(rel, decl.line, "universal-transition", f"{block.prelude[:80]} {{ {decl.prop}: {decl.value} }}"))
+        pairs, trigger = _effective_block_transitions(block)
+        if trigger is not None and any(
+            (p == "all" or _DYNAMIC_DURATION_RX.search(p)) and _has_nonzero_or_dynamic_time(d)
+            for p, d in pairs
+        ):
+            found.append(Finding(rel, trigger.line, "universal-transition", f"{block.prelude[:80]} {{ {trigger.prop}: {trigger.value} }}"))
     return found
 
 

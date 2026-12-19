@@ -1180,8 +1180,6 @@ export const arSettings = {
       clearDirFailed: 'تعذر مسح المجلد الافتراضي'
     },
     backup: {
-      restoreUnknown:
-        'تعذّر التأكد من اكتمال الاستعادة. يظل الوكيل محجوزًا. يقرأ «تحقّق مجددًا» الحالة دون إعادة بدء الاستعادة.',
       sourceChanged: 'تغيّر عنوان المصدر أو تعذّر التحقق منه. ابدأ من جديد لتأكيد المصدر قبل النقل.',
       allowAccessTitle: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
       allowAccessHelp: 'أنت مسجّل الدخول إلى Nous Portal. اسمح لـ Hermes هذا مرة واحدة بفتح أجهزة Hermes Cloud الخاصة بك، وستظهر هنا.',

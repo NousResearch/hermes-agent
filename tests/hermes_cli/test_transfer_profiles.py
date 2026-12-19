@@ -637,3 +637,37 @@ def test_a_utf16_env_is_packed_by_the_loader_s_own_decoding(homes):
             env = packed.extractfile("default/.env").read().decode("utf-8")
 
     assert "OPENROUTER_API_KEY=sk-or-utf16" in env and "NOUS_API_KEY" not in env
+
+
+def test_an_image_a_copied_chat_points_at_opens_at_its_new_path(http, homes):
+    """Saved messages name their media by path (``@image:<home>/images/...``): the media comes with
+    the agent (the default profile's export allow-list and ``cache/`` would drop it) and the copied
+    chat points at the profile's new home, where the image opens."""
+    import re
+    import sqlite3
+
+    from hermes_state import SessionDB
+    homes.use(homes.source)
+    picture = homes.source / "images" / "cat.png"
+    picture.parent.mkdir()
+    picture.write_bytes(b"\x89PNG fake cat")
+    delivered = homes.source / "cache" / "images" / "sent.jpg"
+    delivered.parent.mkdir(parents=True)
+    delivered.write_bytes(b"jpeg bytes")
+    db = SessionDB(db_path=homes.source / "state.db")
+    db.create_session("with-image", "cli")
+    db.append_message("with-image", "user", f"@image:{picture}\n\nwhat is this? also {delivered}")
+    db.close()
+
+    done = _send(http, homes, [("default", "laptop")])
+
+    assert done["result"]["failed"] == []
+    new_home = homes.target / "profiles" / "laptop"
+    con = sqlite3.connect(f"file:{new_home / 'state.db'}?mode=ro", uri=True)
+    content = con.execute("select content from messages where session_id='with-image'").fetchone()[0]
+    con.close()
+    image = Path(re.search(r"@image:(\S+)", content)[1])
+    assert image == new_home / "images" / "cat.png" and image.read_bytes() == b"\x89PNG fake cat"
+    assert str(new_home / "cache" / "images" / "sent.jpg") in content
+    assert (new_home / "cache" / "images" / "sent.jpg").read_bytes() == b"jpeg bytes"
+    assert str(homes.source) not in content

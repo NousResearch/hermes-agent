@@ -1,4 +1,5 @@
 import type { DesktopCloudAgent } from '@/global'
+import { NO_GATEWAY_CODE } from '@/lib/cloud-gateway-route'
 
 import type { CloudMachinesBridge, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
 
@@ -17,7 +18,11 @@ export type InstallLogin =
   | { kind: 'error'; message: string }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-const tooOld = (error: unknown) => /^404\b/.test(errorText(error))
+/** No install login to use: a gateway too old to list machines (404), or none answering here at
+ *  all (`no_gateway`: a remote-only Desktop, whose local gateway is asked passively and never
+ *  started). Either way the transfer uses Desktop's own Portal sign-in instead. */
+const noInstallLogin = (error: unknown) =>
+  /^404\b/.test(errorText(error)) || (error as { code?: unknown } | null)?.code === NO_GATEWAY_CODE
 
 const listable = (snapshot: CloudMachinesSnapshot) => snapshot.accounts.filter(entry => entry.account)
 const listed = (entry: CloudMachinesSnapshot['accounts'][number]) => entry.listedAt !== null && entry.errorCode === null
@@ -34,9 +39,9 @@ export async function installLogin(bridge: CloudMachinesBridge | undefined): Pro
   try {
     snapshot = bridge ? await bridge.snapshot() : { accounts: [], portalBaseUrl: '', self: { machineId: null } }
   } catch (error) {
-    // Only a gateway too old to have the listing (404) has no install login; any other failure to
-    // read it (a 502 while the gateway restarts) is an error to retry, not a signed-out Hermes.
-    return tooOld(error) ? { kind: 'none' } : { kind: 'error', message: errorText(error) }
+    // No gateway to ask, or one too old to list machines: Desktop's own Portal sign-in instead. Any
+    // other failure to read it (a 502 while the gateway restarts) is an error to retry.
+    return noInstallLogin(error) ? { kind: 'none' } : { kind: 'error', message: errorText(error) }
   }
   let accounts = listable(snapshot)
   if (!bridge || !accounts.length) {

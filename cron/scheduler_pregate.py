@@ -59,7 +59,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             return early, None, None
         if prepared is not None and restage:
             to_commit = restage[0]
-    if to_commit is not None:
+    if to_commit is not None and prepared is not None:
         if not commit_staged_monitor_state(job_id, to_commit, prepared["claim_by"]):
             # This fire lost its claim, or a newer run already published (overlap after an expiry).
             s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from email.message import Message
 import io
+import subprocess
 import urllib.request
 import urllib.response
 
 import pytest
 
+from hermes_cli import github_api
 from pm import update
 from pm import packages
 
@@ -87,3 +89,86 @@ def test_index_redirects_use_the_credential_safe_opener(monkeypatch, reader, des
     initial, redirected = [{key.lower(): value for key, value in headers.items()} for _, headers in transport.sent]
     assert initial["authorization"] == "Bearer dummy-gh"
     assert (redirected.get("authorization") == "Bearer dummy-gh") is credential_survives
+
+
+def _sent_headers(transport):
+    return {key.lower(): value for key, value in transport.sent[-1][1].items()}
+
+
+@pytest.mark.parametrize("env_var", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_env_token_still_wins_and_gh_is_never_consulted(monkeypatch, env_var):
+    monkeypatch.setenv(env_var, "env-token")
+    probes = []
+    monkeypatch.setattr(github_api, "_gh_cli_token", lambda: probes.append(1) or "cli-token")
+
+    assert update._github_headers()["Authorization"] == "Bearer env-token"
+    assert probes == []
+
+
+def test_gh_cli_token_authenticates_github_api_requests(monkeypatch):
+    transport = IndexTransport()
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(transport))
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(github_api, "_gh_cli_token", lambda: "cli-token")
+
+    assert update._get_json("https://api.github.com/repos/example/tool/releases") == {}
+
+    assert _sent_headers(transport).get("authorization") == "Bearer cli-token"
+
+
+def test_gh_cli_is_probed_once_per_process(monkeypatch):
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "cli-token\n", "")
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(github_api, "_gh_cli_probed", False)
+    monkeypatch.setattr(github_api, "_gh_cli_cache", None)
+    monkeypatch.setattr(github_api.subprocess, "run", fake_run)
+
+    assert update._github_headers()["Authorization"] == "Bearer cli-token"
+    assert update._github_headers()["Authorization"] == "Bearer cli-token"
+    assert calls == [["gh", "auth", "token"]]
+
+
+@pytest.mark.parametrize("url", [
+    "https://huggingface.co/api/buckets/example/tool/tree",
+    "https://nodejs.org/dist/index.json",
+    "https://api.github.com.evil.invalid/index",
+    "http://api.github.com/index",
+])
+def test_other_origins_never_receive_the_gh_cli_token(monkeypatch, url):
+    transport = IndexTransport()
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(transport))
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    probes = []
+    monkeypatch.setattr(github_api, "_gh_cli_token", lambda: probes.append(1) or "cli-token")
+
+    assert update._get_json(url) == {}
+
+    assert probes == []
+    assert "authorization" not in _sent_headers(transport)
+
+
+@pytest.mark.parametrize("failure", ["missing", "unauthenticated"])
+def test_gh_cli_failure_falls_back_to_anonymous(monkeypatch, failure):
+    def fake_run(args, **kwargs):
+        if failure == "missing":
+            raise FileNotFoundError("gh")
+        return subprocess.CompletedProcess(args, 1, "", "not logged in")
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(github_api, "_gh_cli_probed", False)
+    monkeypatch.setattr(github_api, "_gh_cli_cache", None)
+    monkeypatch.setattr(github_api.subprocess, "run", fake_run)
+
+    assert update._index_headers("https://api.github.com/repos/example/tool/releases") == {
+        "User-Agent": "hermes-pm",
+    }

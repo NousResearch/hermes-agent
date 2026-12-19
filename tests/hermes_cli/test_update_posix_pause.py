@@ -1467,6 +1467,91 @@ def test_deferred_isolated_owner_does_not_suppress_failed_sibling_backoff(tmp_pa
 
 
 @pytest.mark.platforms("linux")
+def test_unlisted_in_scope_service_pid_guards_isolated_owner_without_bare_stop(tmp_path, monkeypatch):
+    from gateway import control_socket
+    from hermes_cli import gateway as gw, update_cmd_fleet as fleet, update_cmd_posix_pause as pause
+    from hermes_cli import update_fleet_scope as scope
+
+    iso_home, bare_home = tmp_path / "iso", tmp_path / "bare"
+    iso_home.mkdir()
+    bare_home.mkdir()
+    (iso_home / "config.yaml").write_text("webapp:\n  enabled: true\n  isolate_listener: true\n", encoding="utf-8")
+    (bare_home / "config.yaml").write_text("webapp:\n  enabled: false\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    iso_pid, foreign_pid, bare_pid, known_pid = 41001, 41002, 41003, 41004
+    service_pids_seen = [{iso_pid, foreign_pid}]
+    found_pids = [[iso_pid, bare_pid]]
+    scoped_calls: list[tuple[list[int], bool]] = []
+    home_calls: list[int] = []
+    homes: dict[int, str | None] = {iso_pid: str(iso_home), bare_pid: str(bare_home), known_pid: str(iso_home)}
+
+    def _scoped(pids, *, keep=(), quiet: bool = False):
+        del keep
+        items = list(pids)
+        scoped_calls.append((items, quiet))
+        return [p for p in items if p != foreign_pid]
+
+    def _find(*, exclude_pids=(), all_profiles: bool = False):
+        del all_profiles
+        return [p for p in found_pids[0] if p not in set(exclude_pids)]
+
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=False: set(service_pids_seen[0]))
+    monkeypatch.setattr(gw, "find_gateway_pids", _find)
+    monkeypatch.setattr(gw, "_capture_gateway_argv", lambda p: ["hermes", "gateway", "run"] if p == bare_pid else None)
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", _scoped)
+    monkeypatch.setattr(scope, "gateway_pid_home", lambda p: (home_calls.append(p), homes.get(p))[1])
+    monkeypatch.setattr(pause, "_supervisor_markers", lambda _p: None)
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_stop_at_once", lambda e: pytest.fail(f"unexpected stop: {e}"))
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _h: None)
+
+    # 1. In-scope isolated service PID missing from _discover_systemd refuses pause; foreign PID is skipped quietly.
+    monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+    refused = pause.pause_at_commit_point()
+    assert refused and str(iso_pid) in refused
+    assert ([iso_pid, foreign_pid], True) in scoped_calls
+    assert foreign_pid not in home_calls
+
+    # 2. --force still excludes the unlisted service PID from bare stop targets.
+    _, bare_force, _ = pause._pause_targets(force=True)
+    assert [e["pid"] for e in bare_force] == [bare_pid]
+
+    # 3. Legacy (non-isolated) unlisted service PID does not refuse and is not a bare stop target.
+    (iso_home / "config.yaml").write_text("webapp:\n  enabled: true\n  isolate_listener: false\n", encoding="utf-8")
+    _, bare_legacy, _ = pause._pause_targets(force=False)
+    assert [e["pid"] for e in bare_legacy] == [bare_pid]
+
+    # 4. Already-known service PID is not re-checked as an extra unpausable candidate.
+    scoped_calls.clear()
+    service_pids_seen[0] = {known_pid}
+    found_pids[0] = [bare_pid]
+    manual, _ = pause._discover_bare({known_pid})
+    assert [e["pid"] for e in manual] == [bare_pid]
+    assert all(not q for _, q in scoped_calls)
+
+    # 5. Foreign-only extra service PID does not refuse even when isolated config exists.
+    (iso_home / "config.yaml").write_text("webapp:\n  enabled: true\n  isolate_listener: true\n", encoding="utf-8")
+    service_pids_seen[0] = {foreign_pid}
+    _, bare_only, _ = pause._pause_targets(force=False)
+    assert [e["pid"] for e in bare_only] == [bare_pid]
+
+    # 6. Unreadable home on extra service PID is skipped cleanly.
+    service_pids_seen[0] = {iso_pid}
+    found_pids[0] = [iso_pid, bare_pid]
+    homes[iso_pid] = None
+    manual_none, _ = pause._discover_bare(set())
+    assert [e["pid"] for e in manual_none] == [bare_pid]
+
+    # 7. Partial discovery failure in find_gateway_pids still fails closed on the already-noted isolated service PID.
+    homes[iso_pid] = str(iso_home)
+    monkeypatch.setattr(gw, "find_gateway_pids", lambda **kw: (_ for _ in ()).throw(RuntimeError("proc failed")))
+    with pytest.raises(pause.OwnerStillLive, match="Discovery failed"):
+        pause._pause_targets(force=False)
+
+
+@pytest.mark.platforms("linux")
 def test_isolated_owner_checks_marker_and_config_while_starting_without_listener_pid(tmp_path, monkeypatch):
     from gateway import control_socket
     from gateway.listener.control import clear_isolated_owner, mark_isolated_owner

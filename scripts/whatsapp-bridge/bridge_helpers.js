@@ -333,7 +333,9 @@ function formatContactsText(contacts) {
 function formatReactionText(reaction) {
   const emoji = reaction.text || '';
   const target = reaction.key?.id || '';
-  return `[Reaction: ${emoji}${target ? ` to ${target}` : ''}]`;
+  // Baileys turns the target's key to our side (cleanMessage), so fromMe means the bot sent the reacted-to message.
+  const whose = reaction.key?.fromMe ? 'your message ' : '';
+  return `[Reaction: ${emoji}${target ? ` to ${whose}${target}` : ''}]`;
 }
 
 function pollOptions(poll) {
@@ -375,14 +377,15 @@ export async function extractBridgeEvent({
   writeMediaFile,
   cacheDirs = {},
   lookupQuotedMedia,
+  messageStore,
 }) {
   const messageContent = getMessageContent(msg);
   const contextInfo = getContextInfo(messageContent);
   const mentionedIds = Array.from(new Set((contextInfo?.mentionedJid || []).map(normalizeWhatsAppId).filter(Boolean)));
-  const quotedMessageId = contextInfo?.stanzaId || null;
-  const quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
+  let quotedMessageId = contextInfo?.stanzaId || null;
+  let quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
   const quotedRemoteJid = normalizeWhatsAppId(contextInfo?.remoteJid || '') || null;
-  const hasQuotedMessage = !!contextInfo?.quotedMessage;
+  let hasQuotedMessage = !!contextInfo?.quotedMessage;
   let quotedText = textFromQuotedMessage(contextInfo?.quotedMessage);
   let quotedMediaUrls = [];
   let quotedMediaType = '';
@@ -533,7 +536,23 @@ export async function extractBridgeEvent({
       messageId: messageContent.reactionMessage.key?.id || '',
       remoteJid: normalizeWhatsAppId(messageContent.reactionMessage.key?.remoteJid || ''),
       participant: normalizeWhatsAppId(messageContent.reactionMessage.key?.participant || ''),
+      fromMe: Boolean(messageContent.reactionMessage.key?.fromMe),
     };
+    // Reactions only carry the target id, so look up its text in the store.
+    // The store is keyed by id alone, so only use a target from this chat.
+    const targetId = nativeMetadata.reaction.messageId;
+    const target = messageStore?.get(targetId);
+    const sameChat = normalizeWhatsAppId(target?.key?.remoteJid || '') === normalizeWhatsAppId(chatId);
+    const targetText = sameChat ? textFromQuotedMessage(target.message) : '';
+    if (targetText) {
+      quotedMessageId = targetId;
+      quotedText = targetText;
+      hasQuotedMessage = true;
+      // Whose message it was, so a reaction to the bot's own message reads as a reply to the bot (and only that).
+      quotedParticipant = nativeMetadata.reaction.fromMe
+        ? (normalizeWhatsAppId(botIds[0] || '') || null)
+        : (nativeMetadata.reaction.participant || normalizeWhatsAppId(target?.key?.participant || target?.key?.remoteJid || '') || null);
+    }
   } else if (messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3) {
     const item = messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3;
     mediaType = 'poll';

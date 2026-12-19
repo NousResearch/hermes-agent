@@ -63,6 +63,19 @@ def _dm_message(body="hello", **overrides):
     return data
 
 
+def test_group_reaction_is_processed_only_when_it_is_to_the_bots_message():
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    own = _group_message(
+        "[Reaction: 👍 to your message m1]", mediaType="reaction", quotedParticipant="15551230000@s.whatsapp.net",
+    )
+    theirs = _group_message(
+        "[Reaction: 👍 to m2]", mediaType="reaction", quotedParticipant="15557770000@s.whatsapp.net",
+    )
+
+    assert adapter._should_process_message(own) is True
+    assert adapter._should_process_message(theirs) is False
+
+
 # --- Existing tests (unchanged logic, updated helper) ---
 
 

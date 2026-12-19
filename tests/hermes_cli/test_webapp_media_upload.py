@@ -6,6 +6,7 @@ import base64
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -81,3 +82,34 @@ def test_media_upload_admits_an_audio_only_mp4_as_audio(tmp_path: Path, monkeypa
 
     assert response.status_code == 200, response.text
     assert response.json()["mime_type"] == "audio/mp4"
+
+
+def test_media_upload_probes_without_secret_scope_or_passthrough_leak(tmp_path: Path, monkeypatch):
+    from agent import media_input, secret_scope
+    from terminal_backends.env_passthrough import is_env_passthrough
+
+    monkeypatch.setenv("CUSTOM_PASSTHROUGH_KEY", "launch")
+    monkeypatch.setattr(media_input, "_resolve_ffmpeg_tool", lambda name: name)
+    probe = subprocess.CompletedProcess(["ffprobe"], 0, stdout=b'{"streams":[{"codec_type":"audio"}]}')
+
+    client = _client(tmp_path, monkeypatch)
+    config = tmp_path / "hermes-home" / "config.yaml"
+    config.write_text("terminal:\n  env_passthrough: [CUSTOM_PASSTHROUGH_KEY]\n", encoding="utf-8")
+    assert is_env_passthrough("CUSTOM_PASSTHROUGH_KEY")
+
+    with client:
+        secret_scope.set_multiplex_active(True)
+        try:
+            assert secret_scope.current_secret_scope() is None
+            with patch("subprocess.run", return_value=probe) as run:
+                response = _post(client, b"....ftypmp42", "recording.mp4", "video/mp4")
+        finally:
+            secret_scope.set_multiplex_active(False)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["mime_type"] == "audio/mp4"
+    ffprobe_calls = [c for c in run.call_args_list if c.args and c.args[0][0] == "ffprobe"]
+    assert len(ffprobe_calls) == 1
+    env = ffprobe_calls[0].kwargs["env"]
+    assert "PATH" in env
+    assert "CUSTOM_PASSTHROUGH_KEY" not in env

@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ La compactación del app-server de Codex no se completó: el hilo no cambió. Revisa los registros del app-server, reintenta /compress o usa /reset para una sesión limpia."
   debug:
     upload_failed: "✗ No se pudo subir el informe de depuración: {error}"
+    upload_failed_hint: "Ejecuta `hermes debug share --nous` en una terminal de la máquina que ejecuta Hermes para enviar en su lugar los registros completos de forma privada (almacenamiento interno de Nous, visible solo para el personal de Nous y moderadores de Discord autorizados), o usa Send diagnostics en la app de escritorio. Ejecuta `hermes debug share --local` allí para imprimir el informe sin subirlo."
     header: "**Informe de depuración subido:**"
     auto_delete: "⏱ Los pastes se eliminarán automáticamente en 6 horas."
     full_logs_hint: "Para subir registros completos, usa `hermes debug share --nous` desde la CLI."

@@ -188,6 +188,7 @@ gateway:
     codex_incomplete: "⚠️ La compaction app-server Codex ne s'est pas terminée — le fil est inchangé. Consultez les journaux de l'app-server, relancez /compress, ou /reset pour une session propre."
   debug:
     upload_failed: "✗ Échec de l'envoi du rapport de débogage : {error}"
+    upload_failed_hint: "Lancez `hermes debug share --nous` dans un terminal sur la machine qui exécute Hermes pour envoyer plutôt les journaux complets en privé (stockage interne de Nous, visible uniquement par le personnel de Nous et les modérateurs Discord autorisés), ou utilisez Send diagnostics dans l'application de bureau. Lancez `hermes debug share --local` là-bas pour afficher le rapport sans le téléverser."
     header: "**Rapport de débogage envoyé :**"
     auto_delete: "⏱ Les pastes s'effaceront automatiquement dans 6 heures."
     full_logs_hint: "Pour envoyer les journaux complets, utilisez `hermes debug share --nous` depuis la CLI."

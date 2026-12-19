@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Codex app-server 압축이 완료되지 않아 스레드는 그대로예요. app-server 로그를 확인하고 /compress를 다시 시도하거나, /reset으로 깨끗한 세션을 시작하세요."
   debug:
     upload_failed: "✗ 디버그 보고서 업로드 실패: {error}"
+    upload_failed_hint: "대신 전체 로그를 비공개로 보내려면 Hermes가 실행 중인 머신의 터미널에서 `hermes debug share --nous`를 실행하세요(Nous 내부 저장소이며 Nous 직원과 허용된 Discord 중재자만 볼 수 있습니다). 데스크톱 앱의 Send diagnostics를 사용해도 됩니다. 업로드 없이 보고서를 출력하려면 그곳에서 `hermes debug share --local`를 실행하세요."
     header: "**디버그 보고서가 업로드되었습니다:**"
     auto_delete: "⏱ 페이스트는 6시간 후 자동 삭제됩니다."
     full_logs_hint: "전체 로그 업로드는 CLI에서 `hermes debug share --nous`를 사용하세요."

@@ -2,11 +2,40 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 from scripts.ci import lint_baseline
 from tests.ci.lint_baseline.helpers import _git, _init_repo, _make_fake_tools
+
+
+def _isolate_ty_config(tmp_path, monkeypatch):
+    for name in ("TY_CONFIG_FILE", "TY_UV"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("XDG_CONFIG_HOME", "APPDATA"):
+        monkeypatch.setenv(name, str(tmp_path))
+
+
+def test_local_gate_includes_advisory_test_diagnostics_on_both_sides(tmp_path, monkeypatch):
+    _isolate_ty_config(tmp_path, monkeypatch)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    repo, _ = _init_repo(tmp_path)
+    (repo / "tests").mkdir()
+    (repo / "tests/helper.py").write_text("BAD: int = 'bad'\n", encoding="utf-8")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-qm", "advisory error")
+    (repo / "tests/helper.py").unlink()
+    (repo / "tests/new.py").write_text("NEW: str = 42\n", encoding="utf-8")
+    _git(repo, "add", "tests")
+    run_diff = Mock(wraps=lint_baseline._write_and_run_diff)
+    monkeypatch.setattr(lint_baseline, "_write_and_run_diff", run_diff)
+    assert lint_baseline.main(["--repo", str(repo), "ty-gate", "--base", "HEAD"]) == 0
+    run_diff.assert_called_once()
+    for side, path in (("base_ty", "tests/helper.py"), ("head_ty", "tests/new.py")):
+        report = json.loads(run_diff.call_args.kwargs[side])
+        assert path in {Path(d["location"]["path"]).as_posix() for d in report}
 
 
 def test_fail_on_new_ty_blocks_regressions_and_grandfathers_existing_renames_warnings_and_excluded(tmp_path):

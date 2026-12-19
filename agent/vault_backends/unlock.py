@@ -138,8 +138,8 @@ class _Token:
 
 class _TokenOps(NamedTuple):
     live: Callable[[_Key, bool], Optional[str]]
-    begin: Callable[[_Key], int]
-    commit: Callable[[_Key, str, Optional[int], Optional[str]], bool]
+    begin: Callable[[_Key, Optional[str]], tuple[int, int]]
+    commit: Callable[[_Key, str, Optional[tuple[int, int]], Optional[str]], bool]
     lock_profile: Callable[[str, Optional[str]], None]
     release: Callable[[str], None]
     lock_everything: Callable[[], None]
@@ -160,6 +160,9 @@ def _token_store() -> _TokenOps:
     tokens: dict[_Key, _Token] = {}
     owners: dict[_Key, Optional[str]] = {}
     generations: dict[_Key, int] = {}
+    # Bumped when an owner's unlocks are released: an unlock that owner began before then (a slow
+    # `bw unlock` whose app quit meanwhile) must not commit, though it held no token to forget yet.
+    owner_generations: dict[Optional[str], int] = {}
     timer: Optional[threading.Timer] = None
 
     def forget(key: _Key) -> None:
@@ -207,13 +210,13 @@ def _token_store() -> _TokenOps:
                 token.last_used = now
             return token.value
 
-    def begin(key: _Key) -> int:
+    def begin(key: _Key, owner: Optional[str]) -> tuple[int, int]:
         with guard:
-            return generations.get(key, 0)
+            return generations.get(key, 0), owner_generations.get(owner, 0)
 
-    def commit(key: _Key, value: str, generation: Optional[int], owner: Optional[str]) -> bool:
+    def commit(key: _Key, value: str, generation: Optional[tuple[int, int]], owner: Optional[str]) -> bool:
         with guard:
-            if generation is not None and generation != generations.get(key, 0):
+            if generation is not None and generation != (generations.get(key, 0), owner_generations.get(owner, 0)):
                 return False
             now = hermes_time.deadline_clock()
             tokens[key] = _Token(value, now)
@@ -234,6 +237,7 @@ def _token_store() -> _TokenOps:
 
     def release(session_id: str) -> None:
         with guard:
+            owner_generations[session_id] = owner_generations.get(session_id, 0) + 1
             for key in [k for k, owner in owners.items() if owner == session_id]:
                 forget(key)
             settle()
@@ -255,12 +259,13 @@ def get_session_token(backend: str) -> Optional[str]:
     return _tokens.live(_key(backend), not getattr(_browsing_tls, "active", False))
 
 
-def begin_unlock(backend: str) -> int:
-    """Snapshot the lock generation before spawning the manager CLI; pass it to ``store_session_token``."""
-    return _tokens.begin(_key(backend))
+def begin_unlock(backend: str) -> tuple[int, int]:
+    """Snapshot the lock generations (the key's, and this owner's) before spawning the manager CLI;
+    pass them to ``store_session_token``."""
+    return _tokens.begin(_key(backend), get_current_session_id())
 
 
-def store_session_token(backend: str, token: str, generation: Optional[int] = None) -> bool:
+def store_session_token(backend: str, token: str, generation: Optional[tuple[int, int]] = None) -> bool:
     """Commit an unlock. Returns False (and drops the token) when a Lock happened since ``begin_unlock``."""
     return _tokens.commit(_key(backend), token, generation, get_current_session_id())
 

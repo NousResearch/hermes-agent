@@ -134,11 +134,33 @@ def test_a_listing_for_the_first_class_no_longer_auto_passes_the_compound(monkey
     # The card keeps the gate's own first-match finding list; the model's refusal names the rest.
     assert len(asks) == 1
     assert asks[0]["pattern_keys"] == [RECURSIVE]
-    assert PIPE in asks[0]["description"]
+    assert asks[0]["description"] == RECURSIVE  # the text the guardian would be asked from, alone
+    # The refusal travels beside the description and is joined into it for the person only
+    # (``_ask_human``), so the person reads the second class the listing does not cover.
+    assert PIPE in asks[0]["model_reason"]
+    assert f"{RECURSIVE}; {asks[0]['model_reason']}".startswith(f"{RECURSIVE}; decision model gate score 0.01")
     assert len(records) == 1
     assert records[0]["disposition"] == "existing"
     assert records[0]["pattern_keys"] == [RECURSIVE]
     assert hooks == []
+
+
+def test_the_person_asked_about_the_compound_reads_the_unlisted_class(monkeypatch, tmp_path):
+    """Through the real human gate: the person's prompt carries the first-match keys and the model's
+    refusal of the second class; the agent's result is the plain refusal."""
+    _use_config(monkeypatch, _config(auto_pass_classes=[RECURSIVE]))
+    _score(monkeypatch, 0.01)
+    _log(monkeypatch, tmp_path)
+    callback = MagicMock(return_value="deny")
+
+    result = gate.check_all_command_guards(COMPOUND, "local", approval_callback=callback)
+
+    assert result["approved"] is False
+    assert "decision_model_approved" not in result
+    assert result["description"] == RECURSIVE  # the agent reads the finding alone, with or without the model
+    shown = callback.call_args.args[1]
+    assert shown.startswith(f"{RECURSIVE}; decision model gate score 0.01")
+    assert PIPE in shown
 
 
 def test_listing_every_scanned_class_still_lets_the_model_pass(monkeypatch, tmp_path):

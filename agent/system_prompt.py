@@ -339,7 +339,8 @@ def _skills_prompt(agent: Any) -> str:
         _compact_cats = frozenset()
     return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
                                          compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
-                                         include_gateway_guides=gateway_guides_in_reach(agent))
+                                         include_gateway_guides=gateway_guides_in_reach(agent),
+                                         bound_skills=getattr(agent, "bound_skills", None))
 
 
 def _auto_load_parts(agent: Any) -> list[str]:

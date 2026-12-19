@@ -64,3 +64,7 @@ Public imports from `hermes_sdk` and its submodules.
 ## [Approvals, prompts and session settings](./surface.md)
 
 [`ApprovalChoice`](./surface.md#approval-choice), [`ApprovalDecision`](./surface.md#approval-decision), [`ApprovalRequest`](./surface.md#approval-request), [`ApprovalTransport`](./surface.md#approval-transport), [`Presenter`](./surface.md#presenter), [`PromptContent`](./surface.md#prompt-content), [`PromptSession`](./surface.md#prompt-session), [`RedactionPatterns`](./surface.md#redaction-patterns), [`Resolver`](./surface.md#resolver), [`SessionEnv`](./surface.md#session-env), [`Surface`](./surface.md#surface), [`SystemPromptSection`](./surface.md#system-prompt-section)
+
+## [Testing a plugin offline](./testing.md)
+
+[`FakeLlm`](./testing.md#fake-llm), [`FakeOAuth`](./testing.md#fake-oauth), [`FakePolicy`](./testing.md#fake-policy), [`FakeRedaction`](./testing.md#fake-redaction), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeServices`](./testing.md#fake-services), [`FakeSession`](./testing.md#fake-session), [`FakeSettings`](./testing.md#fake-settings), [`FakeState`](./testing.md#fake-state), [`TestHost`](./testing.md#test-host)

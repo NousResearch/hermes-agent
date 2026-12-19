@@ -210,7 +210,11 @@ def _config_inference_value(cfg: Optional[dict[str, Any]], provider: str, key: s
     value = _clean_str(_dict_or_empty(cfg.get("model")).get(key))
     if value:
         return value
-    return next((v for v in (_clean_str(e.get(key)) for e in _inference_entries(cfg, provider)) if v), "")
+    # A ``providers:`` entry may spell its endpoint ``api``, ``url`` or ``base_url``, as the runtime resolver reads it.
+    from hermes_cli.providers import user_provider_base_url
+
+    values = (user_provider_base_url(e) if key == "base_url" else e.get(key) for e in _inference_entries(cfg, provider))
+    return next((v for v in map(_clean_str, values) if v), "")
 
 
 def _inference_entries(cfg: dict[str, Any], provider: str) -> list[dict[str, Any]]:

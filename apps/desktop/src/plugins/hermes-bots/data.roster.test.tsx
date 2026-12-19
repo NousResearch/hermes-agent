@@ -157,6 +157,25 @@ describe('no union roster', () => {
 })
 
 describe('the active source annotates; other sources append', () => {
+  it.each([
+    ['working', 'working'], ['waiting', 'needs-input'], ['idle', undefined]
+  ])('tracks the logical Bot Chat owner after reset: %s', async (status, expected) => {
+    const canonical_session = { id: 'root', resolved_id: 'successor', message_count: 2 }
+    hostMock.requestProfile.mockImplementation(async (_route, method) => method === 'profiles.list'
+      ? { profiles: [{ name: 'lab', canonical_session }] }
+      : { sessions: [{ session_key: 'root', status }] })
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'local' }] },
+      {
+        agents: [{ connectionId: 'peer', connectionKind: 'remote', profile: 'lab', handle: 'lab' }],
+        sources: [{ connectionId: 'peer', kind: 'remote', reachable: true }]
+      }
+    )
+    const row = rows.find(bot => bot.name === 'lab')
+    expect(row?.canonical_session).toEqual(canonical_session)
+    expect(row?.remoteTurn).toBe(expected)
+  })
+
   it('reads one roster per ready gateway and matches Bot Chats by owner and backend profile', async () => {
     const peer = { connectionId: 'studio', connectionKind: 'ssh', profile: 'research', handle: 'studio-research' }
     const canonical = { id: 'root', resolved_id: 'tip', last_active: 10 }

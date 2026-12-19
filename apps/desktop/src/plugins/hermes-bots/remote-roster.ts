@@ -61,13 +61,17 @@ function readyRemote(row: RosterRow) {
 
 // Reuse the inventory socket. A host-scoped gateway can answer for a sibling
 // by profile; a legacy peer may lack the method or know only its own sessions.
-async function readTurn(route: ProfileRoute, profile: string, id: string): Promise<RosterRow['remoteTurn']> {
+async function readTurn(route: ProfileRoute, profile: string, chat: CanonicalSession): Promise<RosterRow['remoteTurn']> {
   const live = await readRemote<LiveSessions>(route, 'session.active_list', { profile })
   if (!Array.isArray(live?.sessions)) {
     return 'unknown'
   }
 
-  const entry = live.sessions.find(session => (session?.session_key || session?.id) === id)
+  // active_list reports the logical owner across resets. Older peers can
+  // report its current segment instead. Both ids come from profiles.list's
+  // receipt-backed lookup; only the segment owns the transcript count.
+  const find = (id?: string) => id ? live.sessions?.find(session => (session?.session_key || session?.id) === id) : undefined
+  const entry = find(chat.id) ?? find(chat.resolved_id)
 
   if (!entry || entry.status === 'idle') {
     return undefined
@@ -134,7 +138,7 @@ export async function readThrough(bot: RosterRow, checkLiveTurn = false) {
 
   // Older peers may only expose a timestamp. A click on a still-running
   // prompt must leave its pending completion for the first idle poll.
-  const turn = chat.message_count == null ? await readTurn(bot.route, botUnreadProfile(bot), tip) : undefined
+  const turn = chat.message_count == null ? await readTurn(bot.route, botUnreadProfile(bot), chat) : undefined
 
   return { chat, tip, turn }
 }
@@ -145,7 +149,7 @@ export async function readThrough(bot: RosterRow, checkLiveTurn = false) {
 export async function readPolledChat(row: RosterRow, route: ProfileRoute, chat: CanonicalSession, reconcile: boolean) {
   const tip = chat.resolved_id || chat.id
   const profile = botUnreadProfile(row)
-  const turn = tip ? await readTurn(route, profile, tip) : 'unknown'
+  const turn = tip ? await readTurn(route, profile, chat) : 'unknown'
   if (!tip || turn || !reconcile || chat.message_count == null) {
     return { canonical_session: chat, remoteTurn: turn }
   }
@@ -161,7 +165,7 @@ export async function readPolledChat(row: RosterRow, route: ProfileRoute, chat: 
     return { canonical_session: chat, remoteTurn: 'unknown' as const }
   }
 
-  const remoteTurn = latest.message_count > chat.message_count ? await readTurn(route, profile, tip) : undefined
+  const remoteTurn = latest.message_count > chat.message_count ? await readTurn(route, profile, latest) : undefined
 
   return { canonical_session: latest, remoteTurn }
 }

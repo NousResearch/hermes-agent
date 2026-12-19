@@ -368,7 +368,12 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     }
   }, [error, v.loadFailed])
 
-  const items = useMemo(() => data ?? [], [data])
+  // A manager the sources poll reports locked shows no logins, even when refetching the list failed.
+  const items = useMemo(() => {
+    const locked = new Set(externalSources.filter(s => !s.unlocked).map(s => s.name))
+
+    return (data ?? []).filter(item => !item.backend || !locked.has(item.backend))
+  }, [data, externalSources])
 
   // Clears the secret fields with the rest of the form — the password/CVC
   // never outlive the dialog.

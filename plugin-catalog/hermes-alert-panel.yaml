@@ -1,6 +1,6 @@
 name: hermes-alert-panel
 repo: https://github.com/leosgarza/hermes-alert-panel-public
-sha: d418b9fef5e600eff7ff43724e4ab48c38d9ffef
+sha: 8b01575a9def5c141962c65c1674de6850a12197
 description: >-
   Calm status-bar badge for Hermes Desktop showing Kanban cards blocked
   waiting on you and open cron failures — red count when items need you,
@@ -15,13 +15,16 @@ tier: community
 category: desktop
 docs_url: https://github.com/leosgarza/hermes-alert-panel-public#readme
 version: "0.7.0"
-platforms: []
+requires_hermes: ">=1.0.6"
+platforms:
+  - linux
+  - macos
 title: Alert Panel
 screenshots:
-  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/d418b9fef5e600eff7ff43724e4ab48c38d9ffef/packet/shots/page-alert.png
-  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/d418b9fef5e600eff7ff43724e4ab48c38d9ffef/packet/shots/badge-alert.png
-  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/d418b9fef5e600eff7ff43724e4ab48c38d9ffef/packet/shots/badge-unknown.png
-  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/d418b9fef5e600eff7ff43724e4ab48c38d9ffef/packet/shots/badge-clear.png
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8b01575a9def5c141962c65c1674de6850a12197/packet/shots/page-alert.png
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8b01575a9def5c141962c65c1674de6850a12197/packet/shots/badge-alert.png
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8b01575a9def5c141962c65c1674de6850a12197/packet/shots/badge-unknown.png
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8b01575a9def5c141962c65c1674de6850a12197/packet/shots/badge-clear.png
 capabilities:
   provides_tools: []
   provides_hooks: []

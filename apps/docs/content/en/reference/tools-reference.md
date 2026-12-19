@@ -198,6 +198,21 @@ Enabled for sessions whose source is the desktop app, whichever backend it's con
 |------|-------------|----------------------|
 | `session_search` | Search past sessions stored in the local session DB, or scroll inside one. FTS5-backed retrieval; returns actual messages from the DB (no LLM calls). Four shapes: discovery (pass `query`), scroll (pass `session_id` + `around_message_id`), read (pass `session_id` only), browse (no args). Discovery supports time bounds (`after`/`before` — ISO dates or relative durations like `7d`, `24h`, `2w`) and `exclude_session_ids` for iterative re-finding. | — |
 
+## `local_docs` toolset
+
+Off by default: the tool is offered only once `config.yaml` names at least one approved folder.
+
+```yaml
+local_docs:
+  roots:
+    - ~/Documents/notes
+    - ~/work/specs
+```
+
+| Tool | Description | Requires environment |
+|------|-------------|----------------------|
+| `local_docs_search` | Read-only search of the text documents (`.md`, `.txt`, `.rst`, `.org`, `.csv`, `.json`, `.yaml`, `.html`, `.tex`, …) inside the approved folders. Every query word must appear in a file (case-insensitive); each result gives the path, matching line, a snippet and the file's last-modified time. Nothing is indexed or cached: each call walks the folders as configured at that moment, so removing a folder from `roots` or moving a file out of one takes effect on the next search. A file is read only when its real path stays inside its approved folder (symlinks pointing elsewhere are skipped), hidden files and folders are skipped, the credential read guards (`.env`, Hermes credential stores) still apply, and a drive root or a whole home folder is refused as a root. Limits: files over 1 MB are skipped, at most 5,000 files are scanned per call and at most 50 results returned. | — |
+
 ## `skills` toolset
 
 | Tool | Description | Requires environment |

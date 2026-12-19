@@ -103,7 +103,12 @@ def _package_processes(own_package: str, owner_pid: int) -> list[dict]:
     account's is seen like any other. Package full names compare without case, as Windows does."""
     import psutil
 
-    skip = {os.getpid(), *(parent.pid for parent in psutil.Process().parents())}
+    # A venv redirector between us and Desktop exits with this helper. A bundled CLI or
+    # gateway that launched Desktop does not. If the chain is incomplete, assume no redirector.
+    skip = {os.getpid(), owner_pid}
+    parents = [parent.pid for parent in psutil.Process().parents()]
+    if owner_pid in parents:
+        skip.update(parents[:parents.index(owner_pid)])
     owner = _member_key(_process_exe(owner_pid))
     package = own_package.casefold()
     found = []

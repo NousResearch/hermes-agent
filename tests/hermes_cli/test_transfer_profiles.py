@@ -46,6 +46,10 @@ def homes(tmp_path, monkeypatch):
     def use(home: Path) -> None:
         monkeypatch.setenv("HERMES_HOME", str(home))
 
+    user_home = tmp_path / "user-home"  # listing profiles reads ~/.local/bin: never the real home's
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     target.mkdir()
@@ -393,6 +397,7 @@ def test_a_direct_cli_import_waits_for_a_copy_running_here(homes, monkeypatch):
     assert restored == []
 
 
+@pytest.mark.platforms("posix")
 def test_the_pack_holding_api_keys_is_owner_only(homes):
     import os
     import stat
@@ -671,3 +676,93 @@ def test_an_image_a_copied_chat_points_at_opens_at_its_new_path(http, homes):
     assert str(new_home / "cache" / "images" / "sent.jpg") in content
     assert (new_home / "cache" / "images" / "sent.jpg").read_bytes() == b"jpeg bytes"
     assert str(homes.source) not in content
+
+
+def test_a_copied_default_agents_chats_resume_there_under_its_new_name(http, homes):
+    """Everything the store says about the agent's old home and name moves with it: the messaging
+    chats' key namespace (``agent:main:`` for the default agent), the frozen config credentials a
+    local chat runs on, and the image path in the copy the model replays."""
+    import sqlite3
+
+    from gateway.session_policy_credentials import PREFIX
+    from hermes_state import SessionDB
+    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+    homes.use(homes.source)
+    picture = homes.source / "images" / "cat.png"
+    picture.parent.mkdir()
+    picture.write_bytes(b"cat")
+    db = SessionDB(db_path=homes.source / "state.db")
+    db.create_session("tg", "telegram", session_key="agent:main:telegram:dm:42")
+    db.create_session("local", "cli")
+    db.append_message("local", "user", "what is it?", api_content=f"[context]\n@image:{picture}\nwhat is it?")
+    ref = {"home": str(homes.source), "profile": str(homes.source), "session": "local", "entries": []}
+    db.set_meta(POLICY_PREFIX + "local", json.dumps({"policy": {"config_secret_ref": PREFIX + json.dumps(ref)}}))
+    db.close()
+
+    assert _send(http, homes, [("default", "laptop")])["result"]["failed"] == []
+
+    new_home = homes.target / "profiles" / "laptop"
+    con = sqlite3.connect(f"file:{new_home / 'state.db'}?mode=ro", uri=True)
+    key = con.execute("select session_key from sessions where id='tg'").fetchone()[0]
+    replay = con.execute("select api_content from messages where session_id='local'").fetchone()[0]
+    stored = json.loads(con.execute("select value from state_meta where key=?", (POLICY_PREFIX + "local",)).fetchone()[0])
+    con.close()
+    assert key == "agent:laptop:telegram:dm:42"
+    assert f"@image:{new_home / 'images' / 'cat.png'}" in replay and str(homes.source) not in replay
+    moved = json.loads(stored["policy"]["config_secret_ref"][len(PREFIX):])
+    assert (moved["home"], moved["profile"]) == (str(new_home), str(new_home))
+
+
+def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
+    """Each SQLite store comes from an online backup (rows still in the WAL included), the default
+    agent's own stores too; a bot token in config.yaml and an attachment arrive unchanged."""
+    import sqlite3
+
+    from hermes_cli import profiles
+    homes.use(homes.source)
+    alpha = profiles.get_profile_dir("alpha")
+    live = {}
+    for home, store in ((alpha, "projects.db"), (alpha, "cron/executions.db"), (homes.source, "memory_store.db")):
+        (home / store).parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(home / store)
+        con.execute("pragma journal_mode=wal")
+        con.execute("pragma wal_autocheckpoint=0")
+        con.execute("create table t (v text)")
+        con.execute("insert into t values ('kept')")
+        con.commit()
+        live[(home, store)] = con  # held open: the row lives only in the WAL
+    token = "123456:abcdefghijklmnopqrstuvwxyz0123456789"
+    (alpha / "config.yaml").write_text(f"telegram:\n  enabled: true\n  token: {token}\n", encoding="utf-8")
+    attachment = '{"api_key": "sk-proj-0123456789abcdefghijklmnop", "note": "mine"}'
+    (alpha / "attachments").mkdir()
+    (alpha / "attachments" / "keys.json").write_text(attachment, encoding="utf-8")
+    try:
+        assert _send(http, homes, [("alpha", "alpha-two"), ("default", "laptop")])["result"]["failed"] == []
+    finally:
+        for con in live.values():
+            con.close()
+
+    for home, store in (("alpha-two", "projects.db"), ("alpha-two", "cron/executions.db"), ("laptop", "memory_store.db")):
+        con = sqlite3.connect(f"file:{homes.target / 'profiles' / home / store}?mode=ro", uri=True)
+        assert con.execute("select v from t").fetchall() == [("kept",)], (home, store)
+        con.close()
+    copied = homes.target / "profiles" / "alpha-two"
+    assert token in (copied / "config.yaml").read_text(encoding="utf-8")
+    assert (copied / "attachments" / "keys.json").read_text(encoding="utf-8") == attachment
+
+
+def test_the_cli_offers_distinct_names_undoes_nothing_unknown_and_refuses_without_a_terminal():
+    from hermes_cli.cloud_agents import cli_profiles, transfer, transfer_profiles
+    from hermes_cli.profile_transfer import LocalProfile
+    work_default, work = LocalProfile("default", "Work"), LocalProfile("work", "")
+    names = [c.name for c in transfer_profiles.plan([work_default, work], ["default"], host="box")]
+    assert len(set(names)) == 2 and "work" in names
+
+    class Gone:
+        def call(self, *args, **kwargs):
+            raise transfer._HttpError(404, {"code": "unknown_action", "message": "no record"})
+    assert transfer_profiles.undo(Gone(), "never-arrived") == {"ok": True, "removed": [], "failed": []}
+
+    clash = transfer_profiles.Choice(work, "work")
+    with pytest.raises(transfer.TransferError, match="--only work="):
+        cli_profiles.settle_names([clash], ["work"], {"work"}, ask=False)

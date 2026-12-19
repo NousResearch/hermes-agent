@@ -5,7 +5,7 @@ A profile is an identity inside a store. The store carries that identity in two 
 Both verbs are one write transaction:
 
 - Names are stripped. An empty name, or a rekey whose stripped names are equal, returns empty counts without touching the store. The built-in ``default`` profile is not refused here; the callers refuse it first.
-- ``rekey_profile`` checks collisions BEFORE any write and fails the whole call with :class:`ProfileIdentityCollision` (a routing entry already stored under the target key in the same routing scope; a topic-mode or topic-binding row already owned by the target name for the same chat or thread). Matching is exact: ``agent:<old>:`` as a literal prefix, owner tags by equality, no case folding.
+- ``rekey_profile`` checks collisions BEFORE any write and fails the whole call with :class:`ProfileIdentityCollision` (a routing entry already stored under the target key in the same routing scope; a topic-mode or topic-binding row already owned by the target name for the same chat or thread). Matching is exact: :func:`profile_namespace` of the old name as a literal prefix, owner tags by equality, no case folding.
 - ``purge_profile`` hard-deletes routing entries under the namespace, heartbeat rows and topic-mode rows by owner tag, and topic bindings by owner tag OR key namespace; it TERMINALIZES pending delivery obligations (``abandoned``, delivered history untouched) and never touches session rows.
 - A facet whose table or column the store lacks (the lazily created telegram topic tables, the delivery ledger and its ``adapter_profile`` column) is skipped: its count is ``None`` and ``as_dict()`` leaves its key out.
 """
@@ -27,8 +27,11 @@ __all__ = [
 
 
 def profile_namespace(profile: str) -> str:
-    """The key namespace a profile owns: ``agent:<profile>:`` over the stripped name."""
-    return f"agent:{(profile or '').strip()}:"
+    """The key namespace a profile owns, as the gateway writes it (``gateway.session._session_key_namespace``
+    plus ``:``) over the stripped name: ``agent:main:`` for ``default``, ``agent:main~:`` for a profile
+    named ``main``, else ``agent:<profile>:``."""
+    from gateway.session import _session_key_namespace
+    return _session_key_namespace((profile or "").strip()) + ":"
 
 
 class ProfileIdentityCollision(Conflict, ValueError):
@@ -88,8 +91,8 @@ class ProfileIdentityRepository(Protocol):
         """Rewrite ``old_name``'s identity to ``new_name`` in one write: owner tags (sessions, heartbeats, delivery obligations, topic tables), the ``agent:<old>:`` namespace on session keys (sessions, delivery obligations, topic bindings, routing entries with the payload's ``session_key``), and the ``profile`` field of session origins and routing payload origins. API binding and local creation receipts move too, each counted once when it changed: the top-level ``route`` and ``entry['session_key']`` leave the old namespace, ``entry['origin']['profile']`` names the new profile, and ``profile_id``, the ids and the lineage stay as stored; a receipt that does not decode as an object is left alone. Both receipt counts are present whenever the names are valid. Empty or equal stripped names return empty counts with no write. A collision raises ``ProfileIdentityCollision`` before anything is written. Idempotent: a repeated rename counts zero."""
         ...
 
-    def rehome_paths(self, prefixes: Mapping[str, str]) -> int:
-        """Rewrite file paths the profile's saved messages name, after its home moved (a copy to another machine): every occurrence of each ``old`` prefix in message content becomes its ``new`` prefix, in one write. Literal, case-sensitive substring replacement; a pair whose prefixes are empty or equal is skipped. Returns the number of message rows changed. Idempotent once no ``old`` prefix remains."""
+    def rehome_paths(self, prefixes: Mapping[str, str], homes: Optional[Mapping[str, str]] = None) -> int:
+        """Rewrite what the profile's store says about where it lives, after its home moved (a copy to another machine), in one write. Every occurrence of each ``old`` prefix of *prefixes* becomes its ``new`` prefix in every stored copy of a message (its content and the ``api_content`` the model replays), in the form it is stored: structured (list/dict) content is decoded, its strings rewritten and re-encoded, so a Windows or non-ASCII path escaped inside JSON matches too. Each ``old`` home of *homes* stamped in a frozen config credential reference (its ``home`` and ``profile``) becomes its ``new`` home. Literal, case-sensitive replacement; a pair whose sides are empty or equal is skipped. Returns the number of message rows and receipts changed. Idempotent once no ``old`` remains."""
         ...
 
     def purge_profile(self, profile: str) -> ProfilePurgeCounts:

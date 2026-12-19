@@ -19,6 +19,7 @@ the internet; the client enforces it when it renders the page.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -691,7 +692,7 @@ def _post_issue(api: str, repo: str, title: str, body: str) -> tuple[str, dict]:
         return ("refused" if 400 <= exc.code < 500 else "unknown"), {}
     except urllib.error.URLError as exc:
         return ("refused" if isinstance(exc.reason, ConnectionRefusedError) else "unknown"), {}
-    except Exception:
+    except (OSError, ValueError, http.client.HTTPException):  # timeout, dropped reply, bad JSON
         return "unknown", {}
     number = reply.get("number") if isinstance(reply, dict) else None
     if not isinstance(number, int):

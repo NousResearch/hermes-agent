@@ -423,6 +423,7 @@ Subcommands:
 | `install-all` | Install every server with a known auto-install recipe. |
 | `restart` | Tear down running clients so the next edit re-spawns. |
 | `which <id>` | Print the resolved binary path for one server. |
+| `inspect <file> [--editor-mcp NAME]` | Show a file's disk diagnostics; with `--editor-mcp`, also that editor's own inspections of its unsaved buffer. |
 
 See [LSP — Semantic Diagnostics](../user-guide/features/lsp.md) for
 the full guide, supported languages, and configuration knobs.

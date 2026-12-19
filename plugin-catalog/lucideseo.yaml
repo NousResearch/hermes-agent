@@ -1,0 +1,17 @@
+name: lucideseo
+title: LucideSEO
+repo: https://github.com/lucideseo/agent-plugin
+sha: "d6b9646082012f1e514270baf04e10405f083d52"
+version: "1.0.0"
+description: "SEO and AEO for your agent through LucideSEO's hosted MCP server (Streamable HTTP at https://mcp.lucideseo.com): the keywords and AI questions your buyers ask, sorted by buying intent; pages written in your voice to review, approve and export; site health issues; Google rankings; and how often ChatGPT, Claude and Gemini mention you compared with competitors. Bundles one skill that tells the agent how to use the tools. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code and no telemetry; every tool call goes to mcp.lucideseo.com and needs a LucideSEO account (sign in with OAuth: dynamic client registration and PKCE, through `hermes mcp login lucideseo`; or an API key header). Eleven tools only read. Four change data in the user's LucideSEO workspace: shortlist or dismiss a keyword opportunity, approve a page, record where a page went live, and ask LucideSEO to write a page (uses one page from the plan). No tool can publish to, edit or delete anything on the user's website, and Google Search Console data is never sent to the agent. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: LucideSEO
+tier: community
+category: tools
+docs_url: https://github.com/lucideseo/agent-plugin/blob/d6b9646082012f1e514270baf04e10405f083d52/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

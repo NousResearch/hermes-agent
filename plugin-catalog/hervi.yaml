@@ -3,14 +3,7 @@ title: Hervi
 repo: https://github.com/dillonbrowne/hervi-plugin
 sha: 825849e24b226d4be99e79dc310e45bc37a6cd5e
 version: "0.5.0"
-description: >-
-  Ask a compatible Hervi mobile client for reminders, calendar events, weather or
-  approximate location via plugin.request. Phone tools are off by default. The client
-  must ask for approval on every call. Apple Health reads and push are separate opt-ins.
-  Disclosure — approved results reach your chat history and model provider. Push
-  stores registrations in the profile and sends App Attest requests, tokens, relay
-  passes, notification metadata and opaque tags to relay.hervi.app by default, never
-  chat content.
+description: "Ask a compatible Hervi mobile client for reminders, calendar events, weather or approximate location via plugin.request. Phone tools are off by default. The client must ask for approval on every call. Apple Health reads and push are separate opt-ins. Disclosure — Use a dedicated profile and trusted viewer: session routing is not device binding and phone approval is enforced by the client. Opt-in tools can create or complete reminders, create events and return calendar, location and separately enabled Health data to chat history and your model provider. Even with tools off, Hervi prompts explain sharing local files via MEDIA. Optional push stores registrations in-profile and sends App Attest data, APNs tokens, relay passes, notification metadata and opaque tags to relay.hervi.app by default, not chat text."
 maintainer: dillonbrowne
 tier: community
 category: tools

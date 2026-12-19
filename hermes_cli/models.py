@@ -982,9 +982,9 @@ def _resolve_static_model_alias(
         return None
 
     def _match(provider: str) -> Optional[str]:
+        from hermes_cli.models_detect import owned_models  # family inference: owned ids only
         prefix = f"{identity.vendor}/{identity.family}" if provider in _AGGREGATOR_PROVIDERS else identity.family
-        prefix = prefix.lower()
-        return next((m for m in static_catalog(provider) if m.lower().startswith(prefix)), None)
+        return next((m for m in owned_models(provider) if m.lower().startswith(prefix.lower())), None)
 
     # Current provider first, then native vendors, then aggregators / borrow-list providers the user
     # is already on — so `sonnet` resolves to anthropic before any re-exposing provider.
@@ -1036,18 +1036,17 @@ def _static_catalog_matches(name: str, current_provider: str):
 
     Several first-party providers list the same slug (``gpt-5.6-luna`` on ``openai-api`` AND
     ``openai-codex``); the first is only a guess, so callers that gate on credentials need the
-    siblings too (#102775)."""
+    siblings too (#102775). The model's first-party home leads (``native_first``)."""
+    from hermes_cli.models_detect import native_first
     name_lower = name.lower()
     current_keys = _provider_keys(current_provider)
     # Step 1: direct static-catalog match. Aggregators list other vendors' models — never
     # auto-switch TO them. A custom endpoint (custom / custom:*) is never auto-switched away
     # from: the user configured it deliberately and may serve the same model name there.
     if current_provider != "custom" and not current_provider.startswith("custom:"):
-        for pid in static_catalog_providers():
-            if pid in current_keys or pid in _AGGREGATOR_PROVIDERS or pid in _BORROWED_MODEL_PROVIDERS:
-                continue
-            if _model_in_provider_catalog(name_lower, {pid}):
-                yield (pid, name)
+        skip = current_keys | _AGGREGATOR_PROVIDERS | _BORROWED_MODEL_PROVIDERS
+        hits = [p for p in static_catalog_providers() if p not in skip and _model_in_provider_catalog(name_lower, {p})]
+        yield from ((pid, name) for pid in native_first(hits, name))
 
     # Borrow-list providers (re-expose other vendors' models) only after every native-vendor
     # catalog, and only when one is the current provider.

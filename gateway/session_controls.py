@@ -134,6 +134,15 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
+# Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
+_CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
+
+
+def _dispatch_scope(authority, method):
+    if method in _CONNECTION_LOCAL_METHODS:
+        return contextlib.nullcontext()
+    from gateway.session_authorities import async_owner_scope
+    return async_owner_scope(authority)
 
 
 def display_projection(history, profile_home, image_urls=True):
@@ -148,7 +157,7 @@ def display_projection(history, profile_home, image_urls=True):
 
 def model_only(row):
     """A live row the model reads but nobody typed as one message (a micro-compaction merge): never rendered."""
-    from agent.context_compressor import MODEL_ONLY_DISPLAY_METADATA_KEY
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
     metadata = row.get('display_metadata')
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
@@ -176,6 +185,26 @@ _TEARDOWNS: set = set()  # running connection teardowns; one whose caller was ca
 def _log_abandoned_teardown(task):
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
+
+
+def _retire_sibling(old):
+    """Release a replaced sibling connection so stale entries do not linger in its authority's events."""
+    from gateway.session_llm_oneshot import forget
+    forget(old)
+    retired = getattr(getattr(old, 'authority', None), 'retired', False) is True
+    if retired or not (getattr(old, '_siblings', None) or getattr(old, 'subscriptions', None)
+                       or getattr(old, 'handed_back', None)):
+        old._release()
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        old._release()
+        return
+    task = loop.create_task(old.close())
+    _TEARDOWNS.add(task)
+    task.add_done_callback(_TEARDOWNS.discard)
+    task.add_done_callback(_log_abandoned_teardown)
 
 
 class AuthorityConnection:
@@ -258,9 +287,12 @@ class AuthorityConnection:
                 # A re-served profile is a new authority under the same id: never keep routing to
                 # the retired one (it refuses every admission for the rest of this socket's life).
                 if connection is None or connection.authority is not sibling:
+                    previous = connection
                     identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
                     connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
                     self._siblings[sibling.profile_id] = connection
+                    if previous is not None:
+                        _retire_sibling(previous)
                 return connection
         if registry is not None and registry.starting(profile) is not None:
             # Hot-serve is still building it: retryable, not the final verdict for an unserved profile.
@@ -393,6 +425,12 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
+        from tui_gateway.connection_capabilities import owner_draining
+        with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
+            return await self._dispatch_checked(request, rid, method, params)
+
+    async def _dispatch_checked(self, request, rid, method, params):
+        from gateway.drain_control import ws_method_refused_while_draining
         if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
             # An interactive socket reaches a draining owner only in a restart's after-turn wait:
             # it may answer the parked turn and queue input, never change this owner's state.
@@ -456,10 +494,9 @@ class AuthorityConnection:
             # ``_load_gateway_config`` / ``build_policy(get_hermes_home())`` never snapshot the
             # launch profile's config into a served secondary's session. Under a single profile
             # the scope is that profile's own home, so behaviour is unchanged.
-            from gateway.session_authorities import async_owner_scope
             from gateway.session_connections import METHODS as CONNECTION_METHODS, session_owned
             from gateway.session_plugin_rpc import call_plugin_rpc, resolve_plugin_rpc
-            async with async_owner_scope(self.authority):
+            async with _dispatch_scope(self.authority, method):
                 if getattr(self.authority, 'retired', False):
                     raise AuthorityRefusal('runtime_retired')
                 if method in GROUP_METHODS or method == 'profiles.list':

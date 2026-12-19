@@ -116,6 +116,9 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli._startup_fast.is_container_startup_environment", lambda: False)
     monkeypatch.setattr("hermes_cli.dashboard_procs._pid_environ", lambda pid: None)
     monkeypatch.setattr(main_dashboard, "_loaded_launchd_backend_jobs", list)
+    # The fake table is the whole table: an empty one must not fall through to this machine's psutil table on
+    # Windows without wmic, where another test's real Hermes-shaped stand-in would be listed.
+    monkeypatch.setattr("hermes_cli.gateway_migrate_backends_windows.process_rows", list)
     monkeypatch.delenv("HERMES_DESKTOP_CHILD_PID", raising=False)
     # On Linux every scan sets the user bus env up from /run/user/<uid>: start without it, never read this
     # machine's runtime dir, and restore both vars afterwards (setenv records them; a bare delenv would not).

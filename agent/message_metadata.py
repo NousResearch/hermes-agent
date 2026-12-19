@@ -5,10 +5,10 @@ from __future__ import annotations
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
-from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from session_rules.turns import (
-    INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
-    withheld_prompt_text,
+    ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MESSAGE_UID,
+    RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
+    _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid, withheld_prompt_text,
 )
 
 
@@ -27,24 +27,7 @@ RESTORED_FROM_STORE = "_restored_from_store"
 # Set beside it, on a batch row only, while the reserved tool-batch write it retries is unacknowledged.
 TOOL_WRITE_RETRY = "_tool_write_retry"
 REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
-# Unanswered text a merged user row held before the current turn was absorbed
-# (session_rules.turns._merge_consecutive_users); the persist override keeps it.
-# It repeats the row's own content, so pricing it would double the estimate.
-MERGED_TURN_PREFIX = "_merged_turn_prefix"
-# The durable per-message id (``messages.message_uid``): minted once at the row's first insert and kept by
-# every host copy of that logical message (in-place compaction generation, rotation child, concurrent-tail
-# clone, replace re-issue, rewrite in place). Unlike ``_row_id`` (a physical id re-issued per copy, opt-in on
-# restore) it is restored unconditionally, so context engines can key on it across restarts and boundaries.
-MESSAGE_UID = "message_uid"
-# The merge witness on a consecutive-user merge survivor: the ``message_uid`` of each absorbed row, in
-# absorption order (the uid sibling of ``_absorbed_row_ids``; persisted as ``messages.absorbed_message_uids``).
-# The survivor keeps the FIRST constituent's uid.
-ABSORBED_MESSAGE_UIDS = "_absorbed_message_uids"
-# Per-occurrence tool-call identity. Provider tool-call ids repeat (Hermes mints deterministic ``call_<12hex>``
-# ids for identical calls, and models reuse ids), so an assistant row carries ``{provider id: uid}`` for its
-# ``tool_calls`` (``messages.tool_call_uids``) and its tool-result rows carry the matching uid
-# (``messages.tool_call_uid``). The provider-facing ``id`` is untouched; these never reach the wire.
-TOOL_CALL_UIDS = "_tool_call_uids"
+
 TOOL_CALL_UID = "_tool_call_uid"
 PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
     # Membership is the real contract, NOT the leading underscore: the chat-completions transport happens
@@ -88,20 +71,6 @@ def stamp_data_use(message: MutableMapping[str, Any], requires: list[str]) -> No
     message[DATA_USE] = list(requires)
     _set_display_metadata_key(message, DATA_USE, list(requires))
 
-
-# What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's
-# ``content`` is the withheld placeholder, so every reader that hands transcript text to a model (wire
-# replay, compaction, session_search, memory providers, background review) only ever sees that; transcript
-# views render this key instead (agent/turn_context.py::_withhold_blocked_prompt).
-WITHHELD_PROMPT = "withheld_prompt"
-PRE_LLM_BLOCK_WITHHELD_PROMPT = "[Message withheld: a pre_llm_call policy hook blocked it.]"
-
-
-# The ask of a multimodal turn (the text of its persisted parts: image-path hints, not ``[screenshot]``), kept inside
-# ``display_metadata`` when the turn's injected context (recalled memory, ``pre_llm_call`` and gateway notes)
-# is appended to ``content`` as a text part: the DB stores that content as one flattened string, so nothing
-# else can tell the ask from the injection.
-TYPED_ASK = "typed_ask"
 
 
 def stamp_typed_ask(message: MutableMapping[str, Any], text: str) -> None:

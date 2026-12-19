@@ -116,9 +116,11 @@ def _emit_post_tool_call_hook(
     turn_id: Optional[str] = None, api_request_id: Optional[str] = None, duration_ms: int = 0,
     status: Optional[str] = None, error_type: Optional[str] = None, error_message: Optional[str] = None,
     middleware_trace: Optional[list[dict[str, Any]]] = None, conversation_id: Optional[str] = None,
+    cancellation: Optional[dict[str, str]] = None,
 ) -> None:
     """Emit the ``post_tool_call`` observer hook; gated on has_hook, and ok/error
-    fields are derived from the result only past that gate when status is None."""
+    fields are derived from the result only past that gate when status is None.
+    ``cancellation`` (``{issuer, phase}``) records a stop, deadline, or skip after a failed save."""
     if _post_tool_call_hook_suppressed.get():
         return
     try:
@@ -132,6 +134,7 @@ def _emit_post_tool_call_hook(
             **CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id).hook_kwargs(),
             duration_ms=duration_ms, status=status, error_type=error_type, error_message=error_message,
             middleware_trace=list(middleware_trace or []),
+            **({"cancellation": dict(cancellation)} if cancellation else {}),
         )
     except Exception as _hook_err:
         logger.debug("post_tool_call hook error: %s", _hook_err)

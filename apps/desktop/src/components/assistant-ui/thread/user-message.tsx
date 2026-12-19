@@ -829,6 +829,13 @@ export const UserMessage: FC<{
                           return
                         }
 
+                        // A keyboard activation (Enter/Space: a click with no pointer
+                        // presses, detail 0) never had the pointerdown that takes the
+                        // edit hold, so take it here before the editor mounts.
+                        if (event.detail === 0) {
+                          notifyThreadEditOpen()
+                        }
+
                         triggerHaptic('selection')
                       }}
                       onPointerDown={() => {

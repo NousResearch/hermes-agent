@@ -1424,7 +1424,7 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec"])
+@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec", "deferred", "staged"])
 def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, batch):
     agent = _make_agent()
     sid = "result-retry"
@@ -1450,6 +1450,12 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         # The request is written before its tool runs; the result follows in a later flush.
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         messages = [user, request]
+    if batch == "deferred":
+        messages = [{"role": "user", "content": "read", "_persist_after_admission_interrupt": True}]
+    if batch == "staged":
+        user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+        messages = [user]
+    history = messages if batch == "deferred" else None
     if batch == "pending_user":
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         with monkeypatch.context() as scoped:
@@ -1458,12 +1464,15 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         messages.insert(0, user)
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
-        assert agent._flush_messages_to_session_db(messages) is False
+        assert agent._flush_messages_to_session_db(messages, history) is False
     assert len(transcript_rows(db, sid)) == (len(messages) if committed else 0)
     if batch == "pre_exec":
         messages.append(result())
-    assert agent._flush_messages_to_session_db(messages)
+    assert agent._flush_messages_to_session_db(messages, history)
     assert [row["role"] for row in transcript_rows(db, sid)] == [msg["role"] for msg in messages]
+    if batch in ("deferred", "staged"):
+        assert transcript_rows(db, sid)[0]["message_uid"] == messages[0]["message_uid"]
+        return
     if batch != "result":
         saved = _durable_messages(tmp_path / "state.db", sid)
         saved_request = next(msg for msg in saved if msg.get("tool_calls"))
@@ -1506,7 +1515,8 @@ def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("answer_on_retry", [False, True])
-def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry):
+@pytest.mark.parametrize("first, last", [("A", "B"), ("A", " "), (" ", "B")])
+def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry, first, last):
     # The commit prunes the request's checkpoint A once answer B lands; the retry still carries A.
     from agent.turn_context import _stage_turn_user_message
 
@@ -1526,9 +1536,9 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
     call = {"id": "c1", "type": "function", "function": {"name": "nope", "arguments": "{}"}}
     messages = [user, {"role": "assistant", "content": None, "tool_calls": [call],
-                       "codex_reasoning_items": [reasoning, checkpoint("A")]},
+                       "codex_reasoning_items": [reasoning, checkpoint(first)]},
                 make_tool_result_message("nope", "Unknown tool", "c1")]
-    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint("B")]}
+    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint(last)]}
     if not answer_on_retry:
         messages.append(answer)
     with monkeypatch.context() as scoped:
@@ -1540,7 +1550,7 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     assert [row["role"] for row in transcript_rows(db, sid)] == ["user", "assistant", "tool", "assistant"]
     saved = _durable_messages(tmp_path / "state.db", sid)
     assert [msg.get("codex_reasoning_items") for msg in saved if msg["role"] == "assistant"] == [
-        [reasoning], [checkpoint("B")]]
+        [reasoning] if last.strip() else [reasoning, checkpoint(first)], [checkpoint(last)]]
 
 
 def _checkpoint(tag):

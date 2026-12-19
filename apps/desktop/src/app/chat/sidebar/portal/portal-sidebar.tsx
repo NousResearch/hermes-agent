@@ -856,6 +856,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   {!showArchived && (
                     <PortalAgentProjects
                       agent={agent}
+                      agentRoster={agents.agents}
                       allAgentSessionIds={allAgentSessionIds}
                       gatewayOpen={gatewayState === 'open'}
                       onNewSessionSplit={props.onNewSessionSplit}

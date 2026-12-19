@@ -299,6 +299,25 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
         return {} if result is _STALE else result  # type: ignore[return-value]
 
 
+def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
+    """Whether a hydrate of *hermes_home* would pull no source now: it is loaded, or its current config has
+    no ``secrets:`` section (read through the signature-cached loader, so one added later is seen at once).
+    A section whose sources are all inactive still counts as not ready: activation is each source's own
+    rule (``SecretSource.is_enabled``), so preparing it is the safe answer. A gateway check that cannot
+    await reads this before binding the profile on the loop (#152902)."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home = Path(hermes_home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if hermes_home_key(home) in _APPLIED_HOMES:
+            return True
+    try:
+        cfg = _load_secrets_config(home)
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- unreadable: a hydrate would retry it
+        return False
+    return not cfg
+
+
 def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
     """The home's values when it is marked loaded, read together with the marker (None when not loaded)."""
     with _SECRET_SOURCE_RECORD_LOCK:

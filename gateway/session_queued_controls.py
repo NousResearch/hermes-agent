@@ -139,17 +139,30 @@ def _receiving_agent(authority, session_id, generation):
 
 
 def _deliver(authority, session_id, generation, agent, admission_id, text):
-    """Hand the committed text to the claim's agent; the caller holds the stream lock. False once the
-    claim stopped executing (its settlement then decides the row) or its agent refused the text."""
+    """Hand the committed text to the claim's agent; the caller holds the stream lock. Returns
+    ``(delivered, newly_delivered)``: False once the claim stopped executing (its settlement then
+    decides the row) or its agent refused the text; ``newly_delivered`` is True only when this call
+    transitions the transfer from undelivered to delivered."""
     entry = authority.steer_transfers.get(session_id)
     if (entry is None or entry[0] != generation or admission_id not in entry[1]
             or _receiving_agent(authority, session_id, generation) is not agent):
-        return False
+        return False, False
     if not entry[1][admission_id]:
         # Ticketed by its admission id: settlement withdraws exactly it if no drain of the turn consumed it.
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
-        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
-    return entry[1][admission_id]
+        delivered = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
+        entry[1][admission_id] = delivered
+        return delivered, delivered
+    return True, False
+
+
+def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection) -> bool:
+    """Deliver under ``live.event_stream.lock`` and notify the running turn on first delivery only."""
+    delivered, newly_delivered = _deliver(authority, ref.session_id, generation, agent, admission_id, text)
+    if newly_delivered and authority.executing.get(ref.session_id) == generation:
+        from gateway.session_busy_controls import notify_person_joined
+        notify_person_joined(authority, ref, connection)
+    return delivered
 
 
 async def steer_queued(connection, ref, params):
@@ -162,7 +175,8 @@ async def steer_queued(connection, ref, params):
             with authority.sessions[ref.session_id].event_stream.lock:
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
-                    _deliver(authority, ref.session_id, row['generation'], agent, admission_id, row['payload']['text'])
+                    _deliver_and_notify(authority, ref, row['generation'], agent, admission_id,
+                                        row['payload']['text'], connection)
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
@@ -195,7 +209,7 @@ async def steer_queued(connection, ref, params):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered = _deliver(authority, session_id, generation, agent, admission_id, text)
+            delivered = _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection)
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,

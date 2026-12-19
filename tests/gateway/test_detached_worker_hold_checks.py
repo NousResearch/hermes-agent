@@ -173,7 +173,12 @@ async def test_viewer_rechecks_one_held_batch_without_discarding_it(tmp_path, mo
         await asyncio.to_thread(held_worker.wait, 5)
         peer.frames.clear()
         assert (await call(method, **params))['result'] == {'status': 'dead'}
-        released = [f['params']['payload']['pending'] for f in peer.frames if f['params']['type'] == 'session.info'][-1]
+        # The fanout writer can deliver the pending snapshot after the recheck RPC returns.
+        snapshots = await async_wait_until(
+            lambda: [f['params']['payload']['pending'] for f in peer.frames if f['params']['type'] == 'session.info'],
+            what='session.info after the detached hold was released',
+        )
+        released = snapshots[-1]
         assert len(released) == 2 and all(not row.get('detached_hold') for row in released)
         assert (await call('prompt.resolve_unknown', **params))['result']['status'] == 'terminal'
     finally:

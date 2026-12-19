@@ -265,6 +265,8 @@ class HostedRoomRuntime:
                     expected_cancel_generation=before["cancel_generation"], clock=self.clock)
             except (InvalidTaskTransitionError, StaleTaskError):
                 continue  # lost the race with the worker (settled or re-queued); re-route
+            if direct and acknowledge and before["status"] == "deferred":
+                self._withdraw_cancelled(identity, before)
             if not direct and acknowledge:
                 binding = self._binding_for_room(identity.room_id)
                 try:
@@ -285,6 +287,22 @@ class HostedRoomRuntime:
         raise InvalidTaskTransitionError(
             "cancel kept losing races with task transitions "
             f"(last observed state '{final['status']}')")
+
+    def _withdraw_cancelled(self, identity: HostedTaskIdentity, task: Mapping[str, Any]) -> None:
+        """A deferred attempt was dispatched, so its member may still hold its admission queued:
+        cancel it there too (#150885). Best effort: that admission can no longer run either way
+        (its claim check refuses a cancelled attempt), this only stops it lingering in the queue."""
+        binding = self._binding_for_room(identity.room_id)
+        try:
+            transport, profile, session_id = (None, None, None) if binding is None else self._open_session(binding, task)
+            withdraw = getattr(transport, "withdraw", None)
+            if profile is not None and session_id is not None and callable(withdraw):
+                withdraw(**_session_kw(profile, session_id), expected_task_id=identity.task_id,
+                         execution_generation=int(task["execution_generation"]))
+        # health: allow BLE001 -- best effort after the cancel committed: the claim check refuses a cancelled attempt anyway
+        except Exception as exc:
+            logger.warning("Cancelled turn left queued at its member: %s", exc, exc_info=True)
+            self._record_error(f"cancelled turn left queued at its member: {exc}")
 
     def retry_indeterminate(
         self, identity: HostedTaskIdentity, *, execution_generation: int | None = None) -> dict[str, Any]:

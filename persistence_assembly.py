@@ -27,6 +27,7 @@ from persistence.core.backend import PersistenceStore
 
 __all__ = [
     "Persistence",
+    "background_read_concurrency",
     "close_all_stores",
     "close_stores_under",
     "live_stores",
@@ -46,6 +47,12 @@ __all__ = [
 ]
 
 _KNOWN_PROVIDERS = ("sqlite",)
+
+
+def background_read_concurrency() -> int:
+    """Bound a burst of background reads to half the process-wide reader budget."""
+    from persistence.sqlite._state.readpool import _READ_POOL_PROCESS_MAX
+    return max(1, _READ_POOL_PROCESS_MAX // 2)
 
 
 def store_schema_version() -> int | None:

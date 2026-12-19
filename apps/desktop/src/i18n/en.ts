@@ -3213,6 +3213,7 @@ export const en: Translations = {
     runAgain: 'Run again',
     deliveryLabels: {
       local: 'This desktop',
+      inbox: 'Inbox',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

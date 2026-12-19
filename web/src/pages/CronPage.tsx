@@ -10,6 +10,7 @@ import { Select, SelectOption } from "@nous-research/ui/ui/components/select";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { H2 } from "@nous-research/ui/ui/components/typography/h2";
 import { api } from "@/lib/api";
+import { cronDeliveryChoices } from "@/lib/cron-delivery-targets";
 import type {
   CronJob,
   CronDeliveryTarget,
@@ -360,12 +361,12 @@ function CronJobFormFields({
   ) => {
     onChange({ ...form, [key]: next });
   };
-  const onlyLocalAvailable =
-    deliveryTargets.filter((target) => target.id !== "local").length === 0;
+  const { targets: offeredTargets, noMessagingPlatform: onlyLocalAvailable } =
+    cronDeliveryChoices(deliveryTargets, { noAgent: form.no_agent, deliver: form.deliver });
 
   const deliveryOptions = selectOptions(
     form.deliver,
-    deliveryTargets.map((target) => {
+    offeredTargets.map((target) => {
       const base = target.id === "local" ? t.cron.delivery.local : target.name;
       if (target.id !== "local" && !target.home_target_set) {
         const hint = t.cron.delivery.needsHomeChannel ?? "set a home channel first";

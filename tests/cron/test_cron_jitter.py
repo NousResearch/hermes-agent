@@ -159,3 +159,82 @@ def test_one_shots_manual_runs_and_provider_fires_are_never_spread(hermes_env, m
     jobs.update_job(provider["id"], {"enabled": True})
     claimed = InProcessCronScheduler().claim_fire(provider["id"])
     assert claimed is not None and claimed["_scheduled_instant"] == SLOT.isoformat()
+
+
+def test_spread_holds_uses_elapsed_utc_across_dst_rollback(hermes_env):
+    from zoneinfo import ZoneInfo
+    from cron.occurrences import spread_holds, spread_offset_seconds
+
+    ny = ZoneInfo("America/New_York")
+    # 2026-11-01 fall-back: 01:59 EDT (UTC-4) -> 01:00:30 EST (UTC-5) is +90s real elapsed time.
+    due_at = datetime(2026, 11, 1, 1, 59, 0, tzinfo=ny, fold=0)
+    now = datetime(2026, 11, 1, 1, 0, 30, tzinfo=ny, fold=1)
+    job = {
+        "id": "dst-job",
+        "schedule": {"kind": "cron", "expr": "0 2 * * *"},
+        "next_run_at": due_at.isoformat(),
+        "jitter_seconds": 60,
+    }
+    offset = spread_offset_seconds(job, due_at.isoformat())
+    assert 0 <= offset <= 60
+    # 90 real seconds have elapsed (> 60s max jitter), so the job must NOT be held across DST rollback.
+    assert spread_holds(job, due_at, now) is False
+
+
+def test_spread_offset_is_stable_across_restarts_for_irregular_cron(hermes_env, monkeypatch):
+    from cron import jobs
+    from cron.occurrences import spread_offset_seconds
+
+    slot = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+    job = {
+        "id": "irregular-job",
+        "schedule": {"kind": "cron", "expr": "0,5 * * * *"},
+        "next_run_at": slot.isoformat(),
+        "jitter_seconds": 1800,
+    }
+    jobs._cron_cadence_cache.clear()
+    _clock(monkeypatch, datetime(2026, 12, 18, 8, 59, tzinfo=UTC))
+    first = spread_offset_seconds(job, slot.isoformat())
+
+    # Simulate a restart at a different wall-clock minute (where the next gap in 0,5 * * * * is 55m, not 5m).
+    jobs._cron_cadence_cache.clear()
+    _clock(monkeypatch, datetime(2026, 12, 18, 9, 2, tzinfo=UTC))
+    second = spread_offset_seconds(job, slot.isoformat())
+    assert first == second
+
+
+def test_held_jittered_job_is_not_flagged_overdue_in_list_or_doctor(hermes_env, monkeypatch):
+    from cron.occurrences import spread_offset_seconds
+    from hermes_cli.cron import _next_run_overdue_issue, _next_run_row
+
+    slot = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+    job = {
+        "id": "daily-jitter-job",
+        "enabled": True,
+        "schedule": {"kind": "cron", "expr": "0 9 * * *"},
+        "next_run_at": slot.isoformat(),
+        "jitter_seconds": 3600,
+    }
+    offset = spread_offset_seconds(job, slot.isoformat())
+    # Ensure we test a job whose offset exceeds the 15-minute overdue grace (try ids if needed).
+    for idx in range(50):
+        candidate = dict(job, id=f"daily-jitter-{idx}")
+        offset = spread_offset_seconds(candidate, slot.isoformat())
+        if offset > 1800:
+            job = candidate
+            break
+    assert offset > 1800
+
+    # Inside the spread window (nominal slot > 15m ago, but still before nominal + offset): NOT overdue.
+    import hermes_time
+
+    monkeypatch.setattr(hermes_time, "now", lambda: slot + timedelta(seconds=offset - 60))
+    label, _ = _next_run_row(job)
+    assert label == "Next run"
+    assert _next_run_overdue_issue(job["next_run_at"], job=job) is None
+
+    # Past nominal + offset + 15m grace: genuinely overdue.
+    monkeypatch.setattr(hermes_time, "now", lambda: slot + timedelta(seconds=offset + 16 * 60))
+    label, _ = _next_run_row(job)
+    assert label == "Overdue"
+    assert _next_run_overdue_issue(job["next_run_at"], job=job) is not None

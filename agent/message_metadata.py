@@ -318,6 +318,8 @@ def append_message(
 
 def begin_turn_token(agent: Any) -> None:
     """A fresh token for the turn ``agent`` starts; rows it appends on this thread carry it (``append_message``)."""
+    from session_rules.turns import mint_uid
+
     agent._current_turn_token = token = mint_uid()
     _CURRENT_TURN_TOKEN.set(token)
 

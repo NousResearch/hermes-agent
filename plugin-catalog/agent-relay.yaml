@@ -1,0 +1,18 @@
+name: agent-relay
+title: Agent Relay
+repo: https://github.com/akashpandey/agent-relay
+sha: f142027b8806d6d40fe0ef91334dfa9767cda98e
+subdir: plugins/hermes
+version: "1.14.1"
+description: "Delegate coding tasks from Hermes to Claude Code, Codex, OpenCode or Antigravity through the agent-relay MCP server and get a structured acceptance contract back (outcome, accepted, verification, changed files, blockers), with resumable sessions, cross-harness takeover on rate limits and a local dashboard; the agent-relay delegation skill is bundled. Portable Agent Plugins v1 package (mcp.json + skills/); the server runs as npx -y -p @akashpandey/agent-relay@1.14.1 agent-relay-mcp and needs Node.js >= 22.5 plus at least one installed, logged-in provider CLI. Disclosure — run_agent, continue_run and takeover_run launch provider CLIs non-interactively in the workspace you name; those agents can edit files and run shell commands outside Hermes' per-command approvals, and a git worktree is not a sandbox. The package marks its server trust: untrusted, so Hermes asks before every agent-relay tool call. In addition, before any launch in a reduced-permission mode (Claude Code and Antigravity with --dangerously-skip-permissions, OpenCode with --auto, or unrestricted Codex), agent-relay asks for a separate per-launch confirmation through MCP elicitation that names the provider, workspace and permission effect; declining, cancelling, timing out or a client without elicitation prevents the launch, including for executing continuations and takeovers. Codex defaults to workspace-write; a sandbox failure fails the run with no unrestricted retry, and unrestricted Codex also requires a local owner opt-in outside MCP (off by default) plus an explicit request. Approving a launch does not approve the delegate's individual actions. Reads the local session stores of Codex, Claude Code, OpenCode and Antigravity and the workspace's git status/diff for handoffs; writes run logs (prompts, outputs, repository snippets) and a SQLite database locally; probe_model sends one small real request to a provider. Provider CLIs use their own existing logins; agent-relay reads no credentials. npx downloads the pinned npm package on first use; no telemetry, no self-update."
+maintainer: akashpandey
+tier: community
+category: tools
+requires_hermes: ">=0.22.1"
+platforms: [linux, macos]
+docs_url: https://github.com/akashpandey/agent-relay/blob/f142027b8806d6d40fe0ef91334dfa9767cda98e/docs/HERMES.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -97,9 +97,9 @@ def _db_path_for(parent_agent: Any = None) -> Any:
     return profile_scope()
 
 
-def _write(target: Any, fn) -> Any:
+def _write(target: Any, fn, *, on_error: Any = None) -> Any:
     """``fn(ledger)`` on the subagent records of *target*'s profile store (a ``state.db`` path or a profile scope);
-    None when there is no store to write or the write failed."""
+    None when there is no store to write, ``on_error`` when the write failed."""
     if target is None:
         return None
     from persistence import ProfileScope
@@ -113,7 +113,7 @@ def _write(target: Any, fn) -> Any:
         return None
     except Exception:
         logger.warning("resumable subagent record write failed (%s)", target, exc_info=True)
-        return None
+        return on_error
 
 
 def _as_record(got: Any) -> Optional[dict[str, Any]]:

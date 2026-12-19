@@ -67,9 +67,9 @@ def test_a_continue_whose_run_record_was_refused_never_runs(tmp_path, stopped):
 
     real_write = dr._write
 
-    def refuse_run_start(target, fn):  # the run-start transaction fails (a busy or failing store)
+    def refuse_run_start(target, fn, **kwargs):  # the run-start transaction fails (a busy or failing store)
         if fn.__qualname__ != 'record_start.<locals>._do':
-            return real_write(target, fn)
+            return real_write(target, fn, **kwargs)
         if stopped == "registered":
             delegate_task(action='stop', subagent_id=sid, parent_agent=parent)
         return None
@@ -157,9 +157,8 @@ class _UntilStopped(_ScriptedModel):
         return child
 
 
-def _ui_stop(server, ui_session, sid):
+def _ui_stop_frame(server, ui_session, sid):
     """The ``subagent.interrupt`` frame Desktop / the CLI dock / the TUI send, on the session's own transport."""
-    from types import SimpleNamespace
     frames = []
     transport = server._sessions[ui_session]["transport"]
     transport.write = lambda frame: frames.append(frame) or True
@@ -168,7 +167,12 @@ def _ui_stop(server, ui_session, sid):
     if resp is None:
         from tests.waiting import wait_until
         wait_until(lambda: frames, timeout=10, what="subagent.interrupt response")
-    return SimpleNamespace(**((resp or frames[-1])["result"]))
+    return resp or frames[-1]
+
+
+def _ui_stop(server, ui_session, sid):
+    from types import SimpleNamespace
+    return SimpleNamespace(**_ui_stop_frame(server, ui_session, sid)["result"])
 
 
 def test_the_ui_stop_rpc_records_a_stop_on_this_sessions_unstarted_continue(tmp_path, monkeypatch):
@@ -196,4 +200,54 @@ def test_the_ui_stop_rpc_records_a_stop_on_this_sessions_unstarted_continue(tmp_
     state, _pinned, stored = _db_rows(parent)[sid]
     assert state == "claimed" and stored.get("auto_cancel"), stored
     dr.release(parent, sid, record)  # the continue gives up: the recorded stop wins over handing it back
+    assert _db_rows(parent)[sid][0] == "stopped"
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_stop_distinguishes_unconfirmed_write_from_missing_child(tmp_path, monkeypatch, committed):
+    import asyncio
+    from types import SimpleNamespace
+    from agent.subagents import resumable
+    from agent.subagents.spawn import delegate_task
+    from gateway import session_ancillary as rpc
+    from persistence.core.errors import AuthorityRefusal
+    from persistence.sqlite.authority.subagents import SubagentLedgerVerbs
+    from tui_gateway import server
+
+    _enable()
+    parent = _parent()
+    sid, _ = _limited_child(tmp_path, parent)
+    record, err = resumable.claim(parent, sid)
+    assert record is not None, err
+    owner = {"session_key": "parent", "history": [], "transport": SimpleNamespace(), "agent": parent}
+    monkeypatch.setattr(server, "_sessions", {"ui-owner": owner})
+    live = SimpleNamespace(event_stream=SimpleNamespace(lock=threading.Lock()))
+    connection = SimpleNamespace(authority=SimpleNamespace(sessions={"ui-owner": live}))
+    ref = SimpleNamespace(session_id="ui-owner")
+    params = {"session_id": ref.session_id, "subagent_id": sid}
+    monkeypatch.setattr(rpc, "authorize", lambda *a: None)
+    monkeypatch.setattr(rpc, "physical_target", lambda *a: "parent")
+    monkeypatch.setattr(rpc, "_require_current_route", lambda *a, **kw: None)
+    monkeypatch.setattr(rpc, "_owner_objects", lambda *a: (parent, []))
+    persist_stop = SubagentLedgerVerbs.dismiss_subagent
+
+    def lose_ack(ledger, **kwargs):
+        if committed:
+            persist_stop(ledger, **kwargs)
+        raise OSError("Stop write not acknowledged")
+
+    with patch("persistence_assembly.open_persistence", side_effect=FileNotFoundError):
+        from agent.subagents.auto_resume import dismiss
+        assert dismiss(parent, sid, claimed_only=True) is None
+    with patch.object(SubagentLedgerVerbs, "dismiss_subagent", lose_ack):
+        frame = _ui_stop_frame(server, "ui-owner", sid)
+        assert frame["error"]["message"] == "storage_unavailable"
+        with pytest.raises(AuthorityRefusal) as failure:
+            asyncio.run(rpc.subagent_control(connection, ref, params, steer=False))
+        assert failure.value.reason == "storage_unavailable"
+        result = json.loads(delegate_task(action="stop", subagent_id=sid, parent_agent=parent))
+        assert "Could not confirm Stop" in result["error"]
+    assert bool(_db_rows(parent)[sid][2].get("auto_cancel")) is committed
+    assert _ui_stop(server, "ui-owner", sid).found
+    resumable.release(parent, sid, record)
     assert _db_rows(parent)[sid][0] == "stopped"

@@ -65,6 +65,8 @@ async def subagent_control(connection, ref, params, *, steer):
             if recorded:
                 return {'found': True, 'subagent_id': sub}
             child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
+        if child is None and recorded is None:
+            raise AuthorityRefusal('storage_unavailable')
     if not steer:
         from agent.subagents.registry import interrupt_child
         return {'found': interrupt_child(child, sub, source='Desktop'),

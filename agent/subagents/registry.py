@@ -342,6 +342,8 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                                        "never resumes automatically. That continue reports that it did not run."})
         with _active_subagents_lock:  # it attached while its row was read: stop the running child itself
             record = _active_subagents.get(sid)
+        if record is None and dismissed == "unavailable":
+            return tool_error("Could not confirm Stop in the session store. The child may still run.")
     if record is None or not _owns_subagent_record(record, parent_agent):
         return tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "

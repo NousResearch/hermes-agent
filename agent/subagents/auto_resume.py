@@ -587,7 +587,8 @@ def dismiss(parent_agent: Any, sid: str, *, claimed_only: bool = False) -> Optio
     A stop on a row the parent's own continue holds is recorded on it (``$.auto_cancel``): ``"recorded"``.
     The decision is taken on the row it is written to: a refused continue handing the row back in between would
     otherwise make the cancel match nothing and lose the stop, so a row that moved is read and judged again.
-    *claimed_only*: only that last case (a UI Stop on a child that is not live yet)."""
+    *claimed_only*: only that last case (a UI Stop on a child that is not live yet).
+    Return "unavailable" if storage cannot confirm the decision."""
     from agent.subagents.resumable import _CAS_TRIES, _db_path_for, _write as write
 
     def do(ledger):
@@ -601,16 +602,17 @@ def dismiss(parent_agent: Any, sid: str, *, claimed_only: bool = False) -> Optio
                 return done
             if ledger.get_subagent(subagent_id=sid) == stored:
                 return None  # nothing to change on an unmoved row
-        return None
-    return write(_db_path_for(parent_agent), do)
+        return "unavailable"
+    return write(_db_path_for(parent_agent), do, on_error="unavailable")
 
 
-def stop_unregistered_continue(parent_agent: Any, sid: str) -> bool:
+def stop_unregistered_continue(parent_agent: Any, sid: str) -> Optional[bool]:
     """A UI Stop (Desktop, CLI dock, TUI) on a child that is not in the live registry: when *parent_agent*'s own
     continue holds it and has not started it, record the stop on that claim (the ``stop_recorded`` path of
     ``delegate_task(action='stop')``), so the continue never runs. False for anything else (not this parent's,
-    finished, waiting on an automatic resume, already running)."""
-    return parent_agent is not None and dismiss(parent_agent, sid, claimed_only=True) == "recorded"
+    finished, waiting on an automatic resume, already running). None if storage could not confirm the stop."""
+    decision = dismiss(parent_agent, sid, claimed_only=True) if parent_agent is not None else None
+    return None if decision == "unavailable" else decision == "recorded"
 
 
 def _dismissable(stored: Any, parent_agent: Any, claimed_only: bool = False) -> bool:

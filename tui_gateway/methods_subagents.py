@@ -227,6 +227,8 @@ def _(rid, params):
         if recorded:
             return _ok(rid, {"found": True, "subagent_id": subagent_id})
         record = _owned_subagent_record(session_id, transport, owner, subagent_id)
+        if record is None and recorded is None:
+            return _err(rid, 5001, "storage_unavailable")
     agent = record.get("agent") if record else None
     # Interrupt the authorized object, never re-resolve a globally recyclable id.
     found = interrupt_child(agent, subagent_id)

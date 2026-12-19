@@ -269,9 +269,15 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
     from hermes_cli.gateway import _capture_gateway_argv, _get_service_pids, find_gateway_pids
     from hermes_cli.update_cmd_fleet import _scoped_manual_gateway_pids
     from hermes_cli.update_fleet_scope import gateway_pid_home
-    exclude = set(service_pids) | set(_get_service_pids(all_profiles=True))
-    pids = _scoped_manual_gateway_pids(find_gateway_pids(exclude_pids=exclude, all_profiles=True))
+    known_services = {int(pid) for pid in service_pids}
+    all_services = {int(pid) for pid in _get_service_pids(all_profiles=True)}
+    exclude = known_services | all_services
     bare, notices = [], []
+    if extra := sorted(all_services - known_services):
+        for pid in _scoped_manual_gateway_pids(extra, quiet=True):
+            if home := gateway_pid_home(int(pid)):
+                bare.append(_note_discovered({"pid": int(pid), "home": str(home), "unpausable": True}))
+    pids = _scoped_manual_gateway_pids(find_gateway_pids(exclude_pids=exclude, all_profiles=True))
     for pid in pids:
         pid = int(pid)
         marker = _supervisor_markers(pid)

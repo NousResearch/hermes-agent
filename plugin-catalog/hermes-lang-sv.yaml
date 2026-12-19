@@ -18,6 +18,8 @@ version: "1.0.0"
 docs_url: https://github.com/Norin-Media/hermes-lang-sv#readme
 readme: true
 platforms: []
+provides_locales: [sv]
+locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

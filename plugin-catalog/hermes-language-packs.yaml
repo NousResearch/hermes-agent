@@ -1,0 +1,32 @@
+name: hermes-language-packs
+repo: https://github.com/NousResearch/hermes-language-packs
+sha: e777a3ee2b7b50bc4d37c5a546ecc415dae6974c
+title: Hermes Language Packs
+description: "Translations for Hermes messages, the terminal UI, Desktop and dashboard in 16 languages. Missing translations fall back to English."
+maintainer: NousResearch
+tier: official
+default: false
+version: "0.1.3"
+category: general
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/NousResearch/hermes-language-packs
+platforms: []
+capabilities: {}
+locale_surfaces: [core, tui, desktop]
+provides_locales:
+  - de
+  - fr
+  - es
+  - it
+  - pt
+  - ru
+  - uk
+  - tr
+  - hu
+  - ga
+  - af
+  - ar
+  - ja
+  - ko
+  - zh
+  - zh-hant

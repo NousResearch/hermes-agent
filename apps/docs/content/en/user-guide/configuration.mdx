@@ -1754,6 +1754,24 @@ If the clock cannot vouch for the window (`unknown` or `assumed` on `/context`),
 
 Every compaction (automatic, prepared, `/compress`, gateway hygiene and the cache-edge one) summarizes the original tool results first, so the summary reads what the tools actually returned. Only after the summary is written does it save each tool result it removed or shortened to `$HERMES_HOME/cache/pruned/`, byte for byte, once, and leave a `— full result: <path>` pointer in its place, so the model can still reach the exact output; short and duplicate results the summary drops are saved too. Planning whether to compact writes nothing, and a summary that fails writes nothing. The committed summary ends with an `Archived tool output` list naming every saved file that would otherwise leave the live context (no kept message and no part of the generated summary still names it), so no file loses its last reference (the retention sweep keeps files a stored message names); an earlier summary's list is not repeated once that summary is stored in `state.db`, where it stays. A shortened result whose file cannot be written (disk full, read-only home) stays whole; one the summary replaces is then kept only by the summary and the original rows in `state.db`, and a warning is logged. The built-in sandboxed backends (docker, modal, ssh, daytona, vercel_sandbox) get the same archive at the path the sandbox reads (see above). On a backend that does not publish `cache/pruned` (plugin backends, a hosted sandbox) tool output is summarized and shortened without an archive: the removed text is gone from the live context (the original rows stay in `state.db`).
 
+### Anthropic message threads
+
+On the native Anthropic API, Hermes can send each turn as a [message thread](https://platform.claude.com/docs/en/build-with-claude/message-threads) (beta `message-threads-2026-08-12`). The first request of a conversation sends the full history and creates a thread; each later request sends only the messages added since the previous reply, and the API rebuilds the rest. Requests stay small and time to first token stays flat as a long tool loop grows. Pricing and rate limits do not change. It is off by default:
+
+```yaml
+anthropic:
+  message_threads: "off"   # "auto" turns it on for native Anthropic sessions
+```
+
+Hermes keeps the full transcript and stays the source of truth, so a thread is never required:
+
+- A thread is bound to the credential that created it, the model, the system prompt, the tools, the thinking and effort settings, the cache tier and the beta headers. A change to any of them (a credential-pool rotation, `/model`, a fallback switch, a toolset change) starts a new thread instead of continuing the old one.
+- A context compression rewrites the history, so the next request starts a new thread from the compacted conversation. A reply that ended in `refusal`, was interrupted or never completed is not continued either.
+- When the API cannot continue a thread (`thread_not_found` after the 5-minute expiry, `thread_already_continued`, `thread_continue_in_flight`), Hermes replays the full conversation as a new thread. When the API cannot thread a request at all (`thread_unsupported_request`, the beta header is rejected, or the same thread is lost right after a replay), Hermes sends that request and the rest of the session without a thread.
+- Thread requests cache with a top-level `cache_control` at the same tier, plus the system and tools breakpoints, because a thread cannot move the per-message breakpoints Hermes otherwise rolls forward each turn. Keep-alives still replay the full request.
+
+Threads apply only to `provider: anthropic` on `api.anthropic.com` (API key or Claude subscription). Bedrock, Azure and Anthropic-compatible endpoints are unaffected. Threads are not ZDR-eligible: the API holds a thread in memory for up to an hour after its last use.
+
 ## Auxiliary Models
 
 Hermes uses "auxiliary" models for side tasks like image analysis, browser screenshot analysis, session-title generation, and context compression. By default (`auxiliary.*.provider: "auto"`), Hermes routes every auxiliary task to your **main chat model** — the same provider/model you picked in `hermes model`. You don't need to configure anything to get started, but be aware that on expensive reasoning models (Opus, MiniMax M2.7, etc.) auxiliary tasks add meaningful cost. If you want cheap-and-fast side tasks regardless of your main model, set `auxiliary.<task>.provider` and `auxiliary.<task>.model` explicitly (for example, Gemini Flash on OpenRouter for vision). (Web extraction is not an auxiliary task: `web_extract` and browser snapshots truncate long content deterministically and store the full text for `read_file` paging — no LLM involved.)

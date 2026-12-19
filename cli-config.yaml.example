@@ -887,6 +887,18 @@ compression:
 # prompt_caching:
 #   cache_ttl: "auto"   # or pin "5m" / "1h" for every session, or "off"
 
+# Anthropic message threads (native Anthropic API only, beta message-threads-2026-08-12).
+# With "auto", the first request of a conversation creates a thread and later requests
+# send only the new messages, so requests stay small as the context grows (same price
+# and rate limits). A context compression, /model or fallback switch, credential-pool
+# rotation, or a system prompt / toolset / thinking change starts a new thread. Thread
+# errors replay the full conversation; a request the API cannot thread falls back to
+# normal full requests for the rest of the session. Threads are not ZDR-eligible, so
+# this is off by default.
+#
+# anthropic:
+#   message_threads: "off"   # or "auto"
+
 # =============================================================================
 # Auxiliary Models (Advanced — Experimental)
 # =============================================================================

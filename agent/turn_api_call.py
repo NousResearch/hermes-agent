@@ -95,6 +95,15 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        if agent.api_mode == "anthropic_messages":
+            # Opt-in message threads: the loop keeps building the full request; threading
+            # rewrites it at send time and records the reply (no-op unless enabled).
+            from agent.anthropic_message_threads import send_agent_request
+
+            return send_agent_request(agent, next_api_kwargs, _send_api_request)
+        return _send_api_request(next_api_kwargs)
+
+    def _send_api_request(next_api_kwargs):
         if agent.api_mode == "codex_responses":
             from agent.codex_responses_adapter import drops_replay_item_ids
 

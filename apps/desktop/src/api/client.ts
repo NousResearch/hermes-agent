@@ -172,6 +172,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // A local gateway serves all profiles. Explicit chat owners survive a redial;
   // subscriptions and implicit launch-profile guesses belong to one socket only.
   private readonly localOwners = new Map<string, Set<string>>()
+  // Tentative routes label frames arriving before the ACK, never outbound calls.
+  private readonly attaching = new Set<{ sid: string; profile: string }>()
   private readonly sessionProfiles = new Map<string, Set<string>>()
   private readonly profileAliases = new Map<string, string>()
   private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
@@ -299,6 +301,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.connectionGeneration++
     this.deliveredPrompts.clear()
     this.sessionProfiles.clear()
+    this.attaching.clear()
     this.profileAliases.clear()
     this.retainReplayOwners()
     this.displayProfiles.clear()
@@ -354,6 +357,35 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
+  private beginAttachment(method: string, params: Record<string, unknown>) {
+    const pending = typeof params.session_id === 'string' && ['session.resume', 'session.activate'].includes(method)
+      ? { sid: params.session_id, profile: canonicalProfile(params.profile) } : null
+    if (pending) { this.attaching.add(pending) }
+
+    return () => { if (pending) { this.attaching.delete(pending) } }
+  }
+
+  private confirmLocalOwner(params: Record<string, unknown>, resolved: unknown, snapshot: { session_id?: string }) {
+    const sid = snapshot.session_id
+    if (!sid || params.profile === undefined || this.dialTarget()?.mode !== 'local') { return }
+
+    // Remember lineage, not subscription. Even before the list loads we have
+    // two confirmed names: the requested segment and its logical owner.
+    const profile = canonicalProfile(resolved)
+    const ids = this.localOwners.get(profile) ?? new Set<string>()
+    for (const id of localLineage(sid, profile)) { ids.add(id) }
+    if (typeof params.session_id === 'string') { ids.add(params.session_id) }
+    this.localOwners.set(profile, ids)
+  }
+
+  private frameProfiles(sid: string): Set<string> {
+    const profiles = new Set(this.sessionProfiles.get(sid))
+    for (const pending of this.attaching) {
+      if (pending.sid === sid) { profiles.add(pending.profile) }
+    }
+    return profiles
+  }
+
   private rememberSessionProfile(sessionId: string, profile: unknown): void {
     const profiles = this.sessionProfiles.get(sessionId) ?? new Set<string>()
     profiles.add(this.resolveSessionProfile(sessionId, profile))
@@ -384,16 +416,6 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.profileAliases.set(canonicalSessionKey(sid, snapshot.info.profile_id), profile)
     }
 
-    const profiles = this.sessionProfiles.get(sid)
-    profiles?.delete(previous)
-    this.rememberSessionProfile(sid, profile)
-
-    if (params.profile !== undefined && this.dialTarget()?.mode === 'local') {
-      const owners = this.localOwners.get(sid) ?? new Set<string>()
-      owners.add(profile)
-      this.localOwners.set(sid, owners)
-    }
-
     // The implicit route of a named launch profile and its explicit name are
     // one owner. Store retry identities under that stable name across redials.
     return profile === previous ? params : { ...params, profile }
@@ -405,7 +427,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const owner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
-    const profiles = this.sessionProfiles.get(event.session_id)
+    const profiles = this.frameProfiles(event.session_id)
 
     let profile =
       owner?.sessionId === event.session_id
@@ -458,7 +480,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // A new/unknown replay epoch cannot choose between equal stored IDs. One
     // authoritative snapshot per known owner recovers cards and establishes routes.
-    const probes = [...(this.sessionProfiles.get(sessionId) ?? [])].map(profile =>
+    const probes = [...this.frameProfiles(sessionId)].map(profile =>
       this.request('session.resume', { session_id: sessionId, profile })
     )
 
@@ -546,6 +568,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.resumedAs.clear()
     this.deliveredPrompts.clear()
     this.sessionProfiles.clear()
+    this.attaching.clear()
     this.profileAliases.clear()
     this.retainReplayOwners()
     this.displayProfiles.clear()
@@ -615,9 +638,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return undefined
     }
 
-    return ATTACH_REQUIRED.has(method) || method === 'session.resume' || method === 'session.activate'
-      ? this.localOwners.get(sid)
-      : undefined
+    if (!ATTACH_REQUIRED.has(method) && method !== 'session.resume' && method !== 'session.activate') {
+      return undefined
+    }
+    const owners = new Set<string>()
+    for (const [profile, ids] of this.localOwners) {
+      if (ids.has(sid) || localLineage(sid, profile).some(id => ids.has(id))) { owners.add(profile) }
+    }
+    return owners.size ? owners : undefined
   }
 
   private routeUnpinnedSession(
@@ -677,12 +705,6 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (params.profile === undefined) {
       params = this.routeUnpinnedSession(method, sid, params)
-    }
-
-    if (typeof sid === 'string' && ['session.resume', 'session.activate'].includes(method)) {
-      // Live frames may precede the attachment ACK. Register its explicit route
-      // before the await; concurrent equal-ID mounts are reconciled above.
-      this.rememberSessionProfile(sid, params.profile)
     }
 
     return params
@@ -799,6 +821,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     let prepared = this.protocol.prepare(method, params)
     const wireMethod = this.protocol.wire(method, prepared)
+    const finishAttachment = this.beginAttachment(method, params)
 
     try {
       let result: T
@@ -844,6 +867,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
+        this.confirmLocalOwner(params, prepared.profile, settled as { session_id?: string })
         this.adoptAttachedSnapshot(
           settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },
           prepared.profile
@@ -854,6 +878,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
     } catch (error) {
       this.protocol.failure(prepared, error)
       throw error
+    } finally {
+      finishAttachment()
     }
   }
 
@@ -1553,9 +1579,12 @@ export interface SessionReadOwnerRoute {
 
 export type SessionOwnerResolver = (sessionId: string) => SessionReadOwnerRoute | null | string | undefined
 
+type LocalLineage = (id: string, profile: string) => string[]
+let localLineage: LocalLineage = id => [id]
 let _sessionOwnerResolver: SessionOwnerResolver | null = null
 
-export function setSessionOwnerResolver(resolver: SessionOwnerResolver | null): void {
+export function setSessionOwnerResolver(resolver: SessionOwnerResolver | null, lineage?: LocalLineage): void {
+  localLineage = lineage ?? (id => [id])
   _sessionOwnerResolver = resolver
 }
 

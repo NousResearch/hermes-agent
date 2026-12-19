@@ -336,7 +336,8 @@ def test_one_profile_under_two_labels_resolves_once_and_keeps_each_label(two_pro
 
 
 @pytest.mark.parametrize("worktree", [None, {"path": "/work/wt-1", "branch": "subagent/wt-1"}])
-def test_profile_child_reads_the_starting_directory_seeded_for_it(two_profiles, worktree):
+@pytest.mark.parametrize("resume", [False, True])
+def test_profile_child_reads_the_starting_directory_seeded_for_it(two_profiles, worktree, resume):
     """cwd records are keyed by the active profile on a multiplexed host: the child's starting directory (the
     parent's, or its isolated worktree) is recorded where the child, running as the target profile, reads it."""
     from agent.subagents.child_run import _ChildRun
@@ -353,11 +354,18 @@ def test_profile_child_reads_the_starting_directory_seeded_for_it(two_profiles, 
 
     record_session_cwd("parent-task", "/work/repo")
     run = _ChildRun(_Child(), _Parent(), 0, "work as coder", None, None)
+    run.child.session_cwd = None
+    expected = (worktree or {}).get("path", "/work/repo")
+    if resume:
+        expected += "/src"
+        run.child._delegate_continue_workspace = {"cwd": expected, "worktree": worktree}
     try:
         with patch("agent.subagents.child_run._create_isolated_worktree", return_value=worktree):
             run.seed_workspace()
         with child_profile_scope(run.child):
-            assert get_session_cwd(run.child_task_id) == (worktree or {}).get("path", "/work/repo")
+            assert get_session_cwd(run.child_task_id) == expected
+            assert run.child.session_cwd == (expected if worktree else None)
+        assert get_session_cwd("parent-task") == "/work/repo"
     finally:
         clear_session_cwd("parent-task")
 

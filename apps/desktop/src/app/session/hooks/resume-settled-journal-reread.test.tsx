@@ -389,6 +389,44 @@ const firstReply: ChatMessage = {
   rowId: 4
 }
 
+it.each(['detached', 'cold', 'other'])(
+  'checks a rebuilt runtime with only a live delta before warm activation (%s)', async mode => {
+    const painted = [firstSend, firstReply]
+    const selected = mode === 'other' ? 'another-session' : storedId
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })
+    const snapshot = { session_id: runtimeId, resumed: storedId, messages: [], message_count: 2, hydrating: true } as SessionResumeResult
+    const { result, requestGateway } = mount(snapshot)
+    let beforeResponse: { messages: readonly ChatMessage[]; runtime: string | null } | undefined
+    requestGateway.mockImplementationOnce(async () => {
+      beforeResponse = { messages: $messages.get(), runtime: $activeSessionId.get() }
+      return snapshot
+    })
+    setSessions([])
+    setSelectedStoredSessionId(selected)
+    result.current.cache.selectedStoredSessionIdRef.current = selected
+    setMessages(mode === 'cold' ? [] : painted)
+    for (const event of [
+      { type: 'session.info', payload: { stored_session_id: storedId, model: 'studio', running: false } },
+      { type: 'message.start', payload: {} },
+      { type: 'message.delta', payload: { text: 'partial' } }
+    ]) {
+      act(() => result.current.stream.handleGatewayEvent({ session_id: runtimeId, ...event } as GatewayEvent))
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    const state = result.current.cache.sessionStateByRuntimeIdRef.current.get(runtimeId)
+    expect(state?.messages.map(chatMessageText)).toEqual(['partial'])
+    await act(async () => { await result.current.actions.resumeSession(storedId, true) })
+    if (mode === 'detached') {
+      expect(beforeResponse).toEqual({ messages: painted, runtime: null })
+      expect($messages.get()).toEqual(painted)
+      expect(requestGateway.mock.calls[0]?.[0]).toBe('session.resume')
+    } else {
+      expect(beforeResponse?.messages).not.toContain(firstReply)
+      expect(requestGateway.mock.calls[0]?.[0]).toBe('session.activate')
+    }
+  }
+)
+
 it('does not bind or paint an empty session.info runtime ahead of the detached history read', async () => {
   const painted = [firstSend, firstReply]
   vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: [] })

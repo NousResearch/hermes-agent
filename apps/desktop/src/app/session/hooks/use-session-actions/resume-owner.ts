@@ -14,6 +14,12 @@ import { dropSessionState, runtimeSessionOwner } from '@/store/session-states'
 
 import type { ClientSessionState } from '../../../types'
 
+import {
+  createPersistedDisplayTranscriptProvenance,
+  hasPersistedDisplayTranscriptProvenance,
+  type TranscriptProvenanceScope
+} from './transcript-provenance'
+
 /**
  * Connection that supplied the current session list, captured before resume's
  * async metadata lookup.
@@ -201,6 +207,33 @@ export function takeWarmSessionCache(
   }
 
   return { runtimeId, state }
+}
+
+// session.info followed by message.delta can populate a replacement runtime
+// with just a live tail. Only the runtime that owned this view or a proven
+// history page may displace its painted transcript before session.resume.
+export function warmActivationProof(
+  hit: ReturnType<typeof takeWarmSessionCache>,
+  stored: SessionInfo | undefined,
+  storedSessionId: string,
+  scope: TranscriptProvenanceScope,
+  viewRuntimeId: null | string,
+  keepsPaintedTranscript: boolean,
+  paintedMessageCount: number
+) {
+  const expectedProvenance = stored
+    ? createPersistedDisplayTranscriptProvenance({
+        lineageRootId: stored._lineage_root_id ?? null,
+        scope,
+        storedSessionId
+      })
+    : null
+  const hasValidProvenance = Boolean(
+    hit && expectedProvenance && hasPersistedDisplayTranscriptProvenance(hit.state, expectedProvenance)
+  )
+  const canActivate = !keepsPaintedTranscript || !paintedMessageCount || hit?.runtimeId === viewRuntimeId || hasValidProvenance
+
+  return { canActivate, expectedProvenance, hasValidProvenance }
 }
 
 export function isSameSelectedSession(

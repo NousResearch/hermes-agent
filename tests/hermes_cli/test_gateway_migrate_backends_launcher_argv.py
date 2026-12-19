@@ -8,6 +8,8 @@ cannot tell where the inline source ends. These tests run a real process with ex
 
 from __future__ import annotations
 
+import contextlib
+import os
 import shlex
 import subprocess
 import sys
@@ -95,3 +97,35 @@ def test_off_macos_the_scan_reads_no_argv_for_a_launcher_row_that_is_not_a_backe
     monkeypatch.setattr(gmb, "_exact_argv", lambda pid: read.append(pid), raising=False)  # main has none
     assert launcher_proxy.pid not in dict(gmb._running_backends())
     assert read == []
+
+
+# A python parent that runs the same backend argv as its child and waits: the child sleeps; the parent,
+# seeing the source in its environment, starts it. It is not an osascript wrapper, so both stay.
+_WRAPPER_SOURCE = ("import os, re, sys\nimport subprocess, time\nsrc = os.environ.pop('_WRAPPED_SOURCE', None)\n"
+                   "subprocess.run([sys.executable, '-I', '-c', src, *sys.argv[1:]]) if src else time.sleep(120)\n"
+                   "from hermes_cli.main import main\nsys.exit(main())\n")
+
+
+@pytest.fixture
+def wrapped_dashboard(monkeypatch):
+    env = {**os.environ, "_WRAPPED_SOURCE": _WRAPPER_SOURCE}
+    proc = subprocess.Popen([sys.executable, "-I", "-c", _WRAPPER_SOURCE, *_ARGS], env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait_until(lambda: psutil.Process(proc.pid).children(), timeout=10, what="the wrapper started its child")
+        child = psutil.Process(proc.pid).children()[0]
+        wait_until(lambda: child.cmdline()[-1:] == ["59119"], timeout=10, what="the wrapped backend is running")
+        yield proc.pid, child.pid
+    finally:
+        with contextlib.suppress(psutil.Error):
+            for p in psutil.Process(proc.pid).children(recursive=True):
+                p.kill()
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_a_python_parent_running_the_same_backend_is_not_dropped(wrapped_dashboard):
+    parent, child = wrapped_dashboard
+    pids = [pid for pid, _cmd in gmb._running_backends() if pid in (parent, child)]
+    assert pids == [parent, child]

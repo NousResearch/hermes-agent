@@ -2769,7 +2769,7 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
     if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released"):
         return f"[IMPORTANT: {evt.get('message', '')}]"
 
-    if evt_type == "watch_match":
+    if evt_type == "watch_match" and not evt.get("input_wait"):
         _pat = evt.get("pattern", "?")
         _out = evt.get("output", "")
         _sup = evt.get("suppressed", 0)
@@ -2782,7 +2782,7 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
         text += "]"
         return text
 
-    if evt_type in ("async_delegation", "heartbeat"):
+    if evt_type in ("async_delegation", "heartbeat", "watch_match"):  # watch_match here: an input-wait notice
         from agent.completion_notices.rendering import format_process_notification
         return format_process_notification(evt)
 

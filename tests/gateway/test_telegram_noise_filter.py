@@ -263,6 +263,12 @@ def test_chat_gateways_drop_interrupt_sentinel(platform):
     assert _sanitize_gateway_final_response("local", sentinel) == sentinel
 
 
+def test_api_server_keeps_interrupt_sentinel_without_room_policy_context():
+    """Ordinary API calls retain the raw cancellation detail."""
+    sentinel = "Operation interrupted: waiting for model response (96.6s elapsed)."
+    assert _sanitize_gateway_final_response("api_server", sentinel) == sentinel
+
+
 @pytest.mark.parametrize("platform", [*CHAT_PLATFORMS, Platform.BLUEBUBBLES])
 @pytest.mark.parametrize(
     ("raw", "expected"),

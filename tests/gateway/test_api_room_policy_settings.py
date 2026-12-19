@@ -6,6 +6,8 @@ recovered from ``state.db``.
 """
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 import pytest
 
@@ -65,3 +67,26 @@ def test_dispatch_with_its_catalog_policy_is_admitted_and_bound(api, owner, monk
     finally:
         api_execution.reset(token)
     assert current_room_execution_policy() is None
+
+
+def test_room_interrupt_is_suppressed_after_worker_policy_scope_resets():
+    """The caller's signed API settings survive the executor's room-policy ContextVar reset."""
+    from gateway.run import _sanitize_gateway_final_response
+
+    sentinel = 'Operation interrupted: waiting for model response (96.6s elapsed).'
+    policy = _policy()
+    token = api_execution.set({'settings': {'room_execution_policy': policy}})
+    try:
+        def worker_turn():
+            with api_policy_scope():
+                assert current_room_execution_policy() is not None
+            assert current_room_execution_policy() is None
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(copy_context().run, worker_turn).result()
+
+        assert current_room_execution_policy() is None
+        assert _sanitize_gateway_final_response('api_server', sentinel) == ''
+        assert _sanitize_gateway_final_response('api_server', 'room answer') == 'room answer'
+    finally:
+        api_execution.reset(token)

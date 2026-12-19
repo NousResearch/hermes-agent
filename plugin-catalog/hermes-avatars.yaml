@@ -3,7 +3,7 @@ title: Hermes Avatars
 repo: https://github.com/raitoxlol/hermes-avatars
 sha: 9fec69ca0092602c9aa7c67c960e7b52e4b1aa14
 subdir: catalog
-description: "A live animated face for every agent, in a messenger-style list. Each face thinks, works and celebrates along with the real chat. 43 characters in any color, or turn any emoji into one. Pin, drag and hide agents, and open past chats. Desktop-only, inside the plugin SDK surface. Disclosure: reads your agents' last messages and chat list to draw the rows, and replaces an agent's profile picture when you press Save in Customize. No network requests of its own."
+description: "A live animated face for every agent, in a messenger-style list. Each face thinks, works and celebrates along with the real chat. 43 characters in any color, or turn any emoji into one. Pin, drag and hide agents, and open past chats. Desktop-only, inside the plugin SDK surface. Disclosure — Reads profiles, chat previews, history and activity events to animate the list. Keeps layout and read marks locally, follows the pointer while previewing a look, and replaces or clears the agent’s picture when you save or undo. No network requests of its own."
 maintainer: raitoxlol
 tier: community
 category: desktop

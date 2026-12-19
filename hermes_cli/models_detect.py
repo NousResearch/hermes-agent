@@ -54,21 +54,37 @@ def current_provider_owns_vendor(model_name: str, current_provider: str) -> bool
     switch there". Aggregators, custom endpoints and multi-vendor resellers (nvidia, alibaba, ...)
     have no single native vendor and are skipped."""
     from hermes_cli.model_normalize import detect_vendor
+
+    vendor = detect_vendor(model_name or "")
+    return bool(vendor) and native_vendor(current_provider) == vendor
+
+
+def native_first(providers: list[str], model_name: str) -> list[str]:
+    """*providers* (ladder order) with the model vendor's first-party home moved ahead of
+    resellers relisting the same id: ``deepseek-flash`` → ``deepseek`` before MiniMax/DashScope."""
+    from hermes_cli.model_normalize import detect_vendor
+
+    vendor = detect_vendor(model_name or "")
+    return sorted(providers, key=lambda p: not vendor or native_vendor(p) != vendor)
+
+
+def native_vendor(provider: str) -> Optional[str]:
+    """The one vendor whose first-party home *provider* is: every id in its static catalog
+    classifies to that vendor. ``None`` for aggregators, custom endpoints and multi-vendor
+    resellers, which only relist other vendors' models."""
+    from hermes_cli.model_normalize import detect_vendor
     from hermes_cli.models import _AGGREGATOR_PROVIDERS, normalize_provider, static_catalog
 
-    provider = (current_provider or "").strip().lower()
+    provider = (provider or "").strip().lower()
     if provider in _SKIP or provider.startswith("custom:"):
-        return False
+        return None
     normalized = normalize_provider(provider)
     if normalized in _SKIP or normalized in _AGGREGATOR_PROVIDERS:
-        return False
-    vendor = detect_vendor(model_name or "")
-    if not vendor:
-        return False
+        return None
     # An id the classifier cannot place (Bedrock ``us.anthropic.claude-…``) is evidence the
-    # provider is NOT single-vendor; only a fully classified, single-vendor catalog owns the name.
-    native = {detect_vendor(mid) for mid in static_catalog(normalized)}
-    return native == {vendor}
+    # provider is NOT single-vendor; only a fully classified, single-vendor catalog is a home.
+    vendors = {detect_vendor(mid) for mid in static_catalog(normalized)}
+    return next(iter(vendors)) if len(vendors) == 1 and None not in vendors else None
 
 
 def provider_has_credentials(provider: str) -> bool:

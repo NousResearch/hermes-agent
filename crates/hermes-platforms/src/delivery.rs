@@ -27,7 +27,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use hermes_core::{HermesError, HermesResult};
 #[cfg(unix)]
 use hermes_security::PathPolicy;
-use hermes_security::{OutboundSafetyPolicy, is_sensitive_home_credential_path};
+use hermes_security::{OutboundSafetyPolicy, SsrfPolicy, is_sensitive_home_credential_path};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -531,8 +531,12 @@ fn clean_media_path(raw: &str) -> Option<String> {
 ///
 /// Markers containing NUL, ASCII control characters, or leading/trailing
 /// whitespace are dropped. Only `http://` and `https://` URLs
-/// (case-insensitive ASCII scheme) are treated as remote URLs; every other URI
-/// scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is refused.
+/// (case-insensitive ASCII scheme) are treated as remote URLs, and each must
+/// pass [`hermes_security::SsrfPolicy::validate_url`] with private-address
+/// targeting disabled; malformed URLs, embedded credentials, loopback,
+/// private, link-local, metadata, and other non-public hosts are refused.
+/// Every other URI scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is
+/// refused.
 ///
 /// Local paths are validated with
 /// [`hermes_security::OutboundSafetyPolicy::check_outbound_path`] under a
@@ -540,7 +544,8 @@ fn clean_media_path(raw: &str) -> Option<String> {
 /// (`<home>/.hermes`), `<home>/.hermes/profiles`, and every entry discovered
 /// beneath that profiles directory (including symlinked named profiles). If
 /// profile discovery cannot be completed, every local marker is refused
-/// fail-closed while `http://` and `https://` URLs remain allowed.
+/// fail-closed while validated public `http://` and `https://` URLs remain
+/// allowed.
 /// When `home` is `None`, every local marker beginning with `~` is refused
 /// because there is no home directory to expand it against. Safe local paths
 /// keep their original spelling and first-seen order.
@@ -560,8 +565,10 @@ pub fn filter_safe_media_markers(markers: Vec<String>, home: Option<&Path>) -> V
 ///
 /// Markers containing NUL, ASCII control characters, or leading/trailing
 /// whitespace are dropped. Only `http://` and `https://` URLs
-/// (case-insensitive ASCII scheme) are kept as remote targets; every other URI
-/// scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is refused. Every
+/// (case-insensitive ASCII scheme) are kept as remote targets, and each must
+/// pass [`hermes_security::SsrfPolicy::validate_url`] with private-address
+/// targeting disabled; every other URI scheme (`file:`, `ftp://`, `data:`,
+/// `javascript:`, ...) is refused. Every
 /// remaining local marker is validated with
 /// [`hermes_security::OutboundSafetyPolicy::check_outbound_path`], so broad
 /// roots, protected home directories and credentials, shell RC files,
@@ -677,7 +684,7 @@ fn is_blocked_media_marker(
         return true;
     }
     if is_http_media_url(marker) {
-        return false;
+        return SsrfPolicy::validate_url(marker, false).is_err();
     }
     if incomplete_profiles {
         return true;
@@ -2191,6 +2198,66 @@ mod tests {
                 "https://example.com/a.png".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn media_markers_apply_ssrf_policy_to_http_urls() {
+        let private_10 = format!("http://{}/a.png", std::net::Ipv4Addr::new(10, 0, 0, 1));
+        let private_172 = format!("http://{}/a.png", std::net::Ipv4Addr::new(172, 16, 0, 1));
+        let private_192 = format!("http://{}/a.png", std::net::Ipv4Addr::new(192, 168, 1, 1));
+        let cred_url = concat!("https://user:pass", "@", "example.com/a.png");
+        let markers = vec![
+            "https://example.com/a.png".to_owned(),
+            "http://example.com/b.png".to_owned(),
+            "http://127.0.0.1:8080/secret.png".to_owned(),
+            "HTTP://127.0.0.1/secret.png".to_owned(),
+            "http://[::1]/secret.png".to_owned(),
+            private_10.clone(),
+            private_172.clone(),
+            private_192.clone(),
+            "http://localhost/admin.png".to_owned(),
+            "http://169.254.169.254/latest/meta-data/".to_owned(),
+            cred_url.to_owned(),
+            "http://".to_owned(),
+        ];
+        let allowed = vec![
+            "https://example.com/a.png".to_owned(),
+            "http://example.com/b.png".to_owned(),
+        ];
+        assert_eq!(filter_safe_media_markers(markers, None), allowed);
+        let blocked_markers = vec![
+            " http://example.com/a.png".to_owned(),
+            "http://example.com/a.png ".to_owned(),
+        ];
+        assert_eq!(
+            filter_safe_media_markers(blocked_markers, None),
+            Vec::<String>::new()
+        );
+
+        let text = format!(
+            "before\n\
+            MEDIA:https://example.com/a.png\n\
+            MEDIA:http://example.com/b.png\n\
+            MEDIA:http://127.0.0.1:8080/secret.png\n\
+            MEDIA:HTTP://127.0.0.1/secret.png\n\
+            MEDIA:http://[::1]/secret.png\n\
+            MEDIA:{private_10}\n\
+            MEDIA:{private_172}\n\
+            MEDIA:{private_192}\n\
+            MEDIA:http://localhost/admin.png\n\
+            MEDIA:http://169.254.169.254/latest/meta-data/\n\
+            MEDIA:{cred_url}\n\
+            MEDIA:http://\n\
+            after"
+        );
+        let fixture = OutboundFixture::new();
+        let (cleaned, extracted) = extract_safe_media_markers_with_policy(&text, &fixture.policy);
+        assert_eq!(cleaned, "before\nafter");
+        assert_eq!(extracted, allowed);
+
+        let (cleaned, extracted) = extract_safe_media_markers(&text, None);
+        assert_eq!(cleaned, "before\nafter");
+        assert_eq!(extracted, allowed);
     }
 
     #[test]

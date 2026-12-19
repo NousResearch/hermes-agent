@@ -174,8 +174,10 @@ impl OutboundMessage {
     /// Build an outbound message from reply text while stripping `MEDIA:`
     /// markers and retaining only policy-approved attachments.
     ///
-    /// `http://` and `https://` targets survive marker validation unchanged and
-    /// are never passed to filesystem validation. Every other surviving target
+    /// `http://` and `https://` targets survive marker validation only when
+    /// [`SsrfPolicy::validate_url`] approves them with private-address
+    /// targeting disabled; approved URLs are never passed to filesystem
+    /// validation. Every other surviving target
     /// is expanded against `home` when it starts with `~/` and validated with
     /// [`OutboundSafetyPolicy::check_outbound_upload`]. Only existing regular
     /// files that canonicalize to UTF-8 paths are retained; denied, non-regular,
@@ -2735,7 +2737,10 @@ fn collect_media_path(raw: &str, media: &mut Vec<String>, seen: &mut BTreeSet<St
 ///
 /// Markers containing NUL, ASCII control characters, or leading/trailing
 /// whitespace are dropped. Only `http://` and `https://` URLs
-/// (case-insensitive ASCII scheme) are treated as remote URLs; every other URI
+/// (case-insensitive ASCII scheme) are treated as remote URLs, and each must
+/// pass [`SsrfPolicy::validate_url`] with private-address targeting disabled;
+/// malformed URLs, embedded credentials, loopback, private, link-local,
+/// metadata, and other non-public hosts are refused. Every other URI
 /// scheme (`file:`, `ftp://`, `data:`, `javascript:`, ...) is refused. Safe
 /// local paths keep their original spelling and first-seen order. `home` is
 /// forwarded to [`is_sensitive_home_credential_path`], so callers should pass
@@ -2766,7 +2771,7 @@ fn is_blocked_media_marker(marker: &str, home: Option<&Path>) -> bool {
         return true;
     }
     if is_http_media_url(marker) {
-        return false;
+        return SsrfPolicy::validate_url(marker, false).is_err();
     }
     if has_disallowed_uri_scheme(marker) {
         return true;
@@ -4394,6 +4399,65 @@ mod tests {
                 "https://example.com/a.png".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn media_markers_apply_ssrf_policy_to_http_urls() {
+        use super::{OutboundMessage, extract_safe_media_markers, filter_safe_media_markers};
+
+        let private_10 = format!("http://{}/a.png", std::net::Ipv4Addr::new(10, 0, 0, 1));
+        let private_172 = format!("http://{}/a.png", std::net::Ipv4Addr::new(172, 16, 0, 1));
+        let private_192 = format!("http://{}/a.png", std::net::Ipv4Addr::new(192, 168, 1, 1));
+        let blocked_urls = [
+            "HTTP://127.0.0.1/secret.png",
+            "http://[::1]/secret.png",
+            private_10.as_str(),
+            private_172.as_str(),
+            private_192.as_str(),
+        ];
+        let mut blocked_markers = blocked_urls.map(str::to_owned).to_vec();
+        blocked_markers.extend([
+            " http://example.com/a.png".to_owned(),
+            "http://example.com/a.png ".to_owned(),
+        ]);
+        assert_eq!(
+            filter_safe_media_markers(blocked_markers, None),
+            Vec::<String>::new()
+        );
+
+        let cred_url = concat!("https://user:pass", "@", "example.com/a.png");
+        let text = format!(
+            "before\n\
+            MEDIA:https://example.com/a.png\n\
+            MEDIA:http://example.com/b.png\n\
+            MEDIA:http://127.0.0.1:8080/secret.png\n\
+            MEDIA:HTTP://127.0.0.1/secret.png\n\
+            MEDIA:http://[::1]/secret.png\n\
+            MEDIA:{private_10}\n\
+            MEDIA:{private_172}\n\
+            MEDIA:{private_192}\n\
+            MEDIA:http://localhost/admin.png\n\
+            MEDIA:http://169.254.169.254/latest/meta-data/\n\
+            MEDIA:{cred_url}\n\
+            MEDIA:http://\n\
+            after"
+        );
+        let allowed = vec![
+            "https://example.com/a.png".to_owned(),
+            "http://example.com/b.png".to_owned(),
+        ];
+        let (cleaned, markers) = extract_safe_media_markers(&text, None);
+        assert_eq!(cleaned, "before\nafter");
+        assert_eq!(markers, allowed);
+
+        let policy = hermes_security::OutboundSafetyPolicy::new(
+            std::iter::empty::<std::path::PathBuf>(),
+            std::iter::empty::<std::path::PathBuf>(),
+        );
+        let message =
+            OutboundMessage::from_reply_text_safe("telegram", "chat-1", &text, &policy, None);
+        assert_eq!(message.text, "before\nafter");
+        assert_eq!(message.media, allowed);
     }
 
     struct OutboundMediaFixture {

@@ -677,6 +677,24 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return rc
 
 
+# Only these are known not to feed ty: web sources, docs and media. Everything else -
+# Python, config, lock files, extensionless scripts, anything new - still runs the gate,
+# so an unknown input fails safe instead of being skipped.
+_TY_IRRELEVANT_SUFFIXES = frozenset({
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".scss", ".html", ".md", ".mdx",
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2",
+})
+
+
+def _affects_ty(changes: list[gitio.Change]) -> bool:
+    """Whether any changed path may change ty's diagnostics (unknown paths count as yes)."""
+    for change in changes:
+        for path in (change.old, change.new):
+            if path and Path(path).suffix.lower() not in _TY_IRRELEVANT_SUFFIXES:
+                return True
+    return False
+
+
 def cmd_ty_gate(args: argparse.Namespace) -> int:
     """Local blocking ty gate matching CI's ``--ty-gate`` policy (used by ``scripts/check``)."""
     repo = args.repo.resolve()
@@ -691,6 +709,9 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     # config edits all affect ty diagnostics, so skip only when nothing changed at all.
     if not changes:
         print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
+        return 0
+    if not _affects_ty(changes):
+        print(f"ty gate: {len(changes)} files changed vs {base_sha[:12]}, none affect ty (ok)")
         return 0
     line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, args.head, changes, renames)
     try:

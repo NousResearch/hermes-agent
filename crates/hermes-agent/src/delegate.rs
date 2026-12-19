@@ -1208,7 +1208,8 @@ fn record_failure_transcript(
 
     match messages.last().map(|message| message.role) {
         None | Some(Role::System) => {
-            let user = Message::user(prompt);
+            let mut user = Message::user(prompt);
+            user.ensure_uid();
             store.append_message(session_id, &user)?;
             messages.push(user);
         }
@@ -1218,18 +1219,20 @@ fn record_failure_transcript(
                 .map_or_else(Vec::new, |message| message.tool_calls.clone());
             let had_pending_calls = !pending_calls.is_empty();
             for call in pending_calls {
-                let tool = Message::tool_result(
+                let mut tool = Message::tool_result(
                     call.id,
                     call.name,
                     "Delegated turn interrupted before this tool produced a result.",
                 );
+                tool.ensure_uid();
                 store.append_message(session_id, &tool)?;
                 messages.push(tool);
             }
             if !had_pending_calls {
-                let user = Message::user(
+                let mut user = Message::user(
                     "The delegated model turn failed before producing a final answer.",
                 );
+                user.ensure_uid();
                 store.append_message(session_id, &user)?;
                 messages.push(user);
             }
@@ -1237,7 +1240,9 @@ fn record_failure_transcript(
         Some(Role::User | Role::Tool) => {}
     }
 
-    let failure = Message::assistant(format!("Subagent turn failed: {summary}"), None, Vec::new());
+    let mut failure =
+        Message::assistant(format!("Subagent turn failed: {summary}"), None, Vec::new());
+    failure.ensure_uid();
     store.append_message(session_id, &failure)?;
     Ok(())
 }

@@ -1732,6 +1732,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deterministic_compaction_preserves_retained_occurrence_identity_and_time() {
+        let compressor = test_compressor();
+        let stamp = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(7);
+        let mut opening = Message::user("current prompt");
+        opening.uid = Some("current-occurrence".to_owned());
+        opening.created_at = stamp;
+        let mut reply = Message::assistant("current reply", None, Vec::new());
+        reply.uid = Some("reply-occurrence".to_owned());
+        reply.created_at = stamp;
+        let messages = vec![
+            Message::system("SYSTEM"),
+            Message::user("older prompt"),
+            Message::assistant("older reply", None, Vec::new()),
+            opening,
+            reply,
+        ];
+
+        let outcome = compressor.compress_deterministic(&messages, 1);
+        assert!(outcome.compressed);
+        let Some(opening) = outcome
+            .messages
+            .iter()
+            .find(|message| message.uid.as_deref() == Some("current-occurrence"))
+        else {
+            panic!("retained opening occurrence");
+        };
+        assert!(opening.content.contains("<compressed_context>"));
+        assert!(opening.content.contains("current prompt"));
+        assert_eq!(opening.created_at, stamp);
+        let Some(reply) = outcome
+            .messages
+            .iter()
+            .find(|message| message.uid.as_deref() == Some("reply-occurrence"))
+        else {
+            panic!("retained reply occurrence");
+        };
+        assert_eq!(reply.created_at, stamp);
+        assert_eq!(
+            outcome
+                .messages
+                .iter()
+                .filter(|message| message.uid.as_deref() == Some("current-occurrence"))
+                .count(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn compress_with_provider_wraps_neutralizes_and_stays_bounded() {
         let provider = StubProvider {

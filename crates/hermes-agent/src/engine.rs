@@ -185,6 +185,7 @@ struct TurnAnchor {
 }
 
 struct TurnAnchorSnapshot {
+    uid: Option<String>,
     created_at: OffsetDateTime,
     content: String,
     display_kind: Option<String>,
@@ -196,6 +197,7 @@ fn capture_turn_anchor_snapshot(
 ) -> Option<TurnAnchorSnapshot> {
     let message = messages.get(anchor?.current_turn_user_idx?)?;
     Some(TurnAnchorSnapshot {
+        uid: message.uid.clone(),
         created_at: message.created_at,
         content: message.content.clone(),
         display_kind: message.display_kind.clone(),
@@ -203,6 +205,23 @@ fn capture_turn_anchor_snapshot(
 }
 
 fn resolve_turn_anchor_index(messages: &[Message], snapshot: &TurnAnchorSnapshot) -> Option<usize> {
+    // A durable occurrence identity is authoritative. If compaction dropped
+    // that occurrence, do not re-bind to a different user row that merely
+    // shares its clock tick and text: repeated turns are separate turns.
+    if let Some(uid) = snapshot.uid.as_deref() {
+        let mut resolved = None;
+        for (index, message) in messages.iter().enumerate() {
+            if message.role == Role::User && message.uid.as_deref() == Some(uid) {
+                if resolved.is_some() {
+                    // Duplicate user rows sharing one identity mean the
+                    // occurrence can no longer be identified unambiguously.
+                    return None;
+                }
+                resolved = Some(index);
+            }
+        }
+        return resolved;
+    }
     messages.iter().rposition(|message| {
         message.role == Role::User
             && message.display_kind.as_deref() != Some(STEER_DISPLAY_KIND)
@@ -1119,10 +1138,11 @@ impl AIAgent {
             created_at: now,
             updated_at: now,
         };
-        let system_message = Some(Message::system(self.render_system_prompt()?));
+        let mut system_message = Message::system(self.render_system_prompt()?);
+        system_message.ensure_uid();
         let (metadata, created) = self
             .store
-            .ensure_session_atomic(&metadata, system_message.as_ref())?;
+            .ensure_session_atomic(&metadata, Some(&system_message))?;
         if created {
             return Ok(metadata);
         }
@@ -1962,6 +1982,7 @@ impl AIAgent {
             {
                 anchor.had_tool_activity = true;
             }
+            assistant.ensure_uid();
             self.store.append_message(session_id, &assistant)?;
             messages.push(assistant.clone());
 
@@ -1995,10 +2016,11 @@ impl AIAgent {
                     self.persist_cancelled_tool_calls(session_id, &mut messages, &calls[index..])?;
                     return Err(error);
                 }
-                if let Some(tool_message) =
+                if let Some(mut tool_message) =
                     rejected_tool_results.get_mut(index).and_then(Option::take)
                 {
                     had_error_recovery = true;
+                    tool_message.ensure_uid();
                     self.store.append_message(session_id, &tool_message)?;
                     messages.push(tool_message);
                     continue;
@@ -2021,7 +2043,7 @@ impl AIAgent {
                     ),
                 )
                 .await;
-                let (tool_message, ok) = match executed {
+                let (mut tool_message, ok) = match executed {
                     Ok(Ok(pair)) => pair,
                     Ok(Err(error)) | Err(error) => {
                         self.persist_cancelled_tool_calls(
@@ -2035,6 +2057,7 @@ impl AIAgent {
                 if !ok {
                     had_error_recovery = true;
                 }
+                tool_message.ensure_uid();
                 self.store.append_message(session_id, &tool_message)?;
                 messages.push(tool_message);
             }
@@ -2085,11 +2108,12 @@ impl AIAgent {
             } else {
                 response.message.content.clone()
             };
-            let assistant = Message::assistant(
+            let mut assistant = Message::assistant(
                 final_response.clone(),
                 response.message.reasoning.clone(),
                 Vec::new(),
             );
+            assistant.ensure_uid();
             self.store.append_message(session_id, &assistant)?;
             messages.push(assistant);
             self.emit_for_session(
@@ -2165,7 +2189,8 @@ impl AIAgent {
         parent_session_id: Option<SessionId>,
     ) -> HermesResult<SessionMetadata> {
         let now = OffsetDateTime::now_utc();
-        let system = Message::system(self.render_system_prompt()?);
+        let mut system = Message::system(self.render_system_prompt()?);
+        system.ensure_uid();
         let metadata = SessionMetadata {
             id: SessionId::generate(),
             title: title.to_owned(),
@@ -2194,10 +2219,12 @@ impl AIAgent {
     fn ensure_system_prompt(&self, session_id: &SessionId) -> HermesResult<()> {
         let mut messages = self.store.load_messages(session_id)?;
         if messages.is_empty() {
-            let system = Message::system(self.render_system_prompt()?);
+            let mut system = Message::system(self.render_system_prompt()?);
+            system.ensure_uid();
             self.store.append_message(session_id, &system)?;
         } else if messages[0].role != Role::System {
-            let system = Message::system(self.render_system_prompt()?);
+            let mut system = Message::system(self.render_system_prompt()?);
+            system.ensure_uid();
             let mut repaired = Vec::with_capacity(messages.len().saturating_add(1));
             repaired.push(system);
             repaired.append(&mut messages);
@@ -2214,11 +2241,13 @@ impl AIAgent {
     fn load_or_init_messages(&self, session_id: &SessionId) -> HermesResult<Vec<Message>> {
         let mut messages = self.store.load_messages(session_id)?;
         if messages.is_empty() {
-            let system = Message::system(self.render_system_prompt()?);
+            let mut system = Message::system(self.render_system_prompt()?);
+            system.ensure_uid();
             self.store.append_message(session_id, &system)?;
             messages.push(system);
         } else if messages[0].role != Role::System {
-            let system = Message::system(self.render_system_prompt()?);
+            let mut system = Message::system(self.render_system_prompt()?);
+            system.ensure_uid();
             let mut repaired = Vec::with_capacity(messages.len() + 1);
             repaired.push(system);
             repaired.extend(messages.iter().cloned());
@@ -2279,6 +2308,7 @@ impl AIAgent {
                 .is_some_and(|message| message.role == Role::User && message.display_kind.is_none())
         {
             if let Some(last) = messages.last_mut() {
+                last.ensure_uid();
                 if !last.content.is_empty() {
                     last.content.push_str("\n\n");
                 }
@@ -2293,6 +2323,7 @@ impl AIAgent {
         }
         let mut message = Message::user(content);
         message.display_kind = display_kind;
+        message.ensure_uid();
         self.store.append_message(session_id, &message)?;
         messages.push(message);
         Ok(())
@@ -3089,11 +3120,12 @@ impl AIAgent {
     ) -> HermesResult<()> {
         validate_tool_call_count(calls.len())?;
         for call in calls {
-            let message = Message::tool_result(
+            let mut message = Message::tool_result(
                 call.id.clone(),
                 call.name.clone(),
                 "Turn cancelled before tool execution completed.",
             );
+            message.ensure_uid();
             self.store.append_message(session_id, &message)?;
             messages.push(message);
         }
@@ -3592,6 +3624,53 @@ mod tests {
         let messages = vec![opening.clone(), opening];
 
         assert_eq!(resolve_turn_anchor_index(&messages, &snapshot), Some(1));
+    }
+
+    #[test]
+    fn turn_anchor_distinguishes_equal_time_identical_turns_by_uid() {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let mut earlier = user_at(created_at, "same prompt", None);
+        earlier.uid = Some("turn-a".to_owned());
+        let mut opening = user_at(created_at, "same prompt", None);
+        opening.uid = Some("turn-b".to_owned());
+
+        let opening_snapshot = anchor_snapshot(&opening);
+        let earlier_snapshot = anchor_snapshot(&earlier);
+        let messages = vec![earlier, opening];
+
+        assert_eq!(
+            resolve_turn_anchor_index(&messages, &opening_snapshot),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_turn_anchor_index(&messages, &earlier_snapshot),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn duplicate_uid_turn_anchor_rows_fail_closed() {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let mut opening = user_at(created_at, "same prompt", None);
+        opening.uid = Some("duplicated-turn".to_owned());
+        let snapshot = anchor_snapshot(&opening);
+        let messages = vec![opening.clone(), opening];
+
+        assert_eq!(resolve_turn_anchor_index(&messages, &snapshot), None);
+    }
+
+    #[test]
+    fn turn_anchor_does_not_rebind_a_dropped_uid_to_equal_content() {
+        let created_at = OffsetDateTime::UNIX_EPOCH;
+        let mut dropped = user_at(created_at, "repeated", None);
+        dropped.uid = Some("dropped-turn".to_owned());
+        let snapshot = anchor_snapshot(&dropped);
+
+        let mut different_turn = user_at(created_at, "repeated", None);
+        different_turn.uid = Some("different-turn".to_owned());
+        let messages = vec![Message::system("summary"), different_turn];
+
+        assert_eq!(resolve_turn_anchor_index(&messages, &snapshot), None);
     }
 
     #[test]

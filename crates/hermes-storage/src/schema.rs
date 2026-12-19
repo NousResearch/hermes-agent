@@ -8,7 +8,7 @@ use hermes_core::{HermesError, HermesResult};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 /// Current on-disk SQLite schema version.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
@@ -203,6 +203,16 @@ CREATE INDEX IF NOT EXISTS idx_detached_results_recorded_at
     ON detached_results(recorded_at);
 ";
 
+const MIGRATION_V10_COLUMN: &str = "
+ALTER TABLE messages ADD COLUMN message_uid TEXT NULL;
+";
+
+const MIGRATION_V10_BACKFILL: &str = "
+UPDATE messages SET message_uid = lower(hex(randomblob(16))) WHERE message_uid IS NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_session_uid
+    ON messages(session_id, message_uid) WHERE message_uid IS NOT NULL;
+";
+
 /// Configure connection-local pragmas and apply pending schema migrations.
 ///
 /// The schema-version check is repeated inside an immediate transaction so two
@@ -320,6 +330,51 @@ pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     }
 
+    if current < 10 {
+        // A database stamped below v10 by a fixture can already carry the
+        // column (or omit the table); add and backfill only when messages
+        // exists and the column is not present yet.
+        if messages_table_exists(&tx)? {
+            if !messages_table_has_uid(&tx)? {
+                tx.execute_batch(MIGRATION_V10_COLUMN)
+                    .map_err(|error| HermesError::Storage(error.to_string()))?;
+            }
+            tx.execute_batch(MIGRATION_V10_BACKFILL)
+                .map_err(|error| HermesError::Storage(error.to_string()))?;
+        }
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![10],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
     tx.commit()
         .map_err(|error| HermesError::Storage(error.to_string()))
+}
+
+fn messages_table_exists(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> {
+    tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'
+         )",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|error| HermesError::Storage(error.to_string()))
+}
+
+fn messages_table_has_uid(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> {
+    let mut statement = tx
+        .prepare("PRAGMA table_info(messages)")
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    for column in columns {
+        if column.map_err(|error| HermesError::Storage(error.to_string()))? == "message_uid" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

@@ -105,6 +105,15 @@ pub struct Message {
     /// field until message-table persistence is added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_kind: Option<String>,
+    /// Durable per-occurrence identity for this transcript message.
+    ///
+    /// A replacement or compaction re-inserts the same logical message under
+    /// this identity, so equal timestamps and equal content remain separate
+    /// turns. Older rows and callers that do not need identity may leave it
+    /// unset. It is transport metadata and never serializes to a provider or
+    /// gateway payload.
+    #[serde(default, skip_serializing)]
+    pub uid: Option<String>,
     /// Creation timestamp (UTC).
     #[serde(default = "OffsetDateTime::now_utc", with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -121,6 +130,7 @@ impl Message {
             tool_call_id: None,
             name: None,
             display_kind: None,
+            uid: None,
             created_at: OffsetDateTime::now_utc(),
         }
     }
@@ -135,6 +145,7 @@ impl Message {
             tool_call_id: None,
             name: None,
             display_kind: None,
+            uid: None,
             created_at: OffsetDateTime::now_utc(),
         }
     }
@@ -153,6 +164,7 @@ impl Message {
             tool_call_id: None,
             name: None,
             display_kind: None,
+            uid: None,
             created_at: OffsetDateTime::now_utc(),
         }
     }
@@ -171,8 +183,19 @@ impl Message {
             tool_call_id: Some(tool_call_id.into()),
             name: Some(tool_name.into()),
             display_kind: None,
+            uid: None,
             created_at: OffsetDateTime::now_utc(),
         }
+    }
+
+    /// Return the durable occurrence identity, generating one on first use.
+    ///
+    /// Call this before persisting a message that must remain distinguishable
+    /// from another message with the same role, content, and timestamp.
+    pub fn ensure_uid(&mut self) -> &str {
+        self.uid
+            .get_or_insert_with(|| Uuid::new_v4().to_string())
+            .as_str()
     }
 }
 

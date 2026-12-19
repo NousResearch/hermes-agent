@@ -712,10 +712,10 @@ impl StateStore {
                 .execute(
                     "INSERT INTO messages (
                         session_id, seq, role, content, reasoning, tool_calls_json,
-                        tool_call_id, tool_name, created_at
+                        tool_call_id, tool_name, created_at, message_uid
                     )
                     SELECT ?1, seq, role, content, reasoning, tool_calls_json,
-                           tool_call_id, tool_name, created_at
+                           tool_call_id, tool_name, created_at, message_uid
                     FROM messages
                     WHERE session_id = ?2
                     ORDER BY seq ASC, id ASC",
@@ -1169,7 +1169,7 @@ impl StateStore {
         let mut statement = connection
             .prepare(
                 "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
-                        tool_name, created_at, seq
+                        tool_name, message_uid, created_at, seq
                  FROM messages
                  WHERE session_id = ?1 AND seq > ?2
                  ORDER BY seq ASC, id ASC
@@ -1179,7 +1179,7 @@ impl StateStore {
         let rows = statement
             .query_map(
                 params![session_id.as_str(), cursor, fetch_limit, offset],
-                |row| Ok((message_from_row(row)?, row.get::<_, i64>(7)?)),
+                |row| Ok((message_from_row(row)?, row.get::<_, i64>(8)?)),
             )
             .storage()?;
         let mut messages = Vec::new();
@@ -1230,9 +1230,10 @@ impl StateStore {
     ///
     /// The comparison and replacement share one immediate transaction. `false`
     /// means another writer committed first, so no rows or audit records are
-    /// changed. Comparing complete message values is deliberate: a compression
-    /// summary can be merged into a retained tail message without inventing a
-    /// separate stable message identity for Rust's UID-less transcript model.
+    /// changed. A message that carries a durable occurrence identity must still
+    /// match it; legacy expectations without one compare the full message
+    /// value, because a compression summary may be merged into a retained tail
+    /// instead of creating a separate occurrence.
     pub fn replace_messages_compressed_if_unchanged(
         &self,
         session_id: &SessionId,
@@ -1313,8 +1314,8 @@ impl StateStore {
                 .execute(
                     "INSERT INTO messages (
                         session_id, seq, role, content, reasoning, tool_calls_json,
-                        tool_call_id, tool_name, created_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        tool_call_id, tool_name, created_at, message_uid
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         session_id.as_str(),
                         seq,
@@ -1325,6 +1326,7 @@ impl StateStore {
                         message.tool_call_id,
                         message.name,
                         created_at,
+                        message.uid,
                     ],
                 )
                 .storage()?;
@@ -2145,7 +2147,7 @@ fn load_connection_messages(
     let mut statement = connection
         .prepare(
             "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
-                    tool_name, created_at
+                    tool_name, message_uid, created_at
              FROM messages WHERE session_id = ?1 ORDER BY seq ASC, id ASC",
         )
         .storage()?;
@@ -2311,7 +2313,8 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         tool_call_id: row.get(4)?,
         name: row.get(5)?,
         display_kind: None,
-        created_at: column_time(row, 6)?,
+        uid: row.get(6)?,
+        created_at: column_time(row, 7)?,
     })
 }
 
@@ -2322,6 +2325,7 @@ fn stored_message_matches(stored: &Message, wanted: &Message) -> bool {
         && stored.tool_calls == wanted.tool_calls
         && stored.tool_call_id == wanted.tool_call_id
         && stored.name == wanted.name
+        && (wanted.uid.is_none() || stored.uid == wanted.uid)
         && stored.created_at == wanted.created_at
 }
 
@@ -2688,8 +2692,8 @@ fn insert_message_in_tx(
         .execute(
             "INSERT INTO messages (
                 session_id, seq, role, content, reasoning, tool_calls_json,
-                tool_call_id, tool_name, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                tool_call_id, tool_name, created_at, message_uid
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 session_id.as_str(),
                 next_seq,
@@ -2700,6 +2704,7 @@ fn insert_message_in_tx(
                 msg.tool_call_id,
                 msg.name,
                 created_at,
+                msg.uid,
             ],
         )
         .storage()?;

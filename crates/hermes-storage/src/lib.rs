@@ -1101,6 +1101,114 @@ mod tests {
     }
 
     #[test]
+    fn compression_preserves_occurrence_identity_and_timestamps() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("occurrence-identity");
+        store.create_session(&session).unwrap();
+        let stamp = OffsetDateTime::UNIX_EPOCH + Duration::seconds(42);
+        let mut first = Message::user("same prompt");
+        first.created_at = stamp;
+        first.uid = Some("occurrence-1".to_owned());
+        let mut second = Message::user("same prompt");
+        second.created_at = stamp;
+        second.uid = Some("occurrence-2".to_owned());
+        store.append_message(&session.id, &first).unwrap();
+        store.append_message(&session.id, &second).unwrap();
+        let held = store.load_messages(&session.id).unwrap();
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0].created_at, stamp);
+        assert_eq!(held[1].created_at, stamp);
+        assert_ne!(held[0].uid, held[1].uid);
+
+        let replacement = vec![Message::user("summary"), held[0].clone(), held[1].clone()];
+        assert!(
+            store
+                .replace_messages_compressed_if_unchanged(
+                    &session.id,
+                    &held,
+                    &replacement,
+                    "identity-preserving compaction",
+                )
+                .unwrap()
+        );
+        let compacted = store.load_messages(&session.id).unwrap();
+        assert_eq!(compacted.len(), replacement.len());
+        assert_eq!(compacted[0].uid, None);
+        assert_eq!(compacted[1].uid.as_deref(), Some("occurrence-1"));
+        assert_eq!(compacted[2].uid.as_deref(), Some("occurrence-2"));
+        assert_eq!(compacted[1].created_at, stamp);
+        assert_eq!(compacted[2].created_at, stamp);
+
+        let mut stale = compacted.clone();
+        stale[1].uid = Some("different-occurrence".to_owned());
+        let shorter = vec![compacted[0].clone()];
+        assert!(
+            !store
+                .replace_messages_compressed_if_unchanged(
+                    &session.id,
+                    &stale,
+                    &shorter,
+                    "stale identity must not replace the transcript",
+                )
+                .unwrap()
+        );
+        assert_eq!(store.load_messages(&session.id).unwrap(), compacted);
+    }
+
+    #[test]
+    fn schema_v10_backfills_legacy_message_uids_once() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("state.db");
+        {
+            let store = StateStore::open(&database).unwrap();
+            store.create_session(&test_session("uid-backfill")).unwrap();
+            store
+                .append_message(
+                    &SessionId("uid-backfill".to_owned()),
+                    &Message::user("first"),
+                )
+                .unwrap();
+            store
+                .append_message(
+                    &SessionId("uid-backfill".to_owned()),
+                    &Message::user("second"),
+                )
+                .unwrap();
+        }
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute("UPDATE messages SET message_uid = NULL", [])
+            .unwrap();
+        connection
+            .execute("DELETE FROM schema_version WHERE version = 10", [])
+            .unwrap();
+        drop(connection);
+
+        let store = StateStore::open(&database).unwrap();
+        let messages = store
+            .load_messages(&SessionId("uid-backfill".to_owned()))
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages.iter().all(|message| message.uid.is_some()));
+        assert_ne!(messages[0].uid, messages[1].uid);
+
+        // Reopening must not mint new identities for rows already stamped.
+        let before = messages
+            .iter()
+            .map(|message| message.uid.clone())
+            .collect::<Vec<_>>();
+        drop(store);
+        let store = StateStore::open(&database).unwrap();
+        let after = store
+            .load_messages(&SessionId("uid-backfill".to_owned()))
+            .unwrap()
+            .iter()
+            .map(|message| message.uid.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(after, before);
+    }
+
+    #[test]
     fn stale_held_tail_cannot_overwrite_a_merged_compression_summary() {
         let store = StateStore::open_in_memory().unwrap();
         let session = test_session("held-tail");
@@ -1891,8 +1999,8 @@ mod tests {
     }
 
     #[test]
-    fn schema_v8_adds_responses_and_upgrades_v7_databases() {
-        assert_eq!(SCHEMA_VERSION, 9);
+    fn schema_v8_through_v10_upgrade_v7_databases() {
+        assert_eq!(SCHEMA_VERSION, 10);
         let directory = tempdir().unwrap();
         let database = directory.path().join("state.db");
         {
@@ -1913,7 +2021,7 @@ mod tests {
             .execute_batch(
                 "DROP TABLE responses;
                  DROP TABLE detached_results;
-                 DELETE FROM schema_version WHERE version IN (8, 9);",
+                 DELETE FROM schema_version WHERE version IN (8, 9, 10);",
             )
             .unwrap();
         drop(connection);
@@ -1940,7 +2048,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let detached_results_table: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master

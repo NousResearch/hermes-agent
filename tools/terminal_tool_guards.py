@@ -718,12 +718,13 @@ _FIND_OPERAND_PRIMARIES = frozenset((
     "-cmin -used -maxdepth -mindepth -fstype -context -printf -fprint -fprint0 -fls -regextype "
     "-files0-from -fprintf -D"
 ).split())
-# Options of a pass-through runner (`xargs`, `doas`) that take the next word as their value.
-_FIND_RUNNER_NAMES = frozenset({"xargs", "doas"})
-_FIND_RUNNER_VALUE_OPTIONS = frozenset((
-    "-I -L -n -P -s -d -E -a -u -C --arg-file --delimiter --max-args --max-procs --max-lines "
-    "--max-chars --eof"
-).split())
+# Pass-through runners followed to the find they start, with their options that take a value as
+# the next word (a short-option cluster ending in one of these letters, `-0I {}`, takes it too).
+_FIND_RUNNER_VALUE_OPTIONS = {
+    "xargs": frozenset("-I -L -n -P -s -d -E -a --arg-file --delimiter --max-args --max-procs --max-lines "
+                       "--max-chars --eof".split()),
+    "doas": frozenset({"-u", "-C"}),
+}
 # Past this many find/runner words the command is left to the approval layer (bounds nested work).
 _FIND_MAX_STARTS = 64
 _SHELL_OP_CHARS = frozenset(";&|<>()`")
@@ -776,19 +777,20 @@ def _shell_words(text: str, i: int = 0):
 
 def _find_expression_words(tokens):
     """The words of one find expression, read from *tokens* (find's arguments onward) until the
-    shell command ends: a top-level `;`/`&`/`|`/newline/backtick, or a `)` closing the
-    substitution or subshell find sits in. Redirect targets and anything nested inside `$(…)`,
-    `<(…)` or `>(…)` (an -exec payload's `-f <(…)` included) are left out."""
-    depth, skip_target = 0, False
+    shell command ends: a top-level `;`/`&`/`|`/newline, or a `)` closing the substitution or
+    subshell find sits in. Redirect targets and anything inside `$(…)`, `<(…)`, `>(…)` or a
+    backtick pair (an -exec payload's `-f <(…)` included) are left out."""
+    depth, ticks, skip_target = 0, 0, False
     for text, is_op in tokens:
         if not is_op:
-            if depth == 0 and not skip_target:
+            if depth == 0 and ticks % 2 == 0 and not skip_target:
                 yield text
-            skip_target = skip_target and depth != 0
+            skip_target = skip_target and (depth != 0 or ticks % 2 == 1)
             continue
+        ticks += text.count("`")
         depth += text.count("(") - text.count(")")
         redirect = "<" in text or ">" in text
-        if depth < 0 or "`" in text or (depth == 0 and not redirect and text.strip("()")):
+        if depth < 0 or (depth == 0 and ticks % 2 == 0 and not redirect and text.strip("()`")):
             return
         skip_target = depth == 0 and redirect and "(" not in text
 
@@ -815,26 +817,33 @@ def _find_prunes_and_deletes(words) -> bool:
     return False
 
 
+def _takes_value(option: str, value_options: frozenset) -> bool:
+    if option in value_options:
+        return True
+    return not option.startswith("--") and len(option) > 2 and f"-{option[-1]}" in value_options
+
+
 def _runs_find_with_prune_and_delete(text: str, end: int, name: str) -> bool:
     """For a command word *name* ending at *end*: find itself, or a runner (`xargs [opts] find`,
     `doas [-u x] find`) whose first command word is find; then read that find's expression."""
     tokens = _shell_words(text, end)
-    if name in _FIND_RUNNER_NAMES:
-        words = _find_expression_words(tokens)
-        for word in words:
-            if word in _FIND_RUNNER_VALUE_OPTIONS:
-                next(words, None)
-            elif not word.startswith("-"):
-                return word.rsplit("/", 1)[-1] in _FIND_NAMES and _find_prunes_and_deletes(words)
-        return False
-    return _find_prunes_and_deletes(_find_expression_words(tokens))
+    value_options = _FIND_RUNNER_VALUE_OPTIONS.get(name)
+    if value_options is None:
+        return _find_prunes_and_deletes(_find_expression_words(tokens))
+    words = _find_expression_words(tokens)
+    for word in words:
+        if not word.startswith("-"):
+            return word.rsplit("/", 1)[-1] in _FIND_NAMES and _find_prunes_and_deletes(words)
+        if _takes_value(word, value_options):
+            next(words, None)
+    return False
 
 
 def _command_runs_prune_delete(text: str) -> bool:
     starts = 0
     for _, end, word in _iter_shell_command_word_spans(text):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word))
-        if name not in _FIND_NAMES and name not in _FIND_RUNNER_NAMES:
+        if name not in _FIND_NAMES and name not in _FIND_RUNNER_VALUE_OPTIONS:
             continue
         starts += 1
         if starts > _FIND_MAX_STARTS:

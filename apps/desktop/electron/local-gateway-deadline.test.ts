@@ -83,3 +83,30 @@ test('the default ensure client outlives the protocol deadline and reads a late 
   await expect(result).resolves.toEqual({ code: 5, stdout: '{"state":"starting","reason_code":"deadline"}', stderr: '' })
   expect(child.kill).not.toHaveBeenCalled()
 })
+
+test.runIf(process.platform === 'win32')('a Windows local gateway can become ready on the first ensure after the former client deadline', async () => {
+  vi.useFakeTimers()
+
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(() => true)
+  })
+  const spawn = vi.fn(() => child)
+
+  vi.doMock('node:child_process', () => ({ spawn }))
+  const { ensureLocalGateway, localGatewayEnsureArgs, runGatewayEnsure } = await import('./local-gateway')
+  const attached = ensureLocalGateway(() =>
+    runGatewayEnsure({ command: 'owned-client', args: [], env: {}, shell: false }, '.', 'profile', {})
+  ).catch(error => error)
+
+  await vi.advanceTimersByTimeAsync(90_000)
+  expect(spawn.mock.calls).toHaveLength(1)
+  expect(child.kill).not.toHaveBeenCalled()
+
+  const endpoint = { profile_id: '/h', instance_id: 'ready-after-cold-start', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
+
+  child.stdout.emit('data', Buffer.from(JSON.stringify({ state: 'ready', endpoint })))
+  child.emit('close', 0)
+  await expect(attached).resolves.toMatchObject({ gatewayEndpoint: { instance_id: 'ready-after-cold-start' } })
+  expect(localGatewayEnsureArgs('iris')).toEqual(['--profile', 'iris', 'gateway', 'ensure', '--json', '--timeout', '90'])
+  expect(localGatewayEnsureArgs()).toEqual(['gateway', 'ensure', '--json', '--timeout', '90'])
+})

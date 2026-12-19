@@ -18,10 +18,8 @@ import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 export const DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS = 120
-// Pooled local dials (`dialPoolBackend`) have no pausable boot timer and are bounded by
-// SOURCE_SWITCH_DIAL_TIMEOUT_MS (135s) / RECONNECT_ATTEMPT_TIMEOUT_MS (20s): 5s + 3s grace + 1s
-// force-kill (9s ceiling) fits cleanly inside both alongside `runGatewayEnsure` (75s), while a
-// still-installing detached child finishes in the background.
+// Keep the preflight within the pooled dial's budget, leaving room for `runGatewayEnsure` in a
+// cold source switch. A still-installing detached child finishes in the background.
 export const DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS = 5
 export const DEFAULT_PLUGINS_TIMEOUT_SECONDS = DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS
 export const DEFAULT_PLUGINS_LOG_PREFIX = '[default-plugins]'

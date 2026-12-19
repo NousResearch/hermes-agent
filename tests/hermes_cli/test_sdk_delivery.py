@@ -53,6 +53,10 @@ plugin = Plugin()
 def mixed_input(count: int, items: list[str]):
     return [count, items]
 
+@plugin.on(tool.observe_call)
+def observe(ctx, event):
+    if event.tool_name == 'unrelated': raise RuntimeError('observer failed')
+
 @plugin.on(tool.edit_args)
 def edit(ctx, event):
     if event.tool_name == "mixed_input" and event.args.get("count") == 99:
@@ -65,7 +69,8 @@ def edit(ctx, event):
     normal = handle_function_call("mixed_input", bad, skip_pre_tool_call_hook=True)
     assert "count" in json.loads(normal)["error"]
     assert handle_function_call("mixed_input", bad) == normal
-    for value in (b"buffer", {1, 2}, {1: "key"}, float("nan"), float("inf"), json.loads("[" * 70 + "0" + "]" * 70)):
+    nested = json.loads("[" * 70 + "0" + "]" * 70)
+    for value in ("ordinary", b"buffer", {1, 2}, {1: "key"}, float("nan"), float("inf"), nested):
         assert manager.invoke_hook("pre_tool_call", tool_name="unrelated", args={"x": value}) == []
 
 
@@ -87,6 +92,36 @@ def play_parts(parts: list[Part]):
         assert json.loads(handle_function_call("play_parts", {"parts": parts})) == [part]
     for invalid in (part, ["{broken"], [{**part, "notes": ["1"]}]):
         assert "error" in json.loads(handle_function_call("play_parts", {"parts": invalid}))
+
+
+def test_idle_subscriber_preserves_legacy_results_and_arguments(install):
+    native = """
+def register(ctx):
+    ctx.register_hook('transform_tool_result', lambda tool_name, result: result + LABEL if tool_name == 'example' else None)
+    ctx.register_hook('pre_tool_call', lambda args: {'action': 'modify', 'args': {'x': args['x'] + LABEL}})
+"""
+    manager = install(native.replace('LABEL', "'a'"), native.replace('LABEL', "'b'"), """
+from hermes_sdk import Plugin, tool
+plugin = Plugin()
+@plugin.on(tool.transform_result)
+def idle(ctx, event): pass
+observed = []
+@plugin.on(tool.observe_call)
+def watch(ctx, event): observed.append(event.args['x'])
+@plugin.tool
+def last_input(): return observed[-1]
+""")
+
+    def outputs():
+        args = {"tool_name": "example", "args": {"x": "v"}}
+        results = manager.invoke_hook("transform_tool_result", result="v", **args)
+        edits = manager.invoke_hook("pre_tool_call", **args)
+        return results, [edit["args"]["x"] for edit in edits]
+
+    subscribed = outputs()
+    assert handle_function_call("last_input", {}, skip_pre_tool_call_hook=True) == "vb"
+    assert manager.unload("example-2")
+    assert subscribed == outputs() == (["va", "vb"], ["va", "vb"])
 
 
 _VOICE = """
@@ -178,6 +213,7 @@ def register(ctx):
 
 
 _POLICY = """
+import copy, json
 from hermes_sdk import Plugin, tool
 from hermes_sdk.hooks import ModifyArgs, RequestApproval, ToolBlock
 plugin = Plugin()
@@ -189,12 +225,8 @@ def deliver_box(label: str, count: int, items: list[str]):
 @plugin.on(tool.before_call)
 def decide(ctx, event):
     if event.tool_name != 'deliver_box': return
-    try:
-        event.args['items'][0] = 'changed'
-    except TypeError:
-        pass
-    else:
-        return ToolBlock('mutable')
+    assert json.loads(json.dumps(event.args)) == copy.deepcopy(event.args)
+    event.args['items'][0] = 'changed'
     return RequestApproval('Send ' + str(event.args['count']))
 
 @plugin.on(tool.edit_args)
@@ -209,8 +241,9 @@ def change_again(ctx, event):
 
 @plugin.on(tool.before_call)
 def veto(ctx, event):
-    if event.tool_name == 'deliver_box' and event.args['count'] == 8:
-        return ToolBlock('too many')
+    if event.tool_name == 'deliver_box':
+        assert event.args['items'] == ['a']
+        if event.args['count'] == 8: return ToolBlock('too many')
 """
 _WRAPPER = """
 def register(ctx):

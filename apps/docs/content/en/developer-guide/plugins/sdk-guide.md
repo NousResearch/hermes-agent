@@ -8,6 +8,8 @@ description: Build a tool and a reply hook, prepare plugin.yaml, and migrate a r
 
 The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
 
+Use `hermes_sdk.API_VERSION` (`"1.0"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
+
 ## Put one tool in a package
 
 Create a directory named `reply-note`. Save this as `plugin.yaml`:
@@ -97,12 +99,24 @@ in the serving profile. New plugin files belong in `services.data_dir`.
 | --- | --- | --- |
 | Replace a tool request before validation | `@plugin.middleware(middleware.tool_request)` | `middleware.ReplaceArgs` with the full input, or `None` |
 | Change individual arguments | `@plugin.on(tool.edit_args)` | `ModifyArgs` with a partial patch |
+| Observe a proposed tool call | `@plugin.on(tool.observe_call)` | No return value. Unrepresentable inputs are skipped and observer failures never veto the call. |
 | Decide whether to proceed | `@plugin.on(tool.before_call)` | `ToolBlock`, `RequestApproval` or `None` after edits and validation |
 | Wrap a checked tool | `@plugin.middleware(middleware.tool_execution)` | Forward once or return `middleware.Return`. A late argument change cannot reuse approval. |
 | Change model input | `@plugin.middleware(middleware.llm_request)` | `middleware.ReplaceRequest` with the complete visible fields |
 | Observe a model attempt | `@plugin.middleware(middleware.llm_execution)` | Return the exact `Forward` produced by `next_call()`. Live streams and clients stay in Hermes. |
 
 Import `middleware` and `tool` from `hermes_sdk`, and decision types from `hermes_sdk.hooks`. Request handlers receive `(ctx, event)`. Execution handlers also receive `next_call`, which expires when the handler returns. Returning `None` from a decision hook means no opinion. A block wins over a request for approval. Use `plugin.approval_transport` for a human-facing presenter. The presenter receives a redacted request and returns `request.respond(choice)`; Hermes checks the request ID, digest, deadline and permitted choices.
+
+Middleware gets the current profile's `ctx.services`, just like a tool or hook.
+Event data uses detached dictionaries and lists. You can copy, edit or JSON-encode
+these values. Only a returned edit changes what Hermes sends downstream.
+For a non-JSON tool result, `next_call()` returns a `Forward` with `lossy=True`
+and a bounded text preview in `value`. Return that same `Forward` to preserve the
+original result, or use `middleware.Return` to withhold it.
+
+Legacy output transforms see the original input. Their first usable answer feeds
+SDK transforms, which run in registration order. If only a legacy plugin holds
+the stream, the first nonempty reply still wins across all subscribers.
 
 A `middleware.llm_request` callback can return `middleware.BlockRequest(message="Stopped locally")`
 to refuse the entire send. `event.has_private_fields` tells you that the host retained
@@ -141,7 +155,7 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
-`@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. A dashboard backend or Desktop component keeps its own entry point.
+Native client listeners use the existing `register_platform_handler` contract in process. The SDK does not pass native clients to plugins.
 
 For a model profile that stores a listing, use `plugin.model_provider(factory)`.
 The factory takes `ModelServices` and returns a `ModelProvider` or `ProviderProfile`.

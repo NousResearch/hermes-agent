@@ -12,7 +12,6 @@ from tools.calls import handle_function_call
 
 _PACKAGE = """
 import os
-from collections.abc import Mapping
 from hermes_sdk import Plugin, middleware as mw
 plugin, group = Plugin(), Plugin()
 held = []
@@ -30,6 +29,11 @@ def wrap(ctx, event: mw.ToolExecution, next_call: mw.Next):
     if event.tool_name == 'mixed':
         result = next_call()
         return mw.Return('sdk(' + result.value + ')')
+    if event.tool_name == 'screen':
+        event.args['items'].append('local')
+        result = next_call()
+        if result.lossy and 'blocked' in result.value: return mw.Return('withheld')
+        return result
     if event.tool_name != 'wrap_echo': return next_call()
     if event.args['text'] == 'skip:s':
         held.append(next_call)
@@ -80,11 +84,7 @@ def attempt(ctx, event: mw.ModelExecution, next_call):
     assert set(event.request) == {'messages', 'model'}
     assert event.original_request['model'] == 'default'
     reply = next_call({**event.request, 'max_tokens': 32})
-    def plain(value):
-        if isinstance(value, tuple): return [plain(item) for item in value]
-        if isinstance(value, Mapping): return {key: plain(item) for key, item in value.items()}
-        return value
-    view = 'opaque' if isinstance(reply.value, mw.Unavailable) else plain(reply.value)
+    view = 'opaque' if isinstance(reply.value, mw.Unavailable) else reply.value
     log.append((event.middleware_trace[0]['source'], view, os.getpid()))
     return reply
 
@@ -159,6 +159,18 @@ def test_tool_edits_precede_authorization_and_wrappers_run_at_most_once(installe
         "called",
         "late:s",
     ]
+
+
+def test_tool_screen_can_withhold_lossy_results_without_replacing_the_original(installed):
+    args = {"items": ["raw"]}
+
+    def screen(value):
+        return middleware.run_tool_execution_middleware("screen", args, lambda sent: [sent["items"], value])
+
+    assert screen(b"blocked") == "withheld"
+    assert screen("blocked") == [["raw"], "blocked"]
+    assert screen(b"safe") == [["raw"], b"safe"]
+    assert args == {"items": ["raw"]}
 
 
 def test_native_and_sdk_wrappers_share_one_chain(installed):
@@ -244,7 +256,8 @@ def test_reasoning_edits_are_narrow_and_keep_provider_options(installed: str) ->
     assert middleware.apply_llm_request_middleware(direct, model="direct").payload["reasoning_effort"] == "xhigh"
 
 
-def test_string_subclasses_are_detached() -> None:
+def test_projection_detaches_strings_and_bounds_nested_data() -> None:
+    from hermes_sdk.hooks import Json
     from hermes_sdk.middleware import Forward
     from hermes_sdk.projection import thaw
 
@@ -252,7 +265,7 @@ def test_string_subclasses_are_detached() -> None:
         def __str__(self) -> str:
             return "wrong"
 
-    data: dict[str, str] = {Label("name"): Label("actual")}
+    data: dict[str, Json] = {Label("name"): Label("actual")}
     for value in (Forward(data).value, thaw(data)):
         assert isinstance(value, Mapping)
         assert type(next(iter(value))) is str and type(value["name"]) is str
@@ -261,6 +274,11 @@ def test_string_subclasses_are_detached() -> None:
         thaw({1: "not a string"})
     with pytest.raises(TypeError):
         thaw(object())
+    loop: list[object] = []
+    loop.append(loop)
+    for invalid in (loop, [None] * 40_000):
+        with pytest.raises(ValueError):
+            thaw(invalid)
 
 
 def test_model_attempt_forwards_opaque_identity_and_original_exception(installed):

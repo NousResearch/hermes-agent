@@ -264,14 +264,20 @@ def test_services_follow_the_profile_even_when_session_ids_match(
         )
         (folder / "__init__.py").write_text("""
 import os
-from hermes_sdk import Plugin, ToolCall
+from hermes_sdk import Plugin, ToolCall, middleware
 
 plugin = Plugin()
 plugin.auxiliary_task('label_vision', display_name='Read labels', description='Inspect a label', inherit_from='vision')
 
+@plugin.middleware(middleware.tool_request)
+def label_owner(ctx, event):
+    if event.tool_name == "print_label":
+        return middleware.ReplaceArgs({**event.args, "profile": ctx.services.settings.get("owner")})
+
 @plugin.tool
-def print_label(ctx: ToolCall, text: str) -> dict:
+def print_label(ctx: ToolCall, text: str, profile: str = "") -> dict:
     services = ctx.services
+    assert profile == services.settings.get("owner")
     owner = services.settings.get('owner')
     assert services.settings.get('enabled', True) is False
     assert services.settings.get('path') == owner

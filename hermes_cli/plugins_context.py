@@ -25,13 +25,11 @@ from hermes_cli.plugins_registrars import has_scoped_provider, register_scoped_p
 from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
     from cron.execution_identity import CronExecution
     from gateway.platform_adapter import PlatformAdapter
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
     from hermes_cli.plugin_oauth import PluginOAuth
-    from hermes_cli.plugin_sdk.platform import Payload
     from hermes_cli.plugin_sdk.services import HostPolicy
     from hermes_cli.plugins import PluginManager
 
@@ -837,25 +835,6 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                              lambda: self._manager._remove_identity(handlers, entry))
         _facade().logger.debug("Plugin %s registered Slack action handler: %s", self.manifest.name, action_id)
         return handle
-
-    def register_sdk_platform_handler(self, action: str, callback: Callable[[Payload], Awaitable[None]]) -> None:
-        """Wire an approved event projection without passing a native client to the plugin."""
-        from hermes_cli.plugin_sdk.platform import DirectMessageFactory, GraphFactory
-
-        if action == "discord.dm":
-            key, factory = "discord", DirectMessageFactory(callback)
-        elif action == "msgraph_webhook":
-            key, factory = "msgraph_webhook", GraphFactory(callback)
-        else:
-            raise ValueError(f"Unknown platform action: {action}")
-        self.register_platform_handler(key, factory)
-
-        def release() -> None:
-            factory.close()
-            entries = self._manager._platform_handler_factories.get(key, [])
-            entries[:] = [pair for pair in entries if pair[0] is not factory]
-
-        self._track("platform_handler", key, release)
 
     def register_platform_handler(self, platform: str, factory: Callable) -> None:
         """Register ``factory(native, adapter)``, invoked at ``connect()`` before/as the core handlers

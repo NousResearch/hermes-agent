@@ -503,6 +503,17 @@ See [`Hook`](./hook-types.md#hook), [`ChildFinished`](./hook-types.md#child-fini
 
 `from hermes_sdk import tool` or `from hermes_sdk.hooks import tool`
 
+### tool.observe_call [#tool-observe_call]
+
+Subscribe with `@plugin.on(tool.observe_call)`.
+
+```python
+tool.observe_call: Hook[ToolProposed, None] = Hook('pre_tool_call', ToolProposed)
+handler(ctx: HookContext, event: ToolProposed) -> None
+```
+
+See [`Hook`](./hook-types.md#hook), [`ToolProposed`](./hook-types.md#tool-proposed), [`HookContext`](./plugin.md#hook-context).
+
 ### tool.before_call [#tool-before_call]
 
 Subscribe with `@plugin.on(tool.before_call)`.

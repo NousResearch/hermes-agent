@@ -9,6 +9,16 @@ description: "Plugin and profile services in the Python plugin SDK."
 
 [Python plugin SDK reference](./index.md)
 
+## API_VERSION [#api-version]
+
+Version of the Python plugin API, independent of the Hermes release and plugin manifest version.
+
+`from hermes_sdk import API_VERSION`
+
+```python
+API_VERSION: str = '1.0'
+```
+
 ## HookContext [#hook-context]
 
 Identity of the plugin receiving the event.
@@ -186,25 +196,6 @@ Plugin.platforms: tuple[Platform, ...]
 ```
 
 See [`Platform`](./platform.md#platform).
-
-### Plugin.platform_handler [#plugin-platform-handler]
-
-Observe authorized Discord DMs or accept verified Microsoft Graph notifications.
-
-```python
-Plugin.platform_handler(action: Literal['discord.dm']) -> Callable[[DirectHandler], DirectHandler]
-Plugin.platform_handler(action: Literal['msgraph_webhook']) -> Callable[[GraphHandler], GraphHandler]
-```
-
-### Plugin.platform_handlers [#plugin-platform-handlers]
-
-Platform listeners in registration order.
-
-```python
-Plugin.platform_handlers: tuple[PlatformHandler, ...]
-```
-
-See [`PlatformHandler`](./platform.md#platform-handler).
 
 ### Plugin.surfaces [#plugin-surfaces]
 
@@ -411,7 +402,5 @@ CliValue = CliScalar | tuple[CliScalar, ...] | None
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]
 CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | None]
 Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc
-DirectHandler = Callable[[DirectMessage], Awaitable[None]]
-GraphHandler = Callable[[GraphNotification], Awaitable[None]]
 Provider = BrowserProvider | BrowserPageBackend | ModelProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource
 ```

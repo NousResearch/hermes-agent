@@ -231,6 +231,12 @@ def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional
     return None
 
 
+def _fails_closed(hook_name: str, callback: Callable) -> bool:
+    return hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS and not (
+        isinstance(callback, SdkCallback) and callback.hook.phase == "observe"
+    )
+
+
 def _hook_uses_callback_timeout(hook_name: str, timeout: float) -> bool:
     """Whether *hook_name* should run under the non-blocking timeout path."""
     if timeout <= 0 or hook_name in _HOOK_CALLER_THREAD_HOOKS:
@@ -358,8 +364,8 @@ class PluginDispatchMixin:
         results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
-        fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
         for cb, kwargs in delivery.calls():
+            fail_closed = _fails_closed(hook_name, cb)
             try:
                 if use_timeout:
                     ret = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
@@ -705,8 +711,8 @@ class PluginDispatchMixin:
         results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
-        fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
         for cb, kwargs in delivery.calls():
+            fail_closed = _fails_closed(hook_name, cb)
             callback_name = _hook_callback_name(cb)
             try:
                 ret = cb(**self._hook_callback_kwargs(cb, kwargs))

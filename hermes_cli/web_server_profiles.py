@@ -315,7 +315,8 @@ _AUX_COUNTERS = ("input_tokens", "output_tokens", "estimated_cost", "api_calls")
 
 
 def _token_volume(row: dict[str, Any]) -> Any:
-    return (row.get("input_tokens") or 0) + (row.get("output_tokens") or 0)
+    return sum(row.get(key) or 0 for key in (
+        "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"))
 
 
 def _aux_usage_rows(persistence, cutoff: float) -> list[dict[str, Any]]:
@@ -343,7 +344,7 @@ def _merge_aux_into_by_model(
         model = aux.get("model") or "unknown"
         target = merged.setdefault(model, {"model": model, "input_tokens": 0, "output_tokens": 0,
                                            "estimated_cost": 0, "sessions": 0, "api_calls": 0})
-        for key in _AUX_COUNTERS:
+        for key in (*_AUX_COUNTERS, "cache_read_tokens", "cache_write_tokens"):
             target[key] = (target.get(key) or 0) + (aux.get(key) or 0)
         target.setdefault("aux_tasks", []).append(
             {"task": aux.get("task") or "", **{key: aux.get(key) or 0 for key in _AUX_COUNTERS}})

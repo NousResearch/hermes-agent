@@ -30,7 +30,7 @@ describe('MarkdownTextContent local images', () => {
     )
 
     await waitFor(() => {
-      expect(normalizePreviewTarget).toHaveBeenCalledWith('file:///C:/work/local.txt', undefined)
+      expect(normalizePreviewTarget).toHaveBeenCalledWith('file:///C:/work/local.txt', undefined, 'automatic')
     })
     expect(normalizePreviewTarget).toHaveBeenCalledTimes(1)
   })
@@ -51,7 +51,7 @@ describe('MarkdownTextContent local images', () => {
     render(<MarkdownTextContent isRunning={false} text={markdown} />)
 
     await waitFor(() => {
-      expect(readFileDataUrl).toHaveBeenCalledWith(nativePath)
+      expect(readFileDataUrl).toHaveBeenCalledWith(nativePath, 'automatic')
     })
 
     const image = await screen.findByRole('img', { name: alt })

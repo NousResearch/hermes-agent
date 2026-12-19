@@ -218,7 +218,11 @@ export function isFileMediaPath(path: string): boolean {
 type NativeReadFileDataUrl = NonNullable<NonNullable<typeof window.hermesDesktop>['readFileDataUrl']>
 
 async function readNativeHostMediaDataUrl(readFileDataUrl: NativeReadFileDataUrl, path: string): Promise<string> {
-  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path))
+  if (isBlockedRemoteFileMediaPath(path)) {
+    return ''
+  }
+
+  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path), 'automatic')
 
   if (isReadFileErrorResult(dataUrl)) {
     throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)

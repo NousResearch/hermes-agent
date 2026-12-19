@@ -60,6 +60,31 @@ describe('closing plugin panes', () => {
     expect(allPaneIds($layoutTree.get()!)).not.toContain('bots:routines')
   })
 
+  it('dismisses the only pane without disabling a plugin that also owns a page', () => {
+    registerPluginPane('dag', 'dag:pane')
+    disposers.push(
+      registry.register({
+        area: 'routes',
+        data: { path: '/dag' },
+        id: 'dag:page',
+        render: () => null,
+        source: 'plugin:dag'
+      })
+    )
+    $layoutTree.set(
+      split('row', [
+        group(['workspace'], { active: 'workspace', id: 'g-main' }),
+        group(['dag:pane'], { active: 'dag:pane', id: 'g-dag' })
+      ])
+    )
+
+    closeTreePane('dag:pane')
+
+    expect(setPluginEnabled).not.toHaveBeenCalled()
+    expect(allPaneIds($layoutTree.get()!)).not.toContain('dag:pane')
+    expect($dismissedPanes.get()).toContain('dag:pane')
+  })
+
   it('keeps disabling a plugin whose only pane is closed', () => {
     registerPluginPane('single', 'single:pane')
     $layoutTree.set(group(['single:pane'], { active: 'single:pane', id: 'g-single' }))

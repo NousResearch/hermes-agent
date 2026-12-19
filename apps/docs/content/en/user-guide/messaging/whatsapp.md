@@ -384,7 +384,10 @@ whatsapp:
   reply_prefix: ""                          # Empty string disables the header
   # reply_prefix: "🤖 *My Bot*\n──────\n"  # Custom prefix (supports \n for newlines)
   send_read_receipts: false                 # Mark accepted inbound messages as read (blue ticks)
+  reactions: true                           # Auto-react 👀 on start, then ✅/❌ on completion
 ```
+
+When `reactions` is `true` (default), Hermes automatically reacts with 👀 when it begins handling an accepted message or command, swaps it to ✅ on success or ❌ on failure, and clears it if the turn is cancelled. Set `reactions: false` under `whatsapp:` (or `platforms.whatsapp.extra.reactions: false`) to disable automatic processing reactions.
 
 When `send_read_receipts` is `true`, the adapter marks policy-accepted inbound messages as read after DM/group/mention filtering passes. Rejected messages (e.g., from non-allowlisted senders) are not marked read. Disabled by default for privacy. Changing this setting, like any other bridge setting (DM and group policy, allowlists, mention settings, mode, `reply_prefix`, `web_version`, debug, owner-message forwarding, message length, chunk delay, send timeout, the media cache directories) or the bridge's `package.json`, restarts the bridge subprocess on the next connection, without re-pairing.
 

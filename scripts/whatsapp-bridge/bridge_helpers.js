@@ -256,6 +256,53 @@ export function buildLocationPayload({ latitude, longitude, name, address } = {}
   return { location };
 }
 
+export function buildReactionPayload({ chatId, messageId, emoji = '', fromMe, participant, key, messageStore } = {}) {
+  const resolvedMessageId = String(messageId || key?.id || '').trim();
+  const resolvedChatId = String(chatId || key?.remoteJid || '').trim();
+  if (!resolvedChatId || !resolvedMessageId) {
+    throw new Error('chatId and messageId are required');
+  }
+  if (emoji !== undefined && emoji !== null && typeof emoji !== 'string') {
+    throw new Error('emoji must be a string');
+  }
+  const text = emoji === undefined || emoji === null ? '' : emoji.trim();
+
+  const stored = messageStore?.get(resolvedMessageId);
+  let targetKey;
+  if (stored?.key?.id && stored?.key?.remoteJid) {
+    targetKey = {
+      remoteJid: stored.key.remoteJid,
+      id: stored.key.id,
+      fromMe: Boolean(stored.key.fromMe),
+    };
+    if (stored.key.participant) {
+      targetKey.participant = stored.key.participant;
+    }
+  } else {
+    const remoteJid = String(key?.remoteJid || resolvedChatId).trim();
+    const resolvedFromMe = key?.fromMe !== undefined ? Boolean(key.fromMe) : Boolean(fromMe);
+    targetKey = {
+      remoteJid,
+      id: resolvedMessageId,
+      fromMe: resolvedFromMe,
+    };
+    const resolvedParticipant = String(key?.participant || participant || '').trim();
+    if (remoteJid.endsWith('@g.us') && resolvedParticipant && resolvedParticipant !== remoteJid) {
+      targetKey.participant = resolvedParticipant;
+    }
+  }
+
+  return {
+    chatId: targetKey.remoteJid,
+    payload: {
+      react: {
+        text,
+        key: targetKey,
+      },
+    },
+  };
+}
+
 function textFromQuotedMessage(quotedMessage) {
   const content = unwrapMessageEnvelopes(quotedMessage);
   if (!content) return '';

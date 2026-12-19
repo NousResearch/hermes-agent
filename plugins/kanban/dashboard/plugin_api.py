@@ -1660,11 +1660,7 @@ def update_profile_description(profile_name: str, payload: DescribeBody):
     with _errors_to_500("failed to update profile"):
         from hermes_cli import profiles as profiles_mod
         canon = profiles_mod.normalize_profile_name(profile_name)
-        if canon == "default":
-            from hermes_constants import get_hermes_home  # type: ignore
-            profile_dir = Path(get_hermes_home())
-        else:
-            profile_dir = profiles_mod.get_profile_dir(canon)
+        profile_dir = profiles_mod.get_profile_dir(canon)
         if not profile_dir.is_dir():
             raise HTTPException(status_code=404, detail=f"profile '{profile_name}' not found")
         text = (payload.description or "").strip()

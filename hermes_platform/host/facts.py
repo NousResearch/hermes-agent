@@ -219,6 +219,60 @@ def cpu_vendor() -> str:
     return parse_cpuinfo_vendor(_read_text("/proc/cpuinfo"))
 
 
+# x86-64-v2 psABI feature set (required by NumPy 2.4+ x86_64 wheels).
+_X86_64_V2_FLAGS = frozenset({"cx16", "lahf_lm", "popcnt", "sse4_1", "sse4_2", "ssse3"})
+_PF_SSE4_2_INSTRUCTIONS_AVAILABLE = 38
+
+
+def parse_cpuinfo_flags(text: str) -> frozenset[str]:
+    """Return the first ``flags`` token set from ``/proc/cpuinfo`` text, or empty when absent."""
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        if key.strip().lower() == "flags":
+            return frozenset(value.lower().split())
+    return frozenset()
+
+
+def _windows_has_sse4_2() -> bool | None:
+    import ctypes
+    from ctypes import wintypes
+
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return None
+    kernel32 = win_dll("kernel32", use_last_error=True)
+    probe = getattr(kernel32, "IsProcessorFeaturePresent", None)
+    if probe is None:
+        return None
+    probe.argtypes = [wintypes.DWORD]
+    probe.restype = wintypes.BOOL
+    return bool(probe(_PF_SSE4_2_INSTRUCTIONS_AVAILABLE))
+
+
+@functools.cache
+def has_x86_64_v2() -> bool:
+    """Return whether this host supports the x86-64-v2 ISA baseline (SSE4.2 / POPCNT).
+
+    Non-amd64 hosts return ``True`` (the x86-64-v2 constraint does not apply). Unreadable
+    probes fail open so restricted containers are not downgraded unnecessarily.
+    """
+    if process_arch() != "amd64":
+        return True
+    if sys.platform == "win32":
+        try:
+            present = _windows_has_sse4_2()
+        except (AttributeError, OSError, TypeError, ValueError):
+            return True
+        return True if present is None else present
+    if sys.platform == "darwin":
+        sse4_2 = _sysctl_int(b"hw.optional.sse4_2")
+        return True if sse4_2 is None else sse4_2 == 1
+    flags = parse_cpuinfo_flags(_read_text("/proc/cpuinfo"))
+    return True if not flags else _X86_64_V2_FLAGS <= flags
+
+
 def parse_meminfo_total(text: str) -> int | None:
     """Return ``MemTotal`` from ``/proc/meminfo`` text, in bytes."""
     for line in text.splitlines():
@@ -462,6 +516,6 @@ def interactive_session() -> bool:
 
 def clear_caches() -> None:
     """Clear every cached host fact."""
-    for fact in (os_family, machine_name, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,
-                 nvidia_gpus, _windows_display_adapters):
+    for fact in (os_family, machine_name, process_arch, native_arch, cpu_model, cpu_vendor, has_x86_64_v2,
+                 ram_total_bytes, gpu_class, nvidia_gpus, _windows_display_adapters):
         fact.cache_clear()

@@ -314,3 +314,48 @@ def test_in_flight_socket_debt_survives_split_then_adoption(action):
     assert adopted["profiles"] == {"default": pid}
     assert adopted["stop_prepared"] == [key]
     assert record.split_draining(record.drop_never_stopped(adopted))["profiles"] == {"default": pid}
+
+
+@pytest.mark.parametrize("mode", ["unmapped-replacement", "mapped-replacement"])
+def test_retry_ignores_adopted_unmapped_debt_when_probing_listeners(tmp_path, action, monkeypatch, mode):
+    from hermes_cli import main
+
+    pid = os.getpid()
+    home = tmp_path / "unmapped"
+    home.mkdir()
+    stale = {"pid": 5000001, "argv": ["hermes", "gateway"], "home": str(home), "ct": 1, "host": False}
+    record.write({
+        "pause_id": "prior-pause", "profiles": {}, "unmapped": [stale],
+        "identities": {"5000001": "ct:0.000"}, "stop_requested": ["5000001"], "stop_sent": ["5000001"],
+    }, owner=record.UNOWNED)
+    profiles = {pid: SimpleNamespace(profile="extra", path=home)} if mode == "mapped-replacement" else {}
+    monkeypatch.setattr(main, "_is_windows", lambda: True)
+    monkeypatch.setattr(windows, "_discover_windows_gateways", lambda: (profiles, [], set(), [pid]))
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.gateway_pid_home", lambda p: str(home) if p == pid else None)
+    monkeypatch.setattr("hermes_cli.gateway._capture_gateway_argv", lambda p: ["hermes", "gateway"])
+    monkeypatch.setattr("hermes_cli.gateway_restart_env.restart_argv_is_host_gateway", lambda *a, **k: False)
+    monkeypatch.setattr(windows, "_record_attested_cold_start_profiles", lambda *a: None)
+    monkeypatch.setattr(main, "_venv_launcher_ancestors", lambda pids: [])
+    monkeypatch.setattr(main, "_wait_for_windows_update_gateway_exit", lambda pids, timeout: set())
+    monkeypatch.setattr("gateway.status.terminate_pid", lambda *a, **k: pytest.fail("unexpected termination"))
+    paused = []
+
+    def exchange(path, verb, **kwargs):
+        assert path == home
+        if verb == "identify":
+            return {"pid": pid}, True
+        if verb == "pause-for-update":
+            paused.append(kwargs.get("params"))
+            return {"pid": pid, "pausing": True, "drain_timeout": 0.0}, True
+        return {"pid": pid, "active_agents": 0, "active_work": []}, True
+
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control_checked", exchange)
+    token = windows._pause_windows_gateways_for_update(force=True)
+    assert token is not None
+    assert paused == [{"force": True}]
+    assert stale in token["unmapped"]
+    if mode == "mapped-replacement":
+        assert token["profiles"] == {"extra": pid}
+    else:
+        assert any(u["pid"] == pid and u["home"] == str(home) for u in token["unmapped"])
+

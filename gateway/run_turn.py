@@ -9,6 +9,7 @@ from pm import install_hint
 import logging
 from typing import TYPE_CHECKING
 import asyncio
+import codecs
 import dataclasses
 import inspect
 import json
@@ -698,10 +699,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                         return self._proxy_error_result(t("gateway.proxy.http_error", status=resp.status, error=error_text[:300]))
 
                     buffer = ""
+                    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                     async for chunk in resp.content.iter_any():
                         if not _run_still_current():
                             return _stale_result("stream")
-                        buffer += chunk.decode("utf-8", errors="replace")
+                        buffer += decoder.decode(chunk)
                         while "\n" in buffer:
                             line, buffer = buffer.split("\n", 1)
                             if _consume_sse_line(line):
@@ -712,14 +714,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                             break
                         if len(buffer) > _GATEWAY_PROXY_SSE_BUFFER_MAX_CHARS:
                             raise ValueError("Proxy SSE stream exceeded max buffer size without a line boundary")
-                    # The final SSE frame may not be newline-terminated: flush the residual
-                    # buffer after EOF instead of silently dropping its content.
+                    # Flush the decoder and a final SSE frame that may lack a newline.
+                    buffer += decoder.decode(b"", final=True)
                     if not saw_done and buffer:
                         saw_done = _consume_sse_line(buffer)
                     if not saw_done:
-                        # Clean EOF without [DONE] — the upstream dropped the response
-                        # mid-stream. Keep any partial text but say so instead of
-                        # presenting the truncation as a complete answer.
+                        # EOF without [DONE]: keep partial text but flag the truncation.
                         logger.warning(
                             "Proxy SSE stream from %s ended without [DONE] — response may be truncated "
                             "(%d chars received)", safe_proxy_url_for_log(proxy_url), len(full_response),

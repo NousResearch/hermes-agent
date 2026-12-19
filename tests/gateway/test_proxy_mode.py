@@ -1,5 +1,6 @@
 """Tests for gateway proxy mode — forwarding messages to a remote API server."""
 
+import json
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -432,6 +433,41 @@ class TestStreamingResilience:
                     )
 
         assert result["final_response"] == "Hello world"
+
+    @pytest.mark.asyncio
+    async def test_multibyte_char_split_across_chunks_is_preserved(self, monkeypatch):
+        """aiohttp's iter_any() cuts on arbitrary byte boundaries. A proxy that
+        emits raw UTF-8 (ensure_ascii=False) can have a 3-byte CJK character or
+        a 4-byte emoji straddle two chunks; per-chunk decoding turned each half
+        into U+FFFD."""
+        monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
+        monkeypatch.delenv("GATEWAY_PROXY_KEY", raising=False)
+        runner = _make_runner()
+        source = _make_source()
+
+        # Cut one byte into 好 (3 bytes) and again inside the emoji (4 bytes).
+        raw = json.dumps({"choices": [{"delta": {"content": "你好 😀"}}]}, ensure_ascii=False)
+        frame = f"data: {raw}\n\ndata: [DONE]\n\n".encode()
+        cut1 = frame.index("好".encode()) + 1
+        cut2 = frame.index("😀".encode()) + 2
+        resp = _FakeSSEResponse(
+            status=200,
+            sse_chunks=[frame[:cut1], frame[cut1:cut2], frame[cut2:]],
+        )
+        session = _FakeSession(resp)
+
+        with patch("gateway.run._load_gateway_config", return_value={}):
+            with _patch_aiohttp(session):
+                with patch("aiohttp.ClientTimeout"):
+                    result = await runner._run_agent_via_proxy(
+                        message="hi",
+                        context_prompt="",
+                        history=[],
+                        source=source,
+                        session_id="test",
+                    )
+
+        assert result["final_response"] == "你好 😀"
 
     @pytest.mark.asyncio
     async def test_eof_without_done_and_no_content_is_an_error(self, monkeypatch):

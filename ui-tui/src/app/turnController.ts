@@ -10,6 +10,7 @@ import {
 } from '../config/timing.js'
 import { t } from '../i18n/runtime.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
+import { $turnOutcome, completionOutcome, errorOutcome } from '../lib/programStatus.js'
 import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import {
@@ -375,7 +376,7 @@ class TurnController {
   // while `interrupted`) instead of racing the still-unwinding turn — the race
   // duplicated the user bubble, leaked a "queued: …" note, and surfaced the
   // cancelled turn's "[interrupted]" reply.
-  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean } = {}) {
+  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean; userStop?: boolean } = {}) {
     if (gw.isCanonical) {
       const destination = captureDestination()
       const info = getUiState().info
@@ -390,7 +391,9 @@ class TurnController {
 
       try {
         const response = await gw.request<SessionInterruptResponse>('session.interrupt', {
-          session_id: sid, execution_generation: info?.execution_generation
+          session_id: sid, execution_generation: info?.execution_generation,
+          // Ink stops the goal, not the FIFO. Older owners reject even an explicit false.
+          ...(opts.userStop && typeof info?.queue_held === 'boolean' ? { hold_queue: false } : {})
         })
 
         // An already-settled handle is a successful no-op, not a cancelled turn.
@@ -675,10 +678,11 @@ class TurnController {
     })
   }
 
-  recordError() {
+  recordError(reason?: string) {
     // A failed turn discards the whole unsealed turn (flushed segments AND the
     // streaming tail) — unlike recordMessageComplete, which must keep the tail
     // (#61520), and interruptTurn, which preserves it as `partial`.
+    $turnOutcome.set(errorOutcome(reason))
     this.idle()
     this.clearReasoning()
     this.clearStatusTimer()
@@ -793,6 +797,8 @@ class TurnController {
       void this.persistSpawnTree?.(finishedSubagents, sessionId)
     }
 
+    // Before idle() drops busy, so the terminal reads done/error, never a passing idle.
+    $turnOutcome.set(completionOutcome(wasInterrupted, payload))
     this.idle()
     this.clearReasoning()
     this.turnTools = []
@@ -806,7 +812,8 @@ class TurnController {
     // idle() flips busy=false so applyNotice() reaches the visible slot.
     this.flushPendingNotice()
 
-    return { finalMessages, finalText, interruptedReply, wasInterrupted }
+    // The whole answer (reasoning stripped), also when its head already rendered as an interim.
+    return { finalMessages, finalText, interruptedReply, spokenText: split.text, wasInterrupted }
   }
 
   recordMessageDelta({ text }: { rendered?: string | null; text?: string | null }) {
@@ -1043,6 +1050,7 @@ class TurnController {
     // Session boundary: drop notice state so session A's sticky can't bleed
     // into session B (R3-H5). reset()/fullReset() CLEAR — they never flush.
     this.clearNoticeState()
+    $turnOutcome.set(null)
     patchTurnState({ activity: [], outcome: '' })
   }
 
@@ -1087,6 +1095,7 @@ class TurnController {
   }
 
   startMessage() {
+    $turnOutcome.set(null)
     this.endReasoningPhase()
     this.clearReasoning()
     this.activeTools = []

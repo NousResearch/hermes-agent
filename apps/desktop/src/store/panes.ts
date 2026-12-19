@@ -1,4 +1,4 @@
-import { computed, type ReadableAtom } from 'nanostores'
+import { computed, onStop, type ReadableAtom } from 'nanostores'
 
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { Codecs } from '@/lib/persisted'
@@ -59,8 +59,15 @@ function memoized<T>(
   let cached = cache.get(id)
 
   if (!cached) {
-    cached = computed($paneStates, states => selector(states[id]))
-    cache.set(id, cached)
+    const store = computed($paneStates, states => selector(states[id]))
+    // Closed session tiles mint fresh pane ids; release them once unsubscribed.
+    onStop(store, () => {
+      if (cache.get(id) === store) {
+        cache.delete(id)
+      }
+    })
+    cache.set(id, store)
+    cached = store
   }
 
   return cached
@@ -126,7 +133,22 @@ export function setPaneHeightOverride(id: string, height: number | undefined) {
   $paneStates.set({ ...current, [id]: { ...existing, heightOverride: height } })
 }
 
-export const clearPaneWidthOverride = (id: string) => setPaneWidthOverride(id, undefined)
+type PaneWidthResetListener = (id: string | null) => void
+
+const widthResetListeners = new Set<PaneWidthResetListener>()
+
+export function onPaneWidthReset(listener: PaneWidthResetListener): () => void {
+  widthResetListeners.add(listener)
+
+  return () => {
+    widthResetListeners.delete(listener)
+  }
+}
+
+export const clearPaneWidthOverride = (id: string) => {
+  setPaneWidthOverride(id, undefined)
+  widthResetListeners.forEach(listener => listener(id))
+}
 export const clearPaneHeightOverride = (id: string) => setPaneHeightOverride(id, undefined)
 
 /** Drop every pane's drag-resize override (open state untouched). Layout
@@ -148,6 +170,8 @@ export function clearAllPaneSizeOverrides() {
   if (changed) {
     $paneStates.set(next)
   }
+
+  widthResetListeners.forEach(listener => listener(null))
 }
 
 export const getPaneStateSnapshot = (id: string) => $paneStates.get()[id]

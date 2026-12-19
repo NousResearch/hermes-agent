@@ -232,14 +232,19 @@ def gateway_pid_foreign_checkout(pid: int) -> str | None:
     return _foreign_of(_source_checkouts(argv, interpreter))
 
 
+def systemd_exec_start_argv(text: str) -> list[str]:
+    """The first ``ExecStart=`` command of systemd unit *text* as argv; ``[]`` when there is none."""
+    for line in text.splitlines():
+        if line.startswith("ExecStart="):
+            return shlex.split(line[len("ExecStart="):].lstrip("-@:+!"))
+    return []
+
+
 def _definition_command(path: Path) -> list[str]:
     if path.suffix == ".plist":
         args = plistlib.loads(path.read_bytes()).get("ProgramArguments")
         return [str(arg) for arg in args] if isinstance(args, list) else []
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
-        if line.startswith("ExecStart="):
-            return shlex.split(line[len("ExecStart="):].lstrip("-@:+!"))
-    return []
+    return systemd_exec_start_argv(path.read_text(encoding="utf-8-sig"))
 
 
 def definition_foreign_checkout(path) -> str | None:

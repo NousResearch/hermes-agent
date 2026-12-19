@@ -88,6 +88,25 @@ describe('resolveVersionStatus', () => {
     expect(backend().unknown).toBe(true)
   })
 
+  it('keeps an active backend waiting or available-update pill visible when the version is unknown', () => {
+    const waiting = backend({
+      applying: true,
+      version: 'unknown',
+      waitingHint: 'waiting · 1',
+      waitingTooltip: 'Backend update waiting on 1 active task — click to view'
+    })
+
+    expect(waiting.unknown).toBe(false)
+    expect(waiting.label).toBe('Backend · waiting · 1')
+    expect(waiting.tooltip).toBe('Backend update waiting on 1 active task — click to view')
+
+    const available = backend({ behind: 3, version: 'unknown' })
+
+    expect(available.unknown).toBe(false)
+    expect(available.hasUpdate).toBe(true)
+    expect(available.label).toBe('Backend (+3)')
+  })
+
   it('stable channel: releases use the update word, never a commit count', () => {
     const label = client({ behind: 4, updateAvailable: true, channel: 'stable', version: '0.4.2' }).label
     expect(label).toBe('v0.4.2 (update)')

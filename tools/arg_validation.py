@@ -38,8 +38,11 @@ def _closed_parameters(entry: Optional[ToolEntry]) -> Optional[dict]:
 def _served_parameters(entry: ToolEntry, params: dict) -> Optional[dict]:
     """*params* as the model was served them: the dynamic override decides ``required``, and
     a name declared by either side counts as a parameter. None when the override fails."""
+    override_fn = entry.dynamic_schema_overrides
+    if override_fn is None:
+        return params
     try:
-        live = entry.dynamic_schema_overrides().get("parameters")
+        live = override_fn().get("parameters")
     except Exception:
         logger.debug("Dynamic schema unavailable for %s; skipping argument checks", entry.name, exc_info=True)
         return None
@@ -84,7 +87,9 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     if unknown and entry.dynamic_schema_overrides is not None:
         # A name the served (dynamic) schema adds was offered to the model: never refuse it.
         served = _served_parameters(entry, {**params, "properties": properties})
-        if served is None:
+        # A dynamic schema can also open the object or move properties into branches.
+        if (served is None or served.get("additionalProperties", False) is not False
+                or any(key in served for key in _OPEN_ROOT_KEYWORDS)):
             return None
         properties = served["properties"]
         unknown = [key for key in unknown if key not in properties]
@@ -103,6 +108,8 @@ def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str
     *valid* the declared ones."""
     if (refusal := _closed_schema_refusal(entry, args)) is not None:
         return refusal, [], ""
+    if entry is None:
+        return None, [], ""
     params = _closed_parameters(entry)
     if params is None or not isinstance(args, dict):
         return None, [], ""
@@ -150,4 +157,4 @@ def call_with_arg_checks(entry: Optional[ToolEntry], args: Any, call: Callable[[
     if refusal is not None:
         return refusal
     result = call(args)
-    return flag_unknown_args(result, entry.name, unknown, valid) if unknown else result
+    return flag_unknown_args(result, entry.name, unknown, valid) if (unknown and entry is not None) else result

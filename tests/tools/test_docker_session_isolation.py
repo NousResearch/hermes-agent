@@ -30,8 +30,9 @@ import os
 
 import pytest
 
-from tools import terminal_tool, terminal_tool_backends
-from tools.terminal_tool_lifecycle import is_persistent_env
+from tools import terminal_tool
+from terminal_backends import backends as terminal_tool_backends
+from terminal_backends.lifecycle import is_persistent_env
 
 
 @pytest.fixture(autouse=True)

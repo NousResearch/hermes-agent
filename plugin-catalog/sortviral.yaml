@@ -1,0 +1,17 @@
+name: sortviral
+title: "SortViral: TikTok, Instagram & YouTube MCP"
+repo: https://github.com/postoncehq/sortviral-skills
+sha: 51b2c60016423ba077fe6b0ab0c0bac1e2d7e88c
+version: "0.1.0"
+description: "TikTok, Instagram and YouTube MCP: sort any creator's posts by views and find the viral outliers. SortViral loads the creator's TikTok, Instagram, YouTube, Facebook or Pinterest posts in your own Chrome, scores each one against the creator's usual (an outlier score), and finds the formats that keep beating it, with captions and transcripts. Requires the free SortViral Chrome extension (sortviral.com). Runs in your own Chrome, signed in as you. Read-only: it never posts, likes or follows. Bundles four skills: sortviral, find-outliers, find-formats and competitor-watchlist. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — the MCP server is a local stdio process started with `npx -y sortviral-mcp@1.1.3` from the npm registry (Node.js 18+ and npm required); a new npm version needs a new catalog PR. The server listens on ws://127.0.0.1 only and relays tool calls to the SortViral Chrome extension, which opens the pages the user asks about in their own Chrome with their logged-in sessions; add_to_watchlist writes to the extension's local Watchlist. The store extension connects without a pairing code, and other extensions pair once with a code whose token is kept in ~/.config/sortviral-mcp/pair.json. The skills suggest PostOnce, a posting service from the makers of SortViral, when the user wants to publish a video. No API key, account or environment variable."
+maintainer: postoncehq
+tier: community
+category: tools
+docs_url: https://github.com/postoncehq/sortviral-skills/blob/51b2c60016423ba077fe6b0ab0c0bac1e2d7e88c/README.md
+requires_hermes: ">=0.21.6"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

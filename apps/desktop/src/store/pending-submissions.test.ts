@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
@@ -31,6 +32,27 @@ it('projects resumed runtime pending receipts under durable identity without mak
     .toEqual(info.pending_submissions.map(({ admission_id, user, status }) => ({ id: admission_id, text: user, serverStatus: status })))
   expect(getQueuedPrompts('durable').every(entry => !isSteerableEntry(entry))).toBe(true)
   expect(getQueuedPrompts('runtime')).toEqual([])
+})
+
+it('only a current snapshot can lift an unverified hold, including a return to started', () => {
+  const lost = { admission_id: 'turn', user: 'draft', status: 'unknown' }
+  const held = { ...lost, detached_hold: { first_detected_at: 100, check_deadline_at: 130, remaining_s: 0 } }
+  const fence = (sequence: number) => ({ epoch: 'owner', sequence })
+  const started = { ...lost, status: 'started' }
+
+  reconcilePendingSubmissions('chat', [held], fence(3))
+  reconcilePendingSubmissions('chat', [lost], fence(2))
+  reconcilePendingSubmissions('chat', [started], fence(1))
+  expect(getQueuedPrompts('chat')[0].detachedHold).toBeTruthy()
+  reconcilePendingSubmissions('chat', [started], fence(4))
+  reconcilePendingSubmissions('chat', [held], fence(3))
+  expect(getQueuedPrompts('chat')).toEqual([])
+  expect(readPendingSubmissions('chat').turn.status).toBe('started')
+
+  reconcilePendingSubmissions('other', [held], fence(1))
+  reconcilePendingSubmissions('other', [lost], fence(2))
+  expect(getQueuedPrompts('other')[0].serverStatus).toBe('unknown')
+  expect(getQueuedPrompts('other')[0].detachedHold).toBeUndefined()
 })
 
 it('carries the queued-row controls the owner lists onto the card, and none when it lists none (RT-35)', () => {

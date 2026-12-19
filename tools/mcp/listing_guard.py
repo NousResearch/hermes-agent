@@ -22,6 +22,12 @@ from typing import Any, Callable, Optional, get_args
 
 from pydantic import ValidationError
 
+try:  # the SDK's own correlation rule: a peer-echoed "7" and 7 are one request id
+    from mcp.shared.dispatcher import coerce_request_id as _coerce_request_id
+except ImportError:  # no mcp extra: no MCP session is ever opened, so nothing is guarded
+    def _coerce_request_id(request_id):
+        return request_id
+
 logger = logging.getLogger(__name__)
 
 DroppedTools = list[tuple[str, str]]
@@ -43,6 +49,18 @@ def _versioned_tool_model(version: str) -> Optional[Any]:
     return tool_model
 
 
+def _tool_models(version: str) -> tuple[Any, ...]:
+    """Every model the SDK validates a listed tool with: the negotiated version's wire model, then the
+    version-free ``mcp.types.Tool`` that ``ListToolsResult`` parses into (``ClientSession.send_request``
+    runs both, and a field one tolerates, e.g. ``execution: 42`` on 2026-07-28, the other rejects)."""
+    from mcp.types import Tool  # health: allow PLC0415 -- the mcp SDK is an optional extra
+
+    versioned = _versioned_tool_model(version)
+    if versioned is None:
+        return ()
+    return (versioned,) if versioned is Tool else (versioned, Tool)
+
+
 def _error_summary(exc: Any) -> str:
     first = exc.errors()[0]
     path = ".".join(str(part) for part in first.get("loc", ()))
@@ -54,13 +72,14 @@ def drop_invalid_tools(result: dict[str, Any], version: str) -> DroppedTools:
     """Remove, in place, the tools the SDK would reject; return ``[(name, reason), ...]``.
 
     Each tool is validated alone, so a broken page-level field neither hides nor condemns a tool."""
-    tool_model = _versioned_tool_model(version)
-    if tool_model is None:
+    models = _tool_models(version)
+    if not models:
         return []
     kept, dropped = [], []
     for index, tool in enumerate(result["tools"]):
         try:
-            tool_model.model_validate(tool, by_name=False)
+            for model in models:
+                model.model_validate(tool, by_name=False)
         except ValidationError as exc:
             name = tool.get("name") if isinstance(tool, dict) else None
             label = name if isinstance(name, str) and name else f"<tools[{index}]>"
@@ -104,7 +123,7 @@ class GuardedWriteStream(_StreamProxy):
         message = getattr(item, "message", None)
         method, request_id = getattr(message, "method", None), getattr(message, "id", None)
         if isinstance(method, str) and isinstance(request_id, (int, str)):
-            self._pending[request_id] = method
+            self._pending[_coerce_request_id(request_id)] = method
             while len(self._pending) > _MAX_PENDING_REQUESTS:
                 self._pending.popitem(last=False)
         await self._inner.send(item)
@@ -140,7 +159,7 @@ class ToolListingGuard(_StreamProxy):
         request_id = getattr(message, "id", None)
         if not isinstance(request_id, (int, str)) or getattr(message, "method", None) is not None:
             return item  # a notification or a server-originated request
-        method = self._pending.pop(request_id, None)
+        method = self._pending.pop(_coerce_request_id(request_id), None)
         result = getattr(message, "result", None)
         if method is None or not isinstance(result, dict):
             return item  # an unknown request, or an error response the SDK judges itself

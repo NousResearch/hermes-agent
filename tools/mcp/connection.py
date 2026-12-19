@@ -135,6 +135,9 @@ class MCPServerTask:
         # Tools the server offered but the tool-listing guard discarded because their definition
         # fails the SDK's wire schema: ``{tool_name: reason}``. Reset on every (re)discovery.
         self._dropped_tools: dict[str, str] = {}
+        # Guard verdicts of the tools/list fetch in progress; published to ``_dropped_tools`` only when
+        # that fetch succeeds, so a failed refresh or a keepalive re-list never rewrites the status.
+        self._listing_drops: dict[str, str] = {}
         self._parked_tool_names: set[str] = set()
         self._adopter_tool_names: dict[str, set[str]] = {}
         self._in_connect_attempt: bool = False
@@ -300,8 +303,9 @@ class MCPServerTask:
                     logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
                     return
                 # Under the RPC lock so a queued refresh can't mix its guard verdicts into this fetch's.
-                self._dropped_tools = {}
+                self._listing_drops = {}
                 new_mcp_tools = await _paginate_full_list(session.list_tools, "tools", self.name)
+                self._dropped_tools = self._listing_drops
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
@@ -1125,9 +1129,9 @@ class MCPServerTask:
         )
 
     def _record_dropped_tools(self, dropped) -> None:
-        """Remember guard-dropped tools so status can show what went missing."""
+        """Remember guard-dropped tools of the fetch in progress; the fetch publishes them on success."""
         for name, reason in dropped:
-            self._dropped_tools[name] = reason
+            self._listing_drops[name] = reason
 
     async def _serve_transport(self, transport_cm, label: str, connect_timeout: float) -> str:
         try:
@@ -1369,9 +1373,10 @@ class MCPServerTask:
         else:
             async with self._rpc_lock:
                 self._list_cache_meta = {}
-                self._dropped_tools = {}  # under the lock: a queued refresh can't mix verdicts in
+                self._listing_drops = {}  # under the lock: a queued refresh can't mix verdicts in
                 self._tools = await _paginate_full_list(
                     self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
+                self._dropped_tools = self._listing_drops
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:

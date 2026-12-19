@@ -35,7 +35,9 @@ async def _fake_server(recv, send):
                 "tools/list": {"tools": [copy.deepcopy(GOOD), copy.deepcopy(BROKEN)]},
                 CUSTOM_METHOD: copy.deepcopy(CUSTOM_RESULT),
             }.get(msg.method, {})
-            await send.send(SessionMessage(message=types.JSONRPCResponse(jsonrpc="2.0", id=msg.id, result=result)))
+            # Echo the tools/list id stringified: the SDK still correlates "7" with 7, so must the guard.
+            reply_id = str(msg.id) if msg.method == "tools/list" else msg.id
+            await send.send(SessionMessage(message=types.JSONRPCResponse(jsonrpc="2.0", id=reply_id, result=result)))
 
 
 async def _run(use, *, guarded):

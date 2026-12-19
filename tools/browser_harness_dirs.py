@@ -74,9 +74,10 @@ def harness_owner(env: dict) -> str:
 
 
 def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
-    """The CDP ``targetId`` of the tab the daemon behind ``env`` is attached to (the harness's own
-    ``current_tab`` IPC request), or None when no daemon answers. browser_vault fills prefer this tab:
-    on a shared CDP browser the first same-origin tab can be another session's."""
+    """Read the owner's existing target without creating one. Unlike ``current_tab``,
+    ``connection_status`` never opens a blank tab for an owner without a current page.
+    The daemon checks the target with CDP; a closed target gives an error, a blank one
+    still has a target_id even though its page summary is null."""
     import json
     import socket
 
@@ -92,7 +93,7 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
             conn.connect(str(harness_pid_file(env, ".sock").resolve()))
         with conn:
             conn.settimeout(timeout)
-            req = {"meta": "current_tab", "owner": harness_owner(env), **({"token": token} if token else {})}
+            req = {"meta": "connection_status", "owner": harness_owner(env), **({"token": token} if token else {})}
             conn.sendall((json.dumps(req) + "\n").encode())
             data = b""
             while not data.endswith(b"\n") and len(data) < 1 << 16:
@@ -103,7 +104,7 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
         reply = json.loads(data or b"{}")
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    target = reply.get("targetId") if isinstance(reply, dict) else None
+    target = reply.get("target_id") if isinstance(reply, dict) and not reply.get("error") else None
     return target if isinstance(target, str) and target else None
 
 

@@ -11,6 +11,7 @@ from Hermes at import time and touches the harness only through the helpers modu
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -146,32 +147,71 @@ def _record_target(log_path: str, tid: Any) -> None:
             pass
 
 
-def _created_tabs(helpers: Any) -> set[str]:
-    # The daemon atomically publishes owner state before replying. Ownership alone is not
-    # creation: switch_tab can attach to a user's blank tab that new_tab(url) then reuses.
+def _owner_tabs(helpers: Any) -> tuple[Optional[str], set[str]] | None:
+    # The daemon publishes this atomically before replying. A taken user tab can be current
+    # but is never in created. A corrupt/unreadable snapshot is not an empty baseline.
     try:
         state = json.loads(helpers.ipc.state_path(helpers.NAME).read_text(encoding="utf-8-sig"))
-        created = state.get(helpers.OWNER, {}).get("created")
-        return set(created) if isinstance(created, list) else set()
-    except (OSError, ValueError, AttributeError, TypeError):
-        return set()
+    except FileNotFoundError:
+        return None, set()
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict):
+        return None
+    if helpers.OWNER not in state:
+        return None, set()
+    owner = state[helpers.OWNER]
+    if not isinstance(owner, dict):
+        return None
+    created, current = owner.get("created"), owner.get("current")
+    if not isinstance(created, list) or not all(isinstance(tid, str) for tid in created):
+        return None
+    if current is not None and not isinstance(current, str):
+        return None
+    return current, set(created)
 
 
 def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
-    # Since 0.1.16 new_tab uses daemon IPC rather than cdp. Track its reply before
-    # goto_url runs so a failed navigation doesn't strand the newly created tab.
+    # 0.1.16 allocates tabs inside the daemon, including on the first page command.
+    # Only attribute a creation in this request, never the owner's whole set of tabs.
+    from browser_harness import admin  # health: allow PLC0415 -- only the harness child needs admin; optional on older host Pythons
+
     send = helpers._send
+    if not hasattr(helpers.ipc, "state_path"):  # older harness: creation goes through cdp
+        return send
+    owner_key = hashlib.sha256(helpers.OWNER.encode()).hexdigest()[:16]
+    lock_path = helpers.ipc.state_path(helpers.NAME).with_suffix(f".{owner_key}.creation.lock")
 
     def tracked_send(req, *args, **kwargs):
-        if req.get("meta") != "new_tab":
+        meta = req.get("meta")
+        method = req.get("method")
+        implicit = meta in ("current_tab", "session") or (
+            isinstance(method, str) and not method.startswith("Target.") and not req.get("session_id"))
+        if meta != "new_tab" and not implicit:
             return send(req, *args, **kwargs)
-        reuse = req.get("reuse")
-        before = _created_tabs(helpers) if reuse else set()
-        result = send(req, *args, **kwargs)
-        tid = result.get("target_id")
-        if not reuse or tid in _created_tabs(helpers) - before:
-            _record_target(log_path, tid)
-        return result
+        if implicit and (owner := _owner_tabs(helpers)) and owner[0]:
+            return send(req, *args, **kwargs)  # already attached: no allocation
+
+        # Two tasks may share a daemon AND owner. Serialize cold allocation against new_tab
+        # across CLI processes using the harness's portable lock on a separate file.
+        lock = admin._spawn_lock(helpers.NAME)
+        lock.path = lock_path
+        with lock:
+            if lock.fd is None:
+                raise TimeoutError("Browser tab allocation busy; no request sent")
+            before = _owner_tabs(helpers)
+            result = {}
+            try:
+                result = send(req, *args, **kwargs)
+                return result
+            finally:
+                # Even a failed screenshot or navigation can leave a new tab behind.
+                if meta == "new_tab" and not req.get("reuse"):
+                    _record_target(log_path, result.get("target_id"))
+                elif before is not None and (after := _owner_tabs(helpers)):
+                    tid = result.get("target_id") if meta == "new_tab" else result.get("targetId", after[0])
+                    if isinstance(tid, str) and tid in after[1] - before[1] and (meta == "new_tab" or not before[0]):
+                        _record_target(log_path, tid)
 
     return tracked_send
 

@@ -60,6 +60,12 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
 
     h.cdp = cdp
     def send(req, **kwargs):
+        if req.get("meta") == "current_tab" or req.get("method") == "Page.captureScreenshot":
+            h.ipc.state_path(h.NAME).write_text(json.dumps({
+                h.OWNER: {"current": "IMPLICIT", "created": ["IMPLICIT"]},
+                "sibling": {"current": "OTHER", "created": ["OTHER"]},
+            }))
+            return {"targetId": "IMPLICIT", "url": "about:blank", "title": ""}
         if req.get("meta") != "new_tab":
             return {}
         # Like the daemon, publish creation separately: a reused blank user tab is owned, not created.
@@ -178,6 +184,22 @@ print('CREATED', log.read_text().splitlines()[len(before):])
 """)
     assert result.get("success") is True, result
     assert "CREATED ['T2']" in result.get("output", "") + result.get("stdout", ""), result
+
+
+@pytest.mark.parametrize("request_code", ["dict(meta='current_tab')", "dict(method='Page.captureScreenshot')"])
+def test_implicit_creation_is_attributed_once_to_the_requesting_owner(run_exec, request_code):
+    result, _, _ = run_exec(True, code=f"""
+import os
+from pathlib import Path
+import browser_harness.helpers as h
+log = Path(os.environ['HERMES_BROWSER_CREATED_TARGETS_FILE'])
+before = log.read_text().splitlines()
+h._send({request_code})
+h._send({request_code})
+print('CREATED', log.read_text().splitlines()[len(before):])
+""")
+    assert result.get("success") is True, result
+    assert "CREATED ['IMPLICIT']" in result.get("output", "") + result.get("stdout", ""), result
 
 
 def test_cloud_new_tab_survives_a_provider_rejecting_activation(run_exec):

@@ -28,9 +28,16 @@ def no_stage(entry):
 
 
 class FakeGh:
-    def __init__(self, existing_pr=None, branch_exists=False, entry=ENTRY, stale=None, patch=STALE_PATCH, commit_author=BOT):
-        self.calls, self.existing_pr, self.branch_exists = [], existing_pr, branch_exists
-        self.entry, self.stale, self.patch, self.commit_author = entry, stale, patch, commit_author
+    def __init__(self, branch_exists=False, entry=ENTRY, stale=None, patch=STALE_PATCH, commit_author=BOT):
+        self.calls, self.pr = [], None
+        self.entries = {CORE_HEAD: entry}
+        if branch_exists:
+            self.entries[f"{pin.BRANCH}-{OLD}"] = entry
+        self.stale, self.patch, self.commit_author = stale, patch, commit_author
+
+    @property
+    def branch_exists(self):
+        return f"{pin.BRANCH}-{OLD}" in self.entries
 
     def writes(self):
         return [c for c in self.calls if c[0] != "GET"]
@@ -38,7 +45,7 @@ class FakeGh:
     def __call__(self, method, path, **fields):
         self.calls.append((method, path, fields))
         if method == "GET" and path.endswith(pin.ENTRY):
-            return {"content": base64.b64encode(self.entry.encode()).decode(), "sha": "blobsha"}
+            return {"content": base64.b64encode(self.entries[fields["ref"]].encode()).decode(), "sha": "blobsha"}
         if method == "GET" and "git/ref/heads/main" in path:
             return {"object": {"sha": CORE_HEAD}}
         if method == "GET" and path.endswith(f"/git/matching-refs/heads/{pin.BRANCH}-"):
@@ -55,9 +62,18 @@ class FakeGh:
         if method == "GET" and "/compare/" in path:
             return {"files": [{"filename": pin.ENTRY, "status": "modified"}]}
         if method == "GET" and path.endswith("/pulls"):
-            return [{"number": 7, "head": {"repo": {"full_name": pin.REPO}}, "title": "previous", "body": ""}] if self.existing_pr else []
+            return [self.pr] if self.pr else []
+        if method == "POST" and path.endswith("/git/refs"):
+            self.entries[fields["ref"].removeprefix("refs/heads/")] = self.entries[fields["sha"]]
+        if method == "PUT" and path.endswith(pin.ENTRY):
+            assert fields["branch"] in self.entries
+            self.entries[fields["branch"]] = base64.b64decode(fields["content"]).decode()
         if method == "POST" and path.endswith("/pulls"):
-            return {"number": 9}
+            self.pr = {"number": 9, "head": {"repo": {"full_name": pin.REPO}},
+                       "title": fields["title"], "body": fields["body"]}
+            return self.pr
+        if method == "PATCH" and path.endswith("/pulls/9"):
+            self.pr.update(fields)
         return {}
 
 
@@ -81,11 +97,18 @@ def test_opens_a_pr_with_one_commit_on_the_fixed_branch():
     assert "+288 translated" in created[2]["body"] and created[2]["base"] == "main"
 
 
-def test_a_rerun_preserves_the_branch_and_updates_the_open_pr():
-    gh = FakeGh(existing_pr=True, branch_exists=True)
-    assert pin.open_pin_pr(gh, NEW, MANIFEST, "", stage=no_stage) == "updated PR #7"
-    assert not any(c[0] == "PATCH" and "git/refs" in c[1] for c in gh.calls)
-    assert not any(c[0] == "POST" and c[1].endswith("/pulls") for c in gh.calls)
+def test_rerun_preserves_the_branch_and_updates_only_for_a_new_candidate():
+    gh = FakeGh()
+    assert pin.open_pin_pr(gh, NEW, MANIFEST, "", stage=no_stage) == "opened PR #9"
+    gh.calls.clear()
+    assert pin.open_pin_pr(gh, NEW, MANIFEST, "", stage=no_stage) == "PR #9 already up to date"
+    assert not gh.writes()
+    newer = "f" * 40
+    manifest = MANIFEST.replace("0.1.1", "0.1.2")
+    assert pin.open_pin_pr(gh, newer, manifest, "", stage=no_stage) == "updated PR #9"
+    assert [method for method, _, _ in gh.writes()] == ["PUT", "PATCH"]
+    assert gh.entries[CORE_HEAD] == ENTRY
+    assert newer in gh.entries[f"{pin.BRANCH}-{OLD}"] and newer in gh.pr["body"]
 
 
 def test_branch_creation_failure_is_not_a_reuse_signal():
@@ -101,7 +124,11 @@ def test_branch_creation_failure_is_not_a_reuse_signal():
     assert all(method == "GET" for method, _, _ in core.calls)
 
 
-def test_refuses_unrelated_branch_edits():
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_refuses_unrelated_branch_edits(tmp_path, monkeypatch, dry_run):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "plugin-catalog").mkdir()
+    (tmp_path / pin.ENTRY).write_text(ENTRY)
     core = FakeGh(branch_exists=True)
 
     def gh(method, path, **fields):
@@ -110,8 +137,20 @@ def test_refuses_unrelated_branch_edits():
         return core(method, path, **fields)
 
     with pytest.raises(ValueError, match="unrelated changes"):
-        pin.open_pin_pr(gh, NEW, MANIFEST, "", stage=no_stage)
-    assert not any(method in ("PUT", "PATCH") for method, _, _ in core.calls)
+        pin.open_pin_pr(gh, NEW, MANIFEST, "", dry_run=dry_run, stage=no_stage)
+    assert not core.writes()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_rejects_an_unexpected_pr_before_updating_the_branch(tmp_path, monkeypatch, dry_run):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "plugin-catalog").mkdir()
+    (tmp_path / pin.ENTRY).write_text(ENTRY)
+    gh = FakeGh(branch_exists=True)
+    gh.pr = {"head": {"repo": {"full_name": "other/repo"}}}
+    with pytest.raises(ValueError, match="unexpected pin PR source"):
+        pin.open_pin_pr(gh, NEW, MANIFEST, "", dry_run=dry_run, stage=no_stage)
+    assert not gh.writes()
 
 
 def test_nothing_to_do_when_already_pinned():

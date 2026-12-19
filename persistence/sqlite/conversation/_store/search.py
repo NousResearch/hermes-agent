@@ -76,16 +76,9 @@ _SEARCH_SELECT_TAIL = "m.timestamp, m.tool_name, s.source, s.model, s.started_at
 _LIKE_SNIPPET_SQL = "substr(m.content, max(1, instr(m.content, ?) - 40), 120) AS snippet"
 
 
-_LIKE_ANY_COLUMN_SQL = (
-    "(m.content LIKE ? ESCAPE '\\' OR m.tool_name LIKE ? ESCAPE '\\' OR m.tool_calls LIKE ? ESCAPE '\\')"
-)
-
-
-_LIKE_COALESCED_COLUMN_SQL = (
-    "(COALESCE(m.content, '') LIKE ? ESCAPE '\\' OR "
-    "COALESCE(m.tool_name, '') LIKE ? ESCAPE '\\' OR "
-    "COALESCE(m.tool_calls, '') LIKE ? ESCAPE '\\')"
-)
+# Columns the LIKE routes match a term against. tool_calls is last: it holds json.dumps output, which writes
+# every non-ASCII character as a \uXXXX escape, so a term holding one can never occur in it.
+_LIKE_COLUMNS = ("m.content", "m.tool_name", "m.tool_calls")
 
 
 _FTS_RANK_ORDER_BY = "ORDER BY rank"
@@ -129,9 +122,13 @@ def _quote_fts_tokens(raw_query: str) -> str:
     )
 
 
-def _like_params(term: str) -> list[str]:
-    """One ``%term%`` bind per column of ``_LIKE_ANY_COLUMN_SQL``."""
-    return [f"%{_escape_like(term)}%"] * 3
+def _like_term_sql(term: str, *, coalesce: bool = False) -> tuple[str, list[str]]:
+    """``(col LIKE ? OR ...)`` over the ``_LIKE_COLUMNS`` *term* can occur in, with one ``%term%`` bind per
+    column. A non-ASCII term skips tool_calls: the scan would read that JSON and could never match it.
+    ``coalesce`` reads NULL as '' so a ``NOT`` of the clause stays true for an empty column."""
+    columns = _LIKE_COLUMNS if term.isascii() else _LIKE_COLUMNS[:-1]
+    test = "COALESCE({}, '') LIKE ? ESCAPE '\\'" if coalesce else "{} LIKE ? ESCAPE '\\'"
+    return f"({' OR '.join(test.format(column) for column in columns)})", [f"%{_escape_like(term)}%"] * len(columns)
 
 
 def _strip_cjk_wildcards(raw_query: str) -> str:
@@ -610,8 +607,9 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
             continue
         clauses: list[str] = []
         for term, negated in group:
-            clauses.append(f"NOT {_LIKE_COALESCED_COLUMN_SQL}" if negated else _LIKE_COALESCED_COLUMN_SQL)
-            params.extend(_like_params(term))
+            clause, term_params = _like_term_sql(term, coalesce=True)
+            clauses.append(f"NOT {clause}" if negated else clause)
+            params.extend(term_params)
             if snippet_term is None and not negated:
                 snippet_term = term
         compiled_groups.append(f"({' AND '.join(clauses)})")
@@ -621,11 +619,14 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
 def _search_messages_like_fallback(
     holder: StoreHolder, query: str, *, limit: int, offset: int, sort: Optional[str], **filters) -> list[dict[str, Any]]:
     """Search canonical messages while derived FTS state is stale."""
-    predicate, params, snippet_term = _compile_like_boolean_query(query)
+    predicate, like_params, snippet_term = _compile_like_boolean_query(query)
     if not predicate or snippet_term is None:
         return []
-    where = [f"({predicate})"]
-    _search_filter_clauses(where, params, **filters)
+    where: list[str] = []
+    params: list[Any] = []
+    _search_filter_clauses(where, params, **filters)  # first: see _search_cjk
+    where.append(f"({predicate})")
+    params.extend(like_params)
     order = "ASC" if isinstance(sort, str) and sort.strip().lower() == "oldest" else "DESC"
     return _like_rows(holder, where, [snippet_term, *params, limit, offset],
                            order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
@@ -879,8 +880,11 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
         if matches is not None:
             return matches
     non_op_tokens = _non_operator_tokens(raw_query) or [raw_query]
-    like_params: list = [p for tok in non_op_tokens for p in _like_params(tok)]
-    like_where = [f"({' OR '.join([_LIKE_ANY_COLUMN_SQL] * len(non_op_tokens))})"]
+    # Filters before the LIKE: SQLite tests the terms on a messages row in the order written, so a row the
+    # role filter drops (session_search keeps user/assistant rows; tool output is most of the table) is never
+    # LIKE-matched.
+    like_where: list[str] = []
+    like_params: list = []
     _search_filter_clauses(
         like_where,
         like_params,
@@ -893,6 +897,9 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
         session_ids=route["session_ids"],
         compacted_in_session=route["compacted_in_session"],
     )
+    token_clauses = [_like_term_sql(tok) for tok in non_op_tokens]
+    like_where.append(f"({' OR '.join(clause for clause, _ in token_clauses)})")
+    like_params.extend(p for _, token_params in token_clauses for p in token_params)
     # instr() for the snippet uses the first search token.
     return _like_rows(holder, like_where, [non_op_tokens[0], *like_params, route["limit"], route["offset"]],
                            order_by="ORDER BY m.timestamp DESC", limit_sql="LIMIT ? OFFSET ?")
@@ -909,9 +916,13 @@ def _search_unindexed_gap(holder: StoreHolder, fts_query: str, limit: int, **fil
              if tok and tok.upper() not in _LIKE_SKIP_TOKENS]
     if not terms:
         return []
-    where = ["m.id > ? AND m.id <= ?", *([_LIKE_ANY_COLUMN_SQL] * len(terms))]
-    params: list = [status["indexed"], status["total"], *(p for term in terms for p in _like_params(term))]
-    _search_filter_clauses(where, params, **filters)
+    where = ["m.id > ? AND m.id <= ?"]
+    params: list = [status["indexed"], status["total"]]
+    _search_filter_clauses(where, params, **filters)  # before the LIKE terms: see _search_cjk
+    for term in terms:
+        clause, term_params = _like_term_sql(term)
+        where.append(clause)
+        params.extend(term_params)
     return _like_rows(holder, where, [terms[0], *params, limit], order_by="ORDER BY m.timestamp DESC",
                            limit_sql="LIMIT ?")
 

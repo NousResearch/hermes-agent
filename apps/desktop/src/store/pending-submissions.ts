@@ -94,6 +94,18 @@ function readPendingSubmission(session: string, id: string): PendingSubmission |
     parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
 }
 
+// These receipts help restore the queue, but a full browser store must not block
+// the send or the owner snapshot. Keep the source journal if a move fails.
+function persist(write: () => void): boolean {
+  try {
+    write()
+    return true
+  } catch (error) {
+    console.warn('[pending-submissions] Could not persist receipts', error)
+    return false
+  }
+}
+
 function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): void {
   for (const id of Object.keys(before)) {
     if (!(id in after)) { window.localStorage.removeItem(entryKey(session, id)) }
@@ -157,11 +169,11 @@ function mergeReceipt(held: PendingSubmission | undefined, next: PendingSubmissi
 
 /** Fold a journal kept under `from` into `to` once `from` resolves there (a tip journaled before
  *  its lineage row loaded), so its status, display text and fences keep guarding the card. */
-function adoptJournal(from: string, to: string): void {
+function adoptJournal(from: string, to: string): boolean {
   const stray = from === to ? {} : readPendingSubmissions(from)
 
   if (!Object.keys(stray).length) {
-    return
+    return true
   }
 
   const before = readPendingSubmissions(to)
@@ -171,8 +183,10 @@ function adoptJournal(from: string, to: string): void {
     merged[id] = mergeReceipt(merged[id], entry)
   }
 
-  writeEntries(to, before, merged)
-  writeEntries(from, stray, {})
+  return persist(() => {
+    writeEntries(to, before, merged)
+    writeEntries(from, stray, {})
+  })
 }
 
 // Tip->root lineages whose tip journal tracking already folded. Adoption enumerates the journal,
@@ -185,13 +199,12 @@ export function trackPendingSubmission(storedId: string, entry: PendingSubmissio
   const key = journalKey(storedId)
   const lineage = JSON.stringify([storedId, key])
 
-  if (storedId !== key && !adoptedLineages.has(lineage)) {
-    adoptJournal(storedId, key)
+  if (storedId !== key && !adoptedLineages.has(lineage) && adoptJournal(storedId, key)) {
     adoptedLineages.add(lineage)
   }
 
   const held = readPendingSubmission(key, entry.id)
-  window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry)))
+  persist(() => window.localStorage.setItem(entryKey(key, entry.id), JSON.stringify(mergeReceipt(held, entry))))
 }
 
 // Array.isArray narrows `unknown` to `any[]`; the helpers keep that wire shape.
@@ -392,7 +405,7 @@ export function reconcilePendingSubmissions(
   const next = projectQueue(current, receipts, admissionByInput, stillPending)
 
   updateKnownReceipts(known, value, fence)
-  writeEntries(key, before, known)
+  persist(() => writeEntries(key, before, known))
 
   if (JSON.stringify(current) !== JSON.stringify(next)) {
     writeSessionQueue(key, next)

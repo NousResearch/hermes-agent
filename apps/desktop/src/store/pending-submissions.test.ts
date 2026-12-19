@@ -6,6 +6,7 @@ import { handleSessionInfoEvent } from '@/app/session/hooks/use-message-stream/g
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 import { applyRuntimeInfo } from '@/app/session/hooks/use-session-actions/utils'
 import { isSteerableEntry } from '@/store/composer-queue'
+import { pageStorage } from '@/test/page-storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts, migrateQueuedPrompts } from './composer-queue'
@@ -316,4 +317,17 @@ it('tracking a submission reads its own record without enumerating other session
     old: { text: 'legacy', displayText: '/old', status: 'unknown' }
   })
   expect(readPendingSubmissions('late-root').next).toMatchObject({ status: 'queued' })
+})
+
+it('projects the owner queue even when its receipt cannot be persisted', () => {
+  const write = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage full', 'QuotaExceededError')
+  })
+
+  try {
+    reconcilePendingSubmissions('chat', [{ admission_id: 'served', status: 'queued', user: 'hello' }])
+    expect(getQueuedPrompts('chat')).toMatchObject([{ id: 'served', serverStatus: 'queued' }])
+  } finally {
+    write.mockRestore()
+  }
 })

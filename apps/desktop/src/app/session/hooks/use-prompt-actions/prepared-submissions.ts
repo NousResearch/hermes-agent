@@ -313,8 +313,15 @@ export async function writePreparedSubmission(key: string, entry: PreparedSubmis
 
   // Browser-only clients retain reload recovery, not a process-crash guarantee.
   // Native write failures never fall back here: a write the native journal refused is not retained.
-  window.localStorage.setItem(ENTRY_PREFIX + key, JSON.stringify(entry))
-  clearSpent(key)
+  const serialized = JSON.stringify(entry)
+  try {
+    window.localStorage.setItem(ENTRY_PREFIX + key, serialized)
+    clearSpent(key)
+  } catch (error) {
+    // Legacy sends have no server dedupe key: never send one without its retry guard.
+    if (entry.legacyAttempted) { throw error }
+    console.warn('[prepared-submission-write] Could not persist browser retry', error)
+  }
 }
 
 /** Journal a send under its key (the retained one, else a new slot for `intent`) WITHOUT holding

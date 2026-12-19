@@ -2485,6 +2485,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # where Session 0 has no interactive desktop (see the computer-use guide).
         "autostart": False,
         "native_wayland": False,
+        # Opt-in structured per-call timings (acquire/dispatch/total ms + result bytes), logged
+        # and attached to the tool result — measurement-only instrumentation for latency work.
+        "timings": False,
         # Cap driver screenshot longest edge (pixels) via set_config at session start; shrinks SOM
         # multimodal payloads. 0 disables.
         "max_image_dimension": 1456,

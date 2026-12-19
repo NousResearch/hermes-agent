@@ -407,6 +407,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     action = (args.get("action") or "").strip().lower()
     if not action:
         return json.dumps({"error": "missing `action`"})
+    _t0 = time.monotonic()
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
     from bots.desktop import lease as _bd_lease
@@ -433,8 +434,10 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
+    _t_acquire_start = time.monotonic()  # after approvals: acquire_ms excludes human approval latency
     try:
         backend = call.enter_context(_backend_for_call(session_id, device_task))
+        _t_acquired = time.monotonic()
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
         hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "
@@ -461,8 +464,22 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
+            _timings_on = _timings_enabled()  # read the opt-in before dispatch: no config lookup inside dispatch_ms
+            _t_dispatch = time.monotonic()
             result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
+            _t_done = time.monotonic()
             _fence()
+            if _timings_on:
+                with contextlib.suppress(Exception):  # instrumentation must never change the action outcome
+                    _serialized = result if isinstance(result, str) else json.dumps(result)
+                    _timings = {"action": action,
+                                "acquire_ms": round((_t_acquired - _t_acquire_start) * 1000, 1),
+                                "dispatch_ms": round((_t_done - _t_dispatch) * 1000, 1),
+                                "total_ms": round((_t_done - _t0) * 1000, 1),
+                                # bytes of the pre-instrumentation payload
+                                "result_bytes": len(_serialized.encode("utf-8"))}
+                    logger.info("computer_use timing: %s", json.dumps(_timings))
+                    result = _attach_timings(result, _timings)
             return result
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
@@ -659,6 +676,32 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
 
 def _present(**fields: Any) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v}  # only the truthy optional fields, in the given order
+
+
+def _timings_enabled() -> bool:
+    """Whether structured per-call timings are recorded (``computer_use.timings``). Read per call
+    so a config edit applies without restart."""
+    from hermes_cli.config import load_config_readonly
+    with contextlib.suppress(Exception):
+        return ((load_config_readonly() or {}).get("computer_use") or {}).get("timings") is True
+    return False
+
+
+def _attach_timings(result: Any, timings: dict[str, Any]) -> Any:
+    """Attach the timings dict to a dict or JSON-string result without changing shape when off."""
+    if isinstance(result, dict):
+        if result.get("_multimodal"):
+            result.setdefault("meta", {})["timings"] = timings
+        else:
+            result["timings"] = timings
+        return result
+    if isinstance(result, str):
+        with contextlib.suppress(Exception):
+            payload = json.loads(result)
+            if isinstance(payload, dict):
+                payload["timings"] = timings
+                return json.dumps(payload)
+    return result
 
 def _action_payload(res: ActionResult) -> dict[str, Any]:
     # cua-driver's structured verdict fields only when returned (None = old driver). ok is transport success;

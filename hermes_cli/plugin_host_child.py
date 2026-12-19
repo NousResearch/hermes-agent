@@ -37,7 +37,8 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.services import ModelHost
 
 from hermes_cli.middleware import SdkMiddleware
-from hermes_cli.plugin_sdk import declared_engine, legacy_entry, memory_registration, publish_profiles, registration
+from hermes_cli.plugin_sdk import (declared_computer_use, declared_engine, legacy_entry, memory_registration,
+                                   publish_profiles, registration)
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
@@ -420,11 +421,13 @@ class HostRuntime:
         self.loads[plugin_key] = params.get("load")
         base = _import_base(str(params["base"]))
         capture = str(params["capture"])
-        if capture == "register_context_engine" and (engine := declared_engine(module)) is not None:
-            return self._describe_object(plugin_key, engine)
         captured: list[Any] = []
         ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
                                 forward=bool(params.get("forward")))
+        if capture == "register_context_engine" and (engine := declared_engine(module, ctx)) is not None:
+            return self._describe_object(plugin_key, engine)
+        if capture == "register_computer_use_provider" and (driver := declared_computer_use(module, ctx)) is not None:
+            return self._describe_object(plugin_key, driver)
         if capture == "register_memory_provider" and (collect := memory_registration(module)) is not None:
             collect(ctx)
             return self._describe_object(plugin_key, captured[0])

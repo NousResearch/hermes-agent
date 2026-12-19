@@ -93,6 +93,32 @@ uses the full description.
 Writes go only to the first location. Use `services.profile_home` to reopen legacy files
 in the serving profile. New plugin files belong in `services.data_dir`.
 
+## Work in the serving profile
+
+Keep the `Services` object passed to your plugin. `services.profile` identifies its profile.
+`services.profiles` lists names, not permissions to switch profiles. `services.process_role`
+describes the parent process even when your code runs in a plugin host.
+
+| Task | Where to start | Boundary |
+| --- | --- | --- |
+| Read conversation history | `services.sessions` | List, search and read messages in this profile. Deletion refuses busy sessions. |
+| Post progress | `ctx.session.post(text)` | Keep the receipt to edit that message in the same chat. Check `ok` before editing. |
+| Ask for a choice | `ctx.ask_choice(title, choices)` in a slash command | Cancellation or an unavailable picker returns `None`. For local commands use `CliUI`. |
+| Call a tool | `services.tools.call(name, args)` | The running tool's selection, approvals and interruption state still apply. |
+| Call an MCP server | `services.mcp.call(server, tool, args)` | The operator must grant the server in the plugin's `mcp_allowlist`. |
+| Schedule work | `services.cron.create(schedule, prompt)` | Only this plugin's jobs can be listed, edited, paused, resumed or removed. A scheduler failure can leave a saved job. Check the list before retrying. |
+| Choose a backend | `services.models` and `services.backends` | Use `update_config` for a backend you registered. Do not edit the profile file. |
+| Fetch data | `services.http.request` | The host checks destinations and applies declared authentication. |
+
+Use `services.skills()` for installed skill folders and `services.host_settings.get(key)` for
+`display.language` or `terminal.backend`. `services.secrets.set` accepts only required names
+and respects administrator pins. A plugin cannot use it to write another plugin's settings.
+
+Declare templates with `plugin.blueprint` and `BlueprintSlot` from `hermes_sdk.services`.
+Use `plugin.locale_dir` for translations inside the package. `@plugin.idle_task` runs when
+Hermes is idle. In setup, `ctx.spawn(coro)` ties background work to the activation. Hermes
+cancels pending work on unload. Put per-activation state in setup, not in module-level code.
+
 ## Choose the right point to change a call
 
 | Goal | Declaration | Result |
@@ -155,7 +181,21 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
-Native client listeners use the existing `register_platform_handler` contract in process. The SDK does not pass native clients to plugins.
+For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
+`@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.
+The host checks access before calling either handler. Use `services.media.save_inbound`
+to store incoming files. Set `access_policy=True` for direct and group message policy,
+and `streaming_voice=True` only for a transport implementing `VoiceTransport`.
+
+For a provider that needs profile services, pass a factory to `plugin.provider`.
+Hermes calls it with `Services` at activation and when a dedicated loader requests a fresh
+provider. Read profile values in the provider method, not during validation. Select a declared `ComputerUseProvider`
+with `computer_use.backend`. Drivers can report their input destination with `input_target()`.
+
+`ExternalProcess(acp=AcpOptions(...), ...)` uses the built-in ACP client in either loader.
+Use `keep_env` for declared profile values, not literal credentials. A custom client supplies
+`create` for synchronous completions and `acreate` for asynchronous ones. Its model factory
+can read `services.login_dir` and `services.owner_setting(key)` without opening profile files.
 
 For a model profile that stores a listing, use `plugin.model_provider(factory)`.
 The factory takes `ModelServices` and returns a `ModelProvider` or `ProviderProfile`.

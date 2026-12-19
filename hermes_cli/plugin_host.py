@@ -395,6 +395,14 @@ class PluginHost:
         plugin_key = f"{capture}:{Path(plugin_dir).name}"
         if ctx is not None:
             self._contexts[plugin_key] = ctx
+        elif capture in {"register_computer_use_provider", "register_context_engine"}:
+            from hermes_cli.plugin_sdk import category_context
+
+            owner = category_context(plugin_dir, self._manager)
+            if owner is None:
+                self._contexts.pop(plugin_key, None)
+            else:
+                self._contexts[plugin_key] = owner
         from hermes_cli.plugins import PluginContext
         params = {
             # One load per key until it unloads: a fresh instance of the same plugin is not a reload.

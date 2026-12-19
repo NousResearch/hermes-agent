@@ -293,12 +293,12 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
 
 
 @contextmanager
-def _approval_observability(ids: CallIds):
-    """Bind the approval observability context (turn/tool_call/session ids) for the block."""
+def _approval_observability(ids: CallIds, function_name: str = ""):
+    """Bind the approval observability context (tool name, turn/tool_call/session ids) for the block."""
     try:
         from approval.context import reset_current_observability_context, set_current_observability_context
         tokens = set_current_observability_context(turn_id=ids.turn_id or "", tool_call_id=ids.tool_call_id or "",
-                                                   session_id=ids.session_id or "")
+                                                   session_id=ids.session_id or "", tool_name=function_name)
     except Exception:
         yield
         return
@@ -428,7 +428,7 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     whitelist = tool_context._get_tool_whitelist()
     grant = _ToolGrant(function_name, ids, enabled_tools, enabled_toolsets, disabled_toolsets,
                        _grant.get(), whitelist[0] if whitelist else None)
-    with _approval_observability(ids), _bound_grant(grant):
+    with _approval_observability(ids, function_name), _bound_grant(grant):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
         return middleware.run_checked_tool_execution(

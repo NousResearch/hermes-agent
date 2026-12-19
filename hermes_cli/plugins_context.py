@@ -9,9 +9,10 @@ a patch on ``hermes_cli.plugins.<name>`` reaches ctx methods as it did when the 
 from __future__ import annotations
 
 import asyncio
+import inspect
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugin_sdk.delivery import SdkCallback
@@ -26,11 +27,13 @@ from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
-    from gateway.platform_adapter import PlatformAdapter
+    from gateway.platform_adapter import ButtonPress, PlatformAdapter, RouteRequest, RouteResponse
+    from gateway.platforms.plugin import ApiRoute, TelegramButtons
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
     from hermes_cli.plugin_oauth import PluginOAuth
     from hermes_cli.plugin_sdk.backends import HostBackends
+    from hermes_cli.plugin_sdk.cron import HostCron
     from hermes_cli.plugin_sdk.http import PluginHttp
     from hermes_cli.plugin_sdk.facts import HostModels
     from hermes_cli.plugin_sdk.services import HostPolicy
@@ -79,6 +82,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Stored sessions of the profile owning this plugin, and the calling session's chat."""
         from hermes_cli.plugin_sdk.sessions import HostSessions
         return HostSessions(self, lambda: self._manager.owner_home)
+
+    @cached_property
+    def cron(self) -> HostCron:
+        """Cron jobs this plugin created in the profile owning it."""
+        from hermes_cli.plugin_sdk.cron import HostCron
+        return HostCron(self, lambda: self._manager.owner_home)
 
     @cached_property
     def models(self) -> HostModels:
@@ -516,23 +525,26 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         TODO(#64228): swap the per-server allowlist for the declared capability model once it lands
         (per-tool grants, expiry, ro/rw).
         """
-        if server not in self._mcp_allowlist(self.plugin_id):
-            raise PermissionError(
-                f"Plugin {self.manifest.name!r} is not allowed to call MCP "
-                f"server {server!r}. Add it to "
-                f"plugins.entries.{self.plugin_id}.mcp_allowlist in config.yaml "
-                f"to grant access (default is no MCP access)."
-            )
-        try:
-            timeout = float(timeout)
-        except (TypeError, ValueError):
-            timeout = 30.0
-        timeout = max(1.0, min(timeout, 600.0))
-        from tools.mcp.handlers import _make_tool_handler
-        raw = _make_tool_handler(server, tool, timeout)(dict(arguments or {}))
-        _facade().logger.debug("Plugin %s called MCP %s/%s (timeout=%ss, %d chars returned)",
-                               self.manifest.name, server, tool, timeout, len(raw or ""))
-        return self._mcp_envelope(raw)
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._manager.owner_home):
+            if server not in self._mcp_allowlist(self.plugin_id):
+                raise PermissionError(
+                    f"Plugin {self.manifest.name!r} is not allowed to call MCP "
+                    f"server {server!r}. Add it to "
+                    f"plugins.entries.{self.plugin_id}.mcp_allowlist in config.yaml "
+                    f"to grant access (default is no MCP access)."
+                )
+            try:
+                timeout = float(timeout)
+            except (TypeError, ValueError):
+                timeout = 30.0
+            timeout = max(1.0, min(timeout, 600.0))
+            from tools.mcp.handlers import _make_tool_handler
+            raw = _make_tool_handler(server, tool, timeout)(dict(arguments or {}))
+            _facade().logger.debug("Plugin %s called MCP %s/%s (timeout=%ss, %d chars returned)",
+                                   self.manifest.name, server, tool, timeout, len(raw or ""))
+            return self._mcp_envelope(raw)
 
     _MCP_RESULT_CHAR_CAP = 65536
 
@@ -859,12 +871,68 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def register_sdk_platform(
         self, name: str, label: str, *, available: Callable[[], bool],
-        create: Callable[[], PlatformAdapter], cards: bool,
+        create: Callable[[], PlatformAdapter], cards: bool, access_policy: bool = False,
+        streaming_voice: bool = False,
     ) -> PluginRegistration | None:
-        """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy."""
+        """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy.
+        ``access_policy`` gates inbound messages on the platform's ``dm_policy``/``group_policy`` config
+        and refuses to start an ``open`` policy without an allow-all opt-in."""
         from gateway.platform_adapter import AdapterFactory
+        from gateway.platforms.plugin import allow_all_env
 
-        return self.register_platform(name, label, AdapterFactory(name, lambda _config: create(), cards), available)
+        policy: dict[str, Any] = {"own_policy_env": ("", ""), "allow_all_env": allow_all_env(name)} \
+            if access_policy else {}
+        factory = AdapterFactory(name, lambda _config: create(), cards, access_policy, streaming_voice)
+        return self.register_platform(name, label, factory, available, **policy)
+
+    def register_sdk_button(
+        self, prefix: str, press: Callable[[ButtonPress], str | None | Awaitable[str | None]],
+    ) -> PluginRegistration:
+        """Deliver authorized Telegram taps on ``<prefix>:<payload>`` buttons to ``press``; its text
+        answers the tap. Raises ``ValueError`` when another plugin of this profile owns ``prefix``."""
+        from gateway.platforms.plugin import TelegramButtons
+
+        factories = self._manager._platform_handler_factories.setdefault("telegram", [])
+        if any(isinstance(f, TelegramButtons) and f.prefix == prefix and f.active for f, _ in factories):
+            raise self._refuse(f"button prefix '{prefix}', which another plugin uses")
+
+        async def deliver(tap: ButtonPress) -> str | None:
+            reply = await asyncio.to_thread(press, tap)
+            reply = await reply if inspect.isawaitable(reply) else reply
+            return reply if isinstance(reply, str) else None
+
+        return self._track_platform_handler("telegram", TelegramButtons(prefix, deliver), f"button:{prefix}")
+
+    def register_sdk_http_route(
+        self, method: str, path: str, handle: Callable[[RouteRequest], RouteResponse | Awaitable[RouteResponse]],
+    ) -> PluginRegistration:
+        """Serve ``method /plugins/<plugin_id><path>`` on the API server for callers holding its key."""
+        from gateway.platform_adapter import RouteResponse
+        from gateway.platforms.plugin import ApiRoute
+        from hermes_cli.plugin_host_wire import restore
+
+        async def serve(request: RouteRequest) -> RouteResponse:
+            reply = await asyncio.to_thread(handle, request)
+            reply = restore(await reply if inspect.isawaitable(reply) else reply, RouteResponse)
+            if not isinstance(reply, RouteResponse):
+                raise TypeError(f"Plugin '{self.manifest.name}' route {method} {path} must return a RouteResponse")
+            return reply
+
+        route = ApiRoute(self.plugin_id, method, path, serve)
+        return self._track_platform_handler("api_server", route, f"route:{method} {path}")
+
+    def _track_platform_handler(
+        self, platform: str, factory: TelegramButtons | ApiRoute, key: str,
+    ) -> PluginRegistration:
+        self.register_platform_handler(platform, factory)
+        entry = (factory, self.manifest.name)
+        factories = self._manager._platform_handler_factories[platform]
+
+        def release() -> None:
+            factory.retire()
+            self._manager._remove_identity(factories, entry)
+
+        return self._track("platform_handler", key, release)
 
     @_serialized_replacement
     def register_platform(

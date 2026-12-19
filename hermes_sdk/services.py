@@ -11,24 +11,35 @@ from .models import ModelFacts, UsageCost
 from .projection import Json
 
 if TYPE_CHECKING:
+    from cron.blueprint_catalog import BlueprintSlot
     from cron.execution_identity import CronExecution
+    from gateway.platform_adapter import Attachment
     from .invocation import CommandContext
     from hermes_cli.plugin_events import PluginInventory, RegisteredPlugin, RegisteredTool
+    from hermes_cli.plugins_idle_tasks import IdleTaskRun
     from hermes_cli.plugin_media import NativeImage, SpeechAudio, SpeechSettings, Transcript
     from hermes_cli.plugin_sdk.services import ModelHost
 
 __all__ = [
     "BackendInfo",
     "Backends",
+    "BlueprintSlot",
     "Choice",
     "Completion",
     "CronExecution",
+    "CronJob",
+    "CronService",
+    "HostSetting",
+    "HostSettings",
     "HttpError",
     "HttpFailure",
     "HttpResponse",
     "HttpService",
+    "IdleTaskRun",
     "Image",
     "LlmService",
+    "McpResult",
+    "McpService",
     "MediaKind",
     "MediaService",
     "ModelServices",
@@ -60,6 +71,7 @@ __all__ = [
     "SessionUsage",
     "SettingsService",
     "SetupContext",
+    "SkillInfo",
     "SpeechAudio",
     "SpeechSettings",
     "ToolsService",
@@ -85,6 +97,64 @@ class ToolsService(Protocol):
 
     def call(self, name: str, args: Mapping[str, object]) -> object:
         """Return a decoded tool result or its original plain text. Requires a running tool."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class McpResult:
+    """One MCP tool answer. `ok` False carries the error Hermes or the server reported.
+
+    `structured` is the tool's `structuredContent` when it sent one. `truncated` marks an answer
+    cut at 64 KB.
+    """
+
+    ok: bool
+    result: Json = None
+    error: str | None = None
+    structured: Json = None
+    truncated: bool = False
+
+
+class McpService(Protocol):
+    """Tools of the MCP servers the user granted this plugin in its `mcp_allowlist` setting."""
+
+    def call(
+        self, server: str, tool: str, args: Mapping[str, object] | None = None, *, timeout: float = 30.0
+    ) -> McpResult:
+        """Call *tool* on *server* through Hermes' own connection, trust checks and circuit breaker.
+
+        Raises `PermissionError` unless `plugins.entries.<plugin>.mcp_allowlist` names *server*.
+        `timeout` is clamped to 1-600 seconds.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class SkillInfo:
+    """One skill in the serving profile's skill folders. `name` is what the skill loader accepts.
+
+    `enabled` False: the user turned it off, for every platform or for the calling one.
+    """
+
+    name: str
+    description: str
+    category: str | None
+    enabled: bool
+    path: Path
+    """The skill's `SKILL.md`."""
+
+
+HostSetting = str | int | float | bool | None
+
+
+class HostSettings(Protocol):
+    """Hermes' own choices in the serving profile, read-only, from a list Hermes keeps."""
+
+    def get(self, key: str) -> HostSetting:
+        """`display.language` or `terminal.backend`, as config.yaml sets it or Hermes' default.
+
+        Any other key raises `ValueError`.
+        """
         ...
 
 
@@ -301,6 +371,17 @@ class MediaService(Protocol):
         """Cache an expiring provider URL with the host's redirect checks and size limits."""
         ...
 
+    def save_inbound(
+        self, data: bytes, *, filename: str = "", mime_type: str = "",
+        kind: Literal["image", "video", "audio", "document"] | None = None,
+    ) -> "Attachment":
+        """Store a received file in this profile's media cache for an `Inbound` message.
+
+        Hermes classifies it by name and type as the built-in platforms do; `kind` decides only
+        when those are ambiguous. Raises `ValueError` for an image Hermes cannot read.
+        """
+        ...
+
     def accepts_images(self) -> bool:
         """Whether the current model route accepts images inline in tool results."""
         ...
@@ -502,6 +583,85 @@ class SessionReader(Protocol):
         Hermes refuses with `PermissionError` while a turn or compression holds the session, and
         runs the usual cleanup and `hooks.session.deleted` subscribers after the delete.
         """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class CronJob:
+    """A scheduled job this plugin created, as the serving profile stores it now.
+
+    `schedule` is the form Hermes displays (`every 30m`, `0 9 * * *`). `state` is `scheduled`,
+    `paused`, `completed` or `error`. Times are ISO 8601 in the profile's time zone.
+    """
+
+    id: str
+    name: str
+    prompt: str
+    schedule: str
+    skills: tuple[str, ...]
+    deliver: str
+    state: str
+    next_run_at: str | None
+    last_run_at: str | None
+    last_status: str | None
+
+
+class CronService(Protocol):
+    """Scheduled jobs of the serving profile that this plugin created.
+
+    Jobs run through the profile's scheduler like `hermes cron` jobs, with the same prompt checks
+    and scheduler registration. Another plugin's or the user's job reads as unknown: changing one
+    raises `LookupError`. A refused value raises `ValueError` before anything is saved.
+    """
+
+    def list(self) -> tuple[CronJob, ...]:
+        """This plugin's jobs, paused and finished ones included, in creation order."""
+        ...
+
+    def create(
+        self,
+        schedule: str,
+        prompt: str,
+        *,
+        name: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] = (),
+        repeat: int | None = None,
+    ) -> CronJob:
+        """Save and schedule a job. `schedule` repeats for `30m`, `every 2h` or a cron expression and
+        runs once for an ISO time. `deliver` defaults to the calling chat, else `local`; `repeat` limits
+        the number of runs.
+
+        Inside a scheduled run, creating requires `cron.allow_agent_scheduling` (`PermissionError`).
+        A job saved but not registered with an external scheduler raises `RuntimeError`; it stays
+        listed, and `update`, `pause` or `resume` retries the registration.
+        """
+        ...
+
+    def update(
+        self,
+        job_id: str,
+        *,
+        name: str | None = None,
+        schedule: str | None = None,
+        prompt: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] | None = None,
+        repeat: int | None = None,
+    ) -> CronJob:
+        """Change the given fields of a job; `None` leaves a field as it is."""
+        ...
+
+    def pause(self, job_id: str, *, reason: str | None = None) -> CronJob:
+        """Stop future runs until `resume`. A finished job raises `ValueError`."""
+        ...
+
+    def resume(self, job_id: str) -> CronJob:
+        """Schedule a paused job again. A run missed while paused follows the profile's catch-up policy."""
+        ...
+
+    def remove(self, job_id: str) -> None:
+        """Delete a job and its saved output, stopping a run in progress."""
         ...
 
 
@@ -738,8 +898,12 @@ class Services:
     _inventory: Callable[[], "PluginInventory"] = field(repr=False)
 
     tools: ToolsService
+    cron: CronService
     _profiles: Callable[[], Profiles] = field(repr=False)
     _process_role: Callable[[], ProcessRole] = field(repr=False)
+    mcp: McpService
+    host_settings: HostSettings
+    _skills: Callable[[], tuple[SkillInfo, ...]] = field(repr=False)
 
     @property
     def media(self) -> MediaService:
@@ -759,6 +923,10 @@ class Services:
     def process_role(self) -> ProcessRole:
         """Role of the Hermes parent, including when this plugin runs in a child."""
         return self._process_role()
+
+    def skills(self) -> tuple[SkillInfo, ...]:
+        """Every loadable skill in the serving profile's skill folders, disabled ones included."""
+        return self._skills()
 
     def inventory(self) -> "PluginInventory":
         """Plugins and tools registered in this profile now. Listing a tool does not grant a call."""
@@ -813,7 +981,9 @@ class SetupContext:
 
 def _exports() -> dict[str, str]:
     return {
+        "BlueprintSlot": "cron.blueprint_catalog",
         "CronExecution": "cron.execution_identity",
+        "IdleTaskRun": "hermes_cli.plugins_idle_tasks",
         "NativeImage": "hermes_cli.plugin_media",
         "PluginInventory": "hermes_cli.plugin_events",
         "RegisteredPlugin": "hermes_cli.plugin_events",

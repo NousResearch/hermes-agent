@@ -306,7 +306,22 @@ def _project_field(kind: str, key: str, raw: object) -> object:
         return [_select(t, "source reason name") for t in raw]
     if key == "platform" and isinstance(raw, Enum):
         return raw.value
+    if key == "reason" and kind in ("SessionClosing", "SessionReset"):
+        return _close_reason(raw)
     return raw
+
+
+def _close_reason(raw: object) -> str | None:
+    """Classify the host's close reasons; any other named reason is an ordinary close."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    if raw in ("shutdown", "tui_shutdown") or raw.startswith("compute_host_"):
+        return "shutdown"
+    if raw in ("new_session", "session_boundary"):
+        return "new_session"
+    if raw in ("idle_timeout", "lru_evict"):
+        return "expired"
+    return "closed"
 
 
 def project(event: type[Event], data: Mapping[str, object]) -> Event:

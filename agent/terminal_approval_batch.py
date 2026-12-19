@@ -56,7 +56,7 @@ class _TerminalSlot:
                 from approval.context import set_current_observability_context, reset_current_observability_context
                 tokens = set_current_observability_context(
                     tool_call_id=ref.call_id, session_id=self.batch.agent.session_id or "",
-                    turn_id=getattr(self.batch.agent, "_current_turn_id", "") or "",
+                    turn_id=getattr(self.batch.agent, "_current_turn_id", "") or "", tool_name="terminal",
                 )
                 try:
                     # Key on what will actually run: a foreground `cmd &` executes as `cmd`.

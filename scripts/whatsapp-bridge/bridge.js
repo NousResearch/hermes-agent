@@ -13,6 +13,7 @@
  *   POST /send-location  - Send location pin { chatId, latitude, longitude, name?, address? }
  *   POST /typing         - Send typing indicator { chatId }
  *   GET  /chat/:id       - Get chat info
+ *   GET  /newsletter/metadata?invite=CODE|jid=ID - Resolve a Channel's JID and our role (read-only)
  *   GET  /health         - Health check
  *
  * Usage:
@@ -35,6 +36,7 @@ import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
 import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
+import { parseNewsletterLookup, summarizeNewsletterMetadata, withViewerRole } from './newsletter_metadata.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
 import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
@@ -1259,6 +1261,38 @@ app.post('/read', async (req, res) => {
   } catch (err) {
     console.warn('[bridge] failed to send read receipt:', err.message);
     return res.status(500).json({ error: 'Failed to send read receipt' });
+  }
+});
+
+// Channel (newsletter) metadata — read-only. Resolves an invite code or
+// https://whatsapp.com/channel/<code> link to the channel JID and reports the
+// connected account's role, so callers can tell whether they may post to it
+// before sending. Never follows, mutes or subscribes.
+app.get('/newsletter/metadata', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+  const lookup = parseNewsletterLookup(req.query);
+  if (lookup.error) {
+    return res.status(400).json({ error: lookup.error });
+  }
+  try {
+    let summary = summarizeNewsletterMetadata(
+      await sock.newsletterMetadata(lookup.type, lookup.key),
+    );
+    if (!summary) {
+      return res.status(404).json({ error: 'Channel not found' });
+    }
+    if (lookup.type === 'invite' && summary.role === null) {
+      // Invite lookups come back without the viewer role; read it by JID.
+      summary = withViewerRole(
+        summary,
+        summarizeNewsletterMetadata(await sock.newsletterMetadata('jid', summary.id)),
+      );
+    }
+    res.json(summary);
+  } catch (err) {
+    res.status(502).json({ error: err?.message || String(err) });
   }
 });
 

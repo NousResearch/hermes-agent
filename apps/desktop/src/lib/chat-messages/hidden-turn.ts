@@ -24,3 +24,11 @@ export function opensHiddenTurn(messages: readonly ChatMessage[], turnAnchorId: 
 
   return Boolean(turnAnchorId) && anchor?.id === turnAnchorId && anchor?.role === 'assistant' && !anchor?.continued
 }
+
+/** The mark a live turn's first bubble carries when that turn has no row of its own (`opensHiddenTurn`). */
+export function hiddenTurnMark(
+  state: { turnAnchorId?: null | string; turnLive?: boolean },
+  messages: readonly ChatMessage[]
+): { afterHiddenPrompt?: true } {
+  return state.turnLive && opensHiddenTurn(messages, state.turnAnchorId) ? { afterHiddenPrompt: true } : {}
+}

@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, Mock, patch
 def test_shutdown_drains_the_rebound_change_watcher_before_store_close():
     from gateway.run import GatewayRunner
     from gateway.run_shutdown import GatewayShutdownMixin
-    from tui_gateway import server
+    from gateway.run_shutdown_stores import stop_watcher_and_close
+    from tui_gateway import change_watcher, server
 
     entered = threading.Event()
     release = threading.Event()
@@ -22,7 +23,7 @@ def test_shutdown_drains_the_rebound_change_watcher_before_store_close():
 
     async def shutdown():
         ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
-        task = asyncio.create_task(GatewayShutdownMixin._stop_change_watcher_and_close(object(), 60, ctx))
+        task = asyncio.create_task(stop_watcher_and_close(object(), 60, ctx))
         try:
             await asyncio.sleep(0)
             assert server._change_watcher_stop.is_set()
@@ -45,6 +46,9 @@ def test_shutdown_drains_the_rebound_change_watcher_before_store_close():
         worker = server._change_watcher_thread
         try:
             assert entered.wait(5)
+            change_watcher._ensure_skin_watcher()
+            assert server._change_watcher_thread is worker
+            assert not change_watcher._skin_watcher_started
             asyncio.run(shutdown())
             assert closed == [(True, False)]
             assert not server._skin_watcher_started
@@ -57,17 +61,40 @@ def test_shutdown_drains_the_rebound_change_watcher_before_store_close():
 def test_watcher_timeout_still_quiesces_executor_but_skips_database_close():
     from gateway import run
     from gateway.run_shutdown import GatewayShutdownMixin
+    from gateway.run_shutdown_stores import stop_watcher_and_close
     from tui_gateway import server
 
     ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
     runner = Mock()
-    with patch.object(server, "_stop_change_watcher", return_value=Mock()), patch.object(
-            server, "_release_change_watcher_stop"), patch.object(
-            run, "_await_thread_exit", AsyncMock(return_value=False)), patch.object(
+    reader = Mock()
+    reader.is_alive.return_value = True
+    with patch.multiple(server, _skin_watcher_started=True, _change_watcher_stop=threading.Event(),
+                        _change_watcher_thread=reader), patch.object(
+            run, "_await_thread_exit", AsyncMock(return_value=False)) as wait, patch.object(
             run.GatewayRunner, "_shutdown_executor", return_value=0) as quiesce, patch(
             "persistence_assembly.close_all_stores") as sweep:
-        asyncio.run(GatewayShutdownMixin._stop_change_watcher_and_close(runner, 60, ctx))
+        asyncio.run(stop_watcher_and_close(runner, 60, ctx))
         assert ctx.change_watcher_live
+        wait.assert_awaited_once_with(reader, timeout=3.0)
         quiesce.assert_called_once()
         runner.session_store.close_all_db_handles.assert_not_called()
         sweep.assert_not_called()
+        assert server._change_watcher_stop.is_set()
+        reader.is_alive.return_value = False
+        server._release_change_watcher_stop()
+        assert not server._change_watcher_stop.is_set()
+        assert server._change_watcher_thread is None
+
+
+def test_no_ui_loaded_still_runs_the_normal_store_sweep():
+    import sys
+    from gateway.run import GatewayRunner
+    from gateway.run_shutdown import GatewayShutdownMixin
+    from gateway.run_shutdown_stores import stop_watcher_and_close
+
+    ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
+    runner = Mock()
+    with patch.dict(sys.modules, {"tui_gateway.server": None}), patch.object(
+            GatewayRunner, "_stop_quiesce_and_close_session_dbs") as close:
+        asyncio.run(stop_watcher_and_close(runner, 60, ctx))
+        close.assert_called_once_with(runner, 60, ctx)

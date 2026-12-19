@@ -74,14 +74,17 @@ _REASONING_VERDICTS = ("_reasoning_disable_rejected", "_reasoning_floor_required
                        "_reasoning_effort_levels")
 
 
-VOICE_TURN_NOTE = (
+_VOICE_TURN_TEMPLATE = (
     "[Voice: the user is talking with you by voice and your reply is read aloud. Talk the way you "
     "would in conversation: one to three short sentences unless they ask for detail; no markdown, "
     "lists, tables or code blocks. Say each number once with one unit system, naturally (\"about 8 "
-    "degrees, feels like 7\"), and never read out URLs or file paths. When the full answer is long, "
-    "give the gist and say the details are in the chat. Do not announce what you are about to do or "
+    "degrees, feels like 7\"), and never read out URLs or file paths. "
+    "{long_answer}Do not announce what you are about to do or "
     "narrate your tool calls: start with the answer, and keep it a brief spoken answer, not a "
     "written report.]"
+)
+VOICE_TURN_NOTE = _VOICE_TURN_TEMPLATE.format(
+    long_answer="When the full answer is long, give the gist and say the details are in the chat. "
 )
 
 
@@ -224,9 +227,14 @@ def _spoken_reply_note() -> str:
     except ImportError:
         return VOICE_TURN_NOTE
     from utils import is_truthy_value
-    enabled = voice.get("concise_responses", True) if isinstance(voice, dict) else True
+    if not isinstance(voice, dict):
+        return VOICE_TURN_NOTE
+    limit = voice.get("spoken_reply_max_words", 60)
+    uncapped = limit is None or (type(limit) in (int, float) and limit == 0)
+    note = _VOICE_TURN_TEMPLATE.format(long_answer="") if uncapped else VOICE_TURN_NOTE
+    enabled = voice.get("concise_responses", True)
     extra = voice_instructions(voice)
-    parts = (VOICE_TURN_NOTE if is_truthy_value(enabled, default=True) else "",
+    parts = (note if is_truthy_value(enabled, default=True) else "",
              f"[Voice instructions from the user: {extra}]" if extra else "")
     return "\n".join(part for part in parts if part)
 

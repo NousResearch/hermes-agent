@@ -174,6 +174,9 @@ export function applyVoiceSilenceMsFromConfig(config: ConfigPayload, defaults?: 
   $voiceSilenceMs.set(override ?? DESKTOP_SILENCE_MS_DEFAULT)
 }
 
+// Keep missing (default) distinct from null (unlimited) until capSpokenReply validates the value.
+export const $voiceSpokenReplyMaxWords = atom<unknown>(undefined)
+
 // `voice.endpoint_ms` / `voice.endpoint_max_ms`: Voice Chat's adaptive
 // end-of-turn hold while live STT runs (lib/voice-endpointing.ts).
 export const $voiceEndpointMs = atom<number>(DEFAULT_ENDPOINT_MS)

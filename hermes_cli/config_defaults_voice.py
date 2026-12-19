@@ -97,6 +97,8 @@ VOICE_DEFAULTS = {
     "client_direct": True,
     # Brief, speakable reply guidance on spoken voice turns (agent/voice_turn_route.py).
     "concise_responses": True,
+    # Voice Chat cuts long replies at a sentence boundary. Zero or null disables all cuts.
+    "spoken_reply_max_words": 60,
     # Your own words for every voice conversation (language, tone, pace): added to each spoken turn
     # (chained mode) and to the GPT-Live persona. Typed turns never see them.
     "instructions": "",

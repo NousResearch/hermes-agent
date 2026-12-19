@@ -215,6 +215,19 @@ def test_spoken_reply_note_rides_only_the_spoken_turns_user_message(tmp_path, mo
                    for m in spoken["messages"] if m.get("role") == "user")
 
 
+@pytest.mark.parametrize("limit,capped", [(0, False), (None, False), (120, True), (False, True), ("0", True)])
+def test_spoken_reply_limit_only_controls_the_chat_pointer(hermes_home, limit, capped):
+    from agent.voice_turn_route import VOICE_TURN_NOTE, voice_turn_note
+
+    hermes_home.write_config({"voice": {"spoken_reply_max_words": limit, "instructions": "Use French."}})
+    note = voice_turn_note(SimpleNamespace(_spoken_reply_pending=True))
+
+    pointer = "When the full answer is long, give the gist and say the details are in the chat. "
+    guidance = VOICE_TURN_NOTE if capped else VOICE_TURN_NOTE.replace(pointer, "")
+    assert (pointer in note) is capped
+    assert note == f"{guidance}\n[Voice instructions from the user: Use French.]"
+
+
 def test_live_voice_delegation_takes_only_the_voice_reasoning(tmp_path, monkeypatch):
     """A GPT-Live/Grok/Gemini delegation (surface ``voice-live``) is waited on out loud: it runs
     reasoning off on the SESSION's model (never the voice_chat model, no spoken-style note), and the

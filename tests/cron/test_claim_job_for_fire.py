@@ -344,16 +344,21 @@ def test_manual_claim_still_refuses_a_paused_job(temp_home):
     assert get_job(job["id"]).get("paused_at") is not None
 
 
-def test_fresh_claim_from_a_dead_same_host_owner_is_reclaimable(temp_home):
+@pytest.mark.parametrize("hostname", [None, "Unknown_aa:bb:cc:dd:ee:ff"], ids=["this-host", "colons-in-hostname"])
+def test_fresh_claim_from_a_dead_same_host_owner_is_reclaimable(temp_home, monkeypatch, hostname):
     """A claim younger than the TTL whose owner pid (same host) has exited is stale at once: a
     ``hermes cron run`` killed mid-flight must not block the next manual run for the whole TTL
-    with "already being fired". A live owner's fresh claim still blocks."""
+    with "already being fired". A live owner's fresh claim still blocks. macOS can name a host
+    after its MAC address, so the host in ``host:pid:token`` may itself contain colons."""
     import os
     import socket
     import subprocess
     import sys
 
     from cron.jobs import claim_job_for_fire, create_job, load_jobs, save_jobs
+
+    if hostname is not None:
+        monkeypatch.setattr(socket, "gethostname", lambda: hostname)
 
     jid = create_job(prompt="x", schedule="every 5m", name="s")["id"]
     assert claim_job_for_fire(jid) is True

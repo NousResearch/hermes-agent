@@ -72,7 +72,10 @@ def _stage_marked(stage: Path) -> bool | None:
             return None
         with (stage / _LEASE).open("rb") as lease:
             lease.seek(1)
-            return lease.read(128) == _marker(stage)
+            marker = lease.read(128)
+            if not marker:
+                return False
+            return True if marker == _marker(stage) else None
     except OSError:
         return None
 

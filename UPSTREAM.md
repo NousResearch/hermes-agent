@@ -2,9 +2,29 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `87b101dfb77b7a0f86988d13dcf565eebff32af4`
+Pinned commit: `2d145120b9b870875a5553f7bfc733bda118ccdc`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `2d145120b9b8`
+
+The interval `87b101dfb77b7a0f86988d13dcf565eebff32af4..2d145120b9b870875a5553f7bfc733bda118ccdc` contains **3 non-merge commits** (**3 total** including **0 merge commits**). The individual non-merge commit diffs touch **11 commit-file entries** across **6 distinct files** and sum to **`+114/-34`** (**net `+80`**); the net tree delta is **6 files** (**6 modified, 0 added, 0 deleted**), **`+84/-4`** (**net `+80`**). The **`+30/-30`** difference comes from paths revised more than once: `agent/vault_backends/bitwarden.py` (`+4/-4`), `pm/user_facing.py` (`+4/-4`), `tests/agent/test_vault_backends.py` (`+12/-12`), and `tests/secret_sources/test_secret_source_registry.py` (`+10/-10`) each replace lines written earlier in the interval, accounting for the full difference. Neither the individual non-merge diffs nor the final tree delta changes a `.rs`, `skills/`, `optional-skills/`, `locales/`, or `web/` path. No Rust source was changed.
+
+The three commits form one review series for running an npm-installed Bitwarden CLI (`bw`) from a sealed Windows payload. The first moves the user's PATH ahead of Hermes's packaged tools; the second limits that change to the sealed case through a dedicated `user_cli_path` and applies it to the generic secret-CLI runner; the third keeps Hermes's tools first and substitutes only inherited packaged npm and Node directories with their writable copies. The rows below are oldest first and account for every non-merge commit once.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `cc71e18c154` | Bitwarden child PATH | 2 | `+30/-0` | Applies `user_facing_path` to the Bitwarden child PATH so an npm-installed `bw` launcher resolves a usable Node, and adds a regression fixture for the packaged-tool failure. |
+| `aa1b2a958b7` | manager CLI boundary | 5 | `+42/-8` | Adds `user_cli_path`, limits the PATH rewrite to a sealed Windows payload, uses it for both `run_secret_cli` and the Bitwarden environment, and covers sealed and unsealed cases. |
+| `2d145120b9b` | in-place tool swap | 4 | `+42/-26` | Adds `_copy_map` so only inherited packaged npm and Node directories are replaced in place with writable copies, reuses it in `copies`, and updates tests for order preservation and unchanged unsealed behavior. |
+
+### Rust counterpart review
+
+- **The Python trees and their tests have no local counterpart.** This worktree has no `agent/`, `pm/`, or `gateway/` directory. Searches across `crates/` for `bitwarden`, `BW_SESSION`, `BWS_ACCESS_TOKEN`, `secret_sources`, `secret source`, `user_cli_path`, `vault_backends`, and `password manager` return no matches; the only `user_facing` hit is a storage test name, `user_facing_session_discovery_excludes_workers_and_their_recency` (`crates/hermes-storage/src/lib.rs:742`), which concerns session discovery rather than CLI PATH handling. The three modified test files are Python tests under `tests/agent`, `tests/pm`, and `tests/secret_sources`, with no Rust equivalent.
+- **No credential vault or password-manager backend exists in Rust.** The only `Vault*` type under `crates/` is `VaultPreviewRedactor` (`crates/hermes-browser/src/url_policy.rs:321`), which applies `SecretScope` and `Redactor` to browser output; its tests (`crates/hermes-browser/src/url_policy.rs:598`, `:617`; `crates/hermes-browser/tests/tools_integration.rs:267`) exercise redaction, not a vault, manager CLI, unlock session, or child PATH. The local secret store is the non-interactive `.env` store `SecretScope` / `SecretStore` (`crates/hermes-core/src/secrets.rs:109`, `:520`, `:716`), which has no manager backend or Node/npm launcher.
+- **Rust rebuilds child environments but has no package-manager or npm/Node toolchain layer.** `hermes-terminal` clears the parent environment and installs a filtered allowlist (`crates/hermes-terminal/src/local.rs:329-343`; `crates/hermes-terminal/src/verify.rs:345-382`), and `hermes-ecosystem` does the same for `git` (`crates/hermes-ecosystem/src/worktree.rs:55`, `:706-743`). These builders neither discover packaged npm/Node installations nor maintain writable copies for a sealed Windows payload, and there is no `pm` module providing `COPIED`, `_sealed_dirs`, `_copy_dirs`, or `applies()` for the new `user_cli_path` behavior to extend.
+
+No new Rust follow-up card is recommended from this range. The changes repair PATH handling inside the upstream Python package manager and Bitwarden backend; Rust has neither subsystem nor an npm/Node wrapper execution path, so there is nothing for these commits to port. No Rust source was changed.
 
 ## Synchronization through `87b101dfb77b`
 

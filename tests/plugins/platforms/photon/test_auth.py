@@ -512,3 +512,29 @@ def test_save_auth_refuses_a_deleted_or_renamed_profile_home(tmp_path, monkeypat
     with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
         photon_auth._save_auth({"photon": {}})
     assert not home.exists()
+
+
+@pytest.mark.platforms("windows")
+def test_load_auth_rides_out_a_transient_windows_permission_error(
+    tmp_hermes_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read colliding with another process's auth.json replace must retry, not warn.
+
+    A bare open() hits PermissionError (Errno 13) on Windows while a concurrent atomic
+    save swaps the store in; _load_auth now goes through read_store_text's retry budget.
+    Patching Path.open intersects both implementations (Path.read_text opens through it).
+    """
+    photon_auth.store_photon_token("abc123def456")
+    auth_path = tmp_hermes_home / "auth.json"
+    real_open = Path.open
+    calls = {"n": 0}
+
+    def flaky_open(self, *args, **kwargs):
+        if self == auth_path and calls["n"] == 0:
+            calls["n"] += 1
+            raise PermissionError(13, "Permission denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky_open)
+    assert photon_auth.load_photon_token() == "abc123def456"
+    assert calls["n"] == 1

@@ -251,3 +251,55 @@ def test_update_logs_are_read_from_the_root_home_under_a_profile(tmp_path, monke
     list_logs()
     listing = capsys.readouterr().out
     assert "agent.log" in listing and "update.log (root)" in listing
+
+
+class TestTailLogNumLinesGuard:
+    """``hermes logs -n 0`` used to dump the whole file (``[-0:] == [0:]``) and ``-n -5``
+    printed garbage on small files and nothing on large ones — the flag parsed as a
+    non-positive int with no guard. Non-positive values are refused like the other
+    invalid flag values (``--level``, ``--since``, ``--component``)."""
+
+    def _log_file(self, tmp_path, monkeypatch):
+        log = tmp_path / "logs"
+        log.mkdir()
+        log_file = log / "agent.log"
+        log_file.write_text("".join(f"2026-11-13 10:00:0{i // 10},000 INFO line {i}\n" for i in range(20)),
+                            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        return log_file
+
+    def test_zero_lines_is_refused(self, tmp_path, monkeypatch, capsys):
+        import pytest
+
+        from hermes_cli.logs import tail_log
+
+        self._log_file(tmp_path, monkeypatch)
+        with pytest.raises(SystemExit) as excinfo:
+            tail_log("agent", num_lines=0)
+        assert excinfo.value.code == 1
+        out = capsys.readouterr().out
+        # the whole file must NOT have been dumped
+        assert "line 19" not in out
+        assert "Invalid --lines/-n value: 0" in out
+
+    def test_negative_lines_is_refused(self, tmp_path, monkeypatch, capsys):
+        import pytest
+
+        from hermes_cli.logs import tail_log
+
+        self._log_file(tmp_path, monkeypatch)
+        with pytest.raises(SystemExit) as excinfo:
+            tail_log("agent", num_lines=-5)
+        assert excinfo.value.code == 1
+        out = capsys.readouterr().out
+        assert "line 0" not in out  # no garbage tail via [-n:]
+        assert "Invalid --lines/-n value: -5" in out
+
+    def test_positive_untouched(self, tmp_path, monkeypatch, capsys):
+        from hermes_cli.logs import tail_log
+
+        self._log_file(tmp_path, monkeypatch)
+        tail_log("agent", num_lines=2)
+        out = capsys.readouterr().out
+        assert "line 18" in out and "line 19" in out
+        assert "line 0" not in out

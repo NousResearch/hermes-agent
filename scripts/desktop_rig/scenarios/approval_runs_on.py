@@ -43,7 +43,8 @@ def _manual_approvals(leg) -> None:
 
 def _docker_sandbox(leg) -> None:
     """Turn 1 runs in a Docker sandbox that mounts one synthetic folder read-only, network off.
-    The card is Rejected, so no container is ever started (guards run before the backend)."""
+    The card is Rejected, so the command never runs; the backend may still start the sandbox
+    container while the card is up (it did in run 5e50aa), so remove the rig's containers after."""
     for home in _machine_homes(leg):
         config = home / "config.yaml"
         text = config.read_text(encoding="utf-8-sig")

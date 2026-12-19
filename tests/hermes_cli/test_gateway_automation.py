@@ -163,3 +163,53 @@ def test_resume_and_continue_run_on_the_gateway(cli, command, budget):
     assert not result.error and result.prompt
     stored = json.loads(cli.db.state_meta.get('goal:sid-1'))
     assert (stored['status'], stored['turns_used'], stored['max_turns']) == ('active', 0, budget)
+
+
+@pytest.mark.parametrize('gateway', [False, True], ids=['local', 'gateway'])
+@pytest.mark.parametrize('change', ['unchanged', 'pause', 'clear', 'replace', 'same-text'])
+def test_due_loop_does_not_swallow_a_parked_goals_first_idle_wakeup(cli, monkeypatch, gateway, change):
+    """The goal may first load after both its timer and the loop have come due."""
+    import queue
+    import time
+
+    from hermes_cli.cli_process_notifications import CLIProcessNotificationsMixin
+    from hermes_cli.cli_tui_runtime_mixin import CLITuiRuntimeMixin
+    from hermes_cli.goals import GoalManager
+    from hermes_cli.loops import LoopManager
+
+    viewer = cli.cli
+    if not gateway:
+        viewer._session_db = None
+    goal = GoalManager(session_id=viewer.session_id)
+    goal.set('finish the migration')
+    goal.wait_for_seconds(60)
+    goal.state.waiting_until = time.time() - 1
+    goal._save()
+    LoopManager(session_id=viewer.session_id).set('check the queue', interval_seconds=60)
+
+    viewer._pending_input = queue.Queue()
+    viewer._check_config_mcp_changes = viewer._check_termios_drift = lambda: None
+    viewer._drain_process_notifications = lambda source: None
+    monkeypatch.setattr('cli._cprint', lambda *args: None)
+    CLITuiRuntimeMixin._tui_idle_tick(viewer)
+    queued = viewer._pending_input.get_nowait()
+    assert queued == goal.next_continuation_prompt()
+    assert LoopManager(session_id=viewer.session_id).state.ticks_fired == 0
+
+    # Another viewer can change the goal before the CLI drains the queue.
+    writer = GoalManager(session_id=viewer.session_id)
+    if change == 'pause':
+        writer.pause()
+    elif change == 'clear':
+        writer.clear()
+    elif change in ('replace', 'same-text'):
+        writer.set('replace the deployment' if change == 'replace' else 'finish the migration')
+    prompt, _, _ = CLIProcessNotificationsMixin._tui_unwrap_input(viewer, queued)
+    if change != 'unchanged':
+        assert prompt is None
+        return
+    assert prompt == queued
+
+    viewer._last_goal_barrier_check = viewer._last_loop_tick_check = 0.0
+    CLITuiRuntimeMixin._tui_idle_tick(viewer)
+    assert viewer._pending_input.empty()

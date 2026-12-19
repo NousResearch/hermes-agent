@@ -24,7 +24,11 @@ class GoalReminder(str):
         return item
 
     def resolve(self, mgr):
-        # The preceding slash command or another viewer may have changed the goal.
+        from hermes_cli.goals import GoalManager
+        # The gateway reloads the goal during is_waiting(resuming=True). A local
+        # manager still has the state from enqueue, even if another viewer paused it.
+        if isinstance(mgr, GoalManager):
+            mgr.refresh()
         if mgr is None or mgr.is_waiting(resuming=True) or not mgr.is_active():
             return None
         if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
@@ -784,6 +788,9 @@ class CLILoopsMixin:
                 return
         except Exception:
             return
+        # The loop check can clear an elapsed barrier in storage. On the first idle
+        # poll, cache the goal first so _maybe_resume_parked_goal still sees the wait.
+        self._get_goal_manager()
         try:
             if _goal_blocks_loop_tick(mgr):
                 return

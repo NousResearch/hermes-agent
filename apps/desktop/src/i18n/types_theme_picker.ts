@@ -4,6 +4,7 @@ export interface ThemePickerCopy {
   layout: string
   mode: string
   customColor: string
+  accentControls: { hue: string; saturation: string; lightness: string; eyedropper: string }
   /** A settled accent that is the theme's own colour (no pick stored). */
   themeAccent: string
   basic: string

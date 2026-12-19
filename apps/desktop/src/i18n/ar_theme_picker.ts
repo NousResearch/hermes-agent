@@ -5,6 +5,12 @@ export const arThemePicker: ThemePickerCopy = {
   layout: 'التخطيط',
   mode: 'المظهر',
   customColor: 'لون مخصص',
+  accentControls: {
+    hue: 'تدرّج اللون',
+    saturation: 'التشبّع',
+    lightness: 'السطوع',
+    eyedropper: 'قطّارة الألوان'
+  },
   themeAccent: 'افتراضي السمة',
   basic: 'أساسي',
   basicDetail: 'للتحدث مع Hermes.',

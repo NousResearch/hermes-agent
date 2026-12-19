@@ -16,6 +16,7 @@ import {
   isRedeliveredToolEvent,
   mergeFinalAssistantText,
   normalizeWs,
+  opensHiddenTurn,
   partsText,
   queuedPromptAwaitsNextTurn,
   reasoningPart,
@@ -318,7 +319,8 @@ export function useMessageStream({
                   parts: seed(),
                   timestamp: occurredAt,
                   pending: true,
-                  branchGroupId: groupId
+                  branchGroupId: groupId,
+                  ...(state.turnLive && opensHiddenTurn(prev, state.turnAnchorId) ? { afterHiddenPrompt: true } : {})
                 }
               ]
             } else {

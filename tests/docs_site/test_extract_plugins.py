@@ -94,6 +94,21 @@ def test_valid_entry_is_extracted_with_install_command(mod, tmp_path):
     assert e["installCommand"] == "hermes plugins install example-plugin"
 
 
+def test_plugin_search_tags_are_published_as_metadata(mod, tmp_path):
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    _write_entry(catalog, "labelled", tags=["video-editor", "captions"])
+    _write_entry(catalog, "malformed", tags=["useful", 1])
+    _write_entry(catalog, "untagged")
+    out = tmp_path / "api"
+
+    assert mod.main(catalog, out) == 0
+    rows = json.loads((out / "plugins.json").read_text(encoding="utf-8"))
+    assert {row["name"]: row.get("tags", []) for row in rows} == {
+        "labelled": ["video-editor", "captions"], "malformed": [], "untagged": [],
+    }
+
+
 def test_entries_missing_required_fields_are_skipped(mod, tmp_path, capsys):
     catalog = tmp_path / "plugin-catalog"
     catalog.mkdir()

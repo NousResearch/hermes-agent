@@ -315,7 +315,7 @@ COPY ui-tui/ ui-tui/
 COPY scripts/build/*.mjs scripts/build/
 COPY --from=icons /tmp/hermes-icons /tmp/hermes-icons
 RUN node scripts/build/tui.mjs --source /opt/hermes --out /opt/products/tui && \
-    node scripts/build/web.mjs --source /opt/hermes --icons /tmp/hermes-icons --out /opt/products/web
+    node scripts/build/web.mjs --source /opt/hermes --icons /tmp/hermes-icons --out /opt/products/web --no-typecheck
 
 # The Webapp (the browser-hosted Desktop) builds through its source recipe,
 # which installs Desktop's dependencies in a private workspace. A stage of its

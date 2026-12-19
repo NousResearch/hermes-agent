@@ -9,6 +9,7 @@ import { classifyNativeBinary } from '../../apps/desktop/scripts/stage-native-de
 import { copyNativeTree } from '../../apps/desktop/scripts/prepared-native-deps.mjs'
 import { frontendArgs, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
 import { recordProduct, buildInputs, rendererCurrent } from './freshness.mjs'
+import { resolveSourceTsrs, typecheckWithTsrs } from './run-tsrs.mjs'
 
 function validateNativeTree(nativeDeps, platform) {
   const pty = join(nativeDeps, 'node-pty')
@@ -80,9 +81,13 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
     if (existsSync(sourcePublic)) cpSync(sourcePublic, publicDir, { recursive: true })
     cpSync(publicIcons, publicDir, { recursive: true })
     if (typecheck) {
-      const ts = workspaceTool(source, app, 'typescript')
-      execFileSync(process.execPath, [join(dirname(ts), 'tsc.js'), '-p', join(source, app, 'tsconfig.json'),
-        '--noEmit', '--incremental', '--tsBuildInfoFile', join(scratch, 'renderer.tsbuildinfo')], { cwd: join(source, app), stdio: 'inherit' })
+      const appRoot = join(source, app)
+      const tsrsBin = resolveSourceTsrs(source, appRoot)
+      if (!tsrsBin || !typecheckWithTsrs(tsrsBin, appRoot, scratch)) {
+        const ts = workspaceTool(source, app, 'typescript')
+        execFileSync(process.execPath, [join(dirname(ts), 'tsc.js'), '-p', join(appRoot, 'tsconfig.json'),
+          '--noEmit', '--incremental', '--tsBuildInfoFile', join(scratch, 'renderer.tsbuildinfo')], { cwd: appRoot, stdio: 'inherit' })
+      }
     }
     const { build } = await import(pathToFileURL(workspaceTool(source, app, 'vite')).href)
     await build({
@@ -90,7 +95,7 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
       configLoader: 'runner',
       publicDir,
       cacheDir: join(scratch, 'vite-cache'),
-      build: { outDir: product, emptyOutDir: true },
+      build: { outDir: product, emptyOutDir: true, reportCompressedSize: false },
     })
   }
 }

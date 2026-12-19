@@ -116,7 +116,7 @@ function ReadOnlySessionRow({
       </div>
       {on && (access.withheld_toolsets?.length ?? 0) > 0 && (
         <p className="text-[0.7rem] text-muted-foreground">
-          {copy.sessionWithheld} {access.withheld_toolsets?.join(', ')}
+          {copy.sessionWithheld} {[...(access.withheld_toolsets ?? []), 'write_file', 'patch'].join(', ')}
         </p>
       )}
       {reviewing && (

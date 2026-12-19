@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from hermes_sdk import Plugin
     from hermes_sdk.providers import ContextEngine, MemoryProvider, ProviderProfile
     from .activation import Registrar
+    from .services import ModelHost
 
 
 class _MemoryRegistry(Protocol):
@@ -72,14 +73,18 @@ def declared_capabilities(module: object) -> dict[str, list[str]] | None:
 
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,
-    read_secret: Callable[[str], str | None] | None = None,
+    read_secret: Callable[[str], str | None] | None = None, host: "ModelHost | None" = None,
 ) -> None:
-    """Replay a model package into its caller's existing staging or capture layer."""
+    """Replay a model package into its caller's existing staging or capture layer.
+
+    *host* answers the package's host facts; by default the profile scope of each calling thread does.
+    """
     declaration = _declaration(module)
     if declaration is None:
         return
-    from hermes_sdk.models import ModelProvider
+    from hermes_sdk.models import ExternalProcess, ModelProvider
     from hermes_sdk.providers import ProviderProfile
+    from providers.model import bind_process_env
 
     if (
         declaration.tools
@@ -94,21 +99,24 @@ def publish_profiles(
     ):
         raise ValueError("A model-provider package may declare only model profiles")
     profiles: list[object] = [*declaration.providers]
-    if declaration.model_factories:
+    clients = any(isinstance(p, ModelProvider) and isinstance(p.transport, ExternalProcess) and p.transport.client
+                  for p in profiles)
+    if declaration.model_factories or clients:
         from pathlib import Path
         from agent.secret_scope import get_secret
         from hermes_cli.plugins_state import PluginState
         from hermes_cli.version_info import get_version_info
         from hermes_sdk import ModelServices
-        from .services import ModelSecrets, model_manifest
+        from .services import ModelSecrets, ProfileModelHost, model_manifest
 
         if not isinstance(module, ModuleType) or not module.__file__:
             raise ValueError("Model providers require a package directory")
-        directory = Path(module.__file__).parent
-        manifest = model_manifest(directory)
+        manifest = model_manifest(Path(module.__file__).parent)
+        host = host or ProfileModelHost(manifest)
         state = PluginState(manifest.name)
         services = ModelServices(
             lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret), get_version_info().base_version,
+            _host=host,
         )
         profiles.extend(factory(services) for factory in declaration.model_factories)
     seen: set[str] = set()
@@ -119,6 +127,8 @@ def publish_profiles(
         if profile.name in seen:
             raise ValueError(f"Duplicate provider: {profile.name}")
         seen.add(profile.name)
+        if host is not None:
+            bind_process_env(profile, host.process_env)
         publish(profile)
 
 

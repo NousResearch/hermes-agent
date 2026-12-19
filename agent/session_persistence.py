@@ -659,6 +659,10 @@ class SessionPersistenceMixin:
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)
             _db_flush_write(self, batch_rows, batch_msgs, messages)
+            if isinstance(turn_uids := getattr(self, "_current_turn_uids", None), set):
+                # This turn's output keeps its identity when compaction later summarizes the opening row away.
+                history = {id(m) for m in conversation_history or ()}
+                turn_uids.update(u for m in batch_msgs if id(m) not in history and (u := message_uid_or_none(m)))
             self._session_row_replay_pending = None
             # Markers are now the sole truth; reset the one-shot seed so no id() outlives this flush.
             self._flushed_db_message_ids = set()

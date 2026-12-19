@@ -144,6 +144,14 @@ def compose_user_api_content(
     return None if injection is None else content + "\n\n" + injection
 
 
+def _with_ephemeral_context(content: Any, ext_prefetch_cache: str, plugin_user_context: str) -> Any:
+    """``content`` with the turn's ephemeral context appended (a text part for multimodal content)."""
+    if isinstance(content, list) and (part := compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)):
+        return [*content, {"type": "text", "text": part}]
+    composed = compose_user_api_content(content, ext_prefetch_cache, plugin_user_context)
+    return content if composed is None else composed
+
+
 def substitute_api_content(api_msg: dict[str, Any]) -> Optional[str]:
     """Pop the ``api_content`` sidecar and substitute it into ``content`` (keeps the
     prompt-cache prefix byte-stable). Returns the popped sidecar, or ``None``."""
@@ -420,8 +428,9 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
     from session_rules.turns import turn_row_index
 
     if isinstance(turn_uid := agent._current_turn_message_uid, str) and turn_uid:
-        # Staged this turn: the uid rides even when no row holds it any more, so the store keeps only the reply.
+        # Staged this turn: the uids ride even when the opening row is gone, so the store keeps this turn's output.
         result["current_turn_message_uid"] = turn_uid
+        result["current_turn_message_uids"] = sorted(agent._current_turn_uids | {turn_uid})
         if (idx := turn_row_index(messages, turn_uid)) >= 0:
             result["turn_id"] = turn_id
             result["current_turn_user_idx"] = idx
@@ -677,7 +686,8 @@ def _bind_turn_identity(
     """Stage callback/persist overrides on the agent and bind this turn's task and turn
     ids. Returns ``(effective_task_id, turn_id)``."""
     agent._stream_callback = stream_callback  # picked up by _interruptible_api_call
-    agent._persist_user_message_idx = agent._current_turn_message_uid = None
+    agent._persist_user_message_idx = agent._current_turn_message_uid = agent._current_turn_staged = None
+    agent._current_turn_uids = set()  # every message_uid issued this turn (staged row, flushed output rows)
     agent._persist_user_message_override = persist_user_message
     agent._persist_user_message_timestamp = persist_user_timestamp
     agent._persist_user_message_platform_id = persist_user_platform_id
@@ -801,7 +811,8 @@ def _stage_turn_user_message(
     agent._issued_turn_user_uid = (
         (agent.session_id, stamp_message_uid(user_msg)) if message_uid_or_none(user_msg) is None else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
-    agent._current_turn_message_uid = message_uid_or_none(user_msg)
+    agent._current_turn_message_uid, agent._current_turn_staged = message_uid_or_none(user_msg), user_msg
+    agent._current_turn_uids = {agent._current_turn_message_uid}  # staged once per turn, right after the reset
     # CLI input is stamped when staged; gateway input may carry the platform event
     # time. Preserve either value and cover any legacy unstamped handoff.
     stamp_message_timestamp(user_msg, timestamp=persist_user_timestamp)
@@ -1647,6 +1658,11 @@ def build_api_messages(
                 )
                 if _composed is not None and _backfill_committed_api_content(agent, msg, _composed):
                     api_msg["content"] = _composed
+        elif (not has_current and (plugin_user_context or ext_prefetch_cache) and idx == len(canonical_messages) - 1
+              and msg.get("role") == "user" and agent._current_turn_message_uid):
+            # No row proves this turn (a context engine rebuilt the rows): nothing durable is overridden, but the
+            # turn's ephemeral context still reaches the request's final user message (wire copy only).
+            api_msg["content"] = _with_ephemeral_context(api_msg.get("content"), ext_prefetch_cache, plugin_user_context)
         elif (
             isinstance(_api_content, str) and _api_content
             and msg.get("role") in ("user", "assistant")

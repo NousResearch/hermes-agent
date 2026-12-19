@@ -1381,26 +1381,41 @@ class RelayPluginSources:
 
 
 def _dynamic_plugin_startup(policies: list[dict[str, Any]], plugin: dict[str, Any]) -> str:
-    """Resolve startup policy because Relay's validation entries omit the effective class."""
+    """Apply defaults, matching rules, then ID overrides, in Relay's precedence order."""
+    plugin_id = plugin.get("plugin_id")
+    plugin_kind = plugin.get("kind")
     startup = "required"
-    rules: list[dict[str, Any]] = []
-    overrides: dict[str, str] = {}
+
+    # Later files replace earlier defaults.
     for policy in policies:
-        startup = (policy.get("defaults") or {}).get("startup") or startup
-        rules.extend(policy.get("rules") or [])
-        # Normalize each file before merging: Relay trims keys while collecting a sorted map.
-        by_id = {key.strip(): value for key, value in sorted((policy.get("overrides") or {}).items())}
-        for plugin_id, effect in by_id.items():
-            if mode := effect.get("startup"):
-                overrides[plugin_id] = mode
-    for rule in rules:
-        if rule.get("match_kind") not in (None, plugin.get("kind")):
-            continue
-        match_id = rule.get("match_plugin_id")
-        if match_id is not None and match_id.strip() != plugin.get("plugin_id"):
-            continue
-        startup = rule.get("startup") or startup
-    return overrides.get(plugin.get("plugin_id"), startup)
+        defaults = policy.get("defaults") or {}
+        default_startup = defaults.get("startup")
+        if default_startup:
+            startup = default_startup
+
+    # All rules run after defaults; the last matching startup rule wins.
+    for policy in policies:
+        for rule in policy.get("rules") or []:
+            match_kind = rule.get("match_kind")
+            if match_kind is not None and match_kind != plugin_kind:
+                continue
+            match_id = rule.get("match_plugin_id")
+            if match_id is not None and match_id.strip() != plugin_id:
+                continue
+            rule_startup = rule.get("startup")
+            if rule_startup:
+                startup = rule_startup
+
+    # ID overrides win over every rule. Keep Relay's per-file sorting and key normalization.
+    for policy in policies:
+        overrides = policy.get("overrides") or {}
+        normalized_overrides = {key.strip(): effect for key, effect in sorted(overrides.items())}
+        plugin_override = normalized_overrides.get(plugin_id, {})
+        override_startup = plugin_override.get("startup")
+        if override_startup:
+            startup = override_startup
+
+    return startup
 
 
 def resolve_plugin_sources(relay: Any = None) -> RelayPluginSources:

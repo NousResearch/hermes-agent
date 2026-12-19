@@ -2,23 +2,36 @@
 from __future__ import annotations
 
 
-def _trial_pick_provider(model: str, config: dict) -> str | None:
+def trial_pick_provider(params: dict, config: dict) -> str | None:
     """Welcome cannot serve a bare pick. Only an exact, unique configured picker row can take it."""
+    model = params.get('model')
+    if not isinstance(model, str) or not model.strip() or 'base_url' in params or 'api_key' in params:
+        return None
+    from gateway.session_policy import _without_auto_pick, profile_target
+    if 'provider' in _without_auto_pick(params) or profile_target(config)[1]:
+        return None
     from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
-    if model == GUEST_MODEL or not free_tier_route():
+    from hermes_cli.runtime_provider import uses_local_endpoint
+    route = config.get('model')
+    if model == GUEST_MODEL or (isinstance(route, dict) and uses_local_endpoint(route)) or not free_tier_route():
         return None
     from hermes_cli.inventory import build_models_payload, load_picker_context
+    incomplete: set[str] = set()
     try:
         catalog = build_models_payload(load_picker_context(config=config), explicit_only=True,
                                        probe_custom_providers=False, non_blocking_catalogs=True,
-                                       strip_aggregator_overlaps=False)
+                                       strip_aggregator_overlaps=False, incomplete_catalogs=incomplete)
     except Exception:  # health: allow BLE001 -- an unavailable catalog must not block session creation
         import logging
         logging.getLogger(__name__).debug('Launch model catalog unavailable', exc_info=True)
         return None
-    providers = {row['slug'] for row in catalog['providers']
-                 if row.get('authenticated', True) and model in row.get('models', ())}
-    return next(iter(providers)) if len(providers) == 1 else None
+    # A cold peer may also offer this ID. A curated fallback cannot prove absence.
+    rows = [row for row in catalog['providers'] if row.get('authenticated', True)]
+    providers = {row['slug'] for row in rows if model in row.get('models', ())}
+    unknown = incomplete - providers
+    if len(providers) != 1 or any(row['slug'] in unknown for row in rows):
+        return None
+    return next(iter(providers))
 
 
 def resolve_launch_route(params: dict, config: dict) -> dict:
@@ -28,7 +41,7 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
     / ``providers:`` define it. Unresolved, the alias name becomes the model sent to the profile
     DEFAULT provider, and the alias's own endpoint/key are never used (#103933/#107191/#109440).
     Same owner as HermesCLI / oneshot / the TUI factory: ``resolve_startup_model_route``. A plain
-    model id stays on its route unless auto would replace it with Welcome; explicit ``--base-url``/``--api-key``
+    model id (no alias, no qualifier) is returned untouched; explicit ``--base-url``/``--api-key``
     launches already carry their route.
     """
     model = params.get('model')
@@ -45,11 +58,6 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
         user_providers=config.get('providers'), custom_providers=config.get('custom_providers'),
         alias_config=config)  # this snapshot's aliases, not a cache keyed on config.yaml alone
     if route is None:
-        from hermes_cli.runtime_provider import uses_local_endpoint
-        if (explicit_provider.lower() in {'', 'auto'} and not uses_local_endpoint(model_cfg)
-                and str(model_cfg.get('provider') or '').strip().lower() in {'', 'auto'}):
-            if picked := _trial_pick_provider(model, config):
-                return dict(params, provider=picked)
         return params
     resolved = dict(params, model=route.model)
     if route.provider:

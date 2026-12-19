@@ -42,3 +42,19 @@ def test_format_bytes_never_raises():
     assert format_bytes(None) == "?"
     assert format_bytes("garbage") == "?"
     assert format_bytes("2048") == "2.0 KB"  # numeric strings accepted
+
+
+@pytest.mark.parametrize(
+    "n,expected",
+    [
+        (1048524, "1023.9 KB"),  # still rounds down inside the KB tier
+        (1048525, "1.0 MB"),  # 1023.95 KB would print "1024.0 KB"
+        (1048575, "1.0 MB"),
+        (1024**3 - 1, "1.0 GB"),
+        (1024**4 - 1, "1.0 TB"),
+    ],
+)
+def test_format_bytes_rounds_up_into_the_next_tier(n, expected):
+    """A value that rounds to 1024.0 of one unit is 1.0 of the next, never '1024.0 KB'."""
+    assert format_bytes(n) == expected
+    assert "1024.0" not in format_bytes(n)

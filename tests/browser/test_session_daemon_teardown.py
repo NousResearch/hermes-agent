@@ -118,8 +118,10 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
     monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(cli)])
     for name in ("_driven_daemons", "_daemon_calls_in_flight", "_daemon_last_use"):
         monkeypatch.setattr(bu_cli, name, {}, raising=False)
-    reloaded: list = []
-    monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(ds))
+    from hermes_constants import get_hermes_home
+    reloaded: list = []  # (daemon name, the Hermes home the stop ran under)
+    monkeypatch.setattr(bu_cli, "_reload_daemons",
+                        lambda ds: reloaded.extend((d[-1], str(get_hermes_home())) for d in ds))
     monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 0)
 
     def call(session: str) -> None:
@@ -134,14 +136,22 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
             return any(d[-1] == "busy" for d in bu_cli._driven_daemons)
 
     assert wait_until(busy_registered, timeout=30)
-    isolated_sessions[bu_cli._backend_cache_key("t-idle", "kept")] = {"features": {}, "home_key": "h"}
+    here = bu_cli.hermes_home_key()
+    other_home = str(tmp_path / "profile-b")
+    (tmp_path / "profile-b").mkdir()
+    with bu_cli._driven_daemons_lock:  # "research" belongs to another profile; the janitor runs in this one
+        [research] = [d for d in bu_cli._driven_daemons if d[-1] == "research"]
+        bu_cli._driven_daemons[research] = other_home
+    isolated_sessions[bu_cli._backend_cache_key("t-idle", "kept")] = {"features": {}, "home_key": here}
+    # A live "research" record in THIS profile does not keep the other profile's idle daemon.
+    isolated_sessions[bu_cli._backend_cache_key("t-idle", "research")] = {"features": {}, "home_key": here}
     try:
         lifecycle.cleanup_inactive_sessions()
     finally:
         gate.write_text("")
         busy.join(timeout=30)
 
-    assert [d[-1] for d in reloaded] == ["research"]
+    assert reloaded == [("research", other_home)]  # stopped under its own profile
     assert sorted(d[-1] for d in bu_cli._driven_daemons) == ["busy", "default", "kept"]
     lifecycle.cleanup_inactive_sessions()  # the busy call has ended: now it is idle too
-    assert sorted(d[-1] for d in reloaded) == ["busy", "research"]
+    assert sorted(name for name, _home in reloaded) == ["busy", "research"]

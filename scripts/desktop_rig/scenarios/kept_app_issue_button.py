@@ -138,6 +138,25 @@ def _drive(leg) -> None:
     leg.record("after_double_click", len(posted))
     leg.record("posted", [(h["path"], h["title"], h["auth"]) for h in posted])
 
+    # The shared snapshot, taken while the button is still bound, carries none of it.
+    leg.click(selector='[data-slot="kept-app-snapshot"]')
+    leg.wait_for(visible('[data-slot="kept-app-snapshot-panel"]'), 30, "the snapshot dialog")
+    snap = leg.eval("""(async () => { const s = await import('/src/store/kept-apps.ts');
+        const id = document.querySelector('[data-slot="kept-apps"] [data-app-id]')?.dataset.appId
+          ?? s.$keptApps.get().apps[0].id;
+        const r = await s.exportKeptAppSnapshot(s.currentKeptAppsOwner(), id); return r.html })()""")
+    store = issues_store(leg)
+    # Host records only: the page's own markup (its forged message types) is the author's text.
+    leaked = [w for w in ("acme/tracker", "File issue", "127.0.0.1",
+                          *[r.get("id", "") for r in store.get("receipts", {}).values()],
+                          *[b.get("id", "") for b in store.get("bindings", [])]) if w and w in snap]
+    leg.record("snapshot_bindings_active", len(store.get("bindings", [])))
+    leg.record("snapshot_leaks", leaked)
+    if out := os.environ.get("SNAPSHOT_OUT"):
+        Path(out).write_text(snap, encoding="utf-8")
+    click_button(leg, "Cancel", DIALOG)
+    leg.hold(1.0)
+
     # Receipts, then revoke (asks first).
     leg.wait_for("!document.querySelector('[role=\"dialog\"]')", 15, "dialogs closed")
     leg.click(selector='[data-slot="kept-app-issue-receipts"]')
@@ -159,18 +178,4 @@ def _drive(leg) -> None:
     leg.record("issue_buttons_after_revoke", leg.eval("document.querySelectorAll('[data-issue-button]').length"))
     leg.shot("after-revoke")
 
-    # The shared snapshot carries none of it.
-    leg.click(selector='[data-slot="kept-app-snapshot"]')
-    leg.wait_for(visible('[data-slot="kept-app-snapshot-panel"]'), 30, "the snapshot dialog")
-    snap = leg.eval("""(async () => { const s = await import('/src/store/kept-apps.ts');
-        const id = document.querySelector('[data-slot="kept-apps"] [data-app-id]')?.dataset.appId
-          ?? s.$keptApps.get().apps[0].id;
-        const r = await s.exportKeptAppSnapshot(s.currentKeptAppsOwner(), id); return r.html })()""")
-    store = issues_store(leg)
-    # Host records only: the page's own markup (its forged message types) is the author's text.
-    leaked = [w for w in ("acme/tracker", "File issue", "127.0.0.1",
-                          *[r.get("id", "") for r in store.get("receipts", {}).values()],
-                          *[b.get("id", "") for b in store.get("bindings", [])]) if w and w in snap]
-    leg.record("snapshot_leaks", leaked)
-    click_button(leg, "Cancel", DIALOG)
     leg.record("final_posts", len(hits()) - start)

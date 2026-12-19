@@ -125,6 +125,12 @@ gateway reports `No WhatsApp bridge token`. A bridge launched by hand without
 Ordinary QR pairing does not need a browser. Accounts that require passkey verification
 also need an installed Chrome or Edge browser with access to that account's passkey.
 
+Bridge freshness now checks both `package.json` and `package-lock.json`.
+`hermes update` refreshes an existing bridge install, including an active mirror.
+If you update the source with `git pull` instead and have lazy installs disabled,
+run `hermes whatsapp` once to refresh the old dependency stamp. Keep your existing
+pairing when prompted.
+
 ---
 
 ## Step 1: Run the Setup Wizard

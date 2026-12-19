@@ -39,6 +39,23 @@ def test_shared_scratch_is_not_a_project_but_its_checkouts_are(tmp_path, monkeyp
     assert resolve_workspace_for_file(str(target), cwd=str(scratch)) == (str(task), True)
 
 
+def test_other_profiles_scratch_is_not_a_workspace(tmp_path, monkeypatch):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    alpha = tmp_path / "profiles" / "alpha"
+    scratch = alpha / "cache" / "scratch"
+    (scratch / ".git").mkdir(parents=True)
+    target = scratch / "edit.py"
+    target.touch()
+    for active in (alpha, tmp_path / "profiles" / "beta", alpha):
+        token = set_hermes_home_override(active)
+        try:
+            assert resolve_workspace_for_file(str(target), cwd=str(scratch)) == (None, False)
+        finally:
+            reset_hermes_home_override(token)
+
+
 def test_find_git_worktree_finds_dotgit(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()

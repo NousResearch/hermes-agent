@@ -120,6 +120,22 @@ def stamp_new_config(home, config: dict, *, pinned_out: list[str] | None = None)
     return note_first_stamp(home, {}, config, pinned_out=pinned_out)
 
 
+def lsp_reset_pending(config: dict) -> bool:
+    """An explicit old stamp is not consent, even if the migration could not finish."""
+    return "_config_version" in config and _coerce_config_version(config["_config_version"]) < 60
+
+
+def _requires_lsp_migration(key: str, value: str) -> bool:
+    """Opting out is always safe, even when the upgrade cannot run."""
+    from hermes_cli.config import _coerce_config_set_value
+
+    if key == "lsp.enabled":
+        return _coerce_config_set_value(key, value) is not False
+    if key == "lsp.install_strategy":
+        return value != "manual"
+    return key == "lsp"
+
+
 def _validate_lsp_edit(key: str, value: str, force: bool) -> None:
     """Do not commit a migration for a refused edit. Check again under the normal write lock."""
     from copy import deepcopy
@@ -149,7 +165,7 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
     from hermes_cli.config import InvalidUserConfigError, migrate_config, user_config_edit
     from hermes_cli.config_backend import config_exists, supports_file_tooling
 
-    lsp_choice = key in {"lsp", "lsp.enabled", "lsp.install_strategy"} and supports_file_tooling()
+    lsp_choice = supports_file_tooling() and _requires_lsp_migration(key, value)
     if lsp_choice:
         stamp, _ = read_config_version_stamp(raise_on_parse_error=True)
         if stamp is None or stamp < 60:
@@ -161,7 +177,7 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
             # a below-floor config or stop at an earlier step without raising.
             if not doc and not config_exists(path):
                 stamp_new_config(path.parent, doc)
-            elif _coerce_config_version(doc.get("_config_version")) < 60:
+            elif "_config_version" not in doc or lsp_reset_pending(doc):
                 raise InvalidUserConfigError(
                     f"Cannot set {key} until config migration reaches version 60. "
                     "Resolve any migration warnings and run `hermes config migrate` first."

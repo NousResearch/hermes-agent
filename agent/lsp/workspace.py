@@ -137,13 +137,16 @@ def is_shared_root(root: str) -> bool:
     Check outside the Git cache: a gateway can serve several homes. A checkout *inside*
     scratch is fine; a stray .git in scratch itself would index every unrelated job.
     """
-    from hermes_constants import get_default_hermes_root, get_hermes_home
+    from hermes_constants import get_default_hermes_root, get_hermes_home, named_profile_home
 
     candidate = Path(os.path.realpath(root))
     home = Path(os.path.realpath(Path.home()))
     if candidate == home or candidate in home.parents:
         return True
-    for base in {get_hermes_home(), get_default_hermes_root()}:
+    bases = {get_hermes_home(), get_default_hermes_root()}
+    if (owner := named_profile_home(candidate)) is not None:
+        bases.add(owner)
+    for base in bases:
         if any(candidate == Path(os.path.realpath(path)) for path in (base, base / "cache", base / "cache" / "scratch")):
             return True
     return False

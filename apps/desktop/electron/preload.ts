@@ -565,6 +565,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     grants: pluginId => ipcRenderer.invoke('hermes:pluginFiles:grants', pluginId),
     revoke: (pluginId, folderId) => ipcRenderer.invoke('hermes:pluginFiles:revoke', pluginId, folderId),
     op: (pluginId, request) => ipcRenderer.invoke('hermes:pluginFiles:op', pluginId, request),
+    exclusions: (pluginId, folderId) => ipcRenderer.invoke('hermes:pluginFiles:exclusions', pluginId, folderId),
     onChanged: callback => {
       const listener = (_event, change) => callback(change)
       ipcRenderer.on('hermes:pluginFiles:changed', listener)

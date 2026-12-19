@@ -655,6 +655,11 @@ declare global {
         grants: (pluginId: string) => Promise<HermesPluginFolderGrant[]>
         revoke: (pluginId: string, folderId?: string) => Promise<{ ok: true; removed: number }>
         op: (pluginId: string, request: Record<string, unknown>) => Promise<HermesPluginFilesResult>
+        /** What inside a granted folder the door refuses (same checks as every op). */
+        exclusions?: (
+          pluginId: string,
+          folderId: string
+        ) => Promise<HermesPluginFilesResult<{ excluded: HermesPluginFolderExclusion[]; truncated: boolean }>>
         /** A grant was added or revoked in any window; returns an unsubscribe. */
         onChanged?: (callback: (change: { pluginId: string }) => void) => () => void
       }
@@ -933,6 +938,12 @@ export interface HermesPluginFolderGrant {
   name: string
   path: string
   grantedAt: string
+}
+
+export interface HermesPluginFolderExclusion {
+  path: string
+  isDirectory: boolean
+  reason: 'protected' | 'sensitive'
 }
 
 export type HermesPluginFilesResult<T extends object = Record<string, unknown>> =

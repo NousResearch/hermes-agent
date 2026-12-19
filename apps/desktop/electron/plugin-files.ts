@@ -53,12 +53,16 @@ import {
   Refusal,
   refuse,
   type Resolved,
+  sameFile,
   sensitiveReason
 } from './plugin-files-ops'
 
 export const PLUGIN_DATA_FOLDER = 'data'
 
 const GRANT_ID_RE = /^[a-f0-9]{16}$/
+// The preview walks at most this much of a granted folder and says so when it stops.
+const EXCLUSION_SCAN_MAX_ENTRIES = 5000
+const EXCLUSION_SCAN_MAX_DEPTH = 8
 
 export type PluginFilesErrorCode =
   | 'binary'
@@ -94,6 +98,15 @@ export interface PluginFolderGrant {
   grantedAt: string
 }
 
+/** One item inside a granted folder that the door refuses, as the user sees it. */
+export interface PluginFolderExclusion {
+  /** Relative to the granted folder, `/`-separated. */
+  path: string
+  isDirectory: boolean
+  /** `sensitive`: keys and credentials (.env, .ssh…); `protected`: restricted locations or non-plain files. */
+  reason: 'protected' | 'sensitive'
+}
+
 export type PluginFilesRequest =
   | { op: 'list'; folder: string; path: string }
   | { op: 'readDataUrl'; folder: string; path: string }
@@ -116,9 +129,13 @@ export interface PluginFiles {
   grants: (pluginId: unknown) => Promise<PluginFolderGrant[]>
   addGrant: (pluginId: unknown, picked: string) => Promise<PluginFilesResult<{ folder: PluginFolderGrant }>>
   revoke: (pluginId: unknown, folderId?: unknown) => Promise<{ ok: true; removed: number }>
+  /** What inside a granted folder the door refuses, found by the same checks every op runs. */
+  exclusions: (
+    pluginId: unknown,
+    folderId: unknown
+  ) => Promise<PluginFilesResult<{ excluded: PluginFolderExclusion[]; truncated: boolean }>>
   run: (pluginId: unknown, request: PluginFilesRequest) => Promise<PluginFilesResult>
 }
-
 
 export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
   const platform = deps.platform ?? process.platform
@@ -318,6 +335,130 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
     return { root, parts, parent, entry, target, stat }
   }
 
+  // The excluded-items preview: the same predicates `resolve` and the ops
+  // apply, run over the folder's tree. An excluded folder is listed once and
+  // not entered; links are skipped (each is judged by its target on use, and
+  // a target inside the folder is reached under its own name). Every entry the
+  // answer rests on is checked again once the walk ends, so a folder changed
+  // after its own pass (a child replaced while a sibling was being read) fails
+  // the whole scan instead of publishing what is no longer there.
+  const scanExclusions = async (root: string, avoid: string[]) => {
+    const excluded: PluginFolderExclusion[] = []
+    const visited: { full: string; stat: fs.Stats; walked: boolean }[] = []
+    let seen = 0
+    let truncated = false
+
+    // A path the ops refuse before touching the disk (too long, `..namedfork`,
+    // `C:notes`, a name `segments` would split) is unreachable, never readable.
+    const reachable = (parts: string[]) => {
+      try {
+        const split = segments(parts.join('/'))
+
+        return split.length === parts.length && split.every((part, index) => part === parts[index])
+      } catch (error) {
+        if (error instanceof Refusal) {
+          return false
+        }
+
+        throw error
+      }
+    }
+
+    // Same entry, same kind, same link count; a walked folder also has the
+    // same entries (its mtime moves when one is added, removed or renamed).
+    const unchanged = async ({ full, stat, walked }: (typeof visited)[number]) => {
+      const now = await lstatOrNull(full)
+
+      return Boolean(
+        now &&
+        sameFile(now, stat) &&
+        (now.mode & fs.constants.S_IFMT) === (stat.mode & fs.constants.S_IFMT) &&
+        now.nlink === stat.nlink &&
+        (!walked || now.mtimeMs === stat.mtimeMs)
+      )
+    }
+
+    const reasonFor = async (full: string, stat: fs.Stats): Promise<null | PluginFolderExclusion['reason']> => {
+      // A blocked basename need not block descendants (e.g. .aws/config).
+      // Collapse a whole subtree only if its ordinary children are blocked too.
+      if (sensitiveReason(stat.isDirectory() ? path.join(full, 'entry') : full)) {
+        return 'sensitive'
+      }
+
+      if (!stat.isDirectory()) {
+        return stat.isFile() && stat.nlink === 1 ? null : 'protected'
+      }
+
+      const held =
+        avoid.some(protectedRoot => insideLoose(full, protectedRoot)) ||
+        Boolean(secondPath(full)) ||
+        (await protectedIdentityWithin(full, root, avoid)) ||
+        (platform === 'linux' && (await onPseudoFilesystem(full)))
+
+      return held ? 'protected' : null
+    }
+
+    const checkDirectory = async (dir: string, expected: fs.Stats) => {
+      const real = await realpathOrNull(dir)
+      const now = real && same(real, dir) && inside(real, root) ? await lstatOrNull(dir) : null
+      if (!now?.isDirectory() || !sameFile(now, expected)) {
+        refuse('folder-changed', 'The folder changed during the scan. Check it again.')
+      }
+    }
+
+    const walk = async (dir: string, rel: string[], expected: fs.Stats): Promise<void> => {
+      visited.push({ full: dir, stat: expected, walked: true })
+      await checkDirectory(dir, expected)
+      const handle = await fs.promises.opendir(dir)
+      try {
+        await checkDirectory(dir, expected)
+        while (seen <= EXCLUSION_SCAN_MAX_ENTRIES) {
+          const entry = await handle.read()
+          if (!entry) {
+            break
+          }
+          if (++seen > EXCLUSION_SCAN_MAX_ENTRIES) {
+            truncated = true
+            break
+          }
+          const full = path.join(dir, entry.name)
+          const stat = await lstatOrNull(full)
+          if (!stat || stat.isSymbolicLink() || entry.isSymbolicLink()) {
+            truncated = true
+            continue
+          }
+          const parts = [...rel, entry.name]
+          const reason = reachable(parts) ? await reasonFor(full, stat) : 'protected'
+          if (!stat.isDirectory() || reason) {
+            visited.push({ full, stat, walked: false })
+          }
+          if (reason) {
+            excluded.push({ path: parts.join('/'), isDirectory: stat.isDirectory(), reason })
+          } else if (stat.isDirectory()) {
+            if (parts.length >= EXCLUSION_SCAN_MAX_DEPTH) {
+              truncated = true
+            } else {
+              await walk(full, parts, stat)
+            }
+          }
+        }
+        await checkDirectory(dir, expected)
+      } finally {
+        await handle.close()
+      }
+    }
+
+    await walk(root, [], await fs.promises.lstat(root))
+
+    for (const entry of visited) {
+      if (!(await unchanged(entry))) {
+        refuse('folder-changed', 'The folder changed during the scan. Check it again.')
+      }
+    }
+
+    return { excluded, truncated }
+  }
+
   const OPS = createPluginFileOps({ resolve, inside, segments, trashItem: deps.trashItem })
 
   const answer = async <T>(work: () => Promise<T>): Promise<PluginFilesFailure | T> => {
@@ -404,6 +545,19 @@ export function createPluginFiles(deps: PluginFilesDeps): PluginFiles {
         }
 
         return { ok: true as const, removed: rows.length - kept.length }
+      }),
+
+    exclusions: (pluginId, folderId) =>
+      answer(async () => {
+        const key = pluginKey(pluginId)
+
+        if (folderId === PLUGIN_DATA_FOLDER) {
+          return fail('invalid-op', 'The plugin data folder has no exclusions to preview.')
+        }
+
+        const { root, avoid } = await openFolder(key, folderId)
+
+        return { ok: true as const, ...(await scanExclusions(root, avoid)) }
       }),
 
     run: (pluginId, request) =>

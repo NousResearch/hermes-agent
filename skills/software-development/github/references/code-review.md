@@ -262,6 +262,32 @@ Event values: `"APPROVE"`, `"REQUEST_CHANGES"`, `"COMMENT"`
 
 The `line` field refers to the line number in the *new* version of the file. For deleted lines, use `"side": "LEFT"`.
 
+**A comment on a line outside the diff (or on a whole file) cannot go in the review's `comments` array.** That array only takes diff lines and has no `subject_type`; one such entry makes GitHub refuse the whole review with `422 Unprocessable Entity`. Post it separately as a file-level comment, then submit the review:
+
+```bash
+gh api repos/$OWNER/$REPO/pulls/$PR_NUMBER/comments --method POST \
+  -f body="Missing test for the expired-token path in this module." \
+  -f path="src/auth.py" -f commit_id="$HEAD_SHA" -f subject_type=file
+```
+
+On a 422, print the response's `errors` array (`gh api` shows it; with curl, don't discard the body): the bare status hides which comment was rejected.
+
+### Read Existing Review Threads Before Re-reviewing
+
+REST review comments carry no resolution state. Read threads through GraphQL so a re-review skips what is already resolved and notices comments a later push made outdated:
+
+```bash
+gh api graphql -f owner=$OWNER -f repo=$REPO -F pr=$PR_NUMBER -f query='
+query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){
+  pullRequest(number:$pr){reviewThreads(first:100){nodes{
+    isResolved isOutdated path line
+    comments(first:1){nodes{author{login} body}}}}}}}' \
+  --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved|not)
+        | {path, line, isOutdated, by: .comments.nodes[0].author.login, body: .comments.nodes[0].body[:120]}'
+```
+
+Open, not-outdated threads are still live findings: check whether the current head fixed each one before repeating it.
+
 ---
 
 ## 3. Review Checklist

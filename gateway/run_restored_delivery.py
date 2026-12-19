@@ -82,7 +82,8 @@ def resume_interruption_token(entry: Any) -> tuple:
     """Identity of one restart interruption: scheduling claims it, dispatch re-checks it.
     Binds to the route entry's creation stamp (not ``session_id``) so compression rotation during
     a failed resume does not mint a fresh claim and replay on reconnect."""
-    conv = entry.created_at.isoformat() if entry.created_at else entry.session_id
+    created = getattr(entry, "created_at", None)
+    conv = created.isoformat() if created else entry.session_id
     return conv, entry.last_resume_marked_at or entry.updated_at
 
 
@@ -106,8 +107,11 @@ def startup_resume_superseded(runner: Any, event: Any, session_key: str) -> bool
         same_sid = expected_sid is None or (entry is not None and entry.session_id == expected_sid)
         valid = bool(entry and entry.resume_pending and not entry.suspended and same_sid)
     admitted = bool(entry) and any(holds_admission(a, entry.session_id) for a in all_authorities(runner))
+    auth_check = getattr(runner, "_is_user_authorized_for_source", None)
     human_waiting = any(
-        not queued.internal and runner._session_key_for_source(queued.source) == session_key
+        not queued.internal
+        and runner._session_key_for_source(queued.source) == session_key
+        and (not callable(auth_check) or auth_check(queued.source))
         for queued in getattr(runner, "_startup_restore_queue", ())
     )
     state = runner._peek_session_state(session_key)

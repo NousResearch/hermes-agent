@@ -102,6 +102,7 @@ class TurnContext:
     _status_thread_metadata: Optional[dict] = None
     # bound TurnRunner callbacks read via ctx
     seal_streamed_reply: Optional[Callable[[], None]] = None
+    queued_held_reply: str = ""
     progress_callback: Optional[Callable] = None
     voice_ack_callback: Optional[Callable] = None
     _step_callback_sync: Optional[Callable] = None

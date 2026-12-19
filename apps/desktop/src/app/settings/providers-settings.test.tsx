@@ -171,6 +171,20 @@ describe('ProvidersSettings', () => {
     }
   })
 
+  it('keeps expired accounts visible with their declared plan and sign-in copy', async () => {
+    listOAuthProviders.mockResolvedValue({ providers: [provider('example', false, {
+      flow: 'pkce', name: 'Example plan', plan_notice: 'Plan terms apply', sign_in_label: 'Sign in with Example',
+      status: { email: 'test@gmail.com', expired: true, logged_in: false }, subtitle: 'Using Example'
+    }), provider('other', false)] })
+    await renderProvidersSettings()
+    expect(await screen.findByText('Session expired')).toBeTruthy()
+    for (const text of ['test@gmail.com', 'Example plan', 'Using Example', 'Plan terms apply']) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Example' }))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('example', 'default')
+  })
+
   it("keeps a not-connected CLI provider's signed-out accounts, each with its own Sign in again", async () => {
     // Every pooled account signed out: the provider is no longer connected, yet each account still needs its repair.
     const claude = provider('claude-cli', false, { cli_login: { accounts: true }, flow: 'external', name: 'Claude' })

@@ -1,9 +1,11 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { useStore } from '@nanostores/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 import { $messages } from '@/store/session'
 
@@ -29,13 +31,37 @@ function Composer({ gateway }: { gateway: HermesGateway }) {
   )
 }
 
+function GatedComposer({ gateway }: { gateway: HermesGateway }) {
+  const editorRef = useRef<HTMLDivElement>(null)
+  const enabled = useStore($composerAutopredict)
+  const { candidates } = useHistorySuggestion({ enabled, gateway, profile: 'default', sessionId: null })
+
+  return (
+    <>
+      <div contentEditable data-slot={RICH_INPUT_SLOT} ref={editorRef} role="textbox" tabIndex={0} />
+      <HistoryGhost
+        candidates={candidates}
+        disabled={!enabled}
+        editorRef={editorRef}
+        onBeforeAccept={vi.fn()}
+        trigger={null}
+      />
+    </>
+  )
+}
+
 const nextFrame = () =>
   act(async () => {
     await new Promise(resolve => window.requestAnimationFrame(resolve))
   })
 
+beforeEach(() => {
+  setComposerAutopredict(true)
+})
+
 afterEach(() => {
   cleanup()
+  setComposerAutopredict(true)
   resetPromptHistoryCache()
   $messages.set([])
   vi.restoreAllMocks()
@@ -143,4 +169,46 @@ it("skips a credential in this chat's own transcript and still completes its ord
   await typeDraft('use ')
   expect(screen.queryByText('sk-made-up-key-0000 for staging')).toBeNull()
   expect(screen.queryByText('the staging box')).not.toBeNull()
+})
+
+const autopredictGateway = (entries: string[]) =>
+  ({
+    socketIdentity: {} as object | null,
+    request: vi.fn().mockResolvedValue({ entries })
+  }) as unknown as HermesGateway
+
+it('clears a painted suffix and releases Right arrow when autopredict is turned off', async () => {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  render(<GatedComposer gateway={autopredictGateway(['private suffix'])} />)
+  const editor = await typeDraft('priv')
+  expect(screen.queryByText('ate suffix')).not.toBeNull()
+
+  act(() => setComposerAutopredict(false))
+
+  // No stale ghost stays painted, and the editor's own Right arrow works again.
+  expect(screen.queryByText('ate suffix')).toBeNull()
+  let defaultAllowed = false
+  act(() => {
+    defaultAllowed = fireEvent.keyDown(editor, { key: 'ArrowRight' })
+  })
+  expect(defaultAllowed).toBe(true)
+  expect(editor.textContent).toBe('priv')
+})
+
+it('skips the history fetch while off and paints again once switched back on', async () => {
+  setComposerAutopredict(false)
+  const gateway = autopredictGateway(['private suffix'])
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  render(<GatedComposer gateway={gateway} />)
+  await typeDraft('priv')
+
+  expect(gateway.request).not.toHaveBeenCalled()
+  expect(screen.queryByText('ate suffix')).toBeNull()
+
+  act(() => setComposerAutopredict(true))
+  await nextFrame()
+  // A fresh keystroke re-derives the suggestion from the now-warm history cache.
+  await typeDraft('priv')
+
+  expect(screen.queryByText('ate suffix')).not.toBeNull()
 })

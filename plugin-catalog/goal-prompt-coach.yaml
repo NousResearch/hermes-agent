@@ -1,6 +1,6 @@
 name: goal-prompt-coach
 repo: https://github.com/dontcallmejames/hermes-goal-prompt-coach
-sha: 58e2d200b427b1e1e7bf803c2928fa3443b02812
+sha: eb2fb50dc8fe80f522cfa5dbd047f4764c1a1cbd
 version: "1.0.1"
 title: Goal Prompt Coach
 description: 'Coaches a rough idea into one ready-to-paste /goal prompt with a checkable finish line, the
@@ -11,6 +11,7 @@ maintainer: dontcallmejames
 tier: community
 category: general
 docs_url: https://github.com/dontcallmejames/hermes-goal-prompt-coach
+image: https://raw.githubusercontent.com/dontcallmejames/hermes-goal-prompt-coach/eb2fb50dc8fe80f522cfa5dbd047f4764c1a1cbd/docs/media/banner.png
 platforms: []
 capabilities:
   provides_tools: []

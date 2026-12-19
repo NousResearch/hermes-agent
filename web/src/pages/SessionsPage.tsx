@@ -198,8 +198,8 @@ interface CompactionSplit {
 function splitCompactionContent(content: string): CompactionSplit | null {
   const head = content.trimStart();
   if (!COMPACTION_PREFIXES.some((p) => head.startsWith(p))) return null;
-  const markerIdx = content.indexOf(COMPACTION_END_MARKER);
-  if (markerIdx < 0) {
+  const markerIdx = content.indexOf("\n" + COMPACTION_END_MARKER) + 1; // own line only; a quote stays data (#165277)
+  if (markerIdx === 0) {
     return { summary: content, remainder: "" };
   }
   return {

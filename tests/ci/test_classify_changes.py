@@ -92,6 +92,16 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
 
 CASES = {
     "SDK declarations drive the public reference": (["hermes_sdk/plugin.py"], _lanes(python=True, site=True, scan=True)),
+    "plugin API index drives the SDK reference": (["hermes_cli/data/plugin_api.json"], _lanes(python=True, site=True)),
+    "provider contract drives the SDK reference": (["agent/browser_provider.py"], _lanes(python=True, site=True, scan=True)),
+    "memory provider contract drives SDK reference + upgrade": (
+        ["agent/memory_provider.py"],
+        _lanes(python=True, site=True, scan=True, e2e_upgrade=True, e2e_desktop_update=True),
+    ),
+    "context engine contract drives the SDK reference": (["agent/context_engine.py"], _lanes(python=True, site=True, scan=True)),
+    "context references contract drives the SDK reference": (["agent/context_references.py"], _lanes(python=True, site=True, scan=True)),
+    "secret source base drives the SDK reference": (["agent/secret_sources/base.py"], _lanes(python=True, site=True, scan=True)),
+    "ProviderProfile base drives the SDK reference": (["providers/base.py"], _lanes(python=True, site=True, scan=True)),
     # source_build runs it on every source update, and the Desktop build steps
     # through the same compilers (tests/ci/test_update_ci_routing.py).
     "shared JS builder → frontend + both update suites": (

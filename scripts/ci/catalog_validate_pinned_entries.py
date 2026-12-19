@@ -93,6 +93,7 @@ _SELF_UPDATER_ALLOWLIST = Path(__file__).resolve().with_name("catalog_self_updat
 _CLONE_SECONDS = 600
 _VALIDATE_SECONDS = 600
 _ATTEST_SECONDS = 120
+_ARCHIVE_SECONDS = 60
 _PROVENANCE = "https://slsa.dev/provenance/v1"
 
 
@@ -312,34 +313,55 @@ def _base_packages() -> _Packages:
     _import_from_workspace()
     from catalog_entry_fields import source_fields
     from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
 
-    result = _run(["git", "archive", "--format=tar", "HEAD^1:plugin-catalog", "--", "*.yaml"],
-                  cwd=_workspace_root(), stdout=subprocess.PIPE)
+    result = _run(["git", "archive", "--format=tar", "HEAD^1:plugin-catalog"],
+                  timeout=_ARCHIVE_SECONDS, cwd=_workspace_root(), stdout=subprocess.PIPE)
     if result.returncode:
         raise EntryRejected("cannot read plugin-catalog at the PR base (HEAD^1)")
+    yaml = YAML(typ="safe")
     packages = set()
-    with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as catalog:
+    try:
+        catalog_ctx = tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:")
+    except tarfile.TarError as exc:
+        raise EntryRejected(f"cannot read plugin-catalog archive at the PR base (HEAD^1): {exc}") from exc
+    with catalog_ctx as catalog:
         for member in catalog:
-            if not member.isfile() or "/" in member.name or member.name == "removed.yaml":
+            if (
+                not member.isfile()
+                or "/" in member.name
+                or not member.name.endswith((".yaml", ".yml"))
+                or member.name == "removed.yaml"
+            ):
                 continue
             source = catalog.extractfile(member)
             if source is None:
-                raise EntryRejected("cannot read base catalog entry")
-            fields = source_fields(YAML(typ="safe").load(source.read()))
+                print(f"::warning::skipping unreadable base catalog entry: {_escape_gha_data(member.name)}")
+                continue
+            try:
+                fields = source_fields(yaml.load(source.read().decode("utf-8-sig")))
+            except (YAMLError, UnicodeDecodeError, ValueError, TypeError, OSError, KeyError) as exc:
+                yaml = YAML(typ="safe")
+                print(
+                    f"::warning::skipping unparseable base catalog entry: "
+                    f"{_escape_gha_data(member.name)} ({_escape_gha_data(str(exc))})"
+                )
+                continue
             if fields["BAD"]:
-                raise EntryRejected(f"invalid base catalog entry: {member.name}")
+                print(f"::warning::skipping invalid base catalog entry: {_escape_gha_data(member.name)}")
+                continue
             packages.add(_package(fields["REPO"], fields["SUBDIR"]))
     return frozenset(packages)
 
 
 def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _Packages]) -> bool:
     _import_from_workspace()
-    from hermes_cli.plugin_sdk.admission import sdk_applicable, sdk_issues
+    from hermes_cli.plugin_sdk.admission import declares_sdk, sdk_applicable, sdk_issues
 
     if not sdk_applicable(plugin_dir):
         return False
     if _package(repo, subdir) in base():
-        if issues := sdk_issues(plugin_dir):
+        if not declares_sdk(plugin_dir) and (issues := sdk_issues(plugin_dir)):
             print(
                 "::warning::Existing Python plugin is not on hermes_sdk yet "
                 f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md"

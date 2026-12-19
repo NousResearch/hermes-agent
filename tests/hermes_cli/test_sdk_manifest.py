@@ -80,28 +80,103 @@ def test_author_updates_manifest_and_check_never_repairs_drift(tmp_path, capsys)
     assert manifest.read_bytes() == current
 
 
-def test_only_strict_validation_rejects_legacy_public_imports(tmp_path, capsys):
+def test_only_strict_validation_rejects_undocumented_core_and_allows_plugin_api_bridge(tmp_path, capsys):
     (tmp_path / "plugin.yaml").write_text(
-        "name: voice\nversion: 1.0.0\ndescription: Voice\n"
+        "name: voice\nversion: 1.0.0\ndescription: Voice\n", encoding="utf-8"
     )
     entry = tmp_path / "__init__.py"
     entry.write_text(
-        "from hermes_sdk import Plugin\nfrom . import helper\nplugin = Plugin()\n"
+        "from hermes_sdk import Plugin\nfrom . import helper\nplugin = Plugin()\n",
+        encoding="utf-8",
     )
-    (tmp_path / "helper.py").write_text(
-        "from tools.registry import tool_error\nimport agent.secret_scope as scope\n"
+    helper = tmp_path / "helper.py"
+    # Documented plugin_api.json imports pass both default and --require-sdk alongside Plugin().
+    helper.write_text(
+        "from tools.registry import tool_error\nimport agent.secret_scope as scope\n",
+        encoding="utf-8",
     )
     with pytest.raises(SystemExit) as normal:
         _cli("validate", "--json", str(tmp_path))
     default_report = capsys.readouterr().out
     assert normal.value.code == 0, default_report
     assert "private core imports" not in default_report
+    with pytest.raises(SystemExit) as strict_bridge:
+        _cli("validate", "--json", "--require-sdk", str(tmp_path))
+    bridge_report = capsys.readouterr().out
+    assert strict_bridge.value.code == 0, bridge_report
+
+    # Undocumented core imports and gateway.hooks still pass default (with warning) and fail --require-sdk.
+    helper.write_text(
+        "from hermes_cli.plugins_loader import _plugin_home_scope\n"
+        "import gateway.hooks\n",
+        encoding="utf-8",
+    )
     with pytest.raises(SystemExit) as strict:
         _cli("validate", "--json", "--require-sdk", str(tmp_path))
     report = capsys.readouterr().out
     assert strict.value.code == 1, report
-    assert "helper.py:1 tools.registry.tool_error" in report
-    assert "helper.py:2 agent.secret_scope" in report
+    assert "helper.py:1 hermes_cli.plugins_loader._plugin_home_scope" in report
+    assert "helper.py:2 gateway.hooks" in report
+
+
+def test_default_validation_preserves_legacy_plugins_and_strict_scans_companion_providers(tmp_path, capsys):
+    # Legacy plugin with HOOK.yaml and deprecated hook stays green without --require-sdk.
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "plugin.yaml").write_text(
+        "name: legacy-demo\nversion: 1.0.0\ndescription: Legacy\nprovides_hooks: [kanban_task_claimed]\n",
+        encoding="utf-8",
+    )
+    (legacy / "HOOK.yaml").write_text("name: legacy-hook\n", encoding="utf-8")
+    (legacy / "__init__.py").write_text(
+        "def register(ctx):\n    ctx.register_hook('kanban_task_claimed', print)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit) as default_exit:
+        _cli("validate", "--json", str(legacy))
+    default_out = capsys.readouterr().out
+    assert default_exit.value.code == 0, default_out
+    assert "HOOK.yaml" not in default_out and "deprecated hook" not in default_out
+
+    with pytest.raises(SystemExit) as strict_exit:
+        _cli("validate", "--json", "--require-sdk", str(legacy))
+    strict_out = capsys.readouterr().out
+    assert strict_exit.value.code == 1, strict_out
+    assert "HOOK.yaml" in strict_out and "kanban_task_claimed" in strict_out
+
+    # Companion provides_model_providers without root __init__.py is still scanned under --require-sdk.
+    comp = tmp_path / "companion"
+    (comp / "desktop").mkdir(parents=True)
+    (comp / "desktop" / "plugin.js").write_text("export default {};\n", encoding="utf-8")
+    (comp / "route").mkdir()
+    (comp / "plugin.yaml").write_text(
+        "name: comp-demo\nversion: 1.0.0\ndescription: Companion\nprovides_model_providers: [route]\n",
+        encoding="utf-8",
+    )
+    (comp / "route" / "plugin.yaml").write_text(
+        "name: route\nversion: 1.0.0\ndescription: Route\nkind: model-provider\n",
+        encoding="utf-8",
+    )
+    (comp / "route" / "__init__.py").write_text("import hermes_cli.plugins_loader\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as comp_fail:
+        _cli("validate", "--json", "--require-sdk", str(comp))
+    comp_fail_out = capsys.readouterr().out
+    assert comp_fail.value.code == 1, comp_fail_out
+    assert "route/" in comp_fail_out and "hermes_cli.plugins_loader" in comp_fail_out
+
+    (comp / "route" / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\nplugin = Plugin()\n", encoding="utf-8"
+    )
+    with pytest.raises(SystemExit) as comp_ok:
+        _cli("validate", "--json", "--require-sdk", str(comp))
+    assert comp_ok.value.code == 0, capsys.readouterr().out
+
+
+def test_manifest_module_docstring_warns_about_local_unsandboxed_import():
+    from hermes_cli.plugin_sdk import manifest
+
+    doc = (manifest.__doc__ or "").lower()
+    assert "imports" in doc and "trusted" in doc and "not sandboxed" in doc
 
 
 def test_strict_validation_requires_the_selected_entry_and_exact_lists(

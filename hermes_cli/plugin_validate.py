@@ -678,8 +678,9 @@ def validate_plugin_dir(
     report.add("manifest", True, "plugin.yaml parses")
 
     _check_manifest_fields(report, manifest)
+    companions: list[str] = []
     try:
-        companion_providers(manifest.get("provides_model_providers"), plugin_dir)
+        companions = companion_providers(manifest.get("provides_model_providers"), plugin_dir)
     except ValueError as exc:
         report.add("model providers", False, str(exc))
     _check_requires_hermes(report, manifest)
@@ -689,8 +690,8 @@ def validate_plugin_dir(
     _check_loadable(report, plugin_dir, manifest)
     _check_python_dependencies(report, plugin_dir)
     recorded = _check_capabilities(report, manifest, plugin_dir, probe)
-    if require_sdk and (plugin_dir / "__init__.py").is_file():
-        _check_sdk(report, plugin_dir, manifest, recorded)
+    if require_sdk:
+        _check_sdk(report, plugin_dir, manifest, recorded, companions)
     _check_builtin_collisions(report, manifest, recorded)
     _check_trusted_inbound(report, recorded)
     _check_security_scan(report, plugin_dir, catalog_entry)
@@ -703,12 +704,28 @@ def validate_plugin_dir(
     return report
 
 
-def _check_sdk(report: ValidationReport, plugin_dir: Path, manifest: dict, recorded: Optional[dict]) -> None:
+def _check_sdk(
+    report: ValidationReport,
+    plugin_dir: Path,
+    manifest: dict,
+    recorded: Optional[dict],
+    companions: Optional[list[str]] = None,
+) -> None:
+    from hermes_cli.plugin_sdk.admission import (
+        DEPRECATED_HOOKS,
+        manifest_and_hook_issues,
+        sdk_issues,
+    )
     from hermes_cli.plugin_sdk.manifest import capability_lists, drift
-    from hermes_cli.plugin_sdk.admission import sdk_issues
 
+    has_entry = (plugin_dir / "__init__.py").is_file()
+    companion_list = list(companions or ())
+    if not has_entry and not companion_list:
+        for issue in dict.fromkeys(manifest_and_hook_issues(plugin_dir)):
+            report.add("Python SDK", False, issue)
+        return
     issues = sdk_issues(plugin_dir)
-    if recorded is not None:
+    if has_entry and recorded is not None:
         try:
             expected = capability_lists(recorded)
         except ValueError as exc:
@@ -716,11 +733,15 @@ def _check_sdk(report: ValidationReport, plugin_dir: Path, manifest: dict, recor
         else:
             if stale := drift(manifest, expected):
                 issues.append(f"Stale {', '.join(stale)}. Run `hermes plugins manifest {plugin_dir}`.")
+        for hook in sorted(set(recorded.get("hooks") or ()) & DEPRECATED_HOOKS):
+            issues.append(f"deprecated hook '{hook}' cannot be used by new plugins")
     if issues:
-        for issue in issues:
+        for issue in dict.fromkeys(issues):
             report.add("Python SDK", False, issue)
-    elif recorded is not None:
+    elif has_entry and recorded is not None:
         report.add("Python SDK", True, "Public declarations match the manifest")
+    elif companion_list:
+        report.add("Python SDK", True, "Companion model provider declarations satisfy SDK rules")
 
 
 def _check_trusted_inbound(report: ValidationReport, recorded: Optional[dict]) -> None:

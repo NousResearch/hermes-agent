@@ -134,7 +134,28 @@ _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # do
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
 _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
-_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/")
+_SITE = (
+    "apps/docs/",
+    "website/",
+    "skills/",
+    "optional-skills/",
+    "hermes_sdk/",
+    # Inputs to apps/docs/scripts/generate-sdk-docs.py (public API index and re-exported provider contracts).
+    "hermes_cli/data/plugin_api.json",
+    "agent/browser_provider.py",
+    "agent/context_engine.py",
+    "agent/context_references.py",
+    "agent/delegation_provider.py",
+    "agent/image_gen_provider.py",
+    "agent/memory_provider.py",
+    "agent/secret_sources/base.py",
+    "agent/terminal_env_provider.py",
+    "agent/transcription_provider.py",
+    "agent/tts_provider.py",
+    "agent/video_gen_provider.py",
+    "agent/web_search_provider.py",
+    "providers/base.py",
+)
 # CI configuration outside .github/: workflows run their commands as just recipes
 # through this wrapper, so a change here can break any lane, as a workflow edit can.
 _CI_CONFIG_FILES = {"justfile", "scripts/hermes-python"}

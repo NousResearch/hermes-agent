@@ -1,4 +1,9 @@
-"""Author-owned SDK manifest export and read-only comparison."""
+"""Author-owned SDK manifest export and read-only comparison.
+
+Note: ``hermes plugins manifest`` imports and executes plugin code locally in the
+caller's environment (inheriting environment variables, filesystem, and network
+access). It is intended for trusted local authoring only and is not sandboxed.
+"""
 
 import codecs
 import io

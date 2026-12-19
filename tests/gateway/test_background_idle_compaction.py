@@ -192,3 +192,38 @@ def test_a_channel_override_sets_or_disables_the_idle_policy_for_that_channel_on
     assert policy("other") == 1800
     assert policy("unlisted") == 1800
     assert policy("eager", {}) == 60  # the channel turns it on where the global key is off
+
+
+def test_a_chat_with_a_launch_policy_reads_the_profile_s_current_idle_policy(monkeypatch):
+    """A local chat's launch policy freezes ``compression`` at creation; the idle policy follows config.yaml."""
+    from gateway import session_authorities, session_policy
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig.from_dict({"platforms": {"local": {"enabled": True, "channel_overrides": {
+        "pinned": {"idle_compact_after_seconds": 60},
+    }}}})
+    frozen = {"compression": {"idle_compact_after_seconds": 300}}  # what the policy froze at creation
+    live = {"compression": {"idle_compact_after_seconds": 0}}  # the profile's config.yaml now
+    state = {"policy": SimpleNamespace(ignore_user_config=False), "live": live}
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: state["policy"])
+    monkeypatch.setattr(session_policy, "profile_config", lambda authority: state["live"])
+    monkeypatch.setattr(session_authorities, "active_authority", lambda runner: object())
+
+    def policy(chat_id="chat"):
+        source = SessionSource(platform=Platform.LOCAL, chat_id=chat_id, user_id="u1", chat_type="dm")
+        return runner._idle_compact_after_for_source(source, frozen)
+
+    assert policy() == 0  # the live key wins over the frozen 300
+    assert policy("pinned") == 60  # a channel override still wins over both
+    state["live"] = {}  # key removed from config.yaml: off, not the frozen value
+    assert policy() == 0
+    state["live"] = {"compression": {"idle_compact_after_seconds": 900}}
+    assert policy() == 900
+    state["policy"] = SimpleNamespace(ignore_user_config=True)  # a bypass launch never reads the profile
+    assert policy() == 300
+    state["policy"] = None  # a chat with no launch policy keeps the turn's config
+    assert policy() == 300
+    monkeypatch.setattr(session_policy, "profile_config", lambda authority: 1 / 0)
+    state["policy"] = SimpleNamespace(ignore_user_config=False)  # an unreadable profile keeps the turn's config
+    assert policy() == 300

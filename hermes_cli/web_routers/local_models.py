@@ -817,7 +817,9 @@ async def local_models_delete(model_id: str):
     if not files:
         raise HTTPException(status_code=404, detail="model not found")
     # A sideloaded model's companions stay on disk: only its declaration entry goes (sideload.py).
-    sideload.forget(model_id)
+    # A catalog model's delete is main's: its files, nothing else.
+    if catalog.find_entry_for_model(model_id) is None:
+        sideload.forget(model_id)
     for path in files:
         path.unlink(missing_ok=True)
     # Growth state dies with the model: a re-download starts back at its zero-spill window, not a stale grown one.

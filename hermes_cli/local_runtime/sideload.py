@@ -187,19 +187,28 @@ def sideload_assets_path() -> Path:
     return runtimes_root() / SIDELOAD_ASSETS_FILE
 
 
-def _load_raw() -> dict:
+def _load_raw() -> dict | None:
+    """The file as written: ``{}`` when it does not exist, None when it cannot be read or is not a
+    JSON object. None means hands off: the writers below skip rather than overwrite the user's file."""
+    path = sideload_assets_path()
     try:
-        data = json.loads(sideload_assets_path().read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        logger.warning("%s unreadable, left as is: %s", path, exc)
+        return None
+    if not isinstance(data, dict):
+        logger.warning("%s is not a JSON object, left as is", path)
+        return None
+    return data
 
 
 def load_declared() -> dict[str, dict[str, str]]:
     """The declaration file; missing or malformed reads as empty (sideloading stays opt-in). A path
     that cannot name a file (a NUL byte, ``~nosuchuser/...``) is skipped here, at read time."""
     out: dict[str, dict[str, str]] = {}
-    for k, v in _load_raw().items():
+    for k, v in (_load_raw() or {}).items():
         if isinstance(v, dict):
             kept = {kk: str(vv) for kk, vv in v.items() if kk in KINDS and vv and _declared_path(str(vv))}
             out[str(k)] = kept
@@ -274,6 +283,8 @@ def declare(model_id: str, kind: str, value: str | Path) -> None:
         raise ValueError(f"unknown companion kind: {kind}")
     with _WRITE_LOCK:
         data = _load_raw()
+        if data is None:
+            return
         entry = data.get(model_id)
         data[model_id] = {**(entry if isinstance(entry, dict) else {}), kind: str(value)}
         _write_declared(data)
@@ -284,10 +295,8 @@ def forget(model_id: str) -> None:
     own or shared with another model, and only the user can tell."""
     with _WRITE_LOCK:
         data = _load_raw()
-        if data.pop(model_id, None) is not None:
+        if data is not None and data.pop(model_id, None) is not None:
             _write_declared(data)
-
-
 
 
 def adopt_beside(src: Path, model_id: str) -> dict[str, Path]:

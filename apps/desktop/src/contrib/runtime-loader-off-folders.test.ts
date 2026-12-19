@@ -8,6 +8,7 @@ import { $catalogCardView } from '@/app/capabilities/catalog/store'
 import { PluginsTab } from '@/app/capabilities/plugins/plugins-tab'
 import type { HermesReadDirResult } from '@/global'
 import { queryClient } from '@/lib/query-client'
+import { pluginDecisions } from '@/sdk/bridge'
 import { grantPreviewScript, hasPreviewScriptGrant } from '@/store/plugin-preview-grants'
 import { $gatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -555,6 +556,12 @@ describe('disk plugins that are off', () => {
       expect($pluginDecisions.get()['built-in']).toBe(false)
       await setPluginEnabled('built-in', true)
       expect(activate).toHaveBeenCalledOnce()
+      expect(pluginDecisions.get()['built-in']).toBe(true)
+      stubDisk({ 'built-in': { 'plugin.js': countingPlugin('namesake') } })
+      await discoverRuntimePlugins()
+      expect(evaluated('namesake')).toBe(0)
+      await setPluginEnabled('built-in', false)
+      expect(pluginDecisions.get()['built-in']).toBe(false)
     } finally {
       write.mockRestore()
     }
@@ -568,6 +575,7 @@ describe('disk plugins that are off', () => {
     try {
       await setPluginEnabled('spool', true)
       expect($pluginDecisions.get().spool).toBe(false)
+      expect(pluginDecisions.get().spool).toBe(false)
       expect($pluginRecords.get().spool.status).toBe('disabled')
       expect(evaluated('spool')).toBe(0)
     } finally {

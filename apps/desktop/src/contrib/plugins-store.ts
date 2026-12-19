@@ -8,7 +8,7 @@
  * activate/deactivate handles, so toggling never needs an app reload.
  */
 
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
 export type PluginStatus = 'disabled' | 'error' | 'loaded'
@@ -80,6 +80,14 @@ function loadDecisions(): Record<string, boolean> {
 }
 
 export const $pluginDecisions = atom<Record<string, boolean>>(loadDecisions())
+
+// SDK consumers follow live switches. An unsaved bundled enable must not
+// become a disk opt-in on rescan or hitch a ride on a later preference write.
+const $sessionEnables = atom<Record<string, boolean>>({})
+export const $livePluginDecisions = computed([$pluginDecisions, $sessionEnables], (choices, enabled) => ({
+  ...choices,
+  ...enabled
+}))
 
 export function diskEnabled(folder: string, defaultEnabled = true): boolean {
   const choices = $pluginDecisions.get()
@@ -192,13 +200,19 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
   const record = $pluginRecords.get()[id]
   const next = { ...$pluginDecisions.get(), [record?.folder ?? id]: enabled }
-  if (!saveDecisions(next)) {
-    // Off still takes effect this session. A bundled handle can also start
-    // without publishing an unsaved opt-in to a same-named disk folder.
-    if (!enabled) {
-      $pluginDecisions.set(next)
-    } else if (record?.kind !== 'bundled' && record?.kind !== 'runtime') {
+  const saved = saveDecisions(next)
+  if (!saved && enabled) {
+    if (!record || record.kind === 'disk') {
       return
+    }
+    $sessionEnables.set({ ...$sessionEnables.get(), [id]: true })
+  } else {
+    if (!saved) {
+      $pluginDecisions.set(next)
+    }
+    if (Object.hasOwn($sessionEnables.get(), id)) {
+      const { [id]: _cleared, ...rest } = $sessionEnables.get()
+      $sessionEnables.set(rest)
     }
   }
 

@@ -695,7 +695,8 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
     if s == "archived":
         ok = kanban_db.archive_task(conn, task_id)
     else:
-        with _map_errors(400, _StatusRejected, ValueError):
+        # Inner context wins: a held idempotency key is a 409 conflict, not a 400.
+        with _map_errors(400, _StatusRejected, ValueError), _map_errors(409, kanban_db.IdempotencyKeyHeld):
             ok = _apply_status(conn, task_id, s, payload, f"unknown status: {s}")
         if s == "review" and ok and review_assignee_deferred and not payload.assignee:
             ok = kanban_db.assign_task(conn, task_id, None)
@@ -812,6 +813,9 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
         # dispatcher spawns a child whose upstream work hasn't completed.
         if effective_status == "ready" and not kanban_db._parents_satisfied(conn, task_id):
             return False
+        if prev["status"] == "archived" and effective_status != "archived":
+            # Archive released the key; refuse a restore that would give it a second holder.
+            kanban_db.assert_idempotency_key_free(conn, task_id)
         was_running = prev["status"] == "running"
         reopening_satisfied_parent = prev["status"] in {"done", "archived"} and effective_status not in {"done", "archived"}
         cur = conn.execute(

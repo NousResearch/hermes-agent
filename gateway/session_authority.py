@@ -1725,14 +1725,9 @@ class SessionAuthority:
                     if exc.reason == 'unknown_execution':
                         # An automation turn nobody is waiting on settles interrupted (GW-10); only a
                         # person's lost turn keeps the FIFO paused for them to resolve.
-                        from gateway.session_unattended_unknown import settle_unattended_unknown, unknown_admission_current
-                        if await settle_unattended_unknown(self, ref):
-                            continue
-                        # Before pausing, re-read: the refusal may already be stale (boot or a redelivery
-                        # settled the lost turn between this claim and the read). Retry the claim once;
-                        # a real current hold (an unknown row, or an unknown worker) refuses it again.
-                        if not rechecked and not await unknown_admission_current(self, ref):
-                            rechecked = True
+                        from gateway.session_unattended_unknown import unknown_refusal_cleared
+                        cleared, rechecked = await unknown_refusal_cleared(self, ref, rechecked)
+                        if cleared:
                             continue
                     if exc.reason in ('admission_conflict', 'stale_hosted_task'):
                         # Refuse only after the same head conflicts twice: never a successor a

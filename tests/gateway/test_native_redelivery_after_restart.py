@@ -161,7 +161,8 @@ async def test_a_drain_refused_by_a_turn_boot_already_settled_runs_the_follower(
         async def drain_reads_late(func, *args, **kwargs):
             # The live drain, refused by the lost turn, yields before it reads the session's rows.
             caller = sys._getframe(1).f_code.co_name, sys._getframe(2).f_code.co_name
-            if caller == ('settle_unattended_unknown', '_claim_with_retry') and not parked.is_set():
+            drain = ('_claim_with_retry', 'unknown_refusal_cleared')
+            if caller[0] == 'settle_unattended_unknown' and caller[1] in drain and not parked.is_set():
                 parked.set()
                 await asyncio.wait_for(release.wait(), 8)
             return await hop(func, *args, **kwargs)

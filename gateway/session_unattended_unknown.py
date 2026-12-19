@@ -186,6 +186,18 @@ def _notify_committed(authority, ref, row, notice, record) -> None:
     _dispatch_notice(authority, ref, row, notice)
 
 
+async def unknown_refusal_cleared(authority, ref, rechecked) -> tuple[bool, bool]:
+    """A drain refused ``unknown_execution``: ``(retry the claim, rechecked)``. True when a lost turn
+    settled here, or when the refusal is already stale (boot or a redelivery settled the turn between
+    the claim and this read: no admission is ``unknown`` any more), retried once. A real current hold
+    (an unknown row, or an unknown worker, which refuses the retry again) keeps the pause."""
+    if await settle_unattended_unknown(authority, ref):
+        return True, rechecked
+    if not rechecked and not await unknown_admission_current(authority, ref):
+        return True, True
+    return False, rechecked
+
+
 async def unknown_admission_current(authority, ref) -> bool:
     """Whether an admission on *ref* is still ``unknown`` right now (re-read before a drain pauses on
     an ``unknown_execution`` refusal that a concurrent settlement may already have made stale)."""

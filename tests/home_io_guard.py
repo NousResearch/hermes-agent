@@ -120,6 +120,19 @@ class HomeIOGuard:
             for prefix in _INTERPRETER_PREFIX_STRS:
                 if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
                     return
+            # The payload-manifest probe (pm.environments._payload_manifest) asks
+            # ``<checkout>/../manifest.json`` on every startup, and its contract is
+            # that a missing or mistyped manifest reads as "not a payload", never as
+            # an error. A default install checks the repo out INSIDE the home, so for
+            # a nested checkout that first candidate is the guarded root's own
+            # manifest.json — install metadata, not Hermes state. Refusing it raises
+            # an AssertionError the probe's (OSError, ValueError) catch cannot
+            # absorb, failing every bootstrap import from a nested checkout. Writes
+            # still refuse.
+            if (not destructive
+                    and os.path.basename(absolute) == "manifest.json"
+                    and os.path.dirname(absolute) in roots):
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:

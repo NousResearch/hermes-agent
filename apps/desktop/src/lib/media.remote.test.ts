@@ -74,6 +74,32 @@ describe('mediaExternalUrl', () => {
     )
   })
 
+  // #85238: the gateway resolves an agent's container path in the profile that owns the
+  // session; a download URL that names no profile reads the launch profile's sandbox.
+  it('carries the owning profile and session so the gateway resolves that sandbox', () => {
+    $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 't' } as never)
+
+    const url = new URL(mediaExternalUrl('/workspace/report.txt', { profile: 'other' }, 'local-1'))
+
+    expect(url.pathname).toBe('/api/files/download')
+    expect(url.searchParams.get('path')).toBe('/workspace/report.txt')
+    expect(url.searchParams.get('profile')).toBe('other')
+    expect(url.searchParams.get('session_id')).toBe('local-1')
+  })
+
+  // A scope that names another gateway is not this URL's: that gateway would look the
+  // session up in a profile it does not own.
+  it('leaves a scope that names another gateway out of the URL', () => {
+    $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 't', connectionId: 'primary' } as never)
+
+    const url = new URL(
+      mediaExternalUrl('/workspace/report.txt', { connectionId: 'other', profile: 'other' }, 'local-1')
+    )
+
+    expect(url.searchParams.get('profile')).toBeNull()
+    expect(url.searchParams.get('session_id')).toBeNull()
+  })
+
   it('downloads a Windows gateway file URL by its native path', () => {
     $connection.set({ mode: 'remote', baseUrl: 'https://gw', token: 't' } as never)
 

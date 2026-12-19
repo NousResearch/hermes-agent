@@ -251,26 +251,26 @@ function artifactKind(value: string): ArtifactKind {
   return 'link'
 }
 
-function artifactHref(value: string): string {
+function artifactHref(value: string, profile?: string, sessionId?: string): string {
   if (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:')) {
     return value
   }
 
   if (value.startsWith('file://') || value.startsWith('/') || isWindowsPath(value)) {
-    return mediaExternalUrl(value)
+    return mediaExternalUrl(value, profile ? { profile } : undefined, sessionId)
   }
 
   return value
 }
 
-export async function artifactImageSrc(value: string): Promise<string> {
+export async function artifactImageSrc(value: string, profile?: string, sessionId?: string): Promise<string> {
   // Delegate the whole local/remote ladder to the shared media resolver:
   // inline (http/data) stays as-is, remote gateway goes through the
   // authenticated fs bridge, local desktop through the Electron
   // readFileDataUrl, and bare non-path link values fall through untouched.
   // Reimplementing that ladder here would drift from resolveMediaDisplaySrc
   // and regress one of its legs (#83380).
-  return resolveMediaDisplaySrc(value)
+  return resolveMediaDisplaySrc(value, profile ? { profile } : undefined, sessionId)
 }
 
 function artifactLabel(value: string): string {
@@ -597,7 +597,7 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         id: key,
         kind: artifactKind(value),
         value,
-        href: artifactHref(value),
+        href: artifactHref(value, session.profile, session.id),
         label: artifactLabel(value),
         sessionId: session.id,
         profile: session.profile,

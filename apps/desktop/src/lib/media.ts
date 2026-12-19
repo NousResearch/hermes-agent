@@ -282,7 +282,7 @@ export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, s
   }
 
   if (!nativeReader) {
-    return mediaExternalUrl(path)
+    return mediaExternalUrl(path, via, scopedSessionId)
   }
 
   return readNativeHostMediaDataUrl(nativeReader, path)
@@ -422,11 +422,13 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
 // Resolve a media path to a URL the shell can open. Remote mode rewrites
 // gateway-local paths to an authenticated /api/files/download URL (the file
 // lives on the gateway, not this disk); local mode keeps the file:// form.
+// The owner's profile and session id ride along: the gateway resolves an
+// agent's container path in the profile that owns the session.
 // The browser-hosted Desktop's token grants host shells and never enters a
 // URL: its gateway files save through the ticketed bridge
 // (downloadGatewayMediaFile) instead. A data: or blob: URL is no gateway
 // path: it stays as it is, on every host.
-export function mediaExternalUrl(path: string): string {
+export function mediaExternalUrl(path: string, owner?: OwnerScope, sessionId?: string): string {
   if (/^(?:https?|data|blob):/i.test(path)) {
     return path
   }
@@ -436,8 +438,19 @@ export function mediaExternalUrl(path: string): string {
 
     if (conn?.baseUrl && conn.token && hostHas('urlTokenAuth')) {
       const file = encodeURIComponent(filePathFromMediaPath(path))
+      // The gateway resolves an agent's container path in the profile that owns
+      // the session; without that scope it reads the launch profile's sandbox.
+      // A scope that names another gateway is not this URL's.
+      const ownerConnection = owner?.connectionId?.trim()
+      const ownGateway = !ownerConnection || !conn.connectionId || ownerConnection === conn.connectionId.trim()
+      const scope = [
+        `path=${file}`,
+        `token=${encodeURIComponent(conn.token)}`,
+        ownGateway && owner?.profile ? `profile=${encodeURIComponent(owner.profile)}` : '',
+        ownGateway && sessionId ? `session_id=${encodeURIComponent(sessionId)}` : ''
+      ].filter(Boolean)
 
-      return `${conn.baseUrl}/api/files/download?path=${file}&token=${encodeURIComponent(conn.token)}`
+      return `${conn.baseUrl}/api/files/download?${scope.join('&')}`
     }
   }
 

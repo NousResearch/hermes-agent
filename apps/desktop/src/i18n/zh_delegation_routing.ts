@@ -23,6 +23,7 @@ export const zhDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: '无法开启 Advanced Delegation',
   modeFailed: '无法更改子智能体路由',
   loadFailed: '无法加载子智能体路由',
+  endpointUnavailable: '此 Hermes 版本过旧，无法编辑子智能体路由。请更新 Hermes 以使用此页面。',
   blockedPill: '未运行',
   blockedDetail: '此模式已保存，因此 Hermes 会拒绝每个子智能体，而不是悄悄改用默认。',
   blockedMissing: '安装 Advanced Delegation 之前，子智能体不会启动。',

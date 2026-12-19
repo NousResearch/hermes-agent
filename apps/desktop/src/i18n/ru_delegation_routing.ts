@@ -27,6 +27,8 @@ export const ruDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: 'Не удалось включить Advanced Delegation',
   modeFailed: 'Не удалось изменить маршрутизацию субагентов',
   loadFailed: 'Не удалось загрузить маршрутизацию субагентов',
+  endpointUnavailable:
+    'Эта версия Hermes слишком старая для настройки маршрутизации субагентов. Обновите Hermes, чтобы пользоваться этой страницей.',
   blockedPill: 'Не работает',
   blockedDetail:
     'Этот режим сохранён, поэтому Hermes отклоняет каждого субагента, а не переходит молча на «По умолчанию».',

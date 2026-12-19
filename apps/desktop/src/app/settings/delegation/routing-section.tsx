@@ -56,8 +56,19 @@ export function DelegationRoutingSlot({ sectionId, subpage, writeScope, readScop
   return <DelegationRoutingSection scope={writeScope ?? readScope} />
 }
 
-/** Settings › Model › Subagents: how each subagent gets its model, and the routes of the chosen mode. */
-export function DelegationRoutingSection({ scope }: { scope: ProfileScope }) {
+/** Settings › Model › Subagents: how each subagent gets its model, and the routes of the chosen mode.
+ *  `settingsHeading` (default on) closes the section with the "Subagent defaults" heading the Model page's
+ *  fields sit under; a page that shows only this editor (Settings › Plugins › Advanced Delegation) turns it off,
+ *  and sets `explainUnavailable` so a backend without the routing endpoint says so instead of rendering nothing. */
+export function DelegationRoutingSection({
+  explainUnavailable = false,
+  scope,
+  settingsHeading = true
+}: {
+  explainUnavailable?: boolean
+  scope: ProfileScope
+  settingsHeading?: boolean
+}) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
   const portal = usePortalShell()
@@ -65,7 +76,11 @@ export function DelegationRoutingSection({ scope }: { scope: ProfileScope }) {
   const routing = query.data
 
   if (routing === null) {
-    return null
+    return explainUnavailable ? (
+      <p className="text-xs text-muted-foreground" role="status">
+        {r.endpointUnavailable}
+      </p>
+    ) : null
   }
 
   const body = routing ? (
@@ -101,7 +116,7 @@ export function DelegationRoutingSection({ scope }: { scope: ProfileScope }) {
         <SettingsGroup description={r.intro} title={r.title}>
           {body}
         </SettingsGroup>
-        <SettingsGroup title={r.settingsTitle} />
+        {settingsHeading && <SettingsGroup title={r.settingsTitle} />}
       </>
     )
   }
@@ -112,7 +127,7 @@ export function DelegationRoutingSection({ scope }: { scope: ProfileScope }) {
         <p className="mb-3 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">{r.intro}</p>
         {body}
       </SettingsSection>
-      <SectionHeading icon={SlidersHorizontal} title={r.settingsTitle} />
+      {settingsHeading && <SectionHeading icon={SlidersHorizontal} title={r.settingsTitle} />}
     </>
   )
 }

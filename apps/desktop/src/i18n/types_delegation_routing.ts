@@ -14,6 +14,8 @@ export interface DelegationRoutingTranslations {
   enableFailed: string
   modeFailed: string
   loadFailed: string
+  /** Settings › Plugins › Advanced Delegation on a backend with no routing endpoint (404). */
+  endpointUnavailable: string
   /** The saved mode cannot run, so core refuses every subagent ("Subagents will not start until …"). */
   blockedPill: string
   blockedDetail: string

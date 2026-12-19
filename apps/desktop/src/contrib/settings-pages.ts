@@ -3,7 +3,7 @@
  * style: each plugin gets an entry in the Settings rail, optionally with its
  * own sub-pages beneath it.
  *
- * Two feeds produce entries:
+ * Three feeds produce entries:
  *  - Desktop plugins call `ctx.registerSettingsPage(...)` (a contribution in
  *    `SETTINGS_PLUGINS_AREA`, so provenance + disable/unload cleanup come from
  *    the registry like every other contribution).
@@ -11,6 +11,10 @@
  *    automatic page rendering the schema form — no Desktop code required. A
  *    unified package that does both shows ONE entry; the schema form becomes
  *    its "Agent settings" sub-page.
+ *  - Agent plugins whose settings editor is core Desktop code (their data
+ *    lives outside `plugins.entries.<id>.settings`, so a `config_schema`
+ *    cannot describe it) get an entry rendering that core editor. The caller
+ *    passes the name → page map (`coreOwned`), so this module stays pure.
  *
  * The two feeds live in disjoint identity namespaces. A desktop plugin picks
  * any id it likes, so no string an agent key can form is safe to share with
@@ -177,6 +181,38 @@ function subpagesOf(data: unknown): PluginSettingsNode[] {
 const pluginIdOf = (source: string | undefined) =>
   source?.startsWith('plugin:') ? source.slice('plugin:'.length) : undefined
 
+/** A settings page core Desktop owns for an agent plugin (keyed by the
+ *  plugin's manifest name in `PluginSettingsEntriesInput.coreOwned`). */
+export interface CorePluginSettingsPage {
+  /** Rail label; the row's name when omitted. */
+  title?: string
+  /** Codicon name for the rail; a plug when omitted. */
+  icon?: string
+  render: () => ReactNode
+}
+
+/** The `coreOwned` name `row` answers to (manifest name, then registry key). It is also the page's
+ *  `?agent=` key, so every row sharing it (two packages, one manifest name) links to the one listed entry. */
+export function corePluginSettingsKeyFor(
+  coreOwned: Readonly<Record<string, CorePluginSettingsPage>> | undefined,
+  row: Pick<AgentPluginRow, 'key' | 'name'>
+): string | undefined {
+  const own = (name: string | undefined) =>
+    coreOwned && name && Object.prototype.hasOwnProperty.call(coreOwned, name) ? name : undefined
+
+  return own(row.name) ?? own(row.key)
+}
+
+/** The core page for `row`, matched by manifest name, then registry key. */
+export function corePluginSettingsPageFor(
+  coreOwned: Readonly<Record<string, CorePluginSettingsPage>> | undefined,
+  row: Pick<AgentPluginRow, 'key' | 'name'>
+): CorePluginSettingsPage | undefined {
+  const name = corePluginSettingsKeyFor(coreOwned, row)
+
+  return name ? coreOwned![name] : undefined
+}
+
 export interface PluginSettingsEntriesInput {
   /** Live `SETTINGS_PLUGINS_AREA` contributions. */
   contributions: readonly Contribution[]
@@ -187,15 +223,22 @@ export interface PluginSettingsEntriesInput {
   /** Desktop plugin id → its package folder name (the agent row's `name`),
    *  for unified packages. */
   packageOf?: (pluginId: string) => null | string | undefined
+  /** Agent plugin name → the core page that edits its settings. Such a
+   *  plugin gets that page as its (standalone, `?agent=<key>`) entry whether
+   *  or not it declares a `config_schema`: core owns its whole page. */
+  coreOwned?: Readonly<Record<string, CorePluginSettingsPage>>
 }
 
 export function pluginSettingsEntries({
   configTitle,
   contributions,
+  coreOwned,
   packageOf,
   rows
 }: PluginSettingsEntriesInput): PluginSettingsEntry[] {
   const entries: PluginSettingsEntry[] = []
+  // One entry per core page: two rows answering to the same name edit the same core-owned settings.
+  const corePagesListed = new Set<CorePluginSettingsPage>()
 
   for (const contribution of contributions) {
     if (!nonEmpty(contribution.title) || typeof contribution.render !== 'function') {
@@ -219,7 +262,35 @@ export function pluginSettingsEntries({
   }
 
   for (const row of rows) {
-    if (!row.key || !row.settings_schema?.length) {
+    if (!row.key) {
+      continue
+    }
+
+    const coreKey = corePluginSettingsKeyFor(coreOwned, row)
+    const core = coreKey ? coreOwned![coreKey] : undefined
+
+    if (coreKey && core && typeof core.render === 'function') {
+      if (corePagesListed.has(core)) {
+        continue
+      }
+
+      corePagesListed.add(core)
+      entries.push({
+        children: [],
+        icon: core.icon,
+        id: coreKey,
+        key: coreKey,
+        kind: 'agent',
+        order: 0,
+        render: core.render,
+        title: core.title || row.name || row.key,
+        uid: `agent:${coreKey}`
+      })
+
+      continue
+    }
+
+    if (!row.settings_schema?.length) {
       continue
     }
 

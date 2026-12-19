@@ -28,6 +28,8 @@ export const jaDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: 'Advanced Delegation をオンにできませんでした',
   modeFailed: 'サブエージェントのルーティングを変更できませんでした',
   loadFailed: 'サブエージェントのルーティングを読み込めませんでした',
+  endpointUnavailable:
+    'この Hermes は古いため、サブエージェントのルーティングを編集できません。このページを使うには Hermes を更新してください。',
   blockedPill: '動作していません',
   blockedDetail: 'このモードが保存されているため、Hermes は黙って既定を使わず、すべてのサブエージェントを拒否します。',
   blockedMissing: 'Advanced Delegation をインストールするまで、サブエージェントは起動しません。',

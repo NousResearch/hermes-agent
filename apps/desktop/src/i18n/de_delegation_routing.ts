@@ -28,6 +28,8 @@ export const deDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: 'Advanced Delegation konnte nicht eingeschaltet werden',
   modeFailed: 'Subagent-Routing konnte nicht geändert werden',
   loadFailed: 'Subagent-Routing konnte nicht geladen werden',
+  endpointUnavailable:
+    'Diese Hermes-Version ist zu alt, um das Subagent-Routing zu bearbeiten. Aktualisiere Hermes, um diese Seite zu nutzen.',
   blockedPill: 'Läuft nicht',
   blockedDetail:
     'Dieser Modus ist gespeichert, daher lehnt Hermes jeden Subagenten ab, statt stillschweigend Standard zu verwenden.',

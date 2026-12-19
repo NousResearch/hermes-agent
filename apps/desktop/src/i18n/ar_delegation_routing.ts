@@ -23,6 +23,7 @@ export const arDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: 'تعذّر تفعيل Advanced Delegation',
   modeFailed: 'تعذّر تغيير توجيه الوكلاء الفرعيين',
   loadFailed: 'تعذّر تحميل توجيه الوكلاء الفرعيين',
+  endpointUnavailable: 'إصدار Hermes هذا أقدم من أن يتيح تعديل توجيه الوكلاء الفرعيين. حدّث Hermes لاستخدام هذه الصفحة.',
   blockedPill: 'لا يعمل',
   blockedDetail: 'هذا الوضع محفوظ، لذا يرفض Hermes كل وكيل فرعي بدلًا من استخدام الوضع الافتراضي بصمت.',
   blockedMissing: 'لن يبدأ الوكلاء الفرعيون حتى تُثبَّت الإضافة Advanced Delegation.',

@@ -23,6 +23,7 @@ export const enDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: 'Could not turn on Advanced Delegation',
   modeFailed: 'Could not change subagent routing',
   loadFailed: 'Could not load subagent routing',
+  endpointUnavailable: 'This Hermes is too old to edit subagent routing. Update Hermes to use this page.',
   blockedPill: 'Not running',
   blockedDetail: 'This mode is saved, so Hermes refuses every subagent instead of quietly using Default.',
   blockedMissing: 'Subagents will not start until Advanced Delegation is installed.',

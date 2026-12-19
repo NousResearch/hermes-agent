@@ -5,6 +5,8 @@ import type { AgentPluginRow } from '@/store/agent-plugins'
 import { createPluginContext } from './plugin'
 import { registry } from './registry'
 import {
+  corePluginSettingsKeyFor,
+  corePluginSettingsPageFor,
   pluginSettingsEntries,
   pluginSettingsHref,
   pluginSettingsNavId,
@@ -177,6 +179,92 @@ describe('pluginSettingsEntries', () => {
     const [child, schema] = entries[0]!.children
 
     expect(pluginSettingsNavId(entries[0]!, child)).not.toBe(pluginSettingsNavId(entries[0]!, schema))
+  })
+
+  it('gives an installed core-owned plugin its core page, enabled or not, with no config_schema', () => {
+    const corePage = () => 'core editor'
+    const coreOwned = { 'advanced-delegation': { icon: 'repo-forked', render: corePage, title: 'Advanced Delegation' } }
+
+    const entries = pluginSettingsEntries({
+      configTitle: 'Agent settings',
+      contributions: [],
+      coreOwned,
+      rows: [
+        row({ key: 'advanced-delegation', name: 'advanced-delegation', status: 'disabled' }),
+        row({ key: 'notes', name: 'notes', settings_schema: [field] }),
+        row({ key: 'other', name: 'other' })
+      ]
+    })
+
+    expect(entries.map(entry => entry.title)).toEqual(['Advanced Delegation', 'notes'])
+    expect(entries[0]).toMatchObject({
+      children: [],
+      icon: 'repo-forked',
+      key: 'advanced-delegation',
+      kind: 'agent',
+      render: corePage,
+      uid: 'agent:advanced-delegation'
+    })
+    // Not a schema form: the pane renders the core page, never PluginSchemaSettingsPage.
+    expect(entries[0]?.agentKey).toBeUndefined()
+    // Same `?agent=` route (and so the same Capabilities gear link) as any agent plugin page.
+    expect(resolvePluginSettingsTarget(entries, { agent: 'advanced-delegation' })?.entry.render).toBe(corePage)
+    expect(pluginSettingsNavId(entries[0]!)).toBe('plugins:agent:advanced-delegation')
+  })
+
+  it('lists a core page once, under its core key, even when two rows answer to its name', () => {
+    const coreOwned = { 'advanced-delegation': { render, title: 'Advanced Delegation' } }
+
+    const rows = [
+      row({ key: 'git/advanced-delegation', name: 'advanced-delegation' }),
+      row({ key: 'advanced-delegation', name: 'advanced-delegation' })
+    ]
+
+    const entries = pluginSettingsEntries({ configTitle: 'Agent settings', contributions: [], coreOwned, rows })
+
+    expect(entries.map(entry => entry.uid)).toEqual(['agent:advanced-delegation'])
+
+    // Each row's gear link (`?agent=<core key>`) opens that one entry, whichever row it came from.
+    for (const each of rows) {
+      const agent = corePluginSettingsKeyFor(coreOwned, each)!
+
+      expect(resolvePluginSettingsTarget(entries, { agent })?.entry).toBe(entries[0])
+    }
+  })
+
+  it('lists no core-owned page for a plugin the scope does not have installed', () => {
+    const coreOwned = { 'advanced-delegation': { render, title: 'Advanced Delegation' } }
+    const entries = pluginSettingsEntries({ configTitle: 'Agent settings', contributions: [], coreOwned, rows: [] })
+
+    expect(entries).toEqual([])
+    expect(resolvePluginSettingsTarget(entries, { agent: 'advanced-delegation' })).toBeNull()
+  })
+
+  it('lets core own the whole page of a core-owned plugin that also declares a config_schema', () => {
+    const corePage = () => 'core editor'
+
+    const entries = pluginSettingsEntries({
+      configTitle: 'Agent settings',
+      contributions: [],
+      coreOwned: { routed: { render: corePage } },
+      rows: [row({ key: 'routed', name: 'routed', settings_schema: [field] })]
+    })
+
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ children: [], render: corePage, title: 'routed' })
+    expect(entries[0]?.agentKey).toBeUndefined()
+  })
+})
+
+describe('corePluginSettingsPageFor', () => {
+  it('matches by manifest name, then registry key, and ignores inherited object keys', () => {
+    const page = { render }
+    const coreOwned = { 'advanced-delegation': page }
+
+    expect(corePluginSettingsPageFor(coreOwned, { key: 'advanced-delegation', name: 'x' })).toBe(page)
+    expect(corePluginSettingsPageFor(coreOwned, { name: 'advanced-delegation' })).toBe(page)
+    expect(corePluginSettingsPageFor(coreOwned, { key: 'toString', name: 'constructor' })).toBeUndefined()
+    expect(corePluginSettingsPageFor(undefined, { name: 'advanced-delegation' })).toBeUndefined()
   })
 })
 

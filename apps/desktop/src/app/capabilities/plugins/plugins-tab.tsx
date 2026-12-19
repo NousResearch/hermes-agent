@@ -17,7 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { $pluginRecords, enablePackageDesktopHalf, type PluginRecord, setPluginEnabled } from '@/contrib/plugins-store'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
+import { corePluginSettingsKeyFor, pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
@@ -59,6 +59,7 @@ import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
+import { CORE_OWNED_PLUGIN_SETTINGS } from '../../settings/core-plugin-settings'
 import { Pill } from '../../settings/primitives'
 import { useSettingsOwner } from '../../settings/profile-scope'
 import { useSettingsGatewayRequest } from '../../settings/settings-owner-request'
@@ -306,7 +307,11 @@ function PackageSettingsButton({ pkg, scope }: PackageSettingsButtonProps) {
   const desktopSettings =
     !owner && Boolean(desktop && settingsPages.some(page => page.source === `plugin:${desktop.id}`))
 
-  const agentSettings = Boolean(agent?.key) && Boolean(agent?.settings_schema?.length)
+  // A core-owned page (CORE_OWNED_PLUGIN_SETTINGS) is the agent plugin's page too, under its core key: every
+  // package answering to that name opens the one entry Settings lists.
+  const coreKey = agent ? corePluginSettingsKeyFor(CORE_OWNED_PLUGIN_SETTINGS, agent) : undefined
+  const agentKey = coreKey ?? agent?.key
+  const agentSettings = Boolean(agent?.key) && (Boolean(agent?.settings_schema?.length) || Boolean(coreKey))
   const hasSettings = desktopSettings || agentSettings
 
   const openSettings = () => {
@@ -314,11 +319,11 @@ function PackageSettingsButton({ pkg, scope }: PackageSettingsButtonProps) {
     // plugin id is the one entry that covers both halves. The link carries
     // the profile THIS page has selected: Settings keeps its own scope, and
     // without the hand-off the page would open (and save) that one instead.
-    const route = desktopSettings ? { plugin: desktop!.id } : { agent: agent!.key! }
+    const route = desktopSettings ? { plugin: desktop!.id } : { agent: agentKey! }
 
     if (owner) {
       const params = new URLSearchParams({ panel: 'settings', tab: 'plugins', agentProfile: owner.profile })
-      params.set('agent', agent!.key!)
+      params.set('agent', agentKey!)
 
       if (owner.connectionId) {
         params.set('connection', owner.connectionId)

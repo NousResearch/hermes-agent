@@ -23,6 +23,7 @@ export const zhHantDelegationRouting: DelegationRoutingTranslations = {
   enableFailed: '無法開啟 Advanced Delegation',
   modeFailed: '無法變更子代理路由',
   loadFailed: '無法載入子代理路由',
+  endpointUnavailable: '此 Hermes 版本過舊，無法編輯子代理路由。請更新 Hermes 以使用此頁面。',
   blockedPill: '未執行',
   blockedDetail: '此模式已儲存，因此 Hermes 會拒絕每個子代理，而不是悄悄改用預設。',
   blockedMissing: '安裝 Advanced Delegation 之前，子代理不會啟動。',

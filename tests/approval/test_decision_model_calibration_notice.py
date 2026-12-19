@@ -7,6 +7,7 @@ from approval import decision_model_notify, gate
 from approval.decision_model_notify import notice_calibration
 
 POLICY = ["Deleting anything outside the workspace requires approval.", "Read-only checks are allowed."]
+FINDINGS = [("recursive delete", "recursive delete")]
 RECORD = {
     "id": "ab12cd34", "command": "mkdir -p build", "gate": 0.02,
     "rules": {"rule_0": 0.01, "rule_1": 0.08},
@@ -46,7 +47,7 @@ def test_with_the_setting_off_nothing_is_sent(monkeypatch, tmp_path):
     _patched(monkeypatch, tmp_path, calibration=False, pending=None, result={"gate": 0.02, "rules": {}})
     monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: sent.append(record) or True)
-    gate._decision_model_step("mkdir -p build", [], None, False, "session-1")
+    gate._decision_model_step("mkdir -p build", FINDINGS, None, False, "session-1")
     assert sent == []
 
 
@@ -55,7 +56,7 @@ def test_the_notice_is_sent_for_a_command_that_runs_without_a_prompt(monkeypatch
     _patched(monkeypatch, tmp_path, calibration=True, pending=None, result={"gate": 0.02, "rules": {}})
     monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
                         lambda session_key, record, config: sent.append(record) or True)
-    gate._decision_model_step("mkdir -p build", [], None, False, "session-1")
+    gate._decision_model_step("mkdir -p build", FINDINGS, None, False, "session-1")
     assert len(sent) == 1 and sent[0]["disposition"] == "low"
 
 
@@ -93,7 +94,7 @@ SECRET_COMMAND = 'python upload.py --token sk-proj-abc123xyz4567890abcdef'
 def test_the_notice_masks_a_secret_in_the_command_but_the_log_record_keeps_it(monkeypatch):
     delivered, logged = _capture(monkeypatch)
 
-    gate._decision_model_step(SECRET_COMMAND, [], None, False, "session-1")
+    gate._decision_model_step(SECRET_COMMAND, FINDINGS, None, False, "session-1")
 
     assert len(logged) == 1 and logged[0]["command"] == SECRET_COMMAND
     assert len(delivered) == 1
@@ -112,7 +113,7 @@ def test_a_redaction_failure_skips_the_notice_instead_of_sending_raw_text(monkey
 
     monkeypatch.setattr(gate, "redact_sensitive_text", boom)
 
-    gate._decision_model_step(SECRET_COMMAND, [], None, False, "session-1")
+    gate._decision_model_step(SECRET_COMMAND, FINDINGS, None, False, "session-1")
 
     assert delivered == []
     assert len(logged) == 1 and logged[0]["command"] == SECRET_COMMAND

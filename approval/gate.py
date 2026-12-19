@@ -1573,13 +1573,16 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
     """Score *command* with the decision model and return its opinion for the card.
 
     Log-only: the score never decides anything, it is appended to what a human is shown, and every
-    run that calls the scorer leaves one record in the log. The block being absent, disabled, the
+    run that calls the scorer leaves one record in the log. A command with no findings is outside the
+    documented flagged-only scope and skips the call too; the block being absent, disabled, the
     command being read-only and an unreadable command (whose findings only a person may decide) all
     skip the call. Nothing here raises into the gate.
     """
     try:
         config = approval_context._get_approval_config().get("decision_model") or {}
         if not isinstance(config, dict) or not config or config.get("enabled") is not True:
+            return ""
+        if not findings:
             return ""
         if unread:
             return ""

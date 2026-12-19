@@ -179,13 +179,62 @@ def test_a_failed_score_leaves_the_gate_exactly_as_disabled(monkeypatch, tmp_pat
     assert records[0]["error"] == "HTTPError: boom"
 
 
+@pytest.mark.parametrize("command", ["echo hello", "ls -la"])
+def test_a_command_with_no_findings_is_not_scored(monkeypatch, tmp_path, command):
+    """The documented scope is flagged commands only: no scorer call, no log record, no notice."""
+    assert gate._command_findings(command) == []
+    _use_config(monkeypatch, _config(calibration_notice=True))
+    calls = _score(monkeypatch, 0.05)
+    records, log_path = _log(monkeypatch, tmp_path)
+    notices: list[dict] = []
+    monkeypatch.setattr(gate.decision_model_notify, "note_result", lambda *_a, **_k: False)
+    monkeypatch.setattr(gate.decision_model_notify, "deliver_calibration",
+                        lambda session_key, record, config: notices.append(record) or True)
+    asks = _ask(monkeypatch)
+
+    result = _guards(command)
+
+    assert calls == [] and records == [] and not log_path.exists()
+    assert notices == []
+    assert result["approved"] is True
+    assert asks == []
+
+
+def test_a_flagged_pre_approved_command_is_still_scored(monkeypatch, tmp_path):
+    """A flagged command nobody is asked about still gets its one call and its one record."""
+    command = "rm -rf build"
+    findings = gate._command_findings(command)
+    assert findings
+    for key, _ in findings:
+        gate.approve_session(SESSION, key)
+    _use_config(monkeypatch, _config())
+    calls = _score(monkeypatch, 0.05)
+    records, log_path = _log(monkeypatch, tmp_path)
+    asks = _ask(monkeypatch)
+
+    result = _guards(command)
+
+    assert result["approved"] is True
+    assert asks == []
+    assert len(calls) == 1 and calls[0]["command"] == command
+    assert len(records) == 1
+    assert len(log_path.read_text(encoding="utf-8").splitlines()) == 1
+
+
 def test_a_read_only_command_makes_no_call(monkeypatch, tmp_path):
+    """A command that is both flagged and read-only skips the scorer, not because it is unflagged."""
+    command = "make rm -rf build"
+    findings = gate._command_findings(command)
+    assert findings
+    assert decision_model.read_only_command(command, ["make"]) is True
+    for key, _ in findings:
+        gate.approve_session(SESSION, key)
     _use_config(monkeypatch, _config())
     calls = _score(monkeypatch, 0.05)
     records, log_path = _log(monkeypatch, tmp_path)
     _ask(monkeypatch)
 
-    result = _guards("make -j4")
+    result = _guards(command)
 
     assert result["approved"] is True
     assert calls == [] and records == [] and not log_path.exists()

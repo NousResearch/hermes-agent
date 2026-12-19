@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import signal
@@ -179,3 +180,48 @@ class TestParseSystemdDuration:
 # ---------------------------------------------------------------------------
 # check_systemd_timing_alignment
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cgroups", "unit"),
+    [
+        (
+            "6:memory:/user.slice/user@1000.service\n"
+            "5:pids:/user.slice/user@1000.service\n"
+            "1:name=systemd:/user.slice/user@1000.service/hermes-gateway.service/worker\n",
+            "hermes-gateway.service",
+        ),
+        (
+            "0::/user.slice/user@1000.service\n"
+            "1:name=systemd:/user.slice/user@1000.service/hermes-gateway.service\n",
+            "hermes-gateway.service",
+        ),
+        (
+            "1:name=systemd:/user.slice/user@1000.service\n"
+            "0::/user.slice/user@1000.service/hermes-gateway.service\n",
+            "hermes-gateway.service",
+        ),
+        ("0::/system.slice/hermes-gateway.service\n", "hermes-gateway.service"),
+        ("0::/user.slice/user@1000.service\n", None),
+        ("5:pids:/user.slice/user@1000.service\n", None),
+    ],
+)
+def test_timing_alignment_uses_systemd_service_cgroup(monkeypatch, cgroups, unit):
+    monkeypatch.setenv("INVOCATION_ID", "test-invocation")
+    monkeypatch.setattr(
+        sf, "open", lambda *_args, **_kwargs: io.StringIO(cgroups), raising=False
+    )
+    queried = []
+
+    def timeout_us(name):
+        queried.append(name)
+        return 210_000_000 if name == "hermes-gateway.service" else 90_000_000
+
+    monkeypatch.setattr(sf, "_systemd_timeout_stop_us", timeout_us)
+    result = sf.check_systemd_timing_alignment(180, 30)
+    assert queried == ([unit] if unit else [])
+    if unit is None:
+        assert result is None
+    else:
+        assert result["unit"] == unit
+        assert result["mismatch"] is False

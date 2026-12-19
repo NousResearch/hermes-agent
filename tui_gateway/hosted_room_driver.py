@@ -386,7 +386,7 @@ class HostedRoomRuntime:
             return False
         elsewhere = self._served_elsewhere(binding, task)
         try:
-            transport, _profile, session_id = self._open_session(binding, task)
+            transport, profile, session_id = self._open_session(binding, task)
             if session_id is None:
                 # This process: no session, nothing runs. Another daemon: it answered the same.
                 return transport is not None
@@ -396,6 +396,10 @@ class HostedRoomRuntime:
                 # resolved: a captured answer is published, never cancelled; while the attempt still
                 # heads the member session it blocks the bot's later turns.
                 outcome = self.resolve_lost_attempt(binding, task)
+            elif outcome is True and transport is not None and profile is not None:
+                # The other daemon confirmed nothing runs, but an earlier Discard may have committed
+                # the attempt's captured answer with its reply lost: publish that, never cancel it.
+                outcome = self._terminal_from_history(transport, profile, session_id, task) or True
         except Exception as exc:  # health: allow BLE001 -- unresolved: the turn stays deferred and Stop retries
             self._record_error(f"stop of deferred task {task['identity'].task_id} is unconfirmed: {exc}")
             return False

@@ -847,7 +847,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             # A re-armed plugin import + register() joins its load deadline: run it off the event loop.
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
             adapter, requirements_met = await self._create_adapter_off_loop_probed(platform, platform_config)
-            if self._failed_platforms.get(platform) is not info or info.get("paused"):
+            if self._failed_platforms.get(platform) is not info or info.get("paused"):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 if adapter is not None:
                     await _dispose_unused_adapter(adapter)
                 return
@@ -859,7 +859,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     return
                 # Unregistered plugin or unmet requirements: keep it queued; re-arm a failed load (capped).
                 await self._rearm_failed_plugin_load(platform, info)
-                if self._failed_platforms.get(platform) is not info or info.get("paused"):
+                if self._failed_platforms.get(platform) is not info or info.get("paused"):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     return
                 backoff = self._bump_reconnect_backoff(
                     platform, info, attempt, "adapter_unavailable", _adapter_unavailable_message(platform),
@@ -870,10 +870,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             self._wire_adapter_handlers(adapter)
             # is_reconnect keeps the server-side update queue so offline-period messages are delivered.
             success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
-            if self._failed_platforms.get(platform) is not info:
-                # The slot was retired or rebuilt while this attempt connected (a live config change):
+            if self._failed_platforms.get(platform) is not info or info.get("paused"):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                # The slot was retired, paused, or rebuilt while this attempt connected:
                 # what this older attempt built is discarded, never published over its replacement.
-                logger.info("Reconnect %s: superseded by a configuration change, discarding", platform.value)
+                logger.info("Reconnect %s: superseded or paused during connect, discarding", platform.value)
                 await _dispose_unused_adapter(adapter)
                 return
             if success:

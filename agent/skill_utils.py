@@ -35,11 +35,30 @@ EXCLUDED_SKILL_DIRS = frozenset((
 # via skill_view(skill, file_path=...), never scanned as standalone skills.
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
 
+def is_excluded_skill_dir(name: str) -> bool:
+    """True if *name* is a hidden or otherwise non-skill directory."""
+    return name in EXCLUDED_SKILL_DIRS or name.startswith(".")
+
+
 def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
     """True if *path* should be skipped by skill scanners (VCS/dependency/cache
-    dirs + support packages). Apply to every SKILL.md from a direct ``rglob``."""
-    parts = PurePath(str(path)).parts
-    return any(part in EXCLUDED_SKILL_DIRS for part in parts) or is_skill_support_path(path, root=root)
+    dirs + support packages). Apply to every SKILL.md from a direct ``rglob``.
+
+    The denylist applies to every component; the hidden-dir rule only to components
+    below the skills root (*root*, else the nearest ``skills`` component), because
+    absolute paths carry hidden ancestors such as ``~/.hermes``."""
+    full = PurePath(str(path)).parts
+    if root is not None:
+        try:
+            below = PurePath(str(path)).relative_to(root).parts
+        except ValueError:
+            below = () if PurePath(str(path)).is_absolute() else full
+    else:
+        anchor = max((i for i, part in enumerate(full) if part == "skills"), default=None)
+        below = full[anchor + 1:] if anchor is not None else ()
+    return (any(part in EXCLUDED_SKILL_DIRS for part in full)
+            or any(part.startswith(".") for part in below[:-1])
+            or is_skill_support_path(path, root=root))
 
 
 def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
@@ -887,7 +906,7 @@ def iter_skill_index_files(skills_dir: Path, filename: str):
         kept: list[str] = []
         real_root: Optional[str] = None
         for d in dirs:
-            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+            if is_excluded_skill_dir(d) or (has_skill_md and d in SKILL_SUPPORT_DIRS):
                 continue
             child = os.path.join(root, d)
             if _is_dir_redirect(child):

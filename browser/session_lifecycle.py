@@ -741,14 +741,21 @@ def cleanup_inactive_sessions() -> None:
 
 def _stop_idle_named_daemons() -> None:
     """Named harness daemons on routes with no session record never reach a teardown (#121095): stop the ones
-    idle past the same inactivity timeout. A name a live record still maps to is left to that record's teardown."""
+    idle past their OWNER profile's inactivity timeout, read and applied under that profile's scope (the stop
+    reads its env too, never the janitor's launch profile's). A name a live record still maps to is left to
+    that record's teardown; use from another process is checked by ``expire_idle_daemon``."""
     bs = _bs()
     with bs._cleanup_lock:
         recorded = frozenset((info.get("home_key") or None, name) for key, info in bs._active_sessions.items()
                              if (name := _named_daemon_name(key)))
-    for daemon, home in _bu_cli().claim_idle_named_daemons(bs.BROWSER_SESSION_INACTIVITY_TIMEOUT, keep=recorded):
-        with _session_owner_scope(None, home=home or None):  # the stop reads its profile's env, never the janitor's launch profile
-            _best_effort("Idle harness daemon stop", lambda d=daemon: _bu_cli().stop_released_daemons([d]))
+    timeouts: dict = {}
+    for daemon, home, idle_s in _bu_cli().idle_named_daemon_candidates(keep=recorded):
+        with _session_owner_scope(None, home=home or None):
+            if home not in timeouts:
+                timeouts[home] = bs._get_session_inactivity_timeout()
+            if idle_s > timeouts[home]:
+                _best_effort("Idle harness daemon stop",
+                             lambda d=daemon, t=timeouts[home]: _bu_cli().expire_idle_daemon(d, t))
 
 
 def _janitor() -> None:

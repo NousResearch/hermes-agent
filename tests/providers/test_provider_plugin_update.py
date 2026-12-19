@@ -123,6 +123,37 @@ def test_the_frozen_copy_leaves_out_the_trees_the_provider_never_imports(plugin)
     assert not [p for p in copy.rglob("*") if p.is_dir() and p.name in ("tests", "evals")]
 
 
+@pytest.mark.platforms("windows")
+def test_the_frozen_copy_stages_and_cleans_up_paths_past_windows_max_path(plugin):
+    # Even without tests/ and evals/, a long plugin name plus deep non-test assets exceeds Windows' 260-char
+    # MAX_PATH during snapshot staging and cleanup unless the copy/rename/rmtree paths use long_root().
+    from pm.filesystem import long_root
+    from providers import get_provider_profile, plugin_reload
+
+    long_plugin = plugin.parent / "claude-subscription-directsdk-experimental"
+    _write(long_plugin, 1)
+    deep_rel = Path("a" * 50) / ("b" * 50) / ("c" * 50) / ("d" * 50 + ".json")
+    deep_src = long_root(long_plugin) / deep_rel
+    deep_src.parent.mkdir(parents=True)
+    deep_src.write_text("{}")
+
+    try:
+        profile = get_provider_profile("demo-provider")
+        copy = Path(sys.modules[type(profile).__module__].__file__).parent
+
+        assert profile.create_client().version == "v1"
+        assert copy.name == long_plugin.name
+        assert len(str(copy / deep_rel)) > 260
+        assert (long_root(copy) / deep_rel).is_file()
+
+        # Release the staged slot directly (leaving the process's own root and owner.lock intact)
+        # to verify _release_root's long_root() cleanup removes files past Windows MAX_PATH.
+        plugin_reload._release_root(copy.parent, None, os.getpid())
+        assert not long_root(copy.parent).exists()
+    finally:
+        shutil.rmtree(long_root(long_plugin), ignore_errors=True)
+
+
 def test_a_rolled_back_release_serves_again_after_its_successor(plugin):
     # v1's exact files (bytes and mtimes) come back after v2, e.g. a rollback that preserves timestamps: the
     # tree's fingerprint is v1's again while v1's package is still loaded, so importing it is a no-op.

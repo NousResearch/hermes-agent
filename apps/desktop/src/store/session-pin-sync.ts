@@ -73,6 +73,12 @@ let scopeGeneration = 0
 /** Intents with a write out, id -> the rev it carries: one PATCH per edit, not one per reconcile. */
 const inflight = new Map<string, number>()
 
+/** Pins this window wrote, id -> the intent rev the write carried. */
+const sentPins = new Map<string, number>()
+
+/** Of those, the ones a later page showed pinned: the server holds them. */
+const confirmedPins = new Set<string>()
+
 let lastRev = 0
 
 /** Pins migrated from a backend predating the flag: written without an intent of the user's. */
@@ -485,22 +491,31 @@ function settleCachedPin(pinId: string, row: { id: string; pinned?: boolean | nu
  * failed write) is newer than the page: it is sent rather than the pin adopted back.
  */
 function followServerPin(pinId: string, row: SessionInfo, held: null | string, intents: PinIntents): void {
+  // A page showing the pin this window sent confirms it (as the write guard reads it), so a later
+  // unpin from elsewhere may take it down; an intent this window never sent (a restart, another
+  // window's re-pin) stays until a write settles it.
+  const sent = [pinId, row.id].find(id => intents[id]?.pinned && sentPins.get(id) === intents[id].rev)
+
+  if (row.pinned && sent) {
+    confirmedPins.add(sent)
+  }
+
   if (row.pinned && !held && intents[pinId]?.pinned !== false && intents[row.id]?.pinned !== false) {
     // Mark mirrored first: the pin listener fires synchronously, and the
     // nested reconcile must not see this as a new pin to PATCH.
     mirrored.add(pinId)
     adoptPinnedSession(pinId)
-  } else if (!row.pinned && held) {
+  } else if (!row.pinned && held && (!intents[held]?.pinned || confirmedPins.has(held))) {
     // Same discipline on the way down: forget the mirror before the nested
     // reconcile runs, or it re-PATCHes pinned=false the server already has.
     mirrored.delete(pinId)
     mirrored.delete(row.id)
 
-    // Past every fence, the server's unpin is newer than an acknowledged pin of ours.
     if (intents[held]?.pinned) {
       updatePinIntent(held, null, { onlyRev: intents[held].rev })
     }
 
+    confirmedPins.delete(held)
     dropPinnedSession(held)
   }
 }
@@ -628,6 +643,56 @@ function sendUnpin(id: string, intent: PinIntent): void {
   )
 }
 
+/** Write the pending pins whose rows have loaded; unresolved ids (row not loaded yet) retry on the
+ *  next loaded-session slice change. */
+function flushPendingPins(intents: PinIntents): void {
+  for (const id of [...pending]) {
+    const row = loadedRowFor(id)
+
+    if (!row) {
+      continue
+    }
+
+    pending.delete(id)
+    const intent = intents[id]?.pinned ? intents[id] : undefined
+
+    // Settled meanwhile (another window's acknowledged write cleared the intent): a cache now.
+    if (!intent && !legacy.has(id)) {
+      unverified.add(id)
+
+      continue
+    }
+
+    mirrored.add(id)
+    const generation = scopeGeneration
+    const scope = activeGatewayScopeSuffix()
+    const rev = intent?.rev
+
+    if (rev !== undefined) {
+      sentPins.set(id, rev)
+    }
+    // The owner recorded with the pin, not whichever same-id row resolved first.
+    void writePin(id, true, intent?.profile ?? row.profile, intent?.connectionId ?? row.connection_id).then(
+      () => {
+        legacy.delete(id)
+
+        if (rev !== undefined) {
+          settleIntent(id, rev, scope, generation)
+        }
+      },
+      () => {
+        // Let a later reconcile retry the mirror (the journal keeps the intent across a restart).
+        if (generation === scopeGeneration) {
+          mirrored.delete(id)
+          pending.add(id)
+          sentPins.delete(id)
+          confirmedPins.delete(id)
+        }
+      }
+    )
+  }
+}
+
 /** Unpins the user made that no write has carried yet (now, or before a restart). */
 function flushUnpinIntents(current: ReadonlySet<string>, intents: PinIntents): void {
   for (const [id, intent] of Object.entries(intents)) {
@@ -720,48 +785,7 @@ function reconcileInner(): void {
     }
   }
 
-  // Flush whatever we can resolve now; unresolved ids (row not loaded yet)
-  // retry on the next loaded-session slice change.
-  for (const id of [...pending]) {
-    const row = loadedRowFor(id)
-
-    if (!row) {
-      continue
-    }
-
-    pending.delete(id)
-    const intent = intents[id]?.pinned ? intents[id] : undefined
-
-    // Settled meanwhile (another window's acknowledged write cleared the intent): a cache now.
-    if (!intent && !legacy.has(id)) {
-      unverified.add(id)
-
-      continue
-    }
-
-    mirrored.add(id)
-    const generation = scopeGeneration
-    const scope = activeGatewayScopeSuffix()
-    const rev = intent?.rev
-    // The owner recorded with the pin, not whichever same-id row resolved first.
-    void writePin(id, true, intent?.profile ?? row.profile, intent?.connectionId ?? row.connection_id).then(
-      () => {
-        legacy.delete(id)
-
-        if (rev !== undefined) {
-          settleIntent(id, rev, scope, generation)
-        }
-      },
-      () => {
-        // Let a later reconcile retry the mirror (the journal keeps the intent across a restart).
-        if (generation === scopeGeneration) {
-          mirrored.delete(id)
-          pending.add(id)
-        }
-      }
-    )
-  }
-
+  flushPendingPins(intents)
   flushUnpinIntents(new Set($pinnedSessionIds.get()), intents)
   pullRemotePins(intents)
 }
@@ -810,6 +834,8 @@ export function resetSessionPinMirror(): void {
   // follows is storage, which the next reconcile reads as a cache.
   scopeGeneration += 1
   inflight.clear()
+  sentPins.clear()
+  confirmedPins.clear()
   mirrored.clear()
   pending.clear()
   // The previous scope's cached pins are not this gateway's; tracked, the

@@ -92,6 +92,9 @@ class FakeTree:
     def add_command(self, cmd):
         self.commands[cmd.name] = cmd
 
+    def context_menu(self, *, name):
+        return lambda fn: fn
+
     def get_commands(self):
         return [SimpleNamespace(name=n) for n in self.commands]
 

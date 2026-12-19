@@ -677,6 +677,7 @@ from plugins.platforms.discord.standalone_rest import (
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
+from plugins.platforms.discord.select_text import register_select_text
 from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
@@ -3885,7 +3886,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             await self._handle_thread_create_slash(interaction, name, message, auto_archive_duration)
 
     def _register_slash_commands(self) -> None:
-        """Register Discord slash commands on the command tree."""
+        """Register slash commands and message actions on the Discord command tree."""
         if not self._client:
             return
         tree = self._client.tree
@@ -3960,16 +3961,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 _DISCORD_MAX_APP_COMMANDS,
                 dropped_over_cap,
             )
-        # Opt-in UX only: hide slash commands from non-admins; real gate is _check_slash_authorization.
+        register_select_text(discord, tree, self._check_slash_authorization)
         if _scoped_gate_env("DISCORD_HIDE_SLASH_COMMANDS", "false").lower() in {
             "true", "1", "yes", "on",
         }:
             self._apply_owner_only_visibility(tree)
 
     def _apply_owner_only_visibility(self, tree) -> None:
-        """Set default_member_permissions=0 on every registered slash command.
-        Discord hides ``Permissions(0)`` commands from all but Administrators (re-grantable via
-        Integrations); ``_check_slash_authorization`` remains the authoritative gate."""
+        """Hide all app commands from non-admins by default (re-grantable via Integrations).
+        ``_check_slash_authorization`` remains the authoritative gate."""
         try:
             no_perms = discord.Permissions(0)
         except Exception as e:
@@ -3988,7 +3988,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     getattr(cmd, "name", "?"), e,
                 )
         logger.info(
-            "[Discord] Hid %d slash command(s) from non-admin guild members "
+            "[Discord] Hid %d app command(s) from non-admin guild members "
             "(opt-in defense in depth via DISCORD_HIDE_SLASH_COMMANDS).",
             applied,
         )

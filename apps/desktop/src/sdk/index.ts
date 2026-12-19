@@ -43,8 +43,11 @@ import {
 import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
+import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
+import { stableRecord } from '@/lib/stable-array'
+import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -59,7 +62,6 @@ import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
   $hydrationSyncProfile,
-  $profiles,
   ensureGatewayAgent,
   ensureGatewayProfile,
   freshSessionServed,
@@ -80,11 +82,7 @@ import {
   $gatewayState,
   $messages,
   $selectedStoredSessionId,
-  $sessions,
-  getSessionOwnerHints,
-  rememberedSessionProfile,
   requestSessionResume,
-  sessionMatchesStoredId,
   setResumeExhaustedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
@@ -115,6 +113,7 @@ import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
 import {
   type PluginProfileRequestOptions,
   type PluginProfileRoute,
+  pluginProfileRoutes,
   pluginRouteGoneMessage,
   pluginRouteStillRegistered,
   requestPluginProfile
@@ -158,71 +157,14 @@ const $focusedAwaitingResponse = focusedTurnFlag(
   PRIMARY_SESSION_VIEW.$awaitingResponse
 )
 
-export interface PluginFocusedSessionOwner {
-  connectionId: string
-  profile: string
-}
+/** Connection-qualified owner of the focused chat — the agent a plugin is used for
+ *  (`@/store/focused-agent`, ENGINEERING.md § Plugin scoping). */
+export type PluginFocusedSessionOwner = FocusedAgentOwner
 
-/**
- * Connection-qualified owner of the FOCUSED chat. The gateway-routing atom
- * (`$activeGatewayProfile`) answers "which backend is the live socket homed
- * on" — but tab/tile focus moves without swapping the socket, and a cold
- * start can restore a route into a session the booting gateway doesn't own.
- * Any per-bot readout must follow the chat the user is LOOKING AT, so this
- * resolves the focused stored session to a unique immutable owner hint or a
- * unique connection-qualified aggregated row. Ambiguous or unresolved focused
- * ids fail closed with null; only a draft/no focused id uses the active gateway
- * owner. `focusedSessionProfile` remains the profile-only compatibility ladder.
- */
-const $focusedSessionOwner = computed(
-  [$focusedStoredSessionId, $sessions, $activeGatewayProfile, $connection],
-  (focused, sessions, activeProfile, connection): PluginFocusedSessionOwner | null => {
-    const activeConnectionId = String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
+/** Runtime session id → mid-turn. Not gateway socket state. `$sessionStates` republishes per
+ *  streamed delta, so keep the reference until a flag flips. */
+let busyBySession: Readonly<Record<string, boolean>> = {}
 
-    const fallback = {
-      connectionId: activeConnectionId,
-      profile: normalizeProfileKey(activeProfile)
-    }
-
-    if (!focused) {
-      return fallback
-    }
-
-    const hints = getSessionOwnerHints(focused)
-
-    if (hints.length === 1) {
-      return {
-        connectionId: hints[0].connectionId,
-        profile: normalizeProfileKey(hints[0].profile)
-      }
-    }
-
-    if (hints.length > 1) {
-      return null
-    }
-
-    const owners = new Map<string, PluginFocusedSessionOwner>()
-
-    for (const row of sessions.filter(session => sessionMatchesStoredId(session, focused))) {
-      const connectionId = String(row.connection_id || '').trim()
-      const profile = normalizeProfileKey(row.profile)
-
-      if (connectionId) {
-        owners.set(`${connectionId}::${profile}`, { connectionId, profile })
-      }
-    }
-
-    return owners.size === 1 ? [...owners.values()][0] : null
-  }
-)
-
-const $focusedSessionProfile = computed(
-  [$focusedSessionOwner, $focusedStoredSessionId, $sessions, $activeGatewayProfile],
-  (owner, focused, sessions, activeProfile) =>
-    owner?.profile || rememberedSessionProfile(sessions, focused, activeProfile)
-)
-
-/** Runtime session id → mid-turn. Not gateway socket state. */
 const $busyBySession = computed($sessionStates, states => {
   const map: Record<string, boolean> = {}
 
@@ -230,7 +172,7 @@ const $busyBySession = computed($sessionStates, states => {
     map[id] = Boolean(state.busy)
   }
 
-  return map
+  return (busyBySession = stableRecord(busyBySession, map))
 })
 
 /** Live usage of the FOCUSED session, projected out of the streamed session
@@ -581,11 +523,11 @@ export const host = {
     focusedSessionId: readonlyAtom<null | string>($focusedRuntimeId),
     /** Connection-qualified owner of the focused chat. Prefer this for any
      *  readout or mutation where separate sources can share a profile name. */
-    focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner | null>($focusedSessionOwner),
+    focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner | null>($focusedAgentOwner),
     /** Owner profile of the focused chat (session-row stamp, falling back to
      *  the gateway profile for drafts/uncached ids). Compatibility projection
      *  of `focusedSessionOwner`; use the complete owner for source routing. */
-    focusedSessionProfile: readonlyAtom<string>($focusedSessionProfile),
+    focusedSessionProfile: readonlyAtom<string>($focusedAgentProfile),
     /** Stored (durable) id of the focused session — for navigation and
      *  session-list matching, where runtime ids don't survive reloads. */
     focusedStoredSessionId: readonlyAtom<null | string>($focusedStoredSessionId),
@@ -603,7 +545,13 @@ export const host = {
     activeOverviewKey: readonlyAtom<null | string>($activeOverviewKey),
     /** True while the Portal Overview side-panel tab is open and visible. */
     overviewOpen: readonlyAtom<boolean>($overviewPaneVisible),
-    profile: readonlyAtom<string>($activeGatewayProfile),
+    /** The agent the plugin is being used for: the focused chat's owner, a draft's agent, else the
+     *  window's own agent. Same derivation as `focusedSessionOwner`; follows focus live. */
+    profile: readonlyAtom<string>($focusedAgentProfile),
+    /** The agent the window's gateway socket is homed on. One backend serves every agent, so this
+     *  does not follow the chat on screen — read it only to fence work to that socket (with
+     *  `connectionId` and `gateway`). */
+    gatewayProfile: readonlyAtom<string>($activeGatewayProfile),
     /** Window geometry ({ width, height, narrow }). */
     viewport: readonlyAtom<ViewportRect>($viewport)
   },
@@ -749,6 +697,11 @@ export const host = {
    *  active gateway is a registered remote. Re-read per use — it changes on
    *  profile/agent swaps. */
   activeConnectionId: (): null | string => activeGatewayConnectionId(),
+
+  /** True when this is a browser-hosted Webapp tab served BY a Hermes Cloud agent: its own
+   *  (`local`) agents are then Hermes Cloud machines the platform manages, even though the
+   *  roster tags them `local`. False in native Desktop and on a self-hosted Webapp. */
+  servedByHermesCloud: (): boolean => servedByHermesCloud(),
 
   /** The registered connection list (labels, kinds, primary) — token bytes
    *  never included. Rejects on Desktop builds without the registry. */
@@ -1296,27 +1249,14 @@ export const host = {
   /** One-shot system status snapshot (platforms, versions, …). */
   status: async () => getStatus(),
 
-  /** Credential-free routes across every current registry source. Identity is
-   *  the (connectionId, profile) pair; endpoint/auth details stay in Electron. */
-  profileRoutes: async () => {
-    const desktop = window.hermesDesktop
-    const getProfileRoutes = desktop?.getProfileRoutes
+  /** This installation's bot-relay identity (a scoped hash, never the installation id), or "" on a shell
+   *  that predates the door: the gateway tells apart Desktops that each call their machine `local`. */
+  relayOwnerId: async (): Promise<string> =>
+    String((await window.hermesDesktop?.relayOwnerId?.().catch(() => '')) || ''),
 
-    if (!getProfileRoutes) {
-      throw new Error('Hermes Desktop connection routing unavailable')
-    }
-
-    let profiles = $profiles.get()
-
-    try {
-      profiles = await refreshProfiles()
-    } catch {
-      // Route inventory is a read: a transient backend failure falls back to
-      // the last cache. Electron always adds the primary Desktop profile.
-    }
-
-    return getProfileRoutes(profiles.map(profile => profile.name))
-  },
+  /** Credential-free routes, optionally limited to one captured connection.
+   *  Identity is (connectionId, profile); endpoint/auth details stay in Electron. */
+  profileRoutes: pluginProfileRoutes,
 
   /** Gateway JSON-RPC through a credential-free route descriptor without
    *  foregrounding it. Passing a bare profile is the v1/local compatibility
@@ -1532,6 +1472,22 @@ export {
 /** The main composer's surface pieces, so a plugin composer (Bot Mode rooms) reads as the
  *  same input: the ring, the fill layer behind the editor, and the ghost / primary icon buttons. */
 export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-classes'
+/** The features a claim can cover, and how an insert places its text (`block`, `inline`, `prefix`). */
+export type { ComposerFeature, ComposerInsertMode } from '@/app/chat/composer/focus'
+/** The app's active-composer routing key, for a plugin surface that is not a
+ *  chat but takes typing (a group room). `useActiveComposerClaim(ref, claim)`
+ *  holds the key while the user clicks or focuses inside `ref`; requests aimed
+ *  at the active composer reach the handlers `claim` passes (focus, insert,
+ *  draft, image paste, dictation, Escape), and every feature it does not pass
+ *  goes on to the chat beside it. */
+export {
+  type ActiveComposerClaim,
+  useActiveComposerClaim
+} from '@/app/chat/composer/hooks/use-active-composer-claim'
+/** Dictation for a plugin text field: the composer's recorder and transcription;
+ *  render `DictationStrip` with its `activity` while `status` is not `idle`. */
+export { type SurfaceDictation, useSurfaceDictation } from '@/app/chat/composer/hooks/use-surface-dictation'
+export { PortalDictationStrip as DictationStrip } from '@/app/chat/composer/portal/portal-dictation-strip'
 /** THE session status dot — the one primitive the sidebar row, the pane tabs
  *  and the session switcher render, so a session's status can never disagree
  *  between surfaces. Pass the STORED session id and it resolves the rest
@@ -1718,11 +1674,19 @@ export { RowButton } from '@/components/ui/row-button'
 /** The sanctioned embed primitive for external web content: a sandboxed
  *  iframe (opaque origin, `allow-scripts` by default) — never a raw
  *  `<webview>`, which would land on the app's own preview partition. */
-export { SandboxedFrame, type SandboxedFrameProps } from '@/components/ui/sandboxed-frame'
+export { frameSandboxFor, SandboxedFrame, type SandboxedFrameProps } from '@/components/ui/sandboxed-frame'
 export { ScrollArea } from '@/components/ui/scroll-area'
 export { SearchField } from '@/components/ui/search-field'
 export { SegmentedControl } from '@/components/ui/segmented-control'
-export { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+export {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 export { Separator } from '@/components/ui/separator'
 export { Skeleton } from '@/components/ui/skeleton'
 export { Switch } from '@/components/ui/switch'
@@ -1755,10 +1719,16 @@ export { type GrabScroll, useGrabScroll } from '@/hooks/use-grab-scroll'
  *  and is why plugin pane titles otherwise strand as hardcoded English. It
  *  samples the locale at call time, so React should still use the hooks. A
  *  pane whose label must track the locale pairs that `title` with
- *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`. */
+ *  `data.tabTitle: () => <LocalizedTabTitle select={t => ...} />`.
+ *  `useI18n` also carries `isLoadingConfig` / `configLoadError`;
+ *  `useI18nConfigStatus` reads just those, for a component that only needs the
+ *  status (the app's own `useI18n` omits them so a profile switch does not
+ *  re-render every component that only reads strings). */
 export {
   type AppLocaleRegistration,
   type BundledLocale,
+  type I18nConfigStatus,
+  type I18nContextWithConfigStatus,
   type LanguageOption,
   type Locale,
   LocalizedTabTitle,
@@ -1769,7 +1739,8 @@ export {
   type PluginShellWording,
   type PluginTranslate,
   translateNow,
-  useI18n,
+  useI18nWithConfigStatus as useI18n,
+  useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
@@ -1816,9 +1787,14 @@ export * as icons from '@/lib/icons'
 /** IME-aware Enter: true only for a real submit Enter, never a CJK composition
  *  commit (`isComposing` or the legacy keyCode 229). Use it on every plugin
  *  text field whose bare Enter performs an action. */
-export { isSubmitEnter } from '@/lib/ime'
+export { isImeComposing, isSubmitEnter } from '@/lib/ime'
 export { type KeybindContribution, KEYBINDS_AREA, PLUGIN_APP_ACTIONS } from '@/lib/keybinds/actions'
-export { formatModifierToken } from '@/lib/keybinds/combo'
+export { formatModifierToken, isEditableTarget } from '@/lib/keybinds/combo'
+/** CSS selector matching every open overlay that owns the keyboard (dialogs,
+ *  alert dialogs, menus, listboxes, Radix popper layers, overlay shells). A
+ *  plugin key handler stands down while `document.querySelector` finds one, so
+ *  Escape closes the overlay instead of also acting on the surface behind it. */
+export { OVERLAY_SURFACE as OVERLAY_SURFACE_SELECTOR } from '@/lib/keybinds/combo'
 /** A `Map` with a ceiling, for the module-level caches a plugin keeps across
  *  a renderer that stays open for days. Only for values that can be
  *  regenerated — eviction costs a recompute or a refetch, never correctness. */
@@ -1886,7 +1862,7 @@ export {
   setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
-export { setProfileColor } from '@/store/profile'
+export { defaultAgentDisplayName, setProfileColor } from '@/store/profile'
 /** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
  *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
  *  resolves its owner through this scope (or the roster's `canonical_session`),
@@ -1904,7 +1880,14 @@ export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } fr
  *  the user opens the session, `forgetSessionUnread` drops it when the session
  *  is gone. Pass the owning profile — a hidden session has no row to read it
  *  from, and the persisted half is bucketed per profile. */
-export { ackStoredSessionId, forgetSessionUnread, markSessionUnreadFinished } from '@/store/session-unread'
+export {
+  ackStoredSessionId,
+  forgetBotChatUnread,
+  forgetSessionUnread,
+  markSessionUnreadFinished,
+  setBotChatUnreadOwners,
+  waitForBotChatReply
+} from '@/store/session-unread'
 export { usePortalShell } from '@/store/shell-variant'
 /** `sidebarNav.prefs`: hide / re-order the sidebar's nav rows by CONTRIBUTING a
  *  preference (union of hides, `capabilities` never hidden; the first order

@@ -891,6 +891,106 @@ class TestOlderClientsPrompts:
             assert gateway.done.wait(10)
 
 
+class _SilentClient:
+    """An accepted client socket that sends nothing and stays connected: it waits for the relay's verdict."""
+
+    query_params: dict = {}
+
+    def __init__(self) -> None:
+        self.closed: list[tuple[int, str]] = []
+
+    async def accept(self, subprotocol=None) -> None:
+        pass
+
+    async def receive(self) -> dict:
+        import asyncio
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed.append((code, reason))
+
+
+class TestClientDialAnswersBeforeTheClientGivesUp:
+    """Desktop and the shared client stop waiting 15 s after dialing when no ``gateway.ready`` came. A
+    client's own dial must end in a named 4513 before then, or the client shows a bare readiness timeout
+    and never learns the gateway's state. ``raising=False``: the budget names are new to this fix."""
+
+    def test_a_gateway_stuck_starting_is_refused_with_its_state_inside_the_budget(self, monkeypatch, tmp_path):
+        import asyncio
+
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        released = threading.Event()
+        timeouts: list[float | None] = []
+
+        def ensure(home, *, timeout=None, idle_exit=False, sessions_only=False):
+            timeouts.append(timeout)
+            return GatewayDiscovery("inaccessible", reason_code="test_over") if released.is_set() \
+                else GatewayDiscovery("starting")
+
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_S", 0.5, raising=False)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", ensure)
+
+        async def scenario():
+            ws = _SilentClient()
+            try:
+                await asyncio.wait_for(relay_mod.SessionRelay(tmp_path).relay(ws, None, None), 5.0)
+            finally:
+                released.set()  # lets a resolve still looping in its thread end
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert ws.closed == [(relay_mod.CLOSE_GATEWAY_UNAVAILABLE, "gateway_unavailable: gateway_starting:not_ready")]
+        assert timeouts and all(t is not None and t <= 0.5 for t in timeouts)
+
+    def test_a_dial_that_never_answers_is_cut_off_and_a_late_socket_is_closed(self, monkeypatch, tmp_path):
+        import asyncio
+        late_closes: list[int] = []
+
+        class _LateGateway:
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                late_closes.append(code)
+
+        async def stalled(home, subject):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return _LateGateway()  # the connect finished just as the dial was cut off
+            raise AssertionError("unreachable")
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", stalled)
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_S", 0.2, raising=False)
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_GRACE_S", 0.1, raising=False)
+
+        async def scenario():
+            ws = _SilentClient()
+            await asyncio.wait_for(relay_mod.SessionRelay(tmp_path).relay(ws, None, None), 5.0)
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert ws.closed == [(relay_mod.CLOSE_GATEWAY_UNAVAILABLE, "gateway_unavailable: dial_timeout")]
+        assert late_closes == [1000]
+
+    def test_the_keeper_keeps_the_whole_settle_wait(self, monkeypatch, tmp_path):
+        import asyncio
+
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        settles: list[float | None] = []
+
+        def resolve(home, settle_s=None, *, start=True):
+            settles.append(settle_s)
+            return GatewayDiscovery("absent", reason_code="not_running")
+
+        monkeypatch.setattr(relay_mod, "_resolve_gateway", resolve)
+        with pytest.raises(relay_mod.GatewayUnavailable):
+            asyncio.run(relay_mod.dial_gateway(tmp_path, None, start=False))
+        assert len(settles) == 1
+        assert settles[0] is None or settles[0] == relay_mod._SETTLE_S
+
+
 class TestDialDisconnectAndPipeLocking:
     """Concurrent client disconnect / early-frame buffering during dial, and _pipe send locking & drop handling."""
 

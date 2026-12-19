@@ -68,12 +68,13 @@ export const esGatewayHost: GatewayHostTranslations = {
     title: 'Ejecución en este ordenador',
     description:
       'Permite que este agente, que se ejecuta en otra máquina, ejecute comandos, lea y edite archivos y use apps en este ordenador. Cada agente tiene su propio ajuste. Las aprobaciones de comandos de Hermes siguen aplicándose.',
-    modes: { off: 'Desactivado', ask: 'Preguntar siempre', always: 'Permitir siempre' },
+    overviewDescription: 'Ejecutar comandos, editar archivos y usar apps en este ordenador',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'Se necesita Git for Windows para ejecutar comandos aquí. Instálalo desde git-scm.com y reinicia Hermes.',
     computerUseOn: 'El uso del ordenador está disponible.',
     computerUseOff: 'El uso del ordenador no está instalado en este ordenador.',
-    failed: 'No se pudo cambiar este ajuste'
+    failed: 'No se pudo cambiar este ajuste',
+    notAsked: 'Aún sin preguntar: Hermes te pregunta la primera vez que este agente intenta usar este ordenador.'
   }
 }

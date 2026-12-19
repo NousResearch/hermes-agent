@@ -650,6 +650,8 @@ export const esRedesign: RedesignOverlay = {
       grouping: 'Máquina y agente',
       aliasHint: 'Solo el nombre visible; los nombres de la máquina y del agente no cambian.'
     },
+    hidePinnedDetails: 'Ocultar agente y máquina',
+    showPinnedDetails: 'Mostrar agente y máquina',
     profileRail: 'Barra de agentes',
     nav: {
       cron: 'Rutinas',
@@ -729,6 +731,9 @@ export const esRedesign: RedesignOverlay = {
     ],
     voiceEngineChained: 'Voz a texto + voz del agente',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en el agente)',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en el agente)',
+    voiceEngineGrokLive: 'Grok Voice (full-duplex, delega en el agente)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delega en el agente)',
     attachUrlDesc: 'El agente obtendrá la página y la incluirá como contexto para este turno.',
     queueDroppedBody:
       'Se descartó esta entrada en segundo plano porque su chat no se pudo reanudar tras varios intentos. El resto de la cola no se ha visto afectado.',
@@ -789,7 +794,9 @@ export const esRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'Se eliminó la máquina donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayNoShellBody:
-      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.'
+      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
+    terminalGatewayTooOldBody: 'El Hermes de esta máquina es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus máquinas guardadas, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.'
   },
   preview: {
     saveScopeChanged: 'Vuelve a la conexión y al agente originales para guardar este borrador.',
@@ -908,7 +915,8 @@ export const esRedesign: RedesignOverlay = {
     sessionExported: 'Chat exportado',
     sessionExportFailed: 'No se pudo exportar el chat',
     yoloSystem: active => `YOLO ${active ? 'activado' : 'desactivado'} para este chat`,
-    sessionOpenFailed: 'No se pudo abrir este chat'
+    sessionOpenFailed: 'No se pudo abrir este chat',
+    sessionReconnectFailed: 'No se pudo reconectar este chat'
   },
   tips: {
     items: {

@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { localizedHref, publicHref, canonicalUrl, splitLocalePath, MARKETPLACE_URL } from '../src/lib/urls.ts';
 
-test('framework links have one locale and no deployment prefix', () => {
-  assert.equal(localizedHref('/getting-started/quickstart', 'en'), '/getting-started/quickstart');
-  assert.equal(localizedHref('/getting-started/quickstart', 'zh-Hans'), '/zh-Hans/getting-started/quickstart');
-  assert.equal(localizedHref('/docs/zh-Hans/getting-started/quickstart', 'en'), '/getting-started/quickstart');
-  assert.equal(localizedHref('/docs/skills?source=bundled#install', 'zh-Hans'), '/zh-Hans/skills?source=bundled#install');
+test('framework links include the docs mount and one locale', () => {
+  assert.equal(localizedHref('/getting-started/quickstart', 'en'), '/docs/getting-started/quickstart');
+  assert.equal(localizedHref('/getting-started/quickstart', 'zh-Hans'), '/docs/zh-Hans/getting-started/quickstart');
+  assert.equal(localizedHref('/docs/zh-Hans/getting-started/quickstart', 'en'), '/docs/getting-started/quickstart');
+  assert.equal(localizedHref('/docs/skills?source=bundled#install', 'zh-Hans'), '/docs/zh-Hans/skills?source=bundled#install');
 });
 
 test('public files and canonical URLs carry exactly one docs mount', () => {

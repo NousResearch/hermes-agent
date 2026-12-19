@@ -73,12 +73,12 @@ def test_floor_builder_derives_pre_staged_tools_from_package_minimum_glibc(tmp_p
 
 
 def test_stage_x64_gpu_skips_gpu_prepare_when_no_bundled_tool_needs_newer_glibc(tmp_path, monkeypatch):
-    """When optional llama.cpp engines are left to on-demand install, no bundled linux-x64
-    tool exceeds Ubuntu 22.04's glibc floor; stage_x64_gpu still provisions the bootstrap Python."""
+    """When no bundled linux-x64 tool exceeds Ubuntu 22.04's glibc floor,
+    stage_x64_gpu skips GPU tool preparation and still provisions bootstrap Python."""
     from types import SimpleNamespace
     from scripts.bundles import stage_x64_gpu
 
-    assert stage_x64_gpu._x64_gpu_tools() == []
+    monkeypatch.setattr(stage_x64_gpu, '_x64_gpu_tools', list)
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(stage_x64_gpu.platform, 'freedesktop_os_release', lambda: {'ID': 'ubuntu', 'VERSION_ID': '24.04'})

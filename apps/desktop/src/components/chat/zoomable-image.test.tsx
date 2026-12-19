@@ -86,7 +86,7 @@ describe('ZoomableImage lightbox', () => {
 
     expect(img.className).toContain('max-w-[calc(100vw-2rem)]')
     expect(img.className).toContain('sm:max-w-[calc(100vw-12rem)]')
-    expect(img.className).toContain('max-h-[calc(100vh-5rem)]')
+    expect(img.className).toContain('max-h-[calc(100vh-9rem)]')
     expect(screen.getByRole('dialog').className).toContain('max-w-[calc(100vw-2rem)]')
   })
 
@@ -537,5 +537,16 @@ describe('ZoomableImage zoomSrc', () => {
       expect(screen.getAllByAltText('two').some(img => img.getAttribute('src') === THUMB)).toBe(true)
       expect(screen.queryAllByAltText('one').every(img => img.getAttribute('src') !== FULL)).toBe(true)
     })
+  })
+
+  it('renders zoom controls in normal flow below the image rather than fixed over it (HADESK-482)', async () => {
+    await renderWithI18n(<ZoomableImage alt="tiny" src={THUMB} />)
+    fireEvent.click(screen.getByAltText('tiny'))
+
+    const toolbar = await screen.findByLabelText('Reset zoom')
+    const bar = toolbar.closest('[data-slot="media-lightbox-toolbar"]')
+
+    expect(bar).toBeTruthy()
+    expect(bar?.className).not.toContain('fixed')
   })
 })

@@ -8,9 +8,9 @@ never acts on the serving gateway's origin, and the browser's own credentials ne
 """
 import asyncio
 import json
-import socket
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -25,6 +25,7 @@ from hermes_cli import webapp_relay_target
 from hermes_cli.web_routers import webapp_relay_proxy
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 _REAL_RELAY_CLIENT = webapp_relay_proxy.relay_client
 OTHER = "http://other.lan:8000"
@@ -71,6 +72,7 @@ def _other_gateway(seen: dict) -> Starlette:
                              "expires_at": int(time.time()) + 900, "provider": "nous", "user_id": "u1"})
 
     return Starlette(routes=[
+        Route("/api/ops/import", echo, methods=["POST"]),
         Route("/api/profiles", echo), Route("/page", page), Route("/cached", cached),
         Route("/redirect", redirect, methods=["GET", "POST"]), Route("/offsite", offsite), Route("/forged", forged),
         Route("/auth/native/refresh", refresh, methods=["POST"])])
@@ -104,6 +106,135 @@ def test_a_saved_connection_is_reached_with_its_saved_credential_and_never_the_b
     for header in ("cookie", "authorization", "x-forwarded-for", "origin", "referer"):
         assert header not in sent, header
     assert "set-cookie" not in reached.headers
+
+
+@pytest.mark.parametrize("pin, expected", [
+    (None, 200), ("https://one.example", 200), ("HTTPS://ONE.example:443///?old=1#view", 200),
+    ("https://two.example", 409), ("http://one.example", 409), ("https://one.example:8443", 409),
+    ("https://one.example/prefix", 409), ("not a URL", 409),
+])
+def test_transfer_pin_only_narrows_the_relay_route(webapp, monkeypatch, pin, expected):
+    async def resolve(_state, connection_id, **_kwargs):
+        return webapp_relay_target.Target(connection_id, "One", "https://one.example",
+                                          {"X-Hermes-Session-Token": TOKEN})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    headers = {} if pin is None else {"X-Hermes-Transfer-Url": pin}
+    response = webapp.browser.post(f"/api/relay/{webapp.id}/api/ops/import", headers={**_ORIGIN, **headers}, json={})
+    requests = webapp.seen.get("requests", [])
+    if expected == 409:
+        assert requests == []
+        assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+    else:
+        assert len(requests) == 1
+        assert "x-hermes-transfer-url" not in requests[0]
+    assert response.status_code == expected
+
+
+_TRANSFER_CASES = json.loads((Path(__file__).parents[1] / "fixtures/transfer-destinations.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("address, canonical", _TRANSFER_CASES)
+def test_desktop_transfer_address_corpus(webapp, monkeypatch, address, canonical):
+    async def resolve(_state, connection_id, **_kwargs):
+        return webapp_relay_target.Target(connection_id, "One", address)
+
+    sent = []
+
+    def upstream(request):
+        sent.append(request.url)
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    path = f"/api/relay/{webapp.id}/api/profiles"
+    pin = {"X-Hermes-Transfer-Url": canonical}
+    assert webapp.browser.get(path, headers=pin).status_code == 200
+    assert len(sent) == 1
+    assert webapp_relay_proxy._transfer_base(address) == canonical
+    sent.clear()
+    address = "https://changed.example"
+    assert webapp.browser.get(path, headers=pin).status_code == 409
+    assert not sent
+
+
+@pytest.mark.parametrize("address, pin", [
+    (r"https://gateway.test\prefix", "https://gateway.test/prefix"),
+    ("https://%65xample.com", "https://example.com/"),
+    ("https://other.example/a\x01b", "https://other.example/a%01b"),
+    ("https://example.com:8443/A^B", "https://example.com:8443/A%5EB"),
+    ("http://127.1", "http://127.0.0.1/"),
+    ("https://%65xample.com", None),
+])
+def test_saved_transfer_dispatch_uses_the_checked_route(webapp, monkeypatch, address, pin):
+    from hermes_cli import gateway_connections
+
+    saved, _ = gateway_connections.save_connection(
+        {"kind": "remote", "label": "Source", "url": address, "authMode": "token", "token": TOKEN})
+    sent = []
+
+    def upstream(request):
+        url = request.url
+        sent.append((url.scheme, url.host, url.port, url.raw_path))
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client",
+                        lambda _state: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    headers = {**_ORIGIN, "X-Hermes-Transfer-Url": pin} if pin else _ORIGIN
+    result = webapp.browser.post(f"/api/relay/{saved['id']}/api/ops/import", headers=headers, json={})
+    assert result.status_code == 200
+    expected = httpx.URL((pin or address).rstrip("/") + "/api/ops/import")
+    assert sent == [(expected.scheme, expected.host, expected.port, expected.raw_path)]
+
+
+def test_pinned_url_construction_error_refuses_before_sending(webapp, monkeypatch):
+    client = webapp_relay_proxy.relay_client(webapp.server.app.state)
+
+    def invalid_url(*args, **kwargs):
+        raise httpx.InvalidURL("invalid route")
+
+    monkeypatch.setattr(client, "build_request", invalid_url)
+    monkeypatch.setattr(webapp_relay_proxy, "relay_client", lambda _state: client)
+    response = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers={"X-Hermes-Transfer-Url": OTHER})
+    assert response.status_code == 409
+    assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+    assert not webapp.seen.get("requests")
+
+
+def test_transfer_pin_is_rechecked_after_refresh(webapp, monkeypatch):
+    async def resolve(_state, connection_id, *, rejected=None, **_kwargs):
+        if rejected is not None:
+            return webapp_relay_target.Target(connection_id, "Two", "https://two.example",
+                                              {"Authorization": "Bearer fresh"})
+        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale"})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    response = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers={"X-Hermes-Transfer-Url": OTHER})
+    assert len(webapp.seen["requests"]) == 1
+    assert response.status_code == 409
+    assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
+
+
+@pytest.mark.parametrize(("failure", "code", "refresh"), [
+    (webapp_relay_target.Asleep, "machine_asleep", False),
+    (webapp_relay_target.SignInRequired, "cloud_signin_required", False),
+    (webapp_relay_target.SignInRequired, "cloud_signin_required", True),
+    (webapp_relay_target.Unreachable, "relay_reconnect", False),
+    (webapp_relay_target.Unreachable, "relay_reconnect", True),
+])
+def test_relay_refusals_keep_resolution_diagnostics_private(webapp, monkeypatch, failure, code, refresh):
+    async def resolve(_state, connection_id, *, rejected=None, background=False, actor_token=""):
+        if refresh and rejected is None:
+            return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale"})
+        raise failure("internal diagnostic")
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
+    assert answer.status_code == 409
+    assert answer.headers[webapp_relay_proxy.RELAY_REFUSAL_HEADER] == answer.json()["error"] == code
+    assert answer.json()["connection_id"] == webapp.id
+    assert answer.json()["detail"] and "internal diagnostic" not in answer.text
 
 
 def test_only_the_relay_reads_the_background_marker_and_it_never_leaves_this_gateway(webapp, monkeypatch):
@@ -225,12 +356,6 @@ def test_a_saved_gateway_redirect_within_itself_resolves_under_its_relay(webapp)
 
 
 # ---- On real sockets ------------------------------------------------------------------------------
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
 
 @pytest.fixture
 def live_other(webapp, monkeypatch):

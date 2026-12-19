@@ -1872,6 +1872,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._set_fatal_error("telegram_network_error", message, retryable=True)
         await self._handoff_polling_fatal_error()
 
+    async def _go_fatal_auth(self, error: Exception) -> None:
+        """Stop polling on a rejected credential; a reconnect cannot repair the token."""
+        safe_error = _redact_telegram_error_text(
+            error, self._ptb_proxy_url or env_proxy_for_redaction("https://api.telegram.org"))
+        message = (
+            f"Telegram bot token rejected: {safe_error}. "
+            "The token is invalid or was revoked — generate a new one "
+            "with @BotFather and update TELEGRAM_BOT_TOKEN.")
+        logger.error("[%s] %s", self.name, message)
+        self._set_fatal_error("telegram_auth_error", message, retryable=False)
+        await self._handoff_polling_fatal_error()
+
     async def _stop_updater_or_go_fatal(self, app, what: str, *, skip_read_receipt_cleanup: bool = False) -> bool:
         """Bounded ``updater.stop()`` before a recovery restart; False = went fatal, caller returns.
 
@@ -1913,6 +1925,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         A confirmed polling stall (``_PollingStallError``) skips the ladder entirely: the Updater's long-poll
         action never quiesced, so it is handed to the supervisor for a rebuild before any backoff."""
         if self._teardown_started or self.has_fatal_error:
+            return
+        if self._looks_like_auth_error(error):
+            await self._go_fatal_auth(error)
             return
         if isinstance(error, _PollingStallError):
             # Not a retry: no counter bump, no backoff, no in-place stop/drain. The supervisor's rebuild
@@ -1966,6 +1981,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         except Exception as retry_err:
             if self._teardown_started:
+                return
+            if self._looks_like_auth_error(retry_err):
+                await self._go_fatal_auth(retry_err)
                 return
             logger.warning("[%s] Telegram polling reconnect failed: %s", self.name, _redact_telegram_error_text(retry_err, self._ptb_proxy_url))
             # Polling is dead and no more error callbacks will fire — chain the retry ourselves.
@@ -2071,7 +2089,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._schedule_polling_recovery(probe_err, reason="heartbeat probe")
                 next_interval = HEARTBEAT_INTERVAL
             except Exception as probe_err:
-                # Non-connectivity errors (e.g. TelegramError 401) aren't CLOSE-WAIT symptoms.
+                if self._looks_like_auth_error(probe_err):
+                    await self._go_fatal_auth(probe_err)
+                    return
+                # Other non-connectivity errors aren't CLOSE-WAIT symptoms.
                 if self._looks_like_network_error(probe_err):
                     self._schedule_polling_recovery(probe_err, reason="heartbeat probe")
                 next_interval = HEARTBEAT_INTERVAL
@@ -2914,6 +2935,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 # retry and our stop->restart overlap and produce a fresh 409.
                 self._disarm_ptb_retry_loop()
                 self._spawn_polling_recovery(loop, self._handle_polling_conflict(error))
+            elif self._looks_like_auth_error(error):
+                self._disarm_ptb_retry_loop()
+                self._spawn_polling_recovery(loop, self._go_fatal_auth(error))
             elif self._looks_like_network_error(error):
                 logger.warning(
                     "[%s] Telegram network error, scheduling reconnect: %s", self.name, _redact_telegram_error_text(error, self._ptb_proxy_url))

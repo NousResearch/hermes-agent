@@ -60,6 +60,16 @@ export const zhOverrides = {
     labels: '标签'
   },
   simplifiedAgents: simplifiedAgentsCopy['zh'],
+  launchDraft: {
+    openedTitle: (source: string) => `来自 ${source} 的草稿`,
+    opened: '未发送。请检查后再点击发送。',
+    slash: '未发送。它以斜杠命令开头，发送后会执行该命令。',
+    keptTitle: '已保留你未发送的消息',
+    kept: (source: string) => `来自 ${source} 的草稿未添加。请发送或清空这条消息，然后重新打开草稿。`,
+    refusedTitle: (source: string) => `未打开来自 ${source} 的草稿`,
+    tooLarge: (limitKb: number) => `它超过 ${limitKb} KB。请缩短后重试。`,
+    unreadable: '无法将其作为文本读取。'
+  },
   gatewayGroupOpen: {
     opening: '正在打开群聊…',
     lookupFailed: "无法在网关上查找此群组，请重试。",

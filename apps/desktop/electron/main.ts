@@ -349,6 +349,7 @@ import { INSTALL_STAMP, installShape } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
 import { launchBuildIdentity } from './launch-build-identity'
+import { createLaunchDraftRouter } from './launch-draft'
 import { applyLaunchProfileOverride, parseLaunchProfile } from './launch-profile'
 import { createLaunchedProfileHost } from './launched-profile-host'
 import { purgeLegacyPortalCookiesOnce } from './legacy-portal-cookie-purge'
@@ -479,7 +480,7 @@ import { commandFocusedGuest } from './preview-guest-offscreen'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
-import { previewHttpUrlTarget } from './preview-url-target'
+import { decodedPathIfMissing, previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
 import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey, primaryProfileRestorable } from './primary-boot-join'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
@@ -5417,22 +5418,6 @@ function expandUserPath(filePath) {
 /** Markdown hrefs must percent-encode spaces (`/my%20notes/x.md`), but the
  *  on-disk path is the decoded form. When the raw path misses, retry decoded
  *  so chat links to paths with spaces still open in the preview rail. */
-function decodedPathIfMissing(resolvedPath) {
-  if (!/%[0-9a-fA-F]{2}/.test(resolvedPath)) {
-    return null
-  }
-
-  let decoded
-
-  try {
-    decoded = decodeURIComponent(resolvedPath)
-  } catch {
-    return null
-  }
-
-  return decoded !== resolvedPath ? decoded : null
-}
-
 async function previewFileTarget(rawTarget, baseDir) {
   const raw = String(rawTarget || '').trim()
   const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd()
@@ -16743,6 +16728,16 @@ function handleDeepLink(url) {
   }
 }
 
+// `hermes desktop --draft-file`: a local launch argument (never a URL), queued until the renderer hears it.
+const launchDraft = createLaunchDraftRouter({
+  ready: () => _rendererReadyForDeepLink && Boolean(mainWindow && !mainWindow.isDestroyed()),
+  send: payload => {
+    activateWindow(mainWindow)
+    mainWindow?.webContents.send('hermes:launch-draft', payload)
+  },
+  log: rememberLog
+})
+
 routeCloudSignInToMainWindow(ipcMain, { activate: activateWindow, createMainWindow: () => createWindow(), mainWindow: () => mainWindow, onSignedIn: () => hermesCloud.machines.forgetRefusedLogins(), windows: () => BrowserWindow.getAllWindows() })
 
 // Renderer calls this (via IPC) once it has mounted its deep-link listener, so
@@ -16754,6 +16749,8 @@ ipcMain.handle('hermes:deep-link-ready', () => {
     _pendingOpenUpdates = false
     sendOpenUpdatesRequested()
   }
+
+  launchDraft.flush()
 
   if (_pendingDeepLink) {
     const queued = _pendingDeepLink
@@ -16804,12 +16801,13 @@ if (!isPrimaryInstance) {
     console.error('[hermes] failed to persist --profile launch override:', error)
   }
 
-  app.on('second-instance', (_event, argv) =>
+  app.on('second-instance', (_event, argv, workingDirectory) =>
     handleSecondInstance(argv, {
       mainWindow,
       launchGuard: macGuardResult,
       deepLinkSchemes: DEEPLINK_SCHEMES,
       handleDeepLink,
+      handleLaunchDraft: draftArgv => launchDraft.handleArgv(draftArgv, workingDirectory || process.cwd()),
       createWindow,
       focusWindow: activateWindow,
       log: rememberLog
@@ -17010,6 +17008,8 @@ app.whenReady().then(async () => {
   if (_coldStartLink) {
     handleDeepLink(_coldStartLink)
   }
+
+  launchDraft.handleArgv(process.argv, process.cwd())
 
   app.on('activate', () => {
     // Recreate the primary window if it's gone. Guard on mainWindow directly

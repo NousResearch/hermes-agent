@@ -40,6 +40,16 @@ export const arOverrides = {
     labels: 'التصنيفات'
   },
   simplifiedAgents: simplifiedAgentsCopy['ar'],
+  launchDraft: {
+    openedTitle: (source: string) => `مسودة من ${source}`,
+    opened: 'لم تُرسل. راجعها ثم اضغط إرسال.',
+    slash: 'لم تُرسل. تبدأ بأمر شرطة مائلة، وإرسالها يشغّل ذلك الأمر.',
+    keptTitle: 'تم الاحتفاظ برسالتك غير المرسلة',
+    kept: (source: string) => `لم تُضف المسودة من ${source}. أرسل هذه الرسالة أو امسحها، ثم افتح المسودة مرة أخرى.`,
+    refusedTitle: (source: string) => `لم تُفتح المسودة من ${source}`,
+    tooLarge: (limitKb: number) => `حجمها أكبر من ${limitKb} كيلوبايت. اختصرها وحاول مرة أخرى.`,
+    unreadable: 'تعذّرت قراءتها كنص.'
+  },
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',
     lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",

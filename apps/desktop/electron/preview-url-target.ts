@@ -44,3 +44,20 @@ export function previewHttpUrlTarget(rawTarget: string): PreviewHttpUrlTarget | 
     url: url.toString()
   }
 }
+
+/** The percent-decoded form of a missing file path, or null when decoding changes nothing. */
+export function decodedPathIfMissing(resolvedPath) {
+  if (!/%[0-9a-fA-F]{2}/.test(resolvedPath)) {
+    return null
+  }
+
+  let decoded
+
+  try {
+    decoded = decodeURIComponent(resolvedPath)
+  } catch {
+    return null
+  }
+
+  return decoded !== resolvedPath ? decoded : null
+}

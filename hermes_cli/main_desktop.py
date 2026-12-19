@@ -1728,6 +1728,9 @@ def cmd_gui(args: argparse.Namespace):
         from hermes_logging import setup_logging as _setup_logging_gui
         _setup_logging_gui(mode="gui")
 
+    from hermes_cli.main_desktop_draft import launch_draft_args
+
+    draft_flags = launch_draft_args(args)
     env, config_electron_flags = _desktop_launch_env(args)
 
     source_mode = getattr(args, "source", False)
@@ -1851,6 +1854,7 @@ def cmd_gui(args: argparse.Namespace):
     if getattr(args, "close_preview", False):
         launch_command.append("--close-preview")
     launch_command.extend(_explicit_profile_args())
+    launch_command.extend(draft_flags)
     if not source_mode:
         desktop_launch_notice(f"→ Launching packaged Hermes Desktop: {' '.join(launch_command)}")
     # The launch target is ready; the fixups above finished mutating the
@@ -1927,6 +1931,7 @@ def _launch_bundled_desktop(
     """
     from hermes_cli.bundled_app import NotBundledApp, launch_detached, resolve_bundle_layout
     from hermes_cli.main import PROJECT_ROOT
+    from hermes_cli.main_desktop_draft import launch_draft_args
 
     refused = [
         flag
@@ -1970,6 +1975,7 @@ def _launch_bundled_desktop(
         launch_command = _packaged_desktop_launch_command(layout.launcher)
     launch_command.extend(electron_flags)
     launch_command.extend(_explicit_profile_args())
+    launch_command.extend(launch_draft_args(args))
     # An AppImage runs from beside its own file, never from the shared store.
     launch_cwd = layout.launcher.parent if layout.appimage else layout.app_root
     pid = launch_detached(launch_command, env=env, cwd=launch_cwd)

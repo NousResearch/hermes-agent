@@ -69,6 +69,16 @@ export const esOverrides = {
     labels: 'Etiquetas'
   },
   simplifiedAgents: simplifiedAgentsCopy['es'],
+  launchDraft: {
+    openedTitle: (source: string) => `Borrador de ${source}`,
+    opened: 'No enviado. Revísalo y pulsa Enviar.',
+    slash: 'No enviado. Empieza con un comando de barra; al enviarlo se ejecuta ese comando.',
+    keptTitle: 'Se conservó tu mensaje sin enviar',
+    kept: (source: string) => `El borrador de ${source} no se añadió. Envía o borra este mensaje y vuelve a abrir el borrador.`,
+    refusedTitle: (source: string) => `No se abrió el borrador de ${source}`,
+    tooLarge: (limitKb: number) => `Supera los ${limitKb} KB. Acórtalo e inténtalo de nuevo.`,
+    unreadable: 'No se pudo leer como texto.'
+  },
   gatewayGroupOpen: {
     opening: 'Abriendo el chat de grupo…',
     lookupFailed: "No se pudo encontrar este grupo en la pasarela. Inténtalo de nuevo.",

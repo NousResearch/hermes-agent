@@ -773,6 +773,14 @@ declare global {
       onDeepLink?: (
         callback: (payload: { kind: string; name: string; params: Record<string, string> }) => void
       ) => () => void
+      /** `hermes desktop --draft-file`: a local draft to show unsent in a new chat. */
+      onLaunchDraft?: (
+        callback: (
+          payload:
+            | { ok: true; source: string; text: string }
+            | { ok: false; limitBytes: number; reason: 'empty' | 'not-text' | 'too-large' | 'unreadable'; source: string }
+        ) => void
+      ) => () => void
       signalDeepLinkReady?: () => Promise<{ ok: boolean }>
       /** A pop-out's Sign in to Nous: the main window runs it. */
       requestCloudSignIn?: () => void

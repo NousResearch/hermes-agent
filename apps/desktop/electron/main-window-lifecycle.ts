@@ -47,6 +47,8 @@ interface SecondInstanceDeps<T extends MainWindowLike> {
   launchGuard: MacApplicationsGuardResult | null
   deepLinkSchemes: readonly string[]
   handleDeepLink: (url: string) => void
+  /** `--draft-file` on the relaunch argv; true when it took a draft (and focuses on delivery). */
+  handleLaunchDraft?: (argv: readonly string[]) => boolean
   createWindow: () => unknown
   focusWindow: (window: T) => unknown
   log: (message: string) => void
@@ -71,6 +73,8 @@ export function handleSecondInstance<T extends MainWindowLike>(
     deps.handleDeepLink(url)
   }
 
+  const draft = deps.handleLaunchDraft?.(argv) ?? false
+
   // #130810: a second Start-menu / shortcut / Hermes.exe launch must never
   // silently exit. Log it so a future silent exit stays diagnosable, then
   // restore a live primary with activation (restore + show + focus), or
@@ -82,7 +86,7 @@ export function handleSecondInstance<T extends MainWindowLike>(
     createWindow: deps.createWindow,
     focusWindow: deps.focusWindow,
     // deep-link delivery focuses a live window after its renderer is ready.
-    focusExisting: !url
+    focusExisting: !url && !draft
   })
 }
 

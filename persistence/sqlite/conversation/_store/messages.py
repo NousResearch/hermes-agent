@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import nullcontext
 from typing import Any, MutableMapping, Optional
 from session_rules.checkpoints import newest_checkpoint_carrier as _newest_checkpoint_carrier, without_checkpoints
 from session_rules.tool_call_uids import tool_call_uid_map
@@ -16,6 +17,7 @@ from session_rules.turns import (
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._state.packed_rows import fetch_rows
+from persistence.sqlite._state.read_pins import interrupted_at
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _MERGE_DISPLAY_META, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _legacy_reset_child_sql, _sql_json_extract,
@@ -1212,25 +1214,30 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     return [shown[key] for key in keys]
 
 
-def _ensure_display_order(holder: StoreHolder, session_id: str) -> bool:
-    """Backfill one legacy session once, preserving the pre-index display identity exactly."""
+def _ensure_display_order(holder: StoreHolder, session_id: str, *, deadline: Optional[float] = None) -> bool:
+    """Backfill one legacy session once, preserving the pre-index display identity exactly. False when the
+    index cannot be read: a store without its columns, or missing slots a read may not fill (a read-only store,
+    or ``reads_only``: a pinned snapshot would not see them and its page would come back empty). *deadline* (``time.monotonic()``) ends the
+    backfill, which then stores nothing."""
     with holder._read_ctx() as conn:
         columns = set(_message_column_names(holder, conn))
     if not {"display_order", "display_identity", "message_uid"} <= columns:
         return False
     if holder._read_one(_DISPLAY_INDEX_MISSING_SQL, (session_id,)) is None:
         return True
-    if getattr(holder, "read_only", False):
+    if getattr(holder, "read_only", False) or holder.reads_only():
         return False
 
     def _do(conn):
         missing = conn.execute(_DISPLAY_INDEX_MISSING_SQL, (session_id,)).fetchone()
         if missing is None:
             return True
-        reconcile_display_orders(holder, conn, session_id)
+        with nullcontext() if deadline is None else interrupted_at(conn, deadline):
+            reconcile_display_orders(holder, conn, session_id)
         return True
 
-    return bool(holder._execute_write(_do))
+    patience_s = None if deadline is None else min(holder._WRITE_PATIENCE_S, max(0.0, deadline - time.monotonic()))
+    return bool(holder._execute_write(_do, patience_s=patience_s))
 
 
 def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary_flag: bool) -> dict[str, Any]:

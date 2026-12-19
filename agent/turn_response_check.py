@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
+from agent.provider_outage_budget import note_model_response
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_retry_state import RouteAttemptTally
@@ -152,6 +153,9 @@ def check_api_response(
             return _verdict(_iv.action, _iv.result)
 
     agent._turn_received_provider_response = True
+    # The route answered: an outage it was parked on is over, even when the answer is a truncated partial or a
+    # refusal that continues or returns before normalization (agent/provider_outage_budget.py).
+    note_model_response(agent)
     # The reasoning this accepted request carried (a one-shot override or an omission included): a
     # voice turn's same-runtime review fork resends it (voice_turn_route.end_voice_turn_route).
     agent._accepted_wire_reasoning = getattr(agent, "_wire_reasoning_config", None)

@@ -1712,7 +1712,9 @@ class PhotonAdapter(BasePlatformAdapter):
                                        kind: str = "attachment") -> SendResult:
         """POST a local file to ``/send-attachment``. ``kind="voice"`` sends audio as a voice
         note (downgrades to a plain audio attachment where unsupported)."""
-        safe_path = self.validate_media_delivery_path(str(path))  # send_*_file / cron may pass arbitrary strings
+        # The gateway already validated the source of this delivery's private copy.
+        path = str(path)
+        safe_path = path if path in self.staged_media_paths.get() else self.validate_media_delivery_path(path)
         if not safe_path:
             return SendResult(success=False, error=f"unsafe or missing attachment path: {path}")
         body = _attachment_body(

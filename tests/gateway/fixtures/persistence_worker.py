@@ -93,7 +93,7 @@ for line in sys.stdin:
             adopted = transport('worker.adopt', **{k: v for k, v in scope.items() if k != 'epoch'})
             bad = dict(scope, birth=scope['birth'] + 1)
             assert reason(lambda: transport('worker.adopt', **{k: v for k, v in bad.items() if k != 'epoch'})) == 'permission_denied'
-            store.adopt(adopted['owner_epoch'])
+            store.adopt(adopted)
             assert len(store.retry_pending()) == 1
             store.refresh_session_turn_lease(sid, 'owned-worker-lease')
             store.release_session_turn_lease(sid, 'owned-worker-lease')

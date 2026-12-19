@@ -30,7 +30,31 @@ STOP_GRACE_S = 3.0
 
 
 class PreagentSetupStopped(Exception):
-    """/stop or /new ended the turn while it was still in setup; their own reply already told the user."""
+    """/stop or /new ended the turn while it was still in setup. ``notice`` is the turn's own reply
+    when the Stop's reply could not tell the user (a Stop latched for a claim it never saw)."""
+
+    def __init__(self, notice: Optional[str] = None):
+        super().__init__(notice)
+        self.notice = notice
+
+
+def _end_if_stopped(runner, event, quick_key: str, run_generation: int) -> None:
+    """Setup's last step: a turn /stop or /new already ended never builds an agent. Either the Stop
+    invalidated this run generation (its reply said the turn was stopped), or the session authority
+    latched it for this exact claim before the turn existed here (its reply saw no active task), which
+    the agent would only obey after it was built."""
+    # /stop and /new only ever advance the monotonic generation: a key that never claimed one
+    # (current 0) is not stopped, only one a newer claim or invalidation moved past.
+    if quick_key and runner._current_session_run_generation(quick_key) > int(run_generation):
+        raise PreagentSetupStopped
+    claim = getattr(event, "_claimed_owner", None)
+    if claim is None:
+        return
+    from gateway.session_authorities import active_authority
+    authority = active_authority(runner)
+    if authority is not None and authority.pending_stops.get(claim[0]) == claim[1]:
+        from agent.turn_facade_lease import STOPPED_BEFORE_START
+        raise PreagentSetupStopped(STOPPED_BEFORE_START)
 
 
 class PreagentSetupTimeout(Exception):
@@ -160,6 +184,7 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 # Persist the coherent context+channel pair before execution: a crash during the
                 # human turn may be followed by an internal startup-resume on the next process.
                 await runner._persist_prompt_pins(session_key, session_entry.session_id)
+            _end_if_stopped(runner, event, quick_key, run_generation)
             turn_trace_mark("prepared")
     except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
         # Cancellation doesn't end a session-store worker. Hooks may finish a loop tick
@@ -177,8 +202,9 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             # answer (``_turn_failed``) and the admission does not settle "completed".
             record_unexecuted_failure(t("gateway.busy.setup_timeout"))
         from gateway.bot_peer_notices import automatic_notices_allowed
-        timed_out = isinstance(ended, PreagentSetupTimeout) and automatic_notices_allowed(source)
-        return None, (t("gateway.busy.setup_timeout") if timed_out else None)
+        if isinstance(ended, PreagentSetupStopped):
+            return None, ended.notice
+        return None, (t("gateway.busy.setup_timeout") if automatic_notices_allowed(source) else None)
     return (source, session_entry, session_key, prepared, env_tokens, hook_ctx, channel), None
 
 

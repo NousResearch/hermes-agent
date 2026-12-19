@@ -482,12 +482,21 @@ class GatewayTurnPersistenceMixin:
         from gateway.session_ingress import executing_admission
         if executing_admission.get() and not getattr(event, "_adapter_drains_after", False):
             return  # an authority-run row no adapter task awaits: a parked retry would never run
-        from gateway.media_repair import _current_turn_messages
         messages = agent_result.get("messages") or []
         offset = agent_result.get("history_offset", 0) or 0
-        new_messages = _current_turn_messages(messages, offset)
-        if offset > len(messages) and not new_messages:
-            return  # compaction kept no user message to bound the turn: what ran is unknown, resend
+        # A stale offset or the last user row (/steer) can hide an earlier tool.
+        # Never narrow an outer follow-up drain. Without a proven start, check all rows.
+        from session_rules.results import current_turn_user_index
+        start = current_turn_user_index(agent_result, messages)
+        if start is not None:
+            new_messages = messages[max(0, min(offset, start)):]
+        elif (agent_result.get("turn_exit_reason") == "context_compression_timeout"
+              and agent_result.get("api_calls") == 0 and offset == len(messages)):
+            new_messages = []  # preflight returned only prior history, not this request
+        elif offset > len(messages) and not any(m.get("role") == "user" for m in messages):
+            return  # compaction kept no user message to bound the turn
+        else:
+            new_messages = messages
         if (any(m.get("role") in ("tool", "function") or m.get("tool_calls") for m in new_messages)
                 or self._hmwa_fresh_session_has_pending_input(session_entry)):
             return

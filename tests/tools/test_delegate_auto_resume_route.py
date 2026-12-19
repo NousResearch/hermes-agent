@@ -99,17 +99,24 @@ def test_the_stand_in_parent_runs_on_the_sessions_own_tier_not_the_runners_last_
     assert built[0].get("service_tier") is None and "service_tier" not in (built[0]["request_overrides"] or {})
 
 
-@pytest.mark.parametrize("broken", ["route", "agent"])
-def test_a_stand_in_that_cannot_be_built_retries_later_and_never_turns_auto_resume_off(tmp_path, broken):
-    from agent.subagents.auto_resume import tick
+@pytest.mark.parametrize("target, why", [
+    ("gateway.run.GatewayRunner._resolve_session_agent_runtime", "stand-in"),
+    ("gateway.run_auto_resume._stand_in_parent", "stand-in"),
+    ("agent.subagents.background._persist_dispatch", "admission"),
+])
+def test_failure_before_start_retries_later_and_never_turns_auto_resume_off(tmp_path, target, why):
+    from agent.subagents.auto_resume import STAND_IN_FAILED, tick
+    from agent.subagents.background import ADMISSION_ERROR, ADMISSION_FAILED
     parent, model, sid = _limited_child_of_session(tmp_path)
     factory, start = _start(_runner(), model, [])
-    target = ("gateway.run.GatewayRunner._resolve_session_agent_runtime" if broken == "route"
-              else "gateway.run_auto_resume._stand_in_parent")
-    with patch(target, side_effect=RuntimeError("no credentials")), patch("run_agent.AIAgent", side_effect=factory):
+    with patch(target, side_effect=RuntimeError("unavailable")) as failure, patch("run_agent.AIAgent", side_effect=factory):
         assert tick(start, capacity=3) == []
+        assert failure.called
     state, _pinned, record = _db_rows(parent)[sid]
     assert (state, record.get("auto_off"), record.get("auto_attempts")) == ("resumable", None, 0)
+    # The durable note says why: an admission refusal keeps its conflict-or-unconfirmed text.
+    expected = STAND_IN_FAILED if why == "stand-in" else f"{ADMISSION_FAILED}: {ADMISSION_ERROR}"
+    assert record["auto_note"].startswith(f"automatic continue refused: {expected}")
 
 
 def test_refusal_is_retried_after_a_store_failure_even_without_capacity(tmp_path):

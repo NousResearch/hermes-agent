@@ -9,6 +9,7 @@ import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
 import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
 import { localPreviewTarget } from '@/lib/local-preview'
+import { isContainedPath } from '@/lib/path-compare'
 
 /**
  * `::preview{file="…"}` — a workspace HTML file rendered LIVE inside the
@@ -380,8 +381,10 @@ function InlineHtmlFrame({
   const token = useMemo(() => Math.random().toString(36).slice(2), [])
 
   // Resolve against THIS session's cwd (the file was written by its agent).
+  // Only a file inside that workspace renders live unasked; any other path
+  // gets the card, so the user chooses to open a page from elsewhere.
   const resolved = localPreviewTarget(file, cwd || undefined)
-  const path = resolved?.path ?? null
+  const path = resolved?.path && cwd && isContainedPath(cwd, resolved.path) ? resolved.path : null
 
   useEffect(() => {
     // Wait for turn settle: mid-stream the file is often mid-write, and a

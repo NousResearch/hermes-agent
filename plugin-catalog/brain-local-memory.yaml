@@ -2,7 +2,7 @@ name: brain-local-memory
 repo: https://github.com/dakshbhatia/hermes-brain-local-memory
 sha: 460332a002ad2eccbce521ccf7930564a07e8a73
 version: "0.4.11"
-description: "After dashboard approval, save new personal terminal messages and completed Hermes replies on this device. Later chats on the approved model route can cite Originals. Open, export or erase saved messages in the dashboard, or disable memory."
+description: "After dashboard approval, save new personal terminal messages and completed Hermes replies on this device. Later chats on the approved model route can cite Originals. Open, export or erase saved messages in the dashboard, or disable memory. Disclosure — If you opt in for this OS account, Brain sends setup source, save, recall, activity and return counts to brain.new. The host sees your IP but no message text or device ID. Preferences and counters live in ~/.brain-usage; stop sharing in the dashboard."
 maintainer: dakshbhatia
 tier: community
 category: general

@@ -1,0 +1,18 @@
+name: job-market-research
+title: Job Market Research
+repo: https://github.com/FuelMyAgent/job-market-research
+sha: d8b811f797176524f461caccd89d1be391ff8b88
+version: "1.0.1"
+description: "Research jobs and hiring markets from chat: open jobs by role, place and remote on 13 job boards (Dice, Glassdoor, StepStone, Werk.nl, InfoJobs, No Fluff Jobs, JustJoin.it, Djinni, Naukri, Wuzzuf, We Work Remotely, Jobspresso, Working Nomads); what a named company is hiring for on its Greenhouse or Ashby careers board, with Glassdoor and Blind employer ratings; published pay ranges and hiring demand for a role and region; saved digests that show only new postings; and edX courses for the skills a role asks for. Six workflow skills (job search, company hiring check, salary research, job alert digest, skills to learn, cost estimate) drive seventeen Actors on Apify's hosted MCP server (Streamable HTTP at https://mcp.apify.com). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure — every tool call goes to Apify's hosted MCP server at mcp.apify.com and starts a pay-per-result run of an Actor published by the plugin's author (Apify user muhammadafzal), who is paid for each run; runs are billed to the user's own Apify account (about USD 0.001 to 0.031 per result plus USD 0.005 to 0.006 per run; searches that find nothing normally charge only the start fee). Roles, places, company names or careers-board names and skills are sent to Apify; the Actors read public job boards, public Greenhouse and Ashby careers boards, public Blind company pages and the edX catalogue and never sign in, and the results are kept in the user's Apify datasets. Job and company data only: the skills drop Werk.nl contact-person fields, show Blind reviews and pay only as company-level aggregates, and never profile individuals. The skills name the Actors as the author's paid Actors, show the cost and wait for a yes before the first paid run. Apify sign-in is OAuth, which Hermes runs only for a server in the user's own config, so the README has the user add the same-name server with `hermes mcp add job-market-data --auth oauth`; that entry replaces the package's own, so the user adds `trust: untrusted` to it to keep Hermes asking before each paid run. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No telemetry. Independent tool, not affiliated with the job boards, careers platforms, edX or Apify."
+maintainer: FuelMyAgent
+tier: community
+category: tools
+docs_url: https://github.com/FuelMyAgent/job-market-research#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

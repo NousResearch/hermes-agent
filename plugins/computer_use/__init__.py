@@ -51,7 +51,19 @@ def discover_computer_use_providers() -> list[tuple[str, str]]:
 
 def find_provider_dir(name: str) -> Optional[Path]:
     """Resolve a provider name to its directory (bundled first, then user-installed)."""
-    return next((path for found, path in _iter_provider_dirs() if found == name), None)
+    # Runtime lookup must not inspect unrelated plugins: their source may live
+    # on unavailable storage. Discovery is a UI operation, not a load prerequisite.
+    if not name or name.startswith(("_", ".")) or Path(name).name != name:
+        return None
+    bundled = _CU_PLUGINS_DIR / name
+    if bundled.is_dir() and (bundled / "__init__.py").is_file():
+        return bundled
+    user_dir = _loader.user_plugins_dir()
+    if user_dir:
+        candidate = user_dir / name
+        if candidate.is_dir() and (candidate / "__init__.py").is_file() and _is_computer_use_dir(candidate):
+            return candidate
+    return None
 
 
 def load_computer_use_provider(name: str) -> Optional[ComputerUseProvider]:

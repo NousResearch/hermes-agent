@@ -191,6 +191,36 @@ def _skip_bundle_file(rel_path: str) -> bool:
     return base.startswith(".") or base.endswith(".pyc") or "__pycache__" in rel_path.split("/")
 
 
+def _looks_like_directory_listing(content: bytes) -> bool:
+    """True when the Contents API answered a *directory* path with its JSON listing.
+
+    ``_fetch_file_bytes`` asks for ``Accept: application/vnd.github.v3.raw``. GitHub honours that
+    media type for a file, but ignores it for a directory and returns the API's JSON array of
+    entries instead. Those bytes are not skill content: storing them installs a file whose body is
+    an API dump, and the skill then looks installed while being unusable.
+    """
+    if not content.lstrip().startswith(b"["):
+        return False
+    try:
+        entries = json.loads(content.decode("utf-8", errors="replace"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    if not isinstance(entries, list) or not entries:
+        return False
+    return all(
+        isinstance(entry, dict) and "path" in entry and entry.get("type") in ("file", "dir")
+        for entry in entries
+    )
+
+
+# A skill directory is mirrored whole (see ``_collect_tree_files``), so a third-party repo decides
+# how much one install downloads. The tree already carries every size, so these caps cost no extra
+# API calls; exceeding one fails the install loudly rather than installing a partial skill.
+_MAX_SKILL_FILE_BYTES = 8 * 1024 * 1024
+_MAX_SKILL_BUNDLE_FILES = 1000
+_MAX_SKILL_BUNDLE_BYTES = 64 * 1024 * 1024
+
+
 def _tree_members(entries: list[dict], prefix: str):
     """``(rel_path, item_path, is_regular_blob)`` for every git-tree entry under ``prefix``. Symlinks
     (mode 120000) and non-blobs report ``is_regular_blob=False`` so callers can reject a SKILL.md-linked
@@ -312,8 +342,24 @@ class GitHubSource(SkillSource):
             # update check would otherwise see "same revision" and never re-fetch the gap (#101454).
             revision = (pinned_ref or tree[0]) if complete else ""
         else:
+            # No tree (rate limit, oversized repo, unresolvable default branch): resolve each
+            # referenced path on its own. A referenced *directory* answers with the Contents API's
+            # JSON listing rather than bytes, and storing that would install a skill whose support
+            # file is an API dump — installed, listed, and unusable. Refuse instead: the tree path
+            # is the normal route and expands directories properly.
             for rel_path in referenced:
-                self._add_support_file(repo, _skill_file_path(skill_dir, rel_path), rel_path, files, rel_path)
+                item_path = _skill_file_path(skill_dir, rel_path)
+                content = self._fetch_file_bytes(repo, item_path)
+                if content is None:
+                    logger.warning(
+                        "Failed to fetch referenced skill support file; continuing without it: %s", rel_path)
+                    continue
+                if _looks_like_directory_listing(content):
+                    logger.warning(
+                        "SKILL.md references a directory, not a file, and no git tree was available "
+                        "to expand it; refusing to install a directory listing as content: %s", item_path)
+                    return None
+                files[rel_path] = content
             revision = ""
         url = (f"https://github.com/{repo}/tree/{revision}" + (f"/{skill_path}" if skill_path else "")
                if revision else f"https://github.com/{repo}/{skill_path}")
@@ -354,8 +400,9 @@ class GitHubSource(SkillSource):
         False when a blob fetch failed (installed with a gap the next update check must be able to fill).
         An empty ``skill_path`` is the repo-root skill layout, so the whole repo root is its directory."""
         prefix = f"{skill_path}/" if skill_path else ""
+        sizes = {item.get("path", ""): item.get("size") or 0 for item in entries}
         symlinked: set = set()
-        complete = True
+        members: list[tuple[str, str]] = []
         for rel_path, item_path, regular in _tree_members(entries, prefix):
             if not regular:
                 symlinked.add(rel_path)
@@ -367,6 +414,26 @@ class GitHubSource(SkillSource):
             except ValueError:
                 logger.warning("Rejected unsafe file path in skill bundle: %s", item_path)
                 return None
+            member_bytes = sizes.get(item_path, 0)
+            if member_bytes > _MAX_SKILL_FILE_BYTES:
+                logger.warning(
+                    "Skill bundle member is too large to install: %s (%d bytes > %d)",
+                    item_path, member_bytes, _MAX_SKILL_FILE_BYTES)
+                return None
+            members.append((rel_path, item_path))
+        if len(members) > _MAX_SKILL_BUNDLE_FILES:
+            logger.warning(
+                "Skill bundle has too many files to install: %s lists %d (limit %d)",
+                skill_path or ".", len(members), _MAX_SKILL_BUNDLE_FILES)
+            return None
+        bundle_bytes = sum(sizes.get(item_path, 0) for _, item_path in members)
+        if bundle_bytes > _MAX_SKILL_BUNDLE_BYTES:
+            logger.warning(
+                "Skill bundle is too large to install: %s totals %d bytes (limit %d)",
+                skill_path or ".", bundle_bytes, _MAX_SKILL_BUNDLE_BYTES)
+            return None
+        complete = True
+        for rel_path, item_path in members:
             complete &= self._add_support_file(repo, item_path, rel_path, files, item_path, ref=ref)
         for rel_path in sorted(referenced):
             # A SKILL.md-linked support path that isn't in the tree is a dangling link — a repo-only dev
@@ -565,8 +632,15 @@ class GitHubSource(SkillSource):
     def _fetch_file_content(self, repo: str, path: str, ref: Optional[str] = None) -> Optional[str]:
         """Fetch a single text file from GitHub (None on miss or non-UTF-8)."""
         content = self._fetch_file_bytes(repo, path, ref=ref)
+        if content is None:
+            return None
+        if _looks_like_directory_listing(content):
+            # A directory path answers with the API's JSON listing under the raw media type.
+            # Handing that back as text has callers parse an API dump as SKILL.md frontmatter.
+            logger.debug("Directory listing where a file was expected: %s", path)
+            return None
         try:
-            return None if content is None else content.decode("utf-8")
+            return content.decode("utf-8")
         except UnicodeDecodeError:
             return None
 

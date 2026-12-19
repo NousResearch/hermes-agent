@@ -320,14 +320,28 @@ def staged_creation_source(authority, actor, request_id, default):
     return source if isinstance(source, str) else default
 
 
+def _retry_session(authority, sid, publish):
+    """The session an exact retry resolved, by id. ``publish=False``: return its prepared receipt
+    instead, so the caller's owner loop publishes it (``publish_local_session``) after its await,
+    which is one step on the loop; the receipt's compression catch-up is left due
+    (``_CatchUpPending``) for that caller to commit in a worker."""
+    from gateway.session_local_recovery import prepare_local_session, restore_local_session
+    if not publish:
+        return prepare_local_session(authority, sid, catch_up=False)
+    return restore_local_session(authority, sid)
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False):
+                        client_local=False, desktop_local=False, publish=True):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
     receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
     ticket minted over the private control socket), never a value the client sends. ``desktop_local``:
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
-    records it so its turns run as work for the local Desktop (``session_policy.local_desktop_turn``)."""
+    records it so its turns run as work for the local Desktop (``session_policy.local_desktop_turn``).
+    ``publish``: publish the session a retry resolves here. ``False`` (a caller staging in a worker)
+    returns its prepared receipt instead, so the owner loop publishes it (``publish_local_session``)
+    after the await: publication writes the authority's memory and the route, one step on the loop."""
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
     if 'session:create' not in actor.capabilities:
@@ -403,7 +417,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             key = launch_key(authority, original)
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
-        return restore_local_session(authority, sid)
+        return _retry_session(authority, sid, publish)
     if params.get('project_id'):
         from hermes_cli.projects_db import is_active_project_id
         if not is_active_project_id(store.scope.profile_dir, params['project_id']):

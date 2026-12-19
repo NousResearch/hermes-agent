@@ -92,7 +92,6 @@ export interface SourceInspectionReport {
   /** Live `hermes dashboard` / `hermes update` processes started from the checkout (newer reports only). */
   running_dashboard_pids?: number[]
   running_update_pids?: number[]
-  running_other_pids?: number[]
   live_work_units: string[]
   services: SourceServiceRef[]
   cli_shims: string[]
@@ -665,44 +664,22 @@ function precheckSourceMigration(deps: SourceMigrationGuardDeps): SourceMigratio
  * its checkout rewrite, and leaving silently kept the old install in charge with no explanation.
  * Say what is happening and what to do; nothing is changed and the next launch checks again.
  */
-/** An old update, or any other old window no record names (never signalled): the switch waits for it. */
-async function waitForOpenSourceWork(
-  deps: SourceMigrationGuardDeps,
-  report: SourceInspectionReport
-): Promise<SourceMigrationGuardResult | null> {
-  const updating = report.running_update_pids ?? []
-
-  if (updating.length > 0) {
-    return await waitForSourceUpdate(deps, updating)
-  }
-
-  const others = report.running_other_pids ?? []
-
-  return others.length > 0 ? await waitForSourceUpdate(deps, others, report.source_root ?? null, false) : null
-}
-
 async function waitForSourceUpdate(
   deps: SourceMigrationGuardDeps,
-  pids: readonly number[],
-  sourceRoot: string | null = null,
-  updating = true
+  pids: readonly number[]
 ): Promise<SourceMigrationGuardResult> {
   const app = appNameOrFallback(deps.appName)
+  const named = pids.filter(pid => pid > 0)
+  const process = named.length > 0 ? ` (process ${named.join(', ')})` : ''
 
-  deps.log(
-    `[migration] source install ${updating ? 'is updating itself' : 'still has a window open'} ` +
-      `(pid ${pids.join(', ')}); switch-over waits`
-  )
+  deps.log(`[migration] source install is updating itself${process}; switch-over waits`)
   await deps.dialog.showMessageBox({
     type: 'info',
     title: `Switch to this ${app}`,
-    message: updating
-      ? `Your previous ${app} install is still updating`
-      : `An old Hermes window is still running${sourceRoot ? ` from ${sourceRoot}` : ''}`,
-    detail: updating
-      ? `It is running \`hermes update\` (process ${pids.join(', ')}). Let it finish or close its window, then ` +
-        `reopen ${app}: this app switches over then and stops the old dashboard and gateway. Nothing was changed.`
-      : `Close it (process ${pids.join(', ')}) and reopen ${app}: this app switches over then. Nothing was changed.`,
+    message: `Your previous ${app} install is still updating`,
+    detail:
+      `It is running \`hermes update\`${process}. Let it finish or close its window, then ` +
+      `reopen ${app}: this app switches over then and stops the old dashboard and gateway. Nothing was changed.`,
     buttons: ['Continue'],
     defaultId: 0,
     cancelId: 0,
@@ -758,10 +735,10 @@ export async function guardSourceToBundleMigration(
     }
 
     // Before the deferral: a running update's autostash makes its checkout read as modified.
-    const waited = await waitForOpenSourceWork(deps, report)
+    const updating = report.running_update_pids ?? []
 
-    if (waited) {
-      return waited
+    if (updating.length > 0) {
+      return await waitForSourceUpdate(deps, updating)
     }
 
     // Don't repair or redirect custom installations, even after a previous switch.

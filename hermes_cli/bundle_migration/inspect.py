@@ -22,7 +22,7 @@ from hermes_cli.bundle_migration.launchers import (
     is_repairable_managed_shim,
     is_valid_source_checkout,
 )
-from hermes_cli.bundle_migration.live_cli import find_running_source_cli
+from hermes_cli.bundle_migration.live_cli import recorded_source_backends
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
 from hermes_cli.bundle_migration.pending_state import load_pending_reregister_services
 from hermes_cli.bundle_migration.services import (
@@ -81,6 +81,21 @@ def detect_source_root(
             via.append(reason)
 
     return chosen, tuple(dict.fromkeys(via)), tuple(dict.fromkeys(dangling_shims))
+
+
+def _checkout_update_holders(source_root: Path) -> list[int]:
+    """The running update of the old install: whoever holds its checkout's updater lock (its own record),
+    as ``[pid]``, ``[0]`` when held by a process the record cannot name, ``[]`` when free."""
+    if not (source_root / ".git").exists():
+        return []
+    try:
+        from hermes_cli.update_lock import _lock_holder, checkout_lock_held, checkout_lock_path, holds_checkout_lock
+
+        if holds_checkout_lock(source_root) or not checkout_lock_held(source_root):
+            return []  # free, or this very process holds it (the switch's own custody)
+        return [_lock_holder(checkout_lock_path(source_root)).pid]
+    except (OSError, ValueError):
+        return []
 
 
 def inspect_source_install(
@@ -212,9 +227,9 @@ def inspect_source_install(
         reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
         git_state = replace(git_state, safe_to_delete=False, safe_to_switch=False, keep_reasons=reasons)
     running_pids = tuple(find_running_source_gateway_pids(source_root, home, platform=plat))
-    dashboard_started, update_pids, other_pids = find_running_source_cli(
-        source_root, home, platform=plat, exclude=frozenset(running_pids))
+    dashboard_started = recorded_source_backends(source_root, home)
     dashboard_pids = sorted(dashboard_started)
+    update_pids = _checkout_update_holders(source_root)
     running_start_times = capture_pid_start_times(running_pids)
     live_units = tuple(collect_live_work_units(home)) if running_pids else ()
     cli_shims = tuple(str(p) for p in find_source_cli_shims(source_root, home, platform=plat))
@@ -247,5 +262,4 @@ def inspect_source_install(
         running_dashboard_pids=tuple(dashboard_pids),
         running_update_pids=tuple(update_pids),
         running_dashboard_start_times=tuple(sorted(dashboard_started.items())),
-        running_other_pids=tuple(other_pids),
     )

@@ -47,43 +47,52 @@ def _published_launcher(source_root: Path, hermes_home: Path, command: str) -> s
                   "hermes_bootstrap")
 
 
-def _cmd_fallback_launcher(source_root: Path, hermes_home: Path, command: str) -> subprocess.Popen:
-    """What the shipped ``hermes.cmd`` fallback runs, rendered by the real ``_launchers._cmd_launcher_body``:
-    the launcher script, encoded, naming the checkout only inside it."""
-    import re
+def _native_launcher(source_root: Path, hermes_home: Path, command: str) -> subprocess.Popen:
+    """The checkout's published `hermes` launcher, minted by the real ``_launchers.mint_launcher``: on Windows
+    distlib's native hermes.exe, which waits on ``python -I hermes.exe <args>``; elsewhere a shell launcher."""
+    from hermes_cli._launchers import mint_launcher
 
-    from hermes_cli._launchers import _cmd_launcher_body
-
-    script = (f"import os, re, sys\nsys.path.insert(0, {str(source_root)!r})\n"
-              "from hermes_cli.main import main\nsys.exit(main())\n")
-    body = _cmd_launcher_body(Path(sys.executable), script)
-    inline = re.search(r' -I -c "([^"]+)" %\*', body)
-    assert inline is not None, body
-    return _start([sys.executable, "-I", "-c", inline.group(1), command], "base64",
-                  env={**os.environ, "HERMES_HOME": str(hermes_home)})
+    bin_dir = source_root / "venv" / ("Scripts" if os.name == "nt" else "bin")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    launcher = mint_launcher("hermes", source_root, bin_dir, Path(sys.executable), None)
+    assert launcher is not None
+    return _start([str(launcher), command], command, env={**os.environ, "HERMES_HOME": str(hermes_home)})
 
 
-def _record_as_the_old_install(proc: subprocess.Popen, source_root: Path, hermes_home: Path) -> None:
+def _leaf(proc: subprocess.Popen):
+    """The process that actually runs Hermes under its launchers (the one that writes its own record)."""
+    import psutil
+
+    def settled():
+        node = psutil.Process(proc.pid)
+        while children := node.children():
+            node = children[0]
+        return node if _is_python(node) else None
+    wait_until(lambda: settled() is not None, timeout=30)
+    return settled()
+
+
+def _is_python(node) -> bool:
+    import psutil
+
+    try:
+        return Path(node.exe()).name.lower().startswith("python") and "dashboard" in node.cmdline()
+    except psutil.Error:
+        return False
+
+
+def _record_as_the_old_install(proc: subprocess.Popen, source_root: Path, hermes_home: Path) -> int:
     """The entry every `hermes dashboard` writes for itself after binding (web_server → register_self):
-    this pid, its exact create time, its checkout's install id and its home."""
+    this pid, its exact create time, its checkout's install id and its home. Returns the recorded pid."""
     from hermes_constants import hermes_home_key
     from hermes_cli import process_identity
 
-    import psutil
-
-    # The process that runs the dashboard writes it: under a Windows venv redirector, that is its child.
-    runner = psutil.Process(proc.pid)
-
-    def same() -> list:
-        return [child for child in runner.children() if child.cmdline() == runner.cmdline()]
-    if os.name == "nt" and os.path.normcase(sys.executable) != os.path.normcase(getattr(sys, "_base_executable", "")):
-        wait_until(lambda: bool(same()), timeout=30)
-    same = same()
-    pid = same[0].pid if same else proc.pid
+    pid = _leaf(proc).pid
     entry = process_identity._new_entry(pid, process_identity._process_create_time(pid), "dashboard",
                                         source_root, None, None)
     entry.hermes_home = hermes_home_key(hermes_home)
     assert process_identity._append_entry(entry)
+    return pid
 
 
 def _kill(proc: subprocess.Popen) -> None:
@@ -98,7 +107,9 @@ def _kill(proc: subprocess.Popen) -> None:
 
 @pytest.mark.live_system_guard_bypass  # every "hermes" here is a sleeping stand-in under tmp_path
 @pytest.mark.platforms("any")
-def test_the_switch_stops_only_the_recorded_old_dashboard_and_waits_for_every_other_old_window(tmp_path, monkeypatch):
+def test_the_switch_waits_for_the_old_update_and_stops_only_the_recorded_old_dashboard(tmp_path, monkeypatch):
+    import psutil
+
     _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     source_root = hermes_home / "hermes-agent"
     _init_source_repo(source_root)
@@ -109,53 +120,43 @@ def test_the_switch_stops_only_the_recorded_old_dashboard_and_waits_for_every_ot
     entry_point = str(source_root / "venv" / "bin" / "hermes")
     bundle = _fake_bundle_root(tmp_path)
     env = {**os.environ, "HERMES_HOME": str(hermes_home)}
-    update = _cmd_fallback_launcher(source_root, hermes_home, "update")
-    dashboard = _published_launcher(source_root, hermes_home, "dashboard")
-    _record_as_the_old_install(dashboard, source_root, hermes_home)
-    unrecorded = _published_launcher(source_root, hermes_home, "dashboard")  # an old window with no record
-    # Not Hermes launches: the checkout's entry point is only an argument (of a script, of a stdin program).
-    bystanders = [_start([sys.executable, str(worker), entry_point, "dashboard"], str(worker), env=env),
-                  _start([sys.executable, "-", entry_point, "dashboard"], entry_point, env=env,
-                         program="import time\ntime.sleep(120)\n")]
-    holder = None
+    dashboard = _native_launcher(source_root, hermes_home, "dashboard")
+    recorded = psutil.Process(_record_as_the_old_install(dashboard, source_root, hermes_home))
+    unrecorded = _published_launcher(source_root, hermes_home, "dashboard")  # no record: never signalled
+    sleep = "import sys, time\n"
+    bystanders = [  # nothing here is a recorded Hermes process, whatever its command line says
+        _start([sys.executable, str(worker), entry_point, "dashboard"], str(worker), env=env),
+        _start([sys.executable, "-", entry_point, "dashboard"], entry_point, env=env, program=sleep + "time.sleep(120)\n"),
+        _start([sys.executable, "-c", sleep + f"sys.path.insert(0, {str(source_root)!r})\ntime.sleep(120)\n"],
+               "sys.path.insert", env=env),
+    ]
+    lock = ("import sys, time\nfrom hermes_cli.update_lock import UpdateLock\n"
+            "lock = UpdateLock(install_root=sys.argv[1])\nassert lock.acquire_checkout(sys.argv[1])\n"
+            "print('held', flush=True)\ntime.sleep(120)\n")
+    # The old install's `hermes update`, by its own record: it holds the checkout's updater lock.
+    update = subprocess.Popen([sys.executable, "-c", lock, str(source_root)], stdout=subprocess.PIPE, text=True,
+                              cwd=Path(__file__).resolve().parents[2])
 
     def migrate():
         return migrate_from_source(hermes_home=hermes_home, running_bundle_root=bundle, delete_checkout=False)
 
-    def untouched() -> bool:
-        return all(proc.poll() is None for proc in (dashboard, unrecorded, *bystanders))
+    def alive(*procs) -> bool:
+        return all(proc.poll() is None for proc in procs)
     try:
+        assert update.stdout is not None and update.stdout.readline().strip() == "held"
         held = migrate()
-        assert (held.ok, held.status) == (False, "refused"), held
-        assert "still running `hermes update`" in (held.error or "") and str(update.pid) in (held.error or "")
-        assert update.poll() is None and untouched()  # nothing changed, nothing signalled
-
+        assert (held.ok, held.status) == (False, "refused") and "updating" in (held.error or ""), held
+        assert str(update.pid) in (held.error or "") and alive(dashboard, unrecorded, *bystanders)
         _kill(update)
-        lock = ("import sys, time\nfrom hermes_cli.update_lock import UpdateLock\n"
-                "lock = UpdateLock(install_root=sys.argv[1])\nassert lock.acquire_checkout(sys.argv[1])\n"
-                "print('held', flush=True)\ntime.sleep(120)\n")
-        holder = subprocess.Popen([sys.executable, "-c", lock, str(source_root)], stdout=subprocess.PIPE, text=True,
-                                  cwd=Path(__file__).resolve().parents[2])
-        assert holder.stdout is not None and holder.stdout.readline().strip() == "held"
-        busy = migrate()  # an update holds the checkout lock: the switch waits for it too
-        assert (busy.ok, busy.status) == (False, "refused") and "updating right now" in (busy.error or ""), busy
-        assert untouched()
-        _kill(holder)
-
-        window = migrate()  # no record names it, so it is never signalled: the user closes it
-        assert (window.ok, window.status) == (False, "refused"), window
-        assert f"An old Hermes window is still running from {source_root}" in (window.error or "")
-        assert str(unrecorded.pid) in (window.error or "") and untouched()
-        _kill(unrecorded)
 
         switched = migrate()
-        assert switched.ok, switched
-        assert dashboard.wait(15) is not None  # the production stop ended the recorded dashboard, alone
-        assert all(proc.poll() is None for proc in bystanders)
+        assert switched.ok, switched  # an unrecorded process holds nothing up, as on main
+        assert recorded.wait(15) is not None  # the recorded dashboard was stopped, alone
+        assert dashboard.wait(15) is not None  # and its launcher exited by itself
+        assert alive(unrecorded, *bystanders)
     finally:
-        for proc in (update, dashboard, unrecorded, *bystanders, holder):
-            if proc is not None:
-                _kill(proc)
+        for proc in (update, dashboard, unrecorded, *bystanders):
+            _kill(proc)
 
 
 @pytest.mark.platforms("posix")

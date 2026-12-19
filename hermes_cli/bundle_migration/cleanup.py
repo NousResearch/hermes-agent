@@ -565,7 +565,7 @@ def _cleanup_dangling_artifacts_only(
 
 
 _CUSTODY: dict[str, Any] = {}  # checkout -> the updater lock this migration holds on it
-_CUSTODY_SERIAL = threading.RLock()  # UpdateLock tracks one checkout per process: migrations take turns
+_CUSTODY_SERIAL = threading.RLock()  # migrations in other threads take turns; nesting another root is refused
 
 
 @contextlib.contextmanager
@@ -581,11 +581,17 @@ def _checkout_custody(home: Path, source_root: Path | None, running_bundle_root:
         yield None
         return
     with _CUSTODY_SERIAL:
+        key = os.path.normcase(str(root))
+        if (other := next((held for held in _CUSTODY if held != key), None)) is not None:
+            # UpdateLock tracks one checkout lock per process: a second root here would overwrite the first.
+            yield MigrationResult(ok=False, status="refused", source_root=str(root), deleted_checkout=False,
+                                  error=(f"Another switch in this process already holds the checkout at {other}; "
+                                         "a second checkout cannot be switched until it finishes. Nothing was changed."))
+            return
         lock = UpdateLock(install_root=root)
         if not lock.acquire_checkout(root):
             yield _custody_refusal(root, lock.holder)
             return
-        key = os.path.normcase(str(root))
         _CUSTODY[key] = lock
         try:
             yield None
@@ -688,23 +694,23 @@ def _desktop_handoff_blocker(
 
 
 def _source_update_refusal(inspection: SourceInstallInspection, warnings: list[str]) -> MigrationResult | None:
-    """The old install is updating itself, or another of its windows is open: switching now would race its
-    checkout rewrite or pull the install from under it (#125437 V). Those processes are never signalled (only
-    the old install's own records name one to stop), so the switch waits for them to be closed. Checked before
-    every deferral: an update's autostash makes the checkout read as modified."""
-    if inspection.running_update_pids:
-        error = ("Your previous Hermes install is still running `hermes update` (process "
-                 + ", ".join(str(p) for p in inspection.running_update_pids)
-                 + "). Let it finish or close its window, then reopen Hermes to switch to this app. "
-                 "Nothing was changed.")
-    elif inspection.running_other_pids:
-        error = (f"An old Hermes window is still running from {inspection.source_root} (process "
-                 + ", ".join(str(p) for p in inspection.running_other_pids)
-                 + "): close it and reopen the app. Nothing was changed.")
-    else:
+    """The old install is updating itself (it holds its checkout's updater lock): switching now would race its
+    checkout rewrite (#125437 V). Checked before every deferral: the update's autostash makes the checkout
+    read as modified."""
+    if not inspection.running_update_pids:
         return None
-    return MigrationResult(ok=False, status="refused", source_root=inspection.source_root, deleted_checkout=False,
-                           warnings=tuple(warnings), error=error)
+    named = [str(p) for p in inspection.running_update_pids if p > 0]
+    return MigrationResult(
+        ok=False,
+        status="refused",
+        source_root=inspection.source_root,
+        deleted_checkout=False,
+        warnings=tuple(warnings),
+        error=("Your previous Hermes install is still running `hermes update`"
+               + (f" (process {', '.join(named)})" if named else "")
+               + ". Let it finish or close its window, then reopen Hermes to switch to this app. "
+               "Nothing was changed."),
+    )
 
 
 def _stop_source_dashboards(

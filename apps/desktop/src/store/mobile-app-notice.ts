@@ -37,11 +37,12 @@ export function paidPortalPlan(result: BillingResult<SubscriptionStateResponse> 
   return state.ok && state.logged_in && !state.error && state.paid_plan === true
 }
 
-/** Read the plan once per run of the app. A read that fails may be asked again on a later tray open. */
+/** Read the plan once per run of the app. A read that fails (a refusal, or a Portal outage the
+ *  gateway reports as `error`) may be asked again on a later tray open. */
 export function checkMobileAppPaidPlan(api: Pick<BillingApi, 'fetchSubscriptionState'>): Promise<void> {
   asked ??= api.fetchSubscriptionState().then(
     result => {
-      if (!result.ok) {
+      if (!result.ok || !result.data.ok || result.data.error) {
         asked = null
       }
 

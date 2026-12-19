@@ -23,8 +23,9 @@ from agent.message_metadata import (
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
+from session_rules.turn_spans import splice_turn_constituent
 from session_rules.turns import (
-    MERGED_TURN_SPANS, message_uid_or_none, splice_turn_constituent, _durable_content, _is_ephemeral_scaffolding,
+    MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
 )
 from agent.transcript_repair import sync_flushed_message_markers
 from persistence.conversation.messages import NewMessage, RowDisposition

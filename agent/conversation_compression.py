@@ -2153,7 +2153,7 @@ def _compressed_has_busy_steer(messages: list) -> bool:
 
 def _replace_message_content(message: dict, content: Any) -> None:
     """Rewrite message content without allowing an old API sidecar to replay."""
-    from session_rules.turns import rewrite_user_content
+    from session_rules.turn_spans import rewrite_user_content
     rewrite_user_content(message, content)  # also keeps a merged row's constituent layout when it still holds
 
 

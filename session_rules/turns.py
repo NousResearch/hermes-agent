@@ -1114,67 +1114,6 @@ def turn_row_index(messages: Any, turn_uid: Any) -> int:
     return -1
 
 
-def _span_texts(message: Mapping[str, Any], content: Any) -> Optional[list[str]]:
-    spans, texts, pos = message.get(MERGED_TURN_SPANS), [], 0
-    if not (isinstance(content, str) and isinstance(spans, list) and spans):
-        return None
-    for i, span in enumerate(spans):
-        if not (isinstance(span, list) and len(span) == 2 and (span[0] is None or isinstance(span[0], str))
-                and type(span[1]) is int and span[1] >= 0) or (i and content[pos:pos + 2] != "\n\n"):
-            return None
-        pos += 2 if i else 0
-        texts.append(content[pos:pos + span[1]])
-        pos += span[1]
-    return texts if pos == len(content) else None
-
-
-def _constituents(message: Mapping[str, Any], content: str) -> list[list]:
-    """``message``'s layout before a merge: its recorded spans, else one span. A composite without spans (restored,
-    or copied by compaction) is ONE unattributed span: its uids sit at unknown offsets, the turn merged after it not."""
-    if _span_texts(message, content) is not None:
-        return [list(span) for span in message[MERGED_TURN_SPANS]]
-    opaque = uid_list(message.get(ABSORBED_MESSAGE_UIDS)) or MERGED_TURN_PREFIX in message
-    return [[None if opaque else message_uid_or_none(message), len(content)]]
-
-
-def splice_turn_constituent(message: Mapping[str, Any], content: Any, replacement: Any,
-                            turn_uid: Any) -> Optional[tuple[str, list[list]]]:
-    """``(content, spans)`` with exactly the constituent ``turn_uid`` owns replaced by ``replacement`` (an empty one
-    drops it), or ``None`` when the layout is unknown or does not name that turn exactly once."""
-    texts = _span_texts(message, content)
-    if texts is None or not isinstance(replacement, str) or not (isinstance(turn_uid, str) and turn_uid):
-        return None
-    hits = [i for i, span in enumerate(message[MERGED_TURN_SPANS]) if span[0] == turn_uid]
-    if len(hits) != 1:
-        return None
-    texts[hits[0]] = replacement
-    kept = [(span[0], text) for span, text in zip(message[MERGED_TURN_SPANS], texts) if text]
-    return "\n\n".join(text for _, text in kept), [[uid, len(text)] for uid, text in kept]
-
-
-def rewrite_user_content(message: dict[str, Any], content: Any) -> None:
-    """Rewrite ``message``'s content (dropping the stale replay sidecars). The constituent layout survives an
-    edit confined to one constituent (a todo snapshot folded onto or stripped from it); any other edit makes it
-    unknown."""
-    old, texts = message.get("content"), _span_texts(message, message.get("content"))
-    message["content"] = content
-    drop_stale_api_content(message)
-    if texts is None or not isinstance(content, str) or not isinstance(old, str):
-        message.pop(MERGED_TURN_SPANS, None)
-        return
-    limit = min(len(old), len(content))
-    lo = next((i for i in range(limit) if old[i] != content[i]), limit)
-    tail = next((i for i in range(limit - lo) if old[-1 - i] != content[-1 - i]), limit - lo)
-    hi, start, spans = len(old) - tail, 0, [list(span) for span in message[MERGED_TURN_SPANS]]
-    for span, text in zip(spans, texts):
-        if start <= lo and hi <= start + len(text):
-            span[1] += len(content) - len(old)
-            message[MERGED_TURN_SPANS] = spans
-            return
-        start += len(text) + 2
-    message.pop(MERGED_TURN_SPANS, None)
-
-
 def merge_tool_call_uids(into: Mapping[str, Any], extra: Mapping[str, Any]) -> dict:
     """Union two ``_tool_call_uids`` maps without losing an occurrence. Folding two assistant turns that
     reuse a provider id (llama.cpp-style constant ids) leaves both calls in ``tool_calls``; the id then maps
@@ -1636,8 +1575,9 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
             # Which constituent text is whose, by uid (read before the merge rewrites either dict).
-            layout = (_constituents(prev, prev_content) if prev_content else []) + (
-                _constituents(msg, new_content) if new_content else [])
+            from session_rules.turn_spans import constituents
+            layout = (constituents(prev, prev_content) if prev_content else []) + (
+                constituents(msg, new_content) if new_content else [])
             if any(u for u, _ in layout):
                 prev[MERGED_TURN_SPANS] = layout
             else:

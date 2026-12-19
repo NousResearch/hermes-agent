@@ -452,6 +452,37 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
     )
 
 
+def _recover_reasoning_loop(st: _Trunc, retry: TurnRetryState) -> bool:
+    """Retry a reasoning-only cut once per turn, then allow one configured fallback."""
+    agent = st.agent
+    attempts = agent._reasoning_loop_recoveries
+    if (
+        attempts >= 2 or agent._interrupt_requested or st.length_continue_retries
+        or st.truncated_response_parts or not st.messages or st.messages[-1]["role"] not in {"user", "tool"}
+        or st.api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0
+    ):
+        return False
+
+    # The interrupted stream has not entered messages. Checkpoint that exact prefix,
+    # including completed tool results, through the idempotent session writer.
+    if agent._flush_messages_to_session_db(st.messages, st.conversation_history) is False:
+        return False
+    if attempts:
+        if not agent._try_activate_fallback(reason=FailoverReason.incomplete_response):
+            return False
+    else:
+        agent._ephemeral_reasoning_off = True
+        agent._emit_diagnostic_status("Repetitive reasoning stopped. Retrying from the last completed step.")
+
+    agent._reasoning_loop_recoveries += 1
+    agent._empty_response_retry_hint = (
+        "Your reasoning began repeating. Use the existing results, do not repeat completed actions, "
+        "and give a concise answer or take only the next necessary step."
+    )
+    retry.restart_after_reasoning_loop = True
+    return True
+
+
 def recover_from_truncation(
     agent: Any, response: Any, finish_reason: str, _retry: TurnRetryState, *,
     messages: list[dict[str, Any]], conversation_history: Any, api_kwargs: Any, api_call_count: int,
@@ -473,8 +504,9 @@ def recover_from_truncation(
         compression_attempts=compression_attempts,
     )
     if getattr(response, "_runaway_repetition", False):
-        # The streaming call cut a live repetition loop: a continuation would only re-enter it,
-        # whatever the partial or its tool calls look like.
+        if getattr(response, "_reasoning_loop_only", False) and _recover_reasoning_loop(st, _retry):
+            return st.done("break")
+        # Never continue the looping partial itself.
         line, user_response, error = _REPETITION_STREAM_CUT
         agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
         return st.end_turn(user_response, error)

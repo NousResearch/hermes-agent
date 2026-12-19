@@ -552,6 +552,10 @@ def apply_retry_restarts(
         _preflight_compression_blocked = False
         return _verdict("continue")
 
+    if _retry.restart_after_reasoning_loop:
+        # Rebuild from committed messages. Charge the iteration, with no output-cap boost.
+        return _verdict("continue")
+
     if _retry.restart_with_length_continuation:
         # Boost the output budget per retry (shared ladder, see boosted_output_cap).
         agent._ephemeral_max_output_tokens = boosted_output_cap(

@@ -192,3 +192,21 @@ class RunawayStreamWatch:
         tail = "".join(self._parts)[-_STREAM_TAIL_CHARS:]
         self._parts = [tail]
         return is_runaway_repetition(tail)
+
+
+def mark_chat_cut(response, channel: str, delta, content_parts, tool_calls, refusal_parts) -> None:
+    """The watch can trip before the rest of this delta reaches the accumulators."""
+    response._runaway_repetition = True
+    response._reasoning_loop_only = (
+        channel == "reasoning" and not content_parts and not tool_calls and not refusal_parts
+        and not (delta.content or delta.tool_calls or getattr(delta, "refusal", None))
+    )
+
+
+def mark_anthropic_cut(message, channel: str, has_tool_use: bool) -> None:
+    """Only discard thinking when there is no visible output or tool work to replay."""
+    message._runaway_repetition = True
+    message._reasoning_loop_only = (
+        channel == "reasoning" and not has_tool_use
+        and all(block.type in {"thinking", "redacted_thinking"} for block in message.content)
+    )

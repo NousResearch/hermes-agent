@@ -363,7 +363,8 @@ def _unfinished(host, target: Target) -> Optional[JSONResponse]:
     command = target.command("--apply")
     return _refuse(host, 409, "unfinished_run",
                    f"An earlier move did not finish (state {m.get('state')}, step {m.get('step')}). "
-                   f"Open a terminal on this machine and run: {command} (it undoes the earlier run first).",
+                   f"Open a terminal on this machine and run: {command} (it rolls back the earlier run and exits; "
+                   f"run --apply a second time afterwards to migrate).",
                    command=command)
 
 

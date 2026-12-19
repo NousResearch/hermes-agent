@@ -1,0 +1,231 @@
+{
+  "family": "media_endpoint_contract",
+  "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "description": "Fail-closed media endpoint URL validation without DNS or network access, plus fixed magic-byte audio container sniffing.",
+  "cases": [
+    {
+      "name": "endpoint_allows_https_public_host",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "https://api.example.invalid/v1/audio"
+        ],
+        "allow_loopback": false
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "https://api.example.invalid/v1/audio"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_allows_loopback_when_enabled",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "http://127.0.0.1:8787/v1/audio"
+        ],
+        "allow_loopback": true
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "http://127.0.0.1:8787/v1/audio"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_denies_loopback_when_disabled",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "http://127.0.0.1:8787/v1/audio"
+        ],
+        "allow_loopback": false
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_denies_non_http_schemes",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "file:///media/sample.wav",
+          "ftp://api.example.invalid/media/audio.wav"
+        ],
+        "allow_loopback": false
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        },
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_denies_cleartext_http_non_loopback",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "http://api.example.invalid/v1/audio"
+        ],
+        "allow_loopback": false
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_denies_embedded_credentials",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "https://user:pass@api.example.invalid/v1/audio"
+        ],
+        "allow_loopback": false
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_denies_private_ipv4_literal",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "https://10.0.0.1/v1/audio"
+        ],
+        "allow_loopback": true
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_denies_private_ipv6_literal",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "https://[fd00::1]/v1/audio"
+        ],
+        "allow_loopback": true
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "endpoint_denies_imds_literal",
+      "input": {
+        "kind": "validate_media_endpoint",
+        "urls": [
+          "https://169.254.169.254/latest/meta-data"
+        ],
+        "allow_loopback": true
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "sniff_wav_riff_wave",
+      "input": {
+        "kind": "sniff_audio_format",
+        "headers_hex": [
+          "524946462400000057415645"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "wav"
+        }
+      ]
+    },
+    {
+      "name": "sniff_mp3_id3",
+      "input": {
+        "kind": "sniff_audio_format",
+        "headers_hex": [
+          "494433"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "mp3"
+        }
+      ]
+    },
+    {
+      "name": "sniff_ogg_oggs",
+      "input": {
+        "kind": "sniff_audio_format",
+        "headers_hex": [
+          "4f676753"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "ogg"
+        }
+      ]
+    },
+    {
+      "name": "sniff_flac_magic",
+      "input": {
+        "kind": "sniff_audio_format",
+        "headers_hex": [
+          "664c6143"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "flac"
+        }
+      ]
+    },
+    {
+      "name": "sniff_unknown_bytes",
+      "input": {
+        "kind": "sniff_audio_format",
+        "headers_hex": [
+          "00010203"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": null
+        }
+      ]
+    }
+  ]
+}

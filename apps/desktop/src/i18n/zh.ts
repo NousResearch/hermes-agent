@@ -4573,6 +4573,12 @@ export const zhOverrides = {
     diskChangedBody: '此文件自打开以来已更改。用你的版本覆盖，还是放弃你的编辑并重新加载？',
     overwrite: '覆盖',
     discardReload: '放弃并重新加载',
+    sendSelection: '发送选区',
+    selectionSent: '已发送选区',
+    selectionStaged: '选区已放入输入框：尚未发送',
+    selectionDenied: '此文件已被排除：其文本未发送',
+    revealSelection: '显示已发送的选区',
+    selectionStale: '已发送的选区已过期：发送后该处文本已更改',
     console: {
       deselect: '取消选择条目',
       select: '选择条目',

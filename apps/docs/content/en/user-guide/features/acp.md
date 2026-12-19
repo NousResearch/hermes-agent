@@ -81,6 +81,22 @@ URI: file:///home/me/project/app.py#L2:3
   longer matches the saved file, or when the buffer is not saved on disk.
 - A prompt made only of a selection, with no typed text, still runs.
 
+### Hermes Desktop's file editor
+
+In Desktop, open a file in the preview pane, press **Edit**, select text and
+press **Send selection** (or Cmd/Ctrl+L). The composer gets only the
+selected text from the open buffer, unsaved edits included, under one line of
+provenance: the file URI, the exact `line:column` range, the buffer version
+and the chat's workspace. Nothing in that block is read from disk, and any
+`@file:`-style text inside the selection is sent as plain words.
+
+- Before anything is staged, the gateway checks the file against the same deny
+  rules as an `@file:` reference. A credential file such as `.env` is refused
+  and the composer is left untouched.
+- The editor header shows **staged** until the prompt is sent, then **sent**.
+- **Show sent selection** re-selects the exact range that was sent, and warns
+  when the text there has changed since.
+
 ## Editor-provided MCP servers
 
 On gateways advertising `acp-session-mcp-v1`, editor `mcpServers` belong to the

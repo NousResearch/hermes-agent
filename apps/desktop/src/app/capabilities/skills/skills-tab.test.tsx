@@ -81,6 +81,9 @@ vi.mock('@/components/chat/code-editor', () => ({
           ? {
               focus: () => node.focus(),
               formatJson: () => ({ ok: true }),
+              getSelection: () => null,
+              hasFocus: () => node.ownerDocument.activeElement === node,
+              selectRange: () => node.focus(),
               setCursor: () => node.focus()
             }
           : null

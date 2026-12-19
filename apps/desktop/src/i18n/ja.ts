@@ -3636,6 +3636,12 @@ export const jaOverrides = {
       'このファイルは開いてから変更されています。あなたの版で上書きするか、編集を破棄して再読み込みしますか？',
     overwrite: '上書き',
     discardReload: '破棄して再読み込み',
+    sendSelection: '選択範囲を送信',
+    selectionSent: '選択範囲を送信しました',
+    selectionStaged: '選択範囲を入力欄に追加しました：まだ送信されていません',
+    selectionDenied: 'このファイルは除外されています：テキストは送信されませんでした',
+    revealSelection: '送信した選択範囲を表示',
+    selectionStale: '送信した選択範囲は古くなっています：送信後にテキストが変更されました',
     console: {
       deselect: 'エントリーの選択を解除',
       select: 'エントリーを選択',

@@ -2207,6 +2207,15 @@ export interface CompletionItem {
   meta?: string
   kind?: string | null
 }
+/** ``path``: an absolute file the client wants to attach as text it read itself (an editor selection); ``profile`` routes the check to that profile's gateway. */
+export interface AttachCheckParams {
+  path: string
+  profile?: string | null
+}
+export interface AttachCheckResult {
+  allowed: boolean
+  reason?: string | null
+}
 /** ``session_id`` binds skill completions to that session's profile and workspace (project skills); ``profile`` scopes a session-less request (a new-chat draft). */
 export interface CompleteSlashParams {
   text?: string | null
@@ -6924,6 +6933,8 @@ export interface RpcMethods {
   'command.resolve': { params: CommandResolveParams; result: CommandResolveResult }
   /** Categorized slash metadata (registry, quick, plugin, skill) for completion menus. */
   'commands.catalog': { params: CommandsCatalogParams; result: CommandsCatalogResult }
+  /** Whether the @-reference deny rules allow attaching this file's text (credential files are refused). */
+  'complete.attach_check': { params: AttachCheckParams; result: AttachCheckResult }
   /** Path / @-reference completions for the composer (files, folders, profiles, plugin providers). */
   'complete.path': { params: CompletePathParams; result: CompletionItemsResult }
   /** Ranked slash-command / skill completions for a ``/`` token. */
@@ -7445,6 +7456,7 @@ export const RPC_METHODS = [
   'command.dispatch',
   'command.resolve',
   'commands.catalog',
+  'complete.attach_check',
   'complete.path',
   'complete.slash',
   'config.get',

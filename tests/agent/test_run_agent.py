@@ -52,6 +52,21 @@ def test_is_destructive_command_treats_cp_as_mutating():
     assert _is_destructive_command("cp .env.local .env") is True
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("pytest -q 2>&1 | tail -20", False),
+        ("python run.py > out.log", True),
+        ("python run.py 2> err.log", True),
+        ("python run.py >> out.log", False),
+        ("python run.py &> out.log", True),
+    ],
+)
+def test_is_destructive_command_ignores_fd_duplication(command, expected):
+    from agent.tool_dispatch_helpers import _is_destructive_command
+    assert _is_destructive_command(command) is expected
+
+
 
 
 

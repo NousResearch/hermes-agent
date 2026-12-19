@@ -25,6 +25,9 @@ export interface PortalComposerProps {
   hasComposerPayload: boolean
   /** The visible editor and its directive state, built by ChatBar. */
   input: ReactNode
+  /** Floating in the empty stage (a new chat's landing): the taller two-row card. Docked
+   *  conversations keep the compact single-row pill. */
+  landing?: boolean
   model: ChatBarState['model']
   onDictate: () => void
   onInsertText: (text: string) => void

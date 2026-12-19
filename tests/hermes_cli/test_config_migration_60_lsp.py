@@ -1,6 +1,8 @@
 """An upgrade resets old LSP choices once, not on every startup."""
 import json
 
+import pytest
+
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_cli.config_migrations import plan_migrations
 
@@ -29,6 +31,16 @@ def test_lsp_upgrade_requires_fresh_consent(tmp_path, monkeypatch):
         assert read_raw_config()["lsp"] == updated
 
     from hermes_cli.config import set_config_value
+
+    rejected = tmp_path / "rejected"
+    rejected.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(rejected))
+    path = rejected / "config.yaml"
+    original = b"lsp: {wait_timeout: 5}\n"
+    path.write_bytes(original)
+    with pytest.raises(SystemExit):
+        set_config_value("lsp", "true")
+    assert path.read_bytes() == original
 
     for name, initial in (("fresh", None), ("unstamped", {"lsp": {"install_strategy": "auto"}}),
                           ("previous", {"_config_version": 59, **old})):

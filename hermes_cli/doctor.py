@@ -82,6 +82,18 @@ def _check_auth_providers(should_fix: bool, f: Finding) -> None:
     with warn_on_error(""):  # xAI OAuth separately, so an import failure cannot disrupt the rows already printed
         from hermes_cli.auth import get_xai_oauth_auth_status
         _login_row("xAI OAuth", get_xai_oauth_auth_status() or {}, show_error=True)
+    with warn_on_error("Anthropic OAuth login age", "(could not check: {e})"):
+        # Age, not a deadline: Anthropic does not publish the lifetime of a subscription login
+        # (#146091). Only this profile's own sign-ins are dated; a borrowed Claude Code login is
+        # refreshed by its owner and carries no Hermes record.
+        from hermes_cli.anthropic_login_age import login_age_lines
+        from hermes_cli.config import load_config
+
+        lines = login_age_lines(load_config())
+        if lines:
+            check_info(f"Anthropic OAuth login: {lines[0]}")
+            for extra in lines[1:]:
+                check_info(extra)
 
 
 def _login_row(label: str, status: dict, ok_detail: str = "(logged in)", show_error: bool = False) -> bool:

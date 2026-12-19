@@ -17,7 +17,7 @@ import functools
 import logging
 from pathlib import Path
 import time
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from agent.async_utils import consume_detached_task_result
 from gateway.config import Platform
@@ -503,7 +503,7 @@ class GatewaySecondaryReconnectMixin:
         """One scoped attempt to rebuild+connect a secondary adapter → ``(adapter, success)``;
         ``(None, None)`` = give up for good (disabled, credential removed, refused as a duplicate, or
         adapter unavailable for a reason only a config change fixes); ``(None, False)`` = no adapter yet
-        but the platform can still heal (no plugin registered it, so a later import can succeed). Caller
+        but the platform can still heal (no plugin registered it, or its requirements were unmet). Caller
         tears down a RETURNED adapter; one whose configure/connect raised is torn down here."""
         from gateway.platform_registry import platform_registry
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
@@ -537,9 +537,9 @@ class GatewaySecondaryReconnectMixin:
             # Taken before the build, as boot's: an edit landing meanwhile reads as a change, never as built.
             build_print = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
                 self._secondary_build_print, profile_home, platform, profile_config)  # ty: ignore[missing-attribute]
-            adapter = await self._create_adapter_off_loop_deps(platform, profile_config)
+            adapter, requirements_met = await self._create_adapter_off_loop_probed(platform, profile_config)  # ty: ignore[missing-attribute] -- mixin
             if adapter is None:
-                if self._adapter_may_heal(platform, profile_config):
+                if self._adapter_may_heal(platform, profile_config, requirements_met):
                     logger.info("Secondary %s: no adapter yet (profile: %s)", platform.value, profile_name)
                     return None, False
                 logger.warning(
@@ -783,3 +783,43 @@ class GatewaySecondaryReconnectMixin:
         ))
         if adapter is not None:  # the failed predecessor still owns its bot while it waits to reconnect
             self._hold_secondary_claims(profile_name, platform, task, self._adapter_claims(platform, adapter))
+
+    def _adapter_may_heal(
+        self, platform: Platform, platform_config: Any, requirements_met: Optional[bool] = None,
+    ) -> bool:
+        """Whether a platform whose ``_create_adapter`` returned None can heal without a config change.
+
+        Reconnect paths pass this attempt's ``requirements_met`` probe: ``False`` (e.g. a slow ``node
+        --version``) keeps a credentialed platform queued instead of evicting it (#166243). Startup
+        passes ``None`` (it relies on reconcile's ``BuildPrint.ready``). Otherwise only an unregistered
+        plugin with a bot credential can heal; builtins, registered plugins returning None with met
+        requirements, and empty credentials need a config change (#5196)."""
+        from gateway.platform_registry import platform_registry
+        from gateway.run import _BUILTIN_ADAPTERS, _platform_has_bot_credential
+        if not _platform_has_bot_credential(platform, platform_config):
+            return False
+        return requirements_met is False or (
+            platform not in _BUILTIN_ADAPTERS
+            and not platform_registry.is_registered(str(platform.value))
+        )
+
+    async def _create_adapter_off_loop_deps(
+        self, platform: Platform, config: Any, deps_verdicts: Optional[dict] = None,
+    ) -> Optional[BasePlatformAdapter]:
+        """``_create_adapter`` for async callers: a registered platform's dependency probe + lazy
+        install runs in the executor first, and the create that follows never re-runs the installer
+        on the loop (#125607). *deps_verdicts*: verdicts the caller already has for this build."""
+        return (await self._create_adapter_off_loop_probed(platform, config, deps_verdicts=deps_verdicts))[0]
+
+    async def _create_adapter_off_loop_probed(
+        self, platform: Platform, config: Any, deps_verdicts: Optional[dict] = None,
+    ) -> tuple[Optional[BasePlatformAdapter], Optional[bool]]:
+        """``(adapter, requirements_met)``: this attempt's probe rides along (None without a registered
+        entry), so a reconnect tells an unmet requirement from a config problem without re-probing."""
+        from gateway.platform_registry import platform_registry
+        if deps_verdicts is not None and platform in deps_verdicts:
+            deps_ok = deps_verdicts[platform]
+        else:
+            deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)  # ty: ignore[missing-attribute] -- mixin; GatewayRunner defines it
+        with platform_registry.deps_resolved_off_loop(deps_ok):
+            return self._create_adapter(platform, config), deps_ok  # ty: ignore[missing-attribute] -- mixin; GatewayAdapterLifecycleMixin defines it

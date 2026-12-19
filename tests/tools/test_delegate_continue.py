@@ -41,7 +41,7 @@ class _ScriptedModel:
     def __call__(self, **kw):
         from hermes_constants import get_hermes_home
 
-        child = MagicMock()
+        child = MagicMock(_delegate_continue_history=None)
         child.session_id = kw.get("session_id") or f"child-sess-{len(self.builds)}"
         child.model, child.provider = kw.get("model"), kw.get("provider")
         child._parent_session_id = kw.get("parent_session_id")  # the ownership spine, as AIAgent stamps it

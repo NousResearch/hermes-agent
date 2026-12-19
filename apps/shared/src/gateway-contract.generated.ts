@@ -2206,7 +2206,7 @@ export interface ClientActivityParams {
   sessions: string[]
   idle_seconds: number
   basis: 'system' | 'page'
-  can_alert?: boolean
+  can_alert?: boolean | null
   away?: boolean
 }
 export type EmptyResult = Record<string, never>
@@ -2769,6 +2769,7 @@ export interface ProjectInfo {
   archived?: boolean
   created_at: number
   folders?: ProjectFolder[]
+  agents?: string[] | null
 }
 /** ``hermes_cli/projects_db.py::ProjectFolder.to_dict``. */
 export interface ProjectFolder {
@@ -2797,6 +2798,7 @@ export interface ProjectsCreateParams {
   color?: string | null
   board_slug?: string | null
   use?: boolean
+  agents?: string[] | null
 }
 export interface OptionalProjectResult {
   project?: ProjectInfo | null
@@ -2827,6 +2829,12 @@ export interface ProjectsArchiveParams {
   profile?: string | null
   id: string
   restore?: boolean
+}
+/** The full set of agents (profiles) the project should be shared with; never empty. */
+export interface ProjectsSetAgentsParams {
+  profile?: string | null
+  id: string
+  agents: string[]
 }
 /** No ``id`` (or null) clears the active project. */
 export interface ProjectsSetActiveParams {
@@ -4966,6 +4974,7 @@ export interface AgentPluginRow {
   servers: PluginServerRow[]
   catalog_name?: string | null
   catalog_tier?: string | null
+  catalog_default?: boolean | null
   installed_sha?: string | null
   catalog_sha?: string | null
   catalog_version?: string | null
@@ -5487,6 +5496,7 @@ export interface CronStatusResult {
   result: unknown[] | null
   job_flags?: Record<string, unknown> | null
   job?: Record<string, unknown> | null
+  consumes_prepared?: string | null
   [key: string]: unknown
 }
 export interface CronAdmissionParams {
@@ -7341,6 +7351,8 @@ export interface RpcMethods {
   'projects.remove_folder': { params: ProjectFolderParams; result: ProjectResult }
   /** Switch (or clear) the active project for the profile. */
   'projects.set_active': { params: ProjectsSetActiveParams; result: ActiveIdResult }
+  /** Share a project with exactly these agents, or unshare it from the omitted ones. */
+  'projects.set_agents': { params: ProjectsSetAgentsParams; result: ProjectResult }
   /** Make one attached folder the project's primary path. */
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
@@ -7719,6 +7731,7 @@ export const RPC_METHODS = [
   'projects.record_repos',
   'projects.remove_folder',
   'projects.set_active',
+  'projects.set_agents',
   'projects.set_primary',
   'projects.tree',
   'projects.update',

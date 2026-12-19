@@ -7,19 +7,51 @@ the activity probe, media delivery and native validation make on the loop inside
 (#153063). A scope whose preparation raises (``ConfigBackendUnavailable`` included: it is a
 ``SystemExit`` the message task contains to one turn) is left unprepared: the body's own bind then
 reads it and raises at the site that handles that error today.
+
+Sender authorization (#152902): an async entry defers its event until the transport profile's scope is
+prepared (:func:`authorize_prepared`): a cold or reloading secret-source pull runs in a worker while the
+event waits, and the check then reads the fresh policy, so the loop never stalls and no sender is
+refused because a pull had not finished. A synchronous check on the loop that cannot await (adapter
+callbacks, guards) binds through :func:`authorization_scope`: a ready home binds as before; a home that
+still needs a pull binds the last scope prepared for it (when one exists) and refreshes it off the loop.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from agent.prepared_scopes import prepared_for, remember_prepared, scope_generation
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger("gateway.run")
+# Per home key: (secrets, terminal policy) of the last scope a worker prepared, and the refreshes in
+# flight. The last usable policy, not a task-local freshness record: a reload bumps the scope generation
+# (``invalidate_env_file_cache``) before its pull, and a synchronous on-loop check made while that pull
+# runs binds this instead of waiting on it (#152902); the refresh it starts replaces it.
+_LAST_PREPARED: dict[str, tuple] = {}
+_LAST_EPOCH: dict[str, int] = {}
+_REFRESHING: dict[str, asyncio.Task] = {}
+_LAST_LOCK = threading.Lock()
+
+
+def _clear_last_prepared(profile_home: Any) -> None:
+    """Drop any cached fallback policy for *profile_home* and bump its epoch so an older in-flight
+    preparation cannot repopulate it out of order. Best-effort on un-keyable paths."""
+    with contextlib.suppress(Exception):
+        key = hermes_home_key(Path(profile_home))
+        with _LAST_LOCK:
+            _LAST_PREPARED.pop(key, None)
+            _LAST_EPOCH[key] = _LAST_EPOCH.get(key, 0) + 1
+
+
+class _ScopeInvalidatedError(RuntimeError):
+    """Raised when a profile scope is invalidated while its off-loop preparation is in flight.
+    Inherits Exception (not SystemExit) so callers catching Exception never crash the shared loop."""
 
 
 async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> tuple:
@@ -27,12 +59,105 @@ async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> t
     (#144883) unless the enclosing body already prepared it (and *fresh* is False)."""
     from gateway.run import _load_profile_secret_scope, _profile_runtime_scope
     from gateway.run_profile_scope import prepare_profile_runtime_scope
-    generation = scope_generation()
-    prepared = None if fresh else prepared_for(profile_home)
-    if prepared is None:
+    for _attempt in range(2):
+        generation = scope_generation()
+        prepared = None if fresh else prepared_for(profile_home)
+        if prepared is not None:
+            return (*prepared, generation)
+        key = hermes_home_key(profile_home)
+        with _LAST_LOCK:
+            epoch = _LAST_EPOCH.get(key, 0)
         prepared = await asyncio.to_thread(
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
-    return (*prepared, generation)
+        with _LAST_LOCK:
+            if _LAST_EPOCH.get(key, 0) != epoch:
+                raise _ScopeInvalidatedError(f"profile scope for {profile_home} was invalidated during preparation")
+            if scope_generation() == generation:
+                _LAST_PREPARED[key] = prepared
+                return (*prepared, generation)
+    raise _ScopeInvalidatedError(f"profile scope generation for {profile_home} changed during preparation")
+
+
+def _last_prepared(profile_home: Path) -> Optional[tuple]:
+    with _LAST_LOCK:
+        return _LAST_PREPARED.get(hermes_home_key(profile_home))
+
+
+def _refresh_off_loop(profile_home: Path) -> None:
+    """Start one off-loop preparation of *profile_home* unless one is already running."""
+    key = hermes_home_key(profile_home)
+
+    async def _run_refresh() -> None:
+        # Contain ConfigBackendUnavailable (SystemExit) inside the task so it never terminates the
+        # shared gateway event loop, and drop the stale fallback snapshot on failure.
+        try:
+            await prepare_profile_scope(Path(profile_home), fresh=True)
+        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- background refresh must never crash the shared loop
+            _clear_last_prepared(profile_home)
+            logger.debug("Off-loop refresh of %s failed; cleared stale policy", profile_home, exc_info=True)
+
+    with _LAST_LOCK:
+        if key in _REFRESHING:
+            return
+        task = asyncio.get_running_loop().create_task(_run_refresh())
+        _REFRESHING[key] = task
+
+    def _done(_done_task: asyncio.Task) -> None:
+        with _LAST_LOCK:
+            _REFRESHING.pop(key, None)
+    task.add_done_callback(_done)
+
+
+@contextlib.contextmanager
+def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True):
+    """``gateway.run._profile_runtime_scope`` for a synchronous authorization check. On the event loop,
+    outside a body that prepared *profile_home*, while its secret-source pull is still needed: bind the
+    last scope prepared for it and refresh it off the loop, instead of pulling on the loop or judging on
+    the emptied record. With no earlier scope the bind is the caller's (*hydrate_secrets*), as before."""
+    from gateway.run import _profile_runtime_scope
+    home = Path(profile_home)
+    last = _last_prepared(home) if not authorization_scope_ready(home) else None
+    if last is not None:
+        _refresh_off_loop(home)
+    secrets, terminal = last if last is not None else (None, None)
+    with _profile_runtime_scope(home, secrets, hydrate_secrets=hydrate_secrets, prepared_terminal_scope=terminal):
+        yield
+
+
+def authorization_scope_ready(profile_home: Any) -> bool:
+    """Whether a synchronous bind of *profile_home* pulls no source: no home, off the loop, prepared by the
+    enclosing body, or loaded (or needing no pull) in the loader."""
+    if profile_home is None or not _on_loop():
+        return True
+    from hermes_cli.env_loader import secret_sources_ready
+    home = Path(profile_home)
+    return prepared_for(home) is not None or secret_sources_ready(home)
+
+
+def _on_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+async def authorize_prepared(runner: Any, source: Any, check: Optional[Any] = None) -> Any:
+    """``runner._is_user_authorized_for_source(source)`` (or *check()*) for an async entry: the
+    transport profile's scope is prepared off the loop first, so the event waits for a cold or reloading
+    pull and is then judged on the fresh policy, never refused for it. If preparation fails, fails
+    closed without falling back to inline on-loop hydration or a stale snapshot."""
+    home = runner._authorization_home_for_source(source)
+    if home is None:
+        return check() if check is not None else runner._is_user_authorized_for_source(source)
+    try:
+        secrets, terminal, generation = await prepare_profile_scope(Path(home))
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- fail closed off-loop; never pull inline or propagate SystemExit
+        _clear_last_prepared(home)
+        logger.debug("Off-loop authorization preparation for %s failed; refusing", home, exc_info=True)
+        return None if check is not None else False
+    with remember_prepared(home, (secrets, terminal), generation):
+        return check() if check is not None else runner._is_user_authorized_for_source(source)
 
 
 @contextlib.asynccontextmanager
@@ -46,6 +171,19 @@ async def prepared_profile_runtime_scope(profile_home: Path):
         yield
 
 
+async def run_platform_event_in_scope(scope_cm: Any, profile_home: Any, handler: Any, event: Any, source: Any) -> Any:
+    """Enter *scope_cm* and invoke *handler(event, source)*, containing ``ConfigBackendUnavailable``
+    (a ``SystemExit``) so a broken remote backend drops the event without crashing the gateway loop."""
+    try:
+        async with scope_cm:
+            return await handler(event, source)
+    except ConfigBackendUnavailable:
+        if profile_home is not None:
+            _clear_last_prepared(profile_home)
+        logger.warning("Dropping platform event for %s: config backend unavailable", profile_home, exc_info=True)
+        return None
+
+
 @contextlib.asynccontextmanager
 async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: bool = False, fresh: bool = False):
     """Bind nothing, but prepare each home in *profile_homes* (``None`` entries skipped), and with
@@ -56,6 +194,7 @@ async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: boo
             try:
                 secrets, terminal, generation = await prepare_profile_scope(Path(home), fresh=fresh)
             except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the body's own bind meets it where it is handled
+                _clear_last_prepared(home)
                 logger.debug("Off-loop scope preparation for %s failed; the body binds it inline", home, exc_info=True)
                 if fresh:  # nor may the record this re-read replaces answer for it instead
                     stack.enter_context(remember_prepared(home, None, scope_generation()))

@@ -413,7 +413,8 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            with _adapter_turn(authority.runner._adapter_for_source(event.source), event):
+            with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
+                    _wait_evidence(authority, ref, row, live.source, event):
                 response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
@@ -460,6 +461,49 @@ async def _execute_claimed(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+
+
+def _wait_evidence(authority, ref, row, source, event):
+    """Bind the claim's network-wait evidence sink (``agent/turn_wait_evidence.py``) for its turn.
+
+    Bound only for a native foreground Telegram message. Every other row (API, internal,
+    automation, a restart-recovered row with no native envelope) binds nothing, so its wait stays
+    unrecorded rather than misattributed. The sink writes under this claim's exact owner epoch and
+    generation and answers only for the turn's own top-level agent on this conversation's lineage:
+    the variable reaches subagent threads and detached forks too (``copy_context``; a background
+    review or plugin fork keeps the platform, session id and depth 0, so ``_turn_origin`` marks it),
+    and ``bind_turn`` binds nothing on a single-profile gateway, so neither ambient scope nor a global
+    current session decides it."""
+    from gateway.config import Platform
+    if (source.platform != Platform.TELEGRAM or 'native_text_v1' not in row['payload'] or event.internal
+            or not isinstance(row.get('generation'), int)):
+        return nullcontext()
+    from contextlib import contextmanager
+    from agent.turn_wait_evidence import WaitBinding, admission_wait
+    store = authority_persistence(authority)
+    epoch, admission_id, generation, owner = authority.epoch, row['admission_id'], row['generation'], ref.session_id
+
+    def owns(agent):
+        return (getattr(agent, 'platform', None) == Platform.TELEGRAM.value
+                and not getattr(agent, '_turn_origin', None)
+                and not int(getattr(agent, '_delegate_depth', 0) or 0)
+                and authority.logical_owner(getattr(agent, 'session_id', None)) == owner)
+
+    binding = WaitBinding(
+        owns=owns,
+        record=lambda first, deadline: store.admissions.record_wait(
+            epoch=epoch, admission_id=admission_id, generation=generation, first_observed_at=first,
+            deadline_at=deadline),
+        clear=lambda: store.admissions.clear_wait(epoch=epoch, admission_id=admission_id, generation=generation))
+
+    @contextmanager
+    def bound():
+        token = admission_wait.set(binding)
+        try:
+            yield
+        finally:
+            admission_wait.reset(token)
+    return bound()
 
 
 def _adapter_turn(adapter, event):

@@ -245,6 +245,21 @@ class TestShadowedCheckpointRowsArePruned:
                 "AND active = 1 ORDER BY id", ("sess-batch",)).fetchall()
         ]
 
+    def test_empty_checkpoint_cannot_replace_the_last_usable_one(self, persistence, db):
+        agent = self._agent(persistence)
+        messages = [
+            {"role": "user", "content": "u0"},
+            {"role": "assistant", "content": "a0", "codex_reasoning_items": [self._checkpoint(0)]},
+        ]
+        assert agent._flush_messages_to_session_db(messages) is True
+        messages.extend([
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1", "codex_reasoning_items": [{"type": "compaction", "encrypted_content": ""}]},
+        ])
+        assert agent._flush_messages_to_session_db(messages) is True
+        assert self._durable_items(db)[0] == (2, [self._checkpoint(0)])
+        assert messages[1]["codex_reasoning_items"] == [self._checkpoint(0)]
+
     def test_newer_carrier_row_prunes_the_older_rows_checkpoints(self, persistence, db):
         """The production flush path: turn 1 lands a carrier, turn 2 lands a newer one -> only the newest
         row still holds a checkpoint, durably and in the live transcript; reasoning items are untouched."""

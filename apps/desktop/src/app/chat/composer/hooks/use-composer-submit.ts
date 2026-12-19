@@ -49,8 +49,13 @@ const sameOccurrence = (a: ComposerAttachment, b: ComposerAttachment) =>
 // Continue, a preview widget, a plugin) is not taken while the input is off, nor while the profile moves
 // to another backend (store/backend-transition.ts): sent or steered now it would run on the backend about
 // to go away, and nothing is queued across the change. Like a typed message, it is not sent later by itself.
-const refusesExternalSubmit = (inputDisabled: boolean, backendTransition: BackendTransitionKind | null) =>
-  inputDisabled || changesBackend(backendTransition)
+export const refusesExternalSubmit = (
+  disabled: boolean,
+  inputDisabled: boolean,
+  backendTransition: BackendTransitionKind | null
+) =>
+  inputDisabled ||
+  (backendTransition === 'restarting' ? false : disabled || changesBackend(backendTransition))
 
 // Whether `scope`'s stashed draft is still the message just sent. By the time
 // the send is accepted the user may have typed the next one and the debounce
@@ -328,7 +333,7 @@ export function useComposerSubmit({
           requestedSurfaceId === surfaceId &&
           paneVisible &&
           !sessionLoading &&
-          !refusesExternalSubmit(inputDisabled, backendTransition)
+          !refusesExternalSubmit(disabled, inputDisabled, backendTransition)
         ) {
           const current = externalSubmitRef.current
           const queueKey = activeQueueSessionKeyRef.current
@@ -404,7 +409,7 @@ export function useComposerSubmit({
           }
         }
       }),
-    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
+    [activeQueueSessionKeyRef, backendTransition, disabled, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
   )
 
   // A phone keyboard the user put away stays down after a send, so the reply

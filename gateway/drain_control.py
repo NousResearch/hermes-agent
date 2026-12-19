@@ -102,6 +102,9 @@ RESTART_WAIT_WS_METHODS = frozenset({
     # The folded handshake a reconnecting interactive client opens with: it reads replay and applies
     # the connection's capabilities, what ``session.events.since`` above may already do in the wait.
     "client.hello",
+    # Connection-local handshake/presence verbs: allow a socket connecting during restart-wait to
+    # declare its identity and activity instead of staying permanently anonymous.
+    "client.capabilities", "client.activity",
 })
 
 

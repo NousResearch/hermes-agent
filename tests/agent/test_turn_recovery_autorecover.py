@@ -30,6 +30,7 @@ class _Agent:
     log_prefix = ""
     verbose = False
     provider = "custom"
+    base_url: str
     platform = "cli"
     _credential_pool = None
     _current_streamed_assistant_text = ""
@@ -465,6 +466,7 @@ def _closed_port():
         return s.getsockname()[1]
 
 
+@pytest.mark.real_retry_backoff
 def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypatch):
     """Retries AND every ladder cycle are spent (5 min into an outage); the route's first hop refuses
     TCP. The turn must park — no cycle spent — and resume the same call once the hop answers again,
@@ -586,3 +588,257 @@ def test_the_network_wait_spends_none_of_the_outage_budget_and_a_stop_in_it_ends
     assert sum("Waiting for network" in s for s in agent.statuses) == 1
     assert retry.auto_recovery_cycles_used == 1
     assert (_record(agent)["closed_reason"], _record(agent)["remaining_attempts"]) == ("stopped", 4)
+
+
+@pytest.fixture
+def _probe_tables(monkeypatch):
+    """A scripted first hop (the conftest starts each test with empty probe/reconnect tables): ``connects``
+    records every TCP connect, ``hold`` keeps a connect in flight, ``up`` decides whether it succeeds."""
+    import contextlib
+    import threading
+    from agent import turn_recovery_autorecover as ar
+    state = SimpleNamespace(connects=[], hold=threading.Event(), up=threading.Event())
+    state.hold.set()
+
+    def _connect(hop, timeout=None):
+        state.connects.append((hop, state.up.is_set()))
+        state.hold.wait(10)
+        if not state.up.is_set():
+            raise ConnectionRefusedError(111, "refused")
+        return contextlib.nullcontext()
+    # The module's own binding: in a fresh process hermes_bootstrap swaps the process-wide
+    # socket.create_connection for its racer when first_hop() runs, after a global stub would be set.
+    monkeypatch.setattr(ar, "socket", SimpleNamespace(create_connection=_connect))
+    yield ar, state
+    state.up.set()  # a failed assertion must not leave probe or turn threads parked on these events
+    state.hold.set()
+
+
+def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_turn(_probe_tables, monkeypatch):
+    """Two turns poll the same hop at once: one connect answers both. A third turn on another
+    hop is never answered by it. Stop on one turn returns at once while the other still gets the
+    verdict, and the shared table keeps only ``(host, port)`` — no URL, credential or profile data."""
+    import threading
+    from agent.turn_recovery_autorecover import first_hop
+    from tests.waiting import wait_until
+    ar, net = _probe_tables
+    monkeypatch.setattr(ar, "_PROBE_TIMEOUT_S", 30.0)
+    profile_a, profile_b, other = _Agent(), _Agent(), _Agent()
+    profile_a.base_url = "https://alice:sk-a-secret@api.example.test/v1"
+    profile_b.base_url = "https://bob:sk-b-secret@api.example.test/v2"
+    other.base_url = "https://other.example.test/v1"
+    hop, other_hop = first_hop(profile_a), first_hop(other)
+    assert hop == first_hop(profile_b) == ("api.example.test", 443)
+    assert other_hop == ("other.example.test", 443)
+
+    net.hold.clear()
+    verdicts = {}
+    runs = [threading.Thread(target=lambda a=a, h=h, k=k: verdicts.__setitem__(k, ar.hop_reachable(a, h)), daemon=True)
+            for a, h, k in ((profile_a, hop, "a"), (profile_b, hop, "b"), (other, other_hop, "other"))]
+    for run in runs[1:]:
+        run.start()
+    wait_until(lambda: len(net.connects) == 2, timeout=5)
+    worker = ar._PROBES[hop][0]
+    joined = threading.Event()
+    join = worker.join
+
+    def observe_join(timeout=None):
+        if threading.current_thread() is runs[0]:
+            joined.set()
+        return join(timeout)
+
+    monkeypatch.setattr(worker, "join", observe_join)
+    runs[0].start()
+    assert joined.wait(5)
+    profile_a._interrupt_requested = True  # Stop on profile A while the shared probe is still in flight
+    runs[0].join(5)
+    assert verdicts == {"a": None} and runs[1].is_alive()
+    net.up.set()
+    net.hold.set()
+    for run in runs[1:]:
+        run.join(5)
+    assert verdicts == {"a": None, "b": True, "other": True}
+    assert len(net.connects) == 2 and {h for h, _ in net.connects} == {hop, other_hop}
+    assert set(ar._PROBES) <= {hop, other_hop}
+    assert "secret" not in repr(ar._PROBES) and "alice" not in repr(ar._PROBES)
+    # A later poll by the same turn never reuses a finished check from before its last one (a check still running is joined).
+    assert ar.hop_reachable(profile_b, hop, newer_than=__import__("time").monotonic()) is True
+    assert len(net.connects) == 3
+    net.up.clear()
+    assert ar.hop_reachable(profile_b, hop) is False
+
+
+@pytest.mark.parametrize("overrun", ["poll", "probe", "stagger", "down"])
+def test_a_hop_answering_at_the_wait_limit_resumes_and_a_silent_one_gives_up(monkeypatch, overrun):
+    """The last poll (``poll``), a check (``probe``) or the reconnect stagger (``stagger``) ends past
+    the limit: the hop's check still decides, so a hop that answers resumes the same call, and the
+    spent budget sends a later connect failure to the ladder. ``down``: the check at the limit fails
+    and the wait gives up without another poll."""
+    from agent import turn_recovery_autorecover as ar
+    now = 0.0
+    probes = []
+
+    def check(*args, **kwargs):
+        nonlocal now
+        probes.append(now)
+        if len(probes) == 1 or overrun == "down":
+            return False
+        if overrun == "probe":
+            now = 2.1
+        return True
+
+    def sleep(agent, seconds, retry, **kwargs):
+        nonlocal now
+        now = 2.1 if overrun in ("poll", "down") or now else 1.0
+
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
+    monkeypatch.setattr(ar, "first_hop", lambda agent: ("example.test", 443))
+    monkeypatch.setattr(ar, "hop_reachable", check)
+    monkeypatch.setattr(ar, "poll_slice", lambda polls: 1.0)
+    monkeypatch.setattr(ar, "reconnect_delay", lambda hop: 0.5)
+    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", sleep)
+    agent, retry, err = _Agent(), TurnRetryState(offline_waited_s=58.0), _connect_error(443)
+    verdict = ar.wait_for_network(agent, err, classify_api_error(err, provider="custom"), retry,
+                                  messages=[], conversation_history=None, api_call_count=1)
+    resumed = overrun != "down"
+    assert verdict == ({"action": "continue"} if resumed else None)
+    assert probes == ([0.0, 2.1] if overrun in ("poll", "down") else [0.0, 1.0])
+    assert retry.offline_waited_s == 60.0
+    assert any("Network back" in s for s in agent.statuses) is resumed
+    assert any("wait limit reached" in s for s in agent.statuses) is not resumed
+
+
+@pytest.mark.real_retry_backoff
+@pytest.mark.parametrize("recovered", [True, False])
+def test_final_poll_rechecks_a_peer_verdict_from_before_the_limit(_probe_tables, monkeypatch, recovered):
+    """Another turn's check finishes inside the share window just before the limit, then the route
+    flips. The check at the limit connects again instead of reusing that stale verdict: a hop that
+    came back resumes the call, one that went down gives up."""
+    ar, net = _probe_tables
+    now = 0.0
+    hop = ("example.test", 443)
+
+    def sleep(agent, seconds, retry, **kwargs):
+        nonlocal now
+        now = seconds - 0.4
+        if not recovered:
+            net.up.set()
+        assert ar.hop_reachable(_Agent(), hop) is not recovered  # the peer's verdict, 0.4 s before the limit
+        if recovered:
+            net.up.set()
+        else:
+            net.up.clear()
+        now = seconds
+
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
+    monkeypatch.setattr(ar, "first_hop", lambda agent: hop)
+    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", sleep)
+    retry = TurnRetryState(offline_waited_s=58.0, auto_recovery_cycles_used=5)
+    err = _connect_error(443)
+    verdict = ar.auto_recover_after_exhaustion(
+        _Agent(), err, classify_api_error(err, provider="custom"), retry,
+        messages=[], conversation_history=None, api_call_count=1,
+    )
+    assert verdict == ({"action": "continue"} if recovered else None)
+    assert [up for _, up in net.connects] == [False, not recovered, recovered]
+    assert retry.offline_waited_s == 60.0
+
+
+@pytest.mark.real_retry_backoff
+def test_offline_poll_intervals_are_bounded():
+    from agent.turn_recovery_autorecover import poll_slice
+    for polls, (low, high) in enumerate(((4, 6), (8, 12), (12, 18), (12, 18))):
+        assert low <= poll_slice(polls) <= high
+
+
+@pytest.mark.real_retry_backoff
+@pytest.mark.parametrize("spent", [0.0, 57.0])
+def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_probe_tables, monkeypatch, spent):
+    import threading
+    from agent.turn_recovery_autorecover import wait_for_network
+    from tests.waiting import wait_until
+    ar, net = _probe_tables
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: 11.0 if net.up.is_set() else 10.0))
+    monkeypatch.setattr(ar, "_RECONNECT_SPACING_S", 5.0)
+    monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
+    sleeps = []
+
+    def _sleep(agent, seconds, _retry, **kwargs):
+        if not net.up.is_set():
+            sleeps.append((agent, "down", seconds))
+            net.up.wait(10)
+            return None
+        sleeps.append((agent, "stagger", seconds))
+        return agent.sleep_outcome
+    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", _sleep)
+    err = _connect_error(443)
+    classified = classify_api_error(err, provider="custom")
+
+    def _wait(agent, retry, out):
+        msgs = [{"role": "user", "content": "hi"}, {"role": "tool", "tool_call_id": "t1", "content": "ok"}]
+        before = [dict(m) for m in msgs]
+        out[agent] = (wait_for_network(agent, err, classified, retry, messages=msgs,
+                                       conversation_history=None, api_call_count=1), msgs == before)
+
+    agents = [_Agent(), _Agent()]
+    for agent, key in zip(agents, ("sk-a", "sk-b")):
+        agent.base_url = f"https://u:{key}@api.example.test/v1"
+    retries = [TurnRetryState(offline_waited_s=spent) for _ in agents]
+    out = {}
+    runs = [threading.Thread(target=_wait, args=(a, r, out), daemon=True) for a, r in zip(agents, retries)]
+    for run in runs:
+        run.start()
+    wait_until(lambda: sum(1 for _, kind, _ in sleeps if kind == "down") == 2, timeout=5)
+    net.up.set()
+    for run in runs:
+        run.join(10)
+    assert set(out) == set(agents)  # both turns finished
+    assert all(verdict == {"action": "continue"} and kept for verdict, kept in out.values())
+    assert [up for _, up in net.connects].count(True) == 1  # one probe saw the reconnect for both
+    staggered = [s for _, kind, s in sleeps if kind == "stagger"]
+    if spent:
+        assert staggered == []
+    else:
+        assert len(staggered) == 1 and 5.0 <= staggered[0] <= 10.0
+    assert all(r.offline_waited_s < 60.0 for r in retries)
+    assert all(sum("Waiting for network" in s for s in a.statuses) == 1 for a in agents)
+
+    late = _Agent()
+    late.base_url = "https://api.example.test/v1"
+    late.sleep_outcome = {"interrupted": True}
+    monkeypatch.setattr(ar, "_PROBES", {})  # a new outage: the reconnect probe above is not reused
+    monkeypatch.setattr(ar, "_RELEASES", {("api.example.test", 443): (10.0, 1)})
+    net.up.clear()
+    t = threading.Thread(target=_wait, args=(late, TurnRetryState(), out), daemon=True)
+    t.start()
+    wait_until(lambda: any(a is late for a, *_ in sleeps), timeout=5)
+    net.up.set()
+    t.join(10)
+    assert out[late] == ({"action": "return", "result": {"interrupted": True}}, True)
+    assert not any("Network back" in s for s in late.statuses)
+
+
+def test_a_later_arrival_continues_the_slot_count_of_its_release_window(monkeypatch):
+    from agent import turn_recovery_autorecover as ar
+    hop = ("api.example.test", 443)
+    monkeypatch.setattr(ar, "_RELEASES", {})
+    now = 100.0
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: now))
+    assert ar.reconnect_delay(hop) == 0
+    now += 6.0
+    for i in range(1, 9):
+        delay = ar.reconnect_delay(hop)
+        assert i * ar._RECONNECT_SPACING_S <= delay <= (i + 1) * ar._RECONNECT_SPACING_S
+
+
+def test_a_large_reconnect_burst_spreads_over_the_window_and_hops_stay_separate(monkeypatch):
+    """Sixty turns released by one hop at once resume spread over the stagger window, not piled at its
+    cap; a turn on another hop is first in its own queue."""
+    from agent import turn_recovery_autorecover as ar
+    monkeypatch.setattr(ar, "_RELEASES", {})
+    delays = [ar.reconnect_delay(("api.example.test", 443)) for _ in range(60)]
+    assert delays[0] == 0 and max(delays) <= ar._RECONNECT_STAGGER_CAP_S
+    assert sum(d >= ar._RECONNECT_STAGGER_CAP_S - ar._RECONNECT_SPACING_S for d in delays) <= 3
+    assert ar.reconnect_delay(("other.example.test", 443)) == 0

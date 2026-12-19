@@ -1,12 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import {
-  isRelayGatewayCloseCode,
-  JsonRpcGatewayClient,
-  type SocketCloseInfo,
-  WS_CLOSE_GATEWAY_LOST,
-  WS_CLOSE_GATEWAY_UNAVAILABLE
-} from './json-rpc-gateway'
+import { isRelayGatewayCloseCode, WS_CLOSE_GATEWAY_LOST, WS_CLOSE_GATEWAY_UNAVAILABLE } from './gateway-failure'
+import { JsonRpcGatewayClient, type SocketCloseInfo } from './json-rpc-gateway'
 
 /** EventTarget-based WebSocket stand-in that never opens, so each failure leg can be driven by hand. */
 class StuckSocket extends EventTarget {

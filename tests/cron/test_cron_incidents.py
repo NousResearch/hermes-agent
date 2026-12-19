@@ -182,11 +182,33 @@ def test_failure_type_classification(monkeypatch, tmp_path):
         ("delivery failed for telegram chat", "delivery"),
         ("Provider read timed out after 60s", "timeout"),
         ("authentication failed: invalid API key", "auth"),
+        ("HTTP 401 unauthorized", "auth"),
+        # A Bedrock IAM denial says "not authorized" while naming a ``foundation-model/``
+        # resource: without the phrase it falls through to the ``model`` agent literal.
+        (
+            "An error occurred (AccessDeniedException) when calling the Converse operation: "
+            "User: arn:aws:iam::123456789012:user/ci is not authorized to perform: "
+            "bedrock:InvokeModel on resource: "
+            "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-v2",
+            "auth",
+        ),
+        # A path listing an ``authorized_keys`` file is not an auth failure.
+        (
+            "Script exited with code 1\ncat: /home/u/.ssh/authorized_keys: No such file",
+            "script",
+        ),
         ("HTTP 429: rate limit exceeded", "rate_limit"),
         ("configuration validation blocked the run", "config"),
         ("script exited with code 1", "script"),
         ("agent crashed mid-conversation", "agent"),
         ("something completely unexpected happened", "unknown"),
+        # A path or skill name containing "auth" is not an auth failure.
+        (
+            "Script exited with code 2\nstdout:\n[ERROR] troubleshooting-vertex-ai-auth: "
+            "R1 reference file over 100 lines",
+            "script",
+        ),
+        ("skill authoring-skills rejected the edit", "unknown"),
     ]
     for error, expected in cases:
         assert inc._classify_failure_type(error) == expected, (error, expected)

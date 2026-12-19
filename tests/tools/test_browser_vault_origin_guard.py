@@ -371,3 +371,78 @@ class TestLocalItemEditedMidFill:
             out = json.loads(browser_vault_tool.browser_vault_enter_code(meta.id, task_id="t"))
         assert out.get("error_type") == "origin_mismatch", out
         assert backend.resolved == [] and page.writes == [] and asked == []
+
+
+class TestLoginSubdomains:
+    """A login saved for a domain fills on its https subdomains (sign-in often lives on account./login.),
+    while lookalikes, other schemes and non-login kinds stay refused."""
+
+    @pytest.mark.parametrize("page_origin", ["https://account.hyundai.com", "https://a.b.hyundai.com"])
+    def test_subdomains_of_a_saved_login_domain_match(self, page_origin):
+        from tools.browser_vault_context import origin_allowed
+
+        assert origin_allowed(page_origin, ["https://hyundai.com"], "login")
+        assert origin_allowed(page_origin, ["https://hyundai.com"], "otp")
+
+    @pytest.mark.parametrize("page_origin", [
+        "https://evilhyundai.com", "https://hyundai.com.evil.com", "http://account.hyundai.com",
+        "https://account.hyundai.com:8443", "https://hyundai.co.kr",
+    ])
+    def test_lookalikes_other_schemes_and_ports_are_refused(self, page_origin):
+        from tools.browser_vault_context import origin_allowed
+
+        assert not origin_allowed(page_origin, ["https://hyundai.com"], "login")
+
+    def test_parent_of_a_saved_subdomain_is_refused(self):
+        from tools.browser_vault_context import origin_allowed
+
+        assert not origin_allowed("https://hyundai.com", ["https://account.hyundai.com"], "login")
+
+    @pytest.mark.parametrize("saved", ["https://co.kr", "https://github.io", "https://com", "https://10.0.0.1",
+                                       "http://hyundai.com"])
+    def test_shared_suffixes_ips_and_http_saves_never_widen(self, saved):
+        from tools.browser_vault_context import origin_allowed
+
+        host = saved.split("://", 1)[1]
+        assert not origin_allowed(f"https://x.{host}", [saved], "login")
+
+    def test_manager_items_with_a_website_list_stay_exact(self):
+        from tools.browser_vault_context import origin_allowed
+
+        assert not origin_allowed("https://account.hyundai.com", ["https://hyundai.com"], "login", subdomains=False)
+
+    @pytest.mark.parametrize("kind", ["payment", "address"])
+    def test_cards_and_addresses_stay_exact(self, kind):
+        from tools.browser_vault_context import origin_allowed
+
+        assert not origin_allowed("https://pay.shop.example", ["https://shop.example"], kind)
+        assert origin_allowed("https://shop.example", ["https://shop.example"], kind)
+
+    def test_password_fills_on_a_subdomain_pinned_to_the_page_origin(self, vault):
+        from tools import browser_vault_tool
+
+        class _LandingPage(_FakePage):
+            def evaluate_runtime(self, expression, *, session_id=None, **kwargs):
+                if "let landed = 0" in expression:  # read-back: the page kept the value
+                    return {"ok": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
+                return super().evaluate_runtime(expression, session_id=session_id, **kwargs)
+
+        store, backend, _ = vault
+        meta = _login(store, origin="https://bank.example", otp=False)
+        page = _LandingPage("https://login.bank.example/signin", _LOGIN_CONTROLS)
+        with _on_page(page):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is True and out["origin"] == "https://login.bank.example"
+        assert backend.resolved == ["password"]
+        [write] = page.writes
+        assert '"https://login.bank.example"' in write
+
+    def test_password_is_not_resolved_on_a_lookalike(self, vault):
+        from tools import browser_vault_tool
+
+        store, backend, _ = vault
+        meta = _login(store, origin="https://bank.example", otp=False)
+        page = _FakePage("https://bank.example.evil.test/signin", _LOGIN_CONTROLS)
+        with _on_page(page):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
+        _refused_before_resolution(out, backend, page)

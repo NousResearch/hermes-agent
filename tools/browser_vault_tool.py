@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
-from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
+from tools.browser_vault_context import origin_allowed, plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 if TYPE_CHECKING:
     from browser.supervisor import CDPSupervisor
@@ -457,7 +457,8 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
     """The origin guard every fill of a stored secret (password, one-time code, card, address) passes
     BEFORE the backend resolves any value: the checked page (origin + the session it was checked on)
     when its origin is one of the item's saved origins, else the refusal to return. Manager items may
-    bind several websites; matching is exact and nothing wildcard or parent-domain is inferred. The
+    bind several websites; matching is exact, except that a locally saved login also fills on subdomains
+    of its domain (see ``origin_allowed``); nothing wildcard is inferred. The
     caller pins the checked session and hands the origin to ``build_fill_js``, which re-asserts it
     inside the page immediately before the write (navigation between check and fill)."""
     allowed = saved_origins(meta)
@@ -470,11 +471,11 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
     page = _focus_bound_origin(task_id, origins, probe_kind) or _current_page_check(task_id)
     if page is None:
         return _unreadable_page_refusal(task_id, "Could not determine the current page origin. Navigate to the login page first.")
-    if page.origin not in allowed:
+    if not origin_allowed(page.origin, allowed, probe_kind, subdomains=not meta.allowed_origins):
         return {"success": False, "error_type": "origin_mismatch",
                 "error": (f"Refused: current page origin ({page.origin}) does not match the vault item's bound "
-                          f"origin(s) ({', '.join(allowed)}). Vault fills only run on the exact origin(s) the "
-                          "credential was saved for.")}
+                          f"origin(s) ({', '.join(allowed)}). Vault fills only run on the origin(s) the "
+                          "credential was saved for (logins also on their https subdomains).")}
     return page
 
 

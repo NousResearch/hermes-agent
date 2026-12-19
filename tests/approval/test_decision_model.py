@@ -657,8 +657,8 @@ def test_new_record_carries_the_contract_keys(monkeypatch):
 def test_the_prompt_version_marks_the_prompt_the_score_was_produced_under():
     """The version is 3 (the nonce-tagged frame, the framing sentence and the untrusted one)."""
     assert decision_model.PROMPT_VERSION == 3
-    verdict = Verdict("mid", "")
-    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict,
+    verdict = Verdict("mid", False, "")
+    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict, enforce=False,
                         session_id="s")
     assert record["prompt_version"] == 3
     assert json.dumps(record)  # a record always serializes

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 
-import { hermesApi, setApiRequestConnection } from './client'
+import { hermesApi, hermesApiFresh, setApiRequestConnection } from './client'
 
 describe('hermesApi in-flight GET coalescing', () => {
   const originalDesktop = window.hermesDesktop
@@ -36,6 +36,30 @@ describe('hermesApi in-flight GET coalescing', () => {
     expect(api).toHaveBeenCalledTimes(2)
     second.resolve({ ok: false })
     expect(await c).toEqual({ ok: false })
+  })
+
+  it('a fresh GET never joins the older flight, later readers join it, and profiles stay apart', async () => {
+    const sends: Array<PromiseWithResolvers<string>> = []
+
+    const api = vi.fn((_request: { profile?: string }) => {
+      const send = Promise.withResolvers<string>()
+      sends.push(send)
+
+      return send.promise
+    })
+
+    installMockApi(api)
+
+    const stale = hermesApi<string>({ path: '/api/learning/graph', profile: 'ops' })
+    const fresh = hermesApiFresh<string>({ path: '/api/learning/graph', profile: 'ops' })
+    const joined = hermesApi<string>({ path: '/api/learning/graph', profile: 'ops' })
+    void hermesApiFresh<string>({ path: '/api/learning/graph', profile: 'default' })
+
+    expect(api).toHaveBeenCalledTimes(3)
+    expect(api.mock.calls.map(([request]) => request.profile)).toEqual(['ops', 'ops', 'default'])
+    sends[0].resolve('pre-edit')
+    sends[1].resolve('post-edit')
+    expect(await Promise.all([stale, fresh, joined])).toEqual(['pre-edit', 'post-edit', 'post-edit'])
   })
 
   it('never coalesces mutations or distinct profile/connection scopes', async () => {

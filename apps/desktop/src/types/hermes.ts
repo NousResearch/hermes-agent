@@ -1083,6 +1083,9 @@ export interface StarmapMemoryCard {
   /** Digest of the card's text, carried in its node id so an edit names this card and not
    *  whatever now sits at its index. Absent on an imported or pre-fingerprint graph. */
   fingerprint?: string
+  /** `file`: the date is MEMORY.md / USER.md's save time (one write re-dates every entry), not
+   *  when this fact was learned. `entry` is reserved for a per-entry date. Absent = unknown. */
+  dateSource?: 'entry' | 'file' | null
 }
 
 export interface StarmapGraph {

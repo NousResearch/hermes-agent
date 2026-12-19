@@ -25,5 +25,37 @@ export const zhMemoryLayers: MemoryLayersTranslations = {
   off: '关闭',
   onlyFile: file => `仅 ${file}`,
   builtinDesc:
-    'MEMORY.md 和 USER.md 是 Hermes 自己的记忆，独立于任何外部提供方。两者默认都会载入会话；可在 设置 › 记忆与上下文 中用记忆和用户档案开关分别关闭。提供方是对这一层的补充，绝不会取代它。'
+    'MEMORY.md 和 USER.md 是 Hermes 自己的记忆，独立于任何外部提供方。两者默认都会载入会话；可在 设置 › 记忆与上下文 中用记忆和用户档案开关分别关闭。提供方是对这一层的补充，绝不会取代它。',
+  details: {
+    title: '已记住的细节',
+    desc: n => `搜索 Journey 中保存的 ${n} 条细节：个人资料事实、环境笔记以及日期未经验证的条目。`,
+    descEmpty: '搜索 Hermes 保存的关于你和你的环境的内容，与 Journey 中的条目相同。',
+    open: '搜索',
+    dialogTitle: '已记住的细节',
+    dialogDesc: '此配置文件的个人资料事实（USER.md）和环境笔记（MEMORY.md）。搜索覆盖每条条目的全文，而不仅是预览。',
+    searchPlaceholder: '搜索已记住的细节',
+    filters: {
+      all: '全部',
+      profile: '个人资料事实',
+      environment: '环境笔记',
+      unverified: '日期未验证',
+    },
+    loading: '正在加载已记住的细节…',
+    loadFailed: '无法加载已记住的细节。',
+    retry: '重试',
+    empty: '此配置文件尚未保存任何内容。',
+    noMatches: '没有匹配的条目。',
+    clearSearch: '清除搜索和筛选',
+    matchFurther: '匹配位于后文：',
+    sourceLabel: { profile: '个人资料事实', memory: '环境笔记' },
+    dateUnverified: '日期未验证',
+    dateUnverifiedDesc: '此日期是记忆文件最后保存的时间，而不是 Hermes 学到这条内容的时间。',
+    dateUnknown: '日期未知',
+    savedOn: date => `文件保存于 ${date}`,
+    back: '返回结果',
+    edit: '编辑',
+    cancel: '取消',
+    save: '保存',
+    saving: '正在保存…',
+  }
 }

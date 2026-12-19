@@ -158,9 +158,10 @@ def memory_node_id(card: dict[str, Any], index: int) -> str:
     return f"memory:{card['source']}:{index}:{card['fingerprint']}"
 
 
-def _memory_cards() -> list[dict[str, Any]]:
+def _memory_cards(full_body: bool = False) -> list[dict[str, Any]]:
     """``MEMORY.md`` / ``USER.md`` entries as the memory tool parses them; every
-    entry becomes one card (MEMORY.md cards first, then USER.md)."""
+    entry becomes one card (MEMORY.md cards first, then USER.md). ``body`` is capped at
+    1200 chars for the Journey cards unless ``full_body`` (Settings' full-text search)."""
     from tools.memory_tool import MemoryStore
 
     base = get_hermes_home() / "memories"
@@ -169,16 +170,26 @@ def _memory_cards() -> list[dict[str, Any]]:
         path = base / fname
         try:
             file_ts = _to_int_ts(path.stat().st_mtime)
+        except FileNotFoundError:
+            continue
         except OSError:
+            if full_body:
+                raise
             continue
         # The store's own parser (utf-8-sig, same delimiter): a hand-rolled split kept a Notepad
         # BOM glued to the first entry, so its fingerprint never matched the store's and the card
         # was "stale" forever.
-        for chunk_idx, chunk in enumerate(MemoryStore._read_file(path)):
+        raw, readable = MemoryStore._read_raw_checked(path)
+        if full_body and not readable:
+            raise OSError("Cannot search an unreadable memory file")
+        for chunk in MemoryStore._parse_entries(raw):
             first = chunk.splitlines()[0].strip().lstrip("# ").strip()
             cards.append({
-                "source": source, "timestamp": file_ts + chunk_idx if file_ts is not None else None,
-                "title": (first[:80] + "…") if len(first) > 80 else first, "body": chunk[:1200],
+                "source": source, "timestamp": file_ts,
+                # The date is the FILE's save time (one write re-dates every entry), never when this
+                # entry was learned; Settings' remembered-details list files it as unverified.
+                "dateSource": "file" if file_ts is not None else None,
+                "title": (first[:80] + "…") if len(first) > 80 else first, "body": chunk if full_body else chunk[:1200],
                 # Digest the WHOLE chunk, not the truncated ``body`` a long memory renders with.
                 "fingerprint": memory_fingerprint(chunk),
             })
@@ -215,16 +226,17 @@ def _has_learning_signal(node: SkillNode) -> bool:
     return node.source != "external" and (node.created_by in {"agent", "learn"} or node.use_count > 0)
 
 
-def build_learning_graph() -> dict[str, Any]:
+def build_learning_graph(full_memory: bool = False) -> dict[str, Any]:
     """Full payload for the desktop learning panel: non-base skills with real
-    learning signal (agent-created or used) plus memory chunks as graph nodes."""
+    learning signal (agent-created or used) plus memory chunks as graph nodes.
+    ``full_memory`` returns each memory card's whole entry instead of the Journey's preview."""
     from hermes_cli._startup_fast import project_root_str
     roots = [("base", Path(project_root_str()) / "skills"), ("profile", get_hermes_home() / "skills")]
     learned_skills = {
         name: node for name, node in build_skill_nodes(roots).items()
         if node.source != "base" and _has_learning_signal(node)
     }
-    skill_edges, memory_cards = build_edges(learned_skills), _memory_cards()
+    skill_edges, memory_cards = build_edges(learned_skills), _memory_cards(full_memory)
     memory_edges = _memory_skill_edges(memory_cards, list(learned_skills.values()))
     clusters = Counter(node.category for node in learned_skills.values())
     if memory_cards:
@@ -251,6 +263,7 @@ def build_learning_graph() -> dict[str, Any]:
         "memory": memory_cards,
         "stats": {
             **density_stats(learned_skills, skill_edges),
+            **({"full_memory": True} if full_memory else {}),
             "memory_nodes": len(memory_cards), "memory_skill_edges": len(memory_edges), "learned_skills": len(learned_skills),
         },
     }

@@ -28,5 +28,37 @@ export const esMemoryLayers: MemoryLayersTranslations = {
   off: 'Desactivada',
   onlyFile: file => `solo ${file}`,
   builtinDesc:
-    'MEMORY.md y USER.md son la memoria propia de Hermes, independiente de cualquier proveedor externo. Ambos se cargan en las sesiones por defecto; los interruptores de memoria y perfil de usuario en Ajustes › Memoria y contexto desactivan cada uno. Un proveedor se suma a esta capa; nunca la reemplaza.'
+    'MEMORY.md y USER.md son la memoria propia de Hermes, independiente de cualquier proveedor externo. Ambos se cargan en las sesiones por defecto; los interruptores de memoria y perfil de usuario en Ajustes › Memoria y contexto desactivan cada uno. Un proveedor se suma a esta capa; nunca la reemplaza.',
+  details: {
+    title: 'Detalles recordados',
+    desc: n => `Busca entre los ${n} detalles guardados de Journey: datos del perfil, notas del entorno y entradas con fechas sin verificar.`,
+    descEmpty: 'Busca lo que Hermes ha guardado sobre ti y tu entorno, las mismas entradas que muestra Journey.',
+    open: 'Buscar',
+    dialogTitle: 'Detalles recordados',
+    dialogDesc: 'Datos del perfil (USER.md) y notas del entorno (MEMORY.md) de este perfil. La búsqueda abarca el texto completo de cada entrada, no solo su vista previa.',
+    searchPlaceholder: 'Buscar detalles recordados',
+    filters: {
+      all: 'Todos',
+      profile: 'Datos del perfil',
+      environment: 'Notas del entorno',
+      unverified: 'Fechas sin verificar',
+    },
+    loading: 'Cargando detalles recordados…',
+    loadFailed: 'No se pudieron cargar los detalles recordados.',
+    retry: 'Reintentar',
+    empty: 'Todavía no hay nada guardado para este perfil.',
+    noMatches: 'Ninguna entrada coincide.',
+    clearSearch: 'Borrar búsqueda y filtro',
+    matchFurther: 'Coincidencia más adelante:',
+    sourceLabel: { profile: 'Dato del perfil', memory: 'Nota del entorno' },
+    dateUnverified: 'Fecha sin verificar',
+    dateUnverifiedDesc: 'Esta fecha es la del último guardado del archivo de memoria, no la de cuando Hermes aprendió esta entrada.',
+    dateUnknown: 'Fecha desconocida',
+    savedOn: date => `Archivo guardado el ${date}`,
+    back: 'Volver a los resultados',
+    edit: 'Editar',
+    cancel: 'Cancelar',
+    save: 'Guardar',
+    saving: 'Guardando…',
+  }
 }

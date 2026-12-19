@@ -1,8 +1,20 @@
 import type { OfficialSkillInfo, SkillInfo, StarmapGraph } from '@/types/hermes'
 import type { ActionResponse } from '@/types/hermes'
-import type { SkillHubPreview, SkillHubScanResult, SkillHubSearchResponse, SkillHubSourcesResponse } from '@/types/skill-hub'
+import type {
+  SkillHubPreview,
+  SkillHubScanResult,
+  SkillHubSearchResponse,
+  SkillHubSourcesResponse
+} from '@/types/skill-hub'
 
-import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
+import {
+  capabilityScoped,
+  connectionScoped,
+  hermesApi,
+  hermesApiFresh,
+  type ProfileScope,
+  profileScoped
+} from './client'
 
 export function getSkills(profile?: ProfileScope): Promise<SkillInfo[]> {
   return window.hermesDesktop.api<SkillInfo[]>({
@@ -50,13 +62,40 @@ export function setSkillLocked(
   })
 }
 
-export function getStarmapGraph(): Promise<StarmapGraph> {
-  return hermesApi<StarmapGraph>({
-    ...profileScoped(),
+/** `profile` pins a Settings page's scope (its chip or an embedded agent); omitted, the
+ *  request follows the active profile like the Star Map panel. `fullMemory` asks for whole
+ *  memory entries (Settings' full-text search) instead of the Journey's capped card bodies.
+ *  `fresh` never shares an identical read already in flight (see hermesApiFresh). */
+export async function getStarmapGraph(
+  profile?: ProfileScope,
+  options?: { fresh?: boolean; fullMemory?: boolean }
+): Promise<StarmapGraph> {
+  const scope = { ...connectionScoped(), ...(profile === undefined ? profileScoped() : capabilityScoped(profile)) }
+  const graph = await (options?.fresh ? hermesApiFresh : hermesApi)<StarmapGraph>({
+    ...scope,
     // Backend REST contract — stays /api/learning even though the UI feature is
     // now "star map". Renaming this would break against an un-upgraded backend.
-    path: '/api/learning/graph'
+    path: options?.fullMemory ? '/api/learning/graph?full_memory=1' : '/api/learning/graph'
   })
+  if (!options?.fullMemory || graph.stats?.full_memory === true) {
+    return graph
+  }
+
+  // Older gateways ignore full_memory. Only entries at the Python code-point cap
+  // may be incomplete. Don't mix a new row into a stale graph or search a partial list.
+  const memory = graph.memory.slice()
+  for (const [index, card] of memory.entries()) {
+    if (card.body.length < 1200 || Array.from(card.body).length !== 1200) {
+      continue
+    }
+    const id = `memory:${card.source}:${index}${card.fingerprint ? `:${card.fingerprint}` : ''}`
+    const node = await getLearningNode(id, scope)
+    if (!node.ok || node.kind !== 'memory' || !node.content.startsWith(card.body)) {
+      throw new Error('Incomplete memory entry')
+    }
+    memory[index] = { ...card, body: node.content }
+  }
+  return { ...graph, memory }
 }
 
 export interface LearningNodeDetail {

@@ -27,4 +27,41 @@ export interface MemoryLayersTranslations {
   off: string
   onlyFile: (file: string) => string
   builtinDesc: string
+  details: RememberedDetailsTranslations
+}
+
+/** Settings > Memory & Context: the searchable list of MEMORY.md / USER.md entries, read from
+ *  the same data as the Journey (star map) panel. */
+export interface RememberedDetailsTranslations {
+  title: string
+  desc: (count: number) => string
+  descEmpty: string
+  open: string
+  dialogTitle: string
+  dialogDesc: string
+  searchPlaceholder: string
+  filters: {
+    all: string
+    profile: string
+    environment: string
+    unverified: string
+  }
+  loading: string
+  loadFailed: string
+  retry: string
+  empty: string
+  noMatches: string
+  clearSearch: string
+  /** Shown on a row whose match sits past the visible preview. */
+  matchFurther: string
+  sourceLabel: { profile: string; memory: string }
+  dateUnverified: string
+  dateUnverifiedDesc: string
+  dateUnknown: string
+  savedOn: (date: string) => string
+  back: string
+  edit: string
+  cancel: string
+  save: string
+  saving: string
 }

@@ -27,5 +27,37 @@ export const deMemoryLayers: MemoryLayersTranslations = {
   off: 'Aus',
   onlyFile: file => `nur ${file}`,
   builtinDesc:
-    'MEMORY.md und USER.md sind Hermes’ eigener Speicher, unabhängig von externen Anbietern. Beide werden standardmäßig in Sitzungen geladen; die Schalter für Speicher und Benutzerprofil unter Einstellungen › Speicher & Kontext schalten sie einzeln ab. Ein Anbieter ergänzt diese Ebene, er ersetzt sie nie.'
+    'MEMORY.md und USER.md sind Hermes’ eigener Speicher, unabhängig von externen Anbietern. Beide werden standardmäßig in Sitzungen geladen; die Schalter für Speicher und Benutzerprofil unter Einstellungen › Speicher & Kontext schalten sie einzeln ab. Ein Anbieter ergänzt diese Ebene, er ersetzt sie nie.',
+  details: {
+    title: 'Gemerkte Details',
+    desc: n => `${n} gespeicherte Details aus Journey durchsuchen: Profilfakten, Umgebungsnotizen und Einträge mit unbestätigtem Datum.`,
+    descEmpty: 'Durchsuche, was Hermes über dich und deine Umgebung gespeichert hat – dieselben Einträge wie in Journey.',
+    open: 'Suchen',
+    dialogTitle: 'Gemerkte Details',
+    dialogDesc: 'Profilfakten (USER.md) und Umgebungsnotizen (MEMORY.md) dieses Profils. Die Suche umfasst den vollständigen Text jedes Eintrags, nicht nur die Vorschau.',
+    searchPlaceholder: 'Gemerkte Details durchsuchen',
+    filters: {
+      all: 'Alle',
+      profile: 'Profilfakten',
+      environment: 'Umgebungsnotizen',
+      unverified: 'Unbestätigte Daten',
+    },
+    loading: 'Gemerkte Details werden geladen…',
+    loadFailed: 'Gemerkte Details konnten nicht geladen werden.',
+    retry: 'Erneut versuchen',
+    empty: 'Für dieses Profil ist noch nichts gespeichert.',
+    noMatches: 'Keine passenden Einträge.',
+    clearSearch: 'Suche und Filter zurücksetzen',
+    matchFurther: 'Treffer weiter unten:',
+    sourceLabel: { profile: 'Profilfakt', memory: 'Umgebungsnotiz' },
+    dateUnverified: 'Datum unbestätigt',
+    dateUnverifiedDesc: 'Dieses Datum ist der letzte Speicherzeitpunkt der Gedächtnisdatei, nicht der Zeitpunkt, an dem Hermes diesen Eintrag gelernt hat.',
+    dateUnknown: 'Datum unbekannt',
+    savedOn: date => `Datei gespeichert am ${date}`,
+    back: 'Zurück zu den Ergebnissen',
+    edit: 'Bearbeiten',
+    cancel: 'Abbrechen',
+    save: 'Speichern',
+    saving: 'Wird gespeichert…',
+  }
 }

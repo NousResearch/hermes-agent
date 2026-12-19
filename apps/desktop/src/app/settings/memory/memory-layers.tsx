@@ -1,17 +1,21 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import { getMemoryStatus } from '@/hermes'
+import { getMemoryStatus, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import type { MemoryLayersTranslations } from '@/i18n/types_memory_layers'
 import { $memoryStatusRevision } from '@/store/memory-status'
 import type { MemoryProviderStatus, MemoryStatusResponse } from '@/types/hermes'
 
+import { useOnProfileSwitch } from '../../hooks/use-on-profile-switch'
 import { isExternalMemoryProvider } from '../helpers'
 import { ListRow, Pill } from '../primitives'
 import { useSettingsRequestScope } from '../profile-scope'
 import { SettingsCard } from '../settings-card'
+
+import { RememberedDetails } from './remembered-details'
 
 const STATUS_TONE: Record<MemoryProviderStatus, 'destructive' | 'success' | 'warn'> = {
   missing: 'destructive',
@@ -109,6 +113,8 @@ function builtinPill(m: MemoryLayersTranslations, builtin?: BuiltinToggles) {
 
 interface MemoryLayersSummaryProps {
   builtin?: BuiltinToggles
+  /** Settings' remembered-details shortcut; Command Center's summary omits it. */
+  details?: ReactNode
   onRetry?: () => void
   provider?: string
   status: MemoryStatusResponse | null
@@ -118,7 +124,14 @@ interface MemoryLayersSummaryProps {
 /** Which memory provider is active (and, in Settings, which one is selected
  *  but not saved yet), plus the built-in MEMORY.md / USER.md layer that no
  *  provider replaces (#145175). */
-export function MemoryLayersSummary({ builtin, onRetry, provider, status, statusFailed }: MemoryLayersSummaryProps) {
+export function MemoryLayersSummary({
+  builtin,
+  details,
+  onRetry,
+  provider,
+  status,
+  statusFailed
+}: MemoryLayersSummaryProps) {
   const { t } = useI18n()
   const m = t.settings.memoryLayers
   const { active, selected } = memoryProviderRows(status, provider)
@@ -153,6 +166,7 @@ export function MemoryLayersSummary({ builtin, onRetry, provider, status, status
         />
       ) : null}
       <ListRow action={builtinPill(m, builtin)} description={m.builtinDesc} title={m.builtinLayer} />
+      {details}
     </SettingsCard>
   )
 }
@@ -177,15 +191,36 @@ export function MemoryLayersSlot({ sectionId, subpage, ...panel }: MemoryLayersS
   return <MemoryLayersPanel {...panel} />
 }
 
+/** The (connection, profile) a request scope resolves to RIGHT NOW: an unpinned page follows the
+ *  ambient request scope, which a machine or profile switch moves without any prop changing. The
+ *  remembered-details shortcut is keyed and routed by this, so an entry opened (and its edit) stays
+ *  on the backend it came from, and any switch remounts it. */
+export function pinRequestScope(
+  scope: ProfileScope,
+  ambient: { connectionId: null | string; profile: null | string }
+): Exclude<ProfileScope, null | string | undefined> {
+  if (scope && typeof scope === 'object') {
+    return scope.connectionId ? scope : { ...scope, connectionId: ambient.connectionId }
+  }
+
+  return { connectionId: ambient.connectionId, profile: scope === undefined ? ambient.profile : scope }
+}
+
 /** `provider` is the page's live `memory.provider` draft; the active provider
  *  and readiness come from GET /api/memory, refetched whenever
  *  `$memoryStatusRevision` moves (config autosave, provider setup, OAuth). */
 export function MemoryLayersPanel({ builtin, profile: requestedProfile, provider }: MemoryLayersPanelProps) {
   const profile = useSettingsRequestScope(requestedProfile)
   const revision = useStore($memoryStatusRevision)
+  const ambient = useStore($apiRequestScope)
+  const pinned = pinRequestScope(profile, ambient)
   const [status, setStatus] = useState<MemoryStatusResponse | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  // An unpinned page follows the active profile, which can switch under it without the prop moving.
+  const [switches, setSwitches] = useState(0)
+
+  useOnProfileSwitch(() => setSwitches(n => n + 1))
 
   useEffect(() => {
     let cancelled = false
@@ -212,6 +247,10 @@ export function MemoryLayersPanel({ builtin, profile: requestedProfile, provider
   return (
     <MemoryLayersSummary
       builtin={builtin}
+      // Keyed by the pinned (connection, profile): a profile or machine switch remounts the
+      // shortcut, clearing its search, filter, open entry and edit draft, and the unmounted copy
+      // drops the old scope's late responses.
+      details={<RememberedDetails key={`${profileScopeKey(pinned)}#${switches}`} profile={pinned} />}
       onRetry={() => setAttempt(n => n + 1)}
       provider={provider}
       status={status}

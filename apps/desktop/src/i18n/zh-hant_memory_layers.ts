@@ -25,5 +25,37 @@ export const zhHantMemoryLayers: MemoryLayersTranslations = {
   off: '關閉',
   onlyFile: file => `僅 ${file}`,
   builtinDesc:
-    'MEMORY.md 和 USER.md 是 Hermes 自己的記憶，獨立於任何外部提供者。兩者預設都會載入工作階段；可在 設定 › 記憶與脈絡 中以記憶和使用者檔案開關分別關閉。提供者是對這一層的補充，絕不會取代它。'
+    'MEMORY.md 和 USER.md 是 Hermes 自己的記憶，獨立於任何外部提供者。兩者預設都會載入工作階段；可在 設定 › 記憶與脈絡 中以記憶和使用者檔案開關分別關閉。提供者是對這一層的補充，絕不會取代它。',
+  details: {
+    title: '已記住的細節',
+    desc: n => `搜尋 Journey 中儲存的 ${n} 筆細節：個人資料事實、環境筆記以及日期未經驗證的項目。`,
+    descEmpty: '搜尋 Hermes 儲存的關於你和你的環境的內容，與 Journey 中的項目相同。',
+    open: '搜尋',
+    dialogTitle: '已記住的細節',
+    dialogDesc: '此設定檔的個人資料事實（USER.md）和環境筆記（MEMORY.md）。搜尋涵蓋每筆項目的全文，而不只是預覽。',
+    searchPlaceholder: '搜尋已記住的細節',
+    filters: {
+      all: '全部',
+      profile: '個人資料事實',
+      environment: '環境筆記',
+      unverified: '日期未驗證',
+    },
+    loading: '正在載入已記住的細節…',
+    loadFailed: '無法載入已記住的細節。',
+    retry: '重試',
+    empty: '此設定檔尚未儲存任何內容。',
+    noMatches: '沒有符合的項目。',
+    clearSearch: '清除搜尋和篩選',
+    matchFurther: '符合處位於後文：',
+    sourceLabel: { profile: '個人資料事實', memory: '環境筆記' },
+    dateUnverified: '日期未驗證',
+    dateUnverifiedDesc: '此日期是記憶檔案最後儲存的時間，而不是 Hermes 學到這筆內容的時間。',
+    dateUnknown: '日期未知',
+    savedOn: date => `檔案儲存於 ${date}`,
+    back: '返回結果',
+    edit: '編輯',
+    cancel: '取消',
+    save: '儲存',
+    saving: '正在儲存…',
+  }
 }

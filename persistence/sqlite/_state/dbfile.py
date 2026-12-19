@@ -252,10 +252,10 @@ def _read_sqlite_application_id(db_path: Path) -> Optional[int]:
     return int(struct.unpack(">I", header[_STATE_DB_APPLICATION_ID_OFFSET:end])[0])
 
 
-def _stat_sqlite_sidecar_identity(db_path: Path) -> dict[str, tuple]:
+def _stat_sqlite_sidecar_identity(db_path: Path, *, strict: bool = False) -> dict[str, tuple]:
     """Snapshot ``(st_dev, st_ino)`` for existing WAL/SHM sidecars."""
     base = os.fspath(db_path)
-    idents = {suffix: _stat_db_file_identity(Path(base + suffix)) for suffix in ("-wal", "-shm")}
+    idents = {suffix: _stat_db_file_identity(Path(base + suffix), strict=strict) for suffix in ("-wal", "-shm")}
     return {suffix: ident for suffix, ident in idents.items() if ident is not None}
 
 

@@ -13,6 +13,8 @@ def test_evidence_survives_restart_and_reopens_on_contradiction():
     assert "All PRs published." in progress_prompt(state)
     reconcile(state, "Demos attached.", {"updates": [[2, "done", "Demos attached."]]})
     assert state.display_subgoals() == ["✓ File PRs", "✓ record demos"]
+    reconcile(state, "No change.", {"updates": [[1, "open", "fabricated"]]})
+    assert state.display_subgoals()[0] == "✓ File PRs"
     reconcile(state, "A PR was withdrawn.", {"updates": [[1, "open", "A PR was withdrawn."]]})
     assert "All PRs published." not in progress_prompt(state)
     assert state.display_subgoals()[0] == "○ File PRs"

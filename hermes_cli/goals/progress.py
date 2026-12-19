@@ -72,8 +72,6 @@ def reconcile(state: GoalState, response: str, data: dict) -> None:
         if type(index) is not int or not 1 <= index <= len(state.subgoals):
             continue
         key = state.subgoals[index - 1]
-        if status == "open":
-            state.evidence.pop(key, None)
         if (status in ("open", "done") and isinstance(quote, str) and quote.strip()
                 and quote in response):
             # A judge may copy the entire deliverable. Validate before bounding it, not after.

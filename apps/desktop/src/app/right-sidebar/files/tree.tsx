@@ -222,6 +222,7 @@ export function ProjectTree({
       {size.height > 0 && size.width > 0 ? (
         <Tree<TreeNode>
           childrenAccessor={node => (node?.isDirectory ? (node.children ?? []) : null)}
+          className="project-tree-scroll"
           data={data}
           disableDrag
           disableDrop

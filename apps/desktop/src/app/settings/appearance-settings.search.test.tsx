@@ -49,6 +49,19 @@ function renderPage(subpage: string) {
   )
 }
 
+it('lets a reader keep the preview scrollbar visible without changing chat', async () => {
+  renderPage('window-layout')
+  const trigger = screen.getByRole('button', { name: 'Always show scrollbars' })
+  fireEvent.keyDown(trigger, { key: 'Enter' })
+  const preview = await screen.findByRole('menuitemcheckbox', { name: 'Preview and overview' })
+  expect(preview.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(preview)
+  expect(preview.getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('menuitemcheckbox', { name: 'Chat' }).getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(preview)
+  expect(preview.getAttribute('aria-checked')).toBe('false')
+})
+
 describe('Appearance page search', () => {
   it('searches every subpage and labels a hit with the page it lives on', () => {
     renderPage('typography')

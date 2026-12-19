@@ -1,0 +1,36 @@
+/* Only the selected native scroll containers, never their nested controls, tab strips or webviews.
+   Keep the hit lane the same width at rest and on hover. */
+:root[data-visible-scrollbars~='preview'] :is([data-slot='file-preview-scroll'], .portal-overview),
+:root[data-visible-scrollbars~='chat'] [data-slot='aui_thread-viewport'],
+:root[data-visible-scrollbars~='history'] :is(.session-list-scroll, .portal-sidebar .portal-section-scroll),
+:root[data-visible-scrollbars~='files'] .project-tree-scroll,
+:root[data-visible-scrollbars~='pages'] :is(.page-scroll, .page-stage[data-scrolls], .agent-page-scroll, [data-slot='settings-content'] > .overflow-y-auto),
+:root[data-visible-scrollbars~='code'] :is([data-slot='aui_thread-content'], [data-preview-markdown]) pre {
+  scrollbar-color: var(--foreground) transparent;
+  scrollbar-width: auto;
+
+  @supports selector(::-webkit-scrollbar) {
+    /* Standard colors suppress Chromium's custom geometry. */
+    scrollbar-color: auto;
+
+    &::-webkit-scrollbar {
+      display: block;
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: color-mix(in srgb, var(--foreground) 9%, transparent);
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--foreground) 65%, transparent) padding-box;
+      border: 2px solid transparent;
+      border-radius: 9999px;
+    }
+
+    &::-webkit-scrollbar-thumb:is(:hover, :active) {
+      background-color: var(--foreground);
+    }
+  }
+}

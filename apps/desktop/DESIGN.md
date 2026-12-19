@@ -1933,6 +1933,12 @@ blurred backdrop.
 
 ## Layout
 
+**Persistent scrollbars.** Appearance → Advanced → Layout (classic: Window & Layout) lets people
+choose which native scrollers keep a visible thumb when content overflows. The default is no
+selection. Preview and overview, chat, conversation history, files, settings and pages, and code
+blocks are independent. Use a theme-relative thumb with a 0.875rem hit lane; hover increases
+contrast without changing width. Leave embedded web content and custom scroll controls alone.
+
 In the browser-hosted Desktop, composer controls retain 44px targets on
 coarse-pointer surfaces. Its collapse stages budget the actual control-size
 token; below the two-target width budget, the context menu and Send occupy

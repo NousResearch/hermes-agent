@@ -5,6 +5,13 @@ import { type ReactNode, useContext, useEffect, useMemo, useState } from 'react'
 import { useDebounced } from '@/app/hooks/use-debounced'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { SearchField } from '@/components/ui/search-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Slider } from '@/components/ui/slider'
@@ -72,6 +79,7 @@ import {
 } from '@/store/translucency'
 import { $userBubbleTransparency, setUserBubbleTransparency } from '@/store/user-bubble-transparency'
 import { $vibeHeartsEnabled, setVibeHeartsEnabled } from '@/store/vibe-hearts-enabled'
+import { $visibleScrollbars, SCROLL_PANELS, toggleScrollbar } from '@/store/visible-scrollbars'
 import { $zoomPercent, setZoomPercent } from '@/store/zoom'
 import { getBaseColors, useTheme } from '@/themes/context'
 import { installVscodeThemeFromMarketplace } from '@/themes/install'
@@ -80,7 +88,7 @@ import { $marketplaceInstalls, isUserTheme, removeUserTheme } from '@/themes/use
 
 import { setHermesConfigCache, useHermesConfigRecord } from '../hooks/use-config-record'
 
-import { appearanceAdvancedCopy, type AppearanceAdvancedCopy, readingWidthLabels } from './appearance-advanced-copy'
+import { appearanceAdvancedCopy, readingWidthLabels, type Row as RowCopy } from './appearance-advanced-copy'
 import { AppearanceExtraSlot } from './appearance-contrib'
 import { AppearanceOverview } from './appearance-overview'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
@@ -619,8 +627,6 @@ function AppearanceThemeSettings({
 }
 
 /** A row's Figma title and description in the redesigned Advanced; classic keeps its own copy. */
-type RowCopy = AppearanceAdvancedCopy[keyof Omit<AppearanceAdvancedCopy, 'groups'>] | undefined
-
 interface RowProps {
   copy?: RowCopy
 }
@@ -860,6 +866,41 @@ function WindowDeviceRows() {
   )
 }
 
+function VisibleScrollbarsRow() {
+  const { locale } = useI18n()
+  const { scrollbars, panels, scrollbarLabels } = appearanceAdvancedCopy(locale)
+  const selected = useStore($visibleScrollbars)
+
+  return (
+    <ListRow
+      action={
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button aria-label={scrollbars[0]} size="sm" variant="secondary">
+              {panels} ({selected.length}/{SCROLL_PANELS.length})
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {SCROLL_PANELS.map(panel => (
+              <DropdownMenuCheckboxItem
+                checked={selected.includes(panel)}
+                key={panel}
+                onCheckedChange={() => toggleScrollbar(panel)}
+                onSelect={event => event.preventDefault()}
+              >
+                {scrollbarLabels[panel]}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      }
+      description={scrollbars[1]}
+      id={settingElementId(ids.visibleScrollbars)}
+      title={scrollbars[0]}
+    />
+  )
+}
+
 function AppearanceWindowLayoutSettings() {
   return (
     <>
@@ -872,6 +913,7 @@ function AppearanceWindowLayoutSettings() {
       ) : (
         <SessionDensityRow />
       )}
+      <VisibleScrollbarsRow />
       <WindowDeviceRows />
       <EdgeHoverRevealRow />
     </>
@@ -1436,6 +1478,7 @@ export function AppearanceAdvancedSettings() {
       <AdvancedGroup title={copy.groups.layout}>
         <SpacingRow />
         <ReadingWidthRow />
+        <VisibleScrollbarsRow />
         <ThreadTimelineRow copy={copy.timeline} />
         <ModelPricingRow copy={copy.pricing} />
         <WelcomeScreenRow copy={copy.welcome} />

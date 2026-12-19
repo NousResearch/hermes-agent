@@ -151,7 +151,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 agent._todo_store.write([{"id": "1", "content": "step", "status": "pending"}])
             history, tail, wire, clean, kind, note = _corpus_turn(data)
             fold = data.draw(st.booleans(), label="fold todo")
-            mode = data.draw(st.sampled_from([None, "strip", "inplace", "decline", "drop"]), label="compaction")
+            mode = data.draw(st.sampled_from([None, "strip", "inplace", "samelist", "decline", "drop"]), label="compaction")
             steer = data.draw(st.booleans(), label="steer")
             compressed = data.draw(st.booleans(), label="compressed receipt")
             if tail and data.draw(st.booleans(), label="restored tail"):
@@ -188,6 +188,9 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 append_message(messages, produced)
             agent._persist_session(messages, None)  # the incremental flush issues this turn's output uids
             def engine(rows, **_kw):
+                if mode == "samelist":  # replaces the list it was handed with a summary pair and returns it
+                    rows[:] = [{"role": "user", "content": "Summarize."}, {"role": "assistant", "content": "Recap."}]
+                    return rows
                 if mode == "inplace":  # strips uids by editing the rows it was handed
                     for m in rows:
                         m.pop("message_uid", None)
@@ -203,7 +206,9 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 return head + [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}] + rows[anchor + 1:]
 
             if mode:  # through the production wrapper: an engine that rebuilt every row is asked for the history alone
+                pre_dispatch = copy.deepcopy(messages)
                 candidate = compress_keeping_turn(agent, engine, messages, {})
+                assert messages == pre_dispatch, label  # only the commit writes the caller's list
                 # decline: an empty retry (or, with no history, the unchanged input) is a candidate compaction rejects
                 assert mode != "decline" or not candidate or candidate == messages, label
                 if mode == "decline":
@@ -215,7 +220,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 m["_db_persisted"] = True
             idx = _reanchor(agent, messages, wire)
             anchor = holder(messages, uid)
-            assert idx == anchor and (mode not in ("strip", "inplace") or anchor >= 0), label
+            assert idx == anchor and (mode not in ("strip", "inplace", "samelist") or anchor >= 0), label
             for produced in [{"role": "assistant", "content": "checking after compaction", "tool_calls": [  # continues
                     {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
                     {"role": "tool", "tool_call_id": "c2", "content": "filesize 243"}]:
@@ -377,6 +382,13 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                 self.compression_count += 1
                 if self.shape == "repeat":  # ends on the earlier identical ask, the staged row dropped
                     return [dict(m) for m in messages[2:7]]
+                if self.shape in ("samelist", "freshlist"):  # a summary pair with an assistant recap of the last row
+                    pair = [{"role": "user", "content": "Summarize the conversation so far."},
+                            {"role": "assistant", "content": f"Recap {self.compression_count}: {messages[-1]['content']}"}]
+                    if self.shape == "freshlist":
+                        return pair
+                    messages[:] = pair  # the same list it was handed
+                    return messages
                 if self.shape == "inplace":  # strips uids by editing its input rows, then returns them
                     for row in messages[-4:]:
                         row.pop("message_uid", None)
@@ -420,6 +432,9 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                     assert agent._current_turn_message_uid == agent._current_turn_staged["message_uid"], shape  # immutable
                     assert "PLUGIN-CTX" in json.dumps(first[-1]["content"]) and "PLUGIN-CTX" in stored_rows, shape
                     assert restored[6]["message_uid"] not in agent._current_turn_uids, shape
+                    # Only the selected candidate is committed: the discarded first recap (of the ask) never lands
+                    # after the ask, in memory, in state.db or on the wire, which ends on the user's ask.
+                    assert first[-1]["role"] == "user" and "Recap 1" not in json.dumps([msgs, first]) + stored_rows, shape
                     append_message(msgs, copy.deepcopy(call))
                     agent._flush_messages_to_session_db(msgs)
                     landing = ConcurrentBatchLanding(agent, msgs, "task", None, None)
@@ -454,7 +469,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                     assert "PLUGIN-CTX" in json.dumps(wire()[-4]["content"]), shape  # the projected row, before the round
                     assert projected[:len(untouched)] == untouched, shape
 
-        for n, (shape, ask_now) in enumerate((shape, ask_now) for shape in ("keep", "strip", "inplace", "repeat", "decline") for ask_now in (
+        for n, (shape, ask_now) in enumerate((shape, ask_now) for shape in ("keep", "strip", "inplace", "samelist", "freshlist", "repeat", "decline") for ask_now in (
                 "continue", [{"type": "text", "text": "what is this"}, image])):
             contextvars.copy_context().run(engine_turn, n, shape, ask_now)  # its own turn-token context
     finally:

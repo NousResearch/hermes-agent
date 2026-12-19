@@ -34,7 +34,7 @@ def batch(events, token="s1"):
 @pytest.fixture
 def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(matrix.time, "time", lambda: NOW)
-    monkeypatch.setattr(matrix, "_create_matrix_session", lambda proxy: MagicMock())
+    monkeypatch.setattr(matrix, "_create_matrix_session", lambda proxy: MagicMock(close=AsyncMock()))
     for name, module in _make_fake_mautrix().items():
         monkeypatch.setitem(__import__("sys").modules, name, module)
     from mautrix.client import Client
@@ -56,6 +56,7 @@ def harness(tmp_path, monkeypatch):
         class TestClient(Client):
             def __init__(self, **kwargs):
                 original_init(self, **kwargs)
+                self._catch_errors = AsyncMock()
                 self.sync = AsyncMock(side_effect=list(responses or [batch([])]))
                 self.get_joined_rooms = AsyncMock(return_value=[ROOM, QUIET], side_effect=joined_rooms_error)
                 clients.append(self)

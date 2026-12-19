@@ -191,3 +191,35 @@ async def test_busy_replacement_adapter_does_not_block_retiring_adapter_store_cl
         release.set()
         await asyncio.gather(turn_task, call_task, store_task, return_exceptions=True)
         await replacement.disconnect()
+
+
+class _RecordingAgent:
+    def __init__(self):
+        self.calls = []
+
+    def interrupt(self, message=None, *, tool_reason=None):
+        self.calls.append((message, tool_reason))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("interrupt_message", "tool_reason"),
+    [
+        ("SSE client disconnected", "sse client disconnected"),
+        ("SSE task cancelled", "sse task cancelled"),
+    ],
+)
+async def test_sse_disconnect_interrupt_is_a_system_stop(interrupt_message, tool_reason):
+    """A dropped SSE stream or cancelled SSE task is not the user's Stop."""
+    adapter = object.__new__(APIServerAdapter)
+    agent = _RecordingAgent()
+    adapter._active_run_agents = {"run-1": agent}
+    task = asyncio.ensure_future(asyncio.sleep(0))
+    await task
+
+    await adapter._drain_session_stream_task_on_disconnect(
+        "run-1", task, interrupt_message=interrupt_message, shield_wait=False,
+        tool_reason=tool_reason,
+    )
+
+    assert agent.calls == [(interrupt_message, tool_reason)]

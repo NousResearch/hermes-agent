@@ -39,11 +39,21 @@ def _interrupt_agent_for_signal(agent, signum) -> None:
 
     The grace lets the agent thread kill the tool's setsid subprocess group before the
     main thread unwinds (else an orphan child). Never raises.
+
+    SIGTERM/SIGHUP are process shutdown, not the user's Stop; SIGINT (Ctrl+C) stays a
+    user interrupt, so it carries no system ``tool_reason``.
     """
+    import signal
+
     from cli import _float_env
     try:
         if agent is not None:
-            request_hard_interrupt(agent, f"received signal {signum}")
+            _shutdown_signals = tuple(
+                s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None))
+                if s is not None
+            )
+            kwargs = {"tool_reason": "process shutdown"} if signum in _shutdown_signals else {}
+            request_hard_interrupt(agent, f"received signal {signum}", **kwargs)
             _grace = _float_env("HERMES_SIGTERM_GRACE", 1.5)
             if _grace > 0:
                 time.sleep(_grace)

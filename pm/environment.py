@@ -81,7 +81,8 @@ _BYTECODE_COMPILE_MARKER = "failed to bytecode-compile"
 # characters, and without it the failure reads as a fetch error, not a verdict.
 # The download markers ride it too: an online Windows sync promotes its seed
 # only on a download failure, and only when no resolver or build marker shows.
-_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS)
+_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS,
+                                          *_GIT_FETCH_MARKERS)
 
 # Retries after purging corrupt cached packages. Each round must name a package
 # not purged before, so this bounds a cache with several damaged entries, never

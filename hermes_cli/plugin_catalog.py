@@ -53,9 +53,8 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
-# Wall-clock budget for one whole live-catalog download (~2 MB gzipped: about 35 KB/s). Past it the
-# fetch fails like any other, so a trickling response cannot hold a gateway tick or `plugins update`.
-_DOWNLOAD_DEADLINE_SECONDS = 60.0
+# One wall-clock budget for all mirrors, redirects, response headers and the streamed body.
+_TOTAL_DOWNLOAD_TIMEOUT = 15.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
 # room for roughly 9,000 entries while still bounding a hostile or broken response.
@@ -503,24 +502,35 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
         return None
 
 
-def _download_live_catalog(httpx: Any) -> bytes:
-    """Body of the first of :data:`LIVE_CATALOG_URLS` that answers, following redirects only onto
-    :data:`_LIVE_CATALOG_HOSTS` over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES`
-    (see :func:`_read_capped`). The whole download, every URL and redirect included, has
-    :data:`_DOWNLOAD_DEADLINE_SECONDS`: httpx's timeout bounds each read, so a body trickling in under
-    it would otherwise hold the caller for minutes."""
-    deadline = time.monotonic() + _DOWNLOAD_DEADLINE_SECONDS
+async def _download_live_catalog(httpx: Any) -> bytes:
+    """Fetch the first valid catalog from :data:`LIVE_CATALOG_URLS` within one shared deadline."""
+    import asyncio
+
+    deadline = time.monotonic() + _TOTAL_DOWNLOAD_TIMEOUT
     failure: Exception = ValueError("live catalog: no URL configured")
-    for url in LIVE_CATALOG_URLS:
-        try:
-            body = _download_from(httpx, url, deadline)
-            # A mirror answering 200 with a broken document must not stop the next URL being tried.
-            _check_live_payload(body)
-            return body
-        except (httpx.HTTPError, OSError, ValueError, zlib.error) as exc:
-            logger.debug("Plugin catalog: %s failed: %s", url, exc)
-            failure = exc
+    # HTTPX resets its read timeout on each socket read, even inside a single response header.
+    async with asyncio.timeout(_TOTAL_DOWNLOAD_TIMEOUT), httpx.AsyncClient(
+        headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT, follow_redirects=False,
+    ) as client:
+        for url in LIVE_CATALOG_URLS:
+            try:
+                body = await _download_from(client, url, deadline)
+                # A mirror answering 200 with a broken document must not stop the next URL being tried.
+                _check_live_payload(body)
+                _check_download_deadline(deadline)
+                return body
+            except (httpx.HTTPError, OSError, ValueError, zlib.error) as exc:
+                if time.monotonic() >= deadline:
+                    raise
+                logger.debug("Plugin catalog: %s failed: %s", url, exc)
+                failure = exc
     raise failure
+
+
+def _check_download_deadline(deadline: float) -> None:
+    # Buffered redirects and chunks can be consumed without yielding to the asyncio timeout.
+    if time.monotonic() >= deadline:
+        raise TimeoutError(f"live catalog download exceeded {_TOTAL_DOWNLOAD_TIMEOUT:g}s")
 
 
 def _check_live_payload(body: bytes) -> None:
@@ -530,11 +540,11 @@ def _check_live_payload(body: bytes) -> None:
         raise ValueError("unexpected live catalog payload")
 
 
-def _download_from(httpx: Any, url: str, deadline: float) -> bytes:
+async def _download_from(client: Any, url: str, deadline: float) -> bytes:
+    """Follow HTTPS redirects only onto catalog hosts and cap the decoded body."""
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        timeout = max(0.1, min(_REQUEST_TIMEOUT, deadline - time.monotonic()))
-        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
-                          follow_redirects=False) as resp:
+        _check_download_deadline(deadline)
+        async with client.stream("GET", url) as resp:
             if resp.next_request is not None:
                 target = resp.next_request.url
                 if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
@@ -542,15 +552,15 @@ def _download_from(httpx: Any, url: str, deadline: float) -> bytes:
                 url = str(target)
                 continue
             resp.raise_for_status()
-            return _read_capped(resp, deadline)
+            return await _read_capped(resp, deadline)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any, deadline: float) -> bytes:
+async def _read_capped(resp: Any, deadline: float) -> bytes:
     """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory, and
     give up once ``time.monotonic()`` passes *deadline*.
 
-    httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
+    httpx's own decoder (``aiter_bytes``) inflates each wire chunk whole and chains stacked
     encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
     inflated here with a ``max_length`` bound instead; only ``identity`` and one ``gzip`` layer (all
     we ask for) are accepted."""
@@ -560,7 +570,7 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
     inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
     body = bytearray()
     raw_len = 0
-    for chunk in resp.iter_raw():
+    async for chunk in resp.aiter_raw():
         raw_len += len(chunk)
         if inflate is None:
             body += chunk
@@ -569,8 +579,7 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"live catalog download exceeded {_DOWNLOAD_DEADLINE_SECONDS:g}s")
+        _check_download_deadline(deadline)
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
@@ -596,9 +605,10 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     try:
         import httpx
         from hermes_constants import mkdir_under_hermes_home
+        from tools.context import run_async
         from utils import atomic_write_text
 
-        data = json.loads(_download_live_catalog(httpx))
+        data = json.loads(run_async(_download_live_catalog(httpx)))
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
             raise ValueError("unexpected live catalog payload")
         mkdir_under_hermes_home(cache.parent)

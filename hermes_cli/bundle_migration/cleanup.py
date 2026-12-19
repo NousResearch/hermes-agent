@@ -671,6 +671,23 @@ def _migrate_from_source_locked(
     home = Path(inspection.hermes_home)
     warnings: list[str] = list(inspection.warnings)
 
+    if inspection.running_update_pids:
+        # The old install is updating itself: switching now would race its checkout rewrite (#125437 V).
+        # Checked before the deferrals below: the update's autostash makes the checkout read as modified.
+        return MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            warnings=tuple(warnings),
+            error=(
+                "Your previous Hermes install is still running `hermes update` (process "
+                + ", ".join(str(p) for p in inspection.running_update_pids)
+                + "). Let it finish or close its window, then reopen Hermes to switch to this app. "
+                "Nothing was changed."
+            ),
+        )
+
     # Desktop inspected outside the lock. Recheck before stopping anything, even after a warning.
     risk = inspection.downgrade_risk
     desktop_switch = require_compatible or confirmed_downgrade
@@ -690,22 +707,6 @@ def _migrate_from_source_locked(
             deleted_checkout=False,
             error=risk.warning or "The existing installation or data is newer than this version of Hermes.",
             warnings=tuple(warnings),
-        )
-
-    if inspection.running_update_pids:
-        # The old install is updating itself: switching now would race its checkout rewrite (#125437 V).
-        return MigrationResult(
-            ok=False,
-            status="refused",
-            source_root=inspection.source_root,
-            deleted_checkout=False,
-            warnings=tuple(warnings),
-            error=(
-                "Your previous Hermes install is still running `hermes update` (process "
-                + ", ".join(str(p) for p in inspection.running_update_pids)
-                + "). Let it finish or close its window, then reopen Hermes to switch to this app. "
-                "Nothing was changed."
-            ),
         )
 
     all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
@@ -798,14 +799,11 @@ def _migrate_from_source_locked(
         remove_service_fn=remove_service_fn,
         warnings=warnings,
     )
-    # The old dashboard serves the old layout to whatever opens it (the Start-menu entry, #125437 V):
-    # it stops with the gateways, through the same identity-checked stop.
-    source_pids = (*inspection.running_gateway_pids, *inspection.running_dashboard_pids)
     stopped_pids = (
-        stop_pids_fn(source_pids, home, warnings)
+        stop_pids_fn(inspection.running_gateway_pids, home, warnings)
         if stop_pids_fn is not None
         else _stop_source_gateway_pids(
-            source_pids,
+            inspection.running_gateway_pids,
             home,
             warnings,
             source_root=target_root,
@@ -813,6 +811,22 @@ def _migrate_from_source_locked(
             platform=plat,
         )
     )
+    # The old dashboard serves the old layout to whatever opens it (the Start-menu entry, #125437 V). It
+    # stops after the gateways, identity-checked the same way, without their planned-stop marker.
+    if inspection.running_dashboard_pids:
+        stopped_pids = [*stopped_pids, *(
+            stop_pids_fn(inspection.running_dashboard_pids, home, warnings)
+            if stop_pids_fn is not None
+            else _stop_source_gateway_pids(
+                inspection.running_dashboard_pids,
+                home,
+                warnings,
+                source_root=target_root,
+                expected_start_times=dict(inspection.running_gateway_start_times),
+                platform=plat,
+                planned_stop_markers=False,
+            )
+        )]
 
     # 2. Re-register gateway service against the bundled runtime BEFORE removing the source checkout.
     reregistered, clear_failures = _reregister_bundled_services(

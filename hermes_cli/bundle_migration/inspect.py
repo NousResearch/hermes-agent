@@ -14,7 +14,6 @@ from hermes_cli.bundle_migration.launchers import (
     _source_root_from_shim,
     capture_pid_start_times,
     collect_live_work_units,
-    find_running_source_cli_pids,
     find_running_source_gateway_pids,
     find_source_cli_shims,
     find_source_gui_leftovers,
@@ -23,6 +22,7 @@ from hermes_cli.bundle_migration.launchers import (
     is_repairable_managed_shim,
     is_valid_source_checkout,
 )
+from hermes_cli.bundle_migration.live_cli import find_running_source_cli_pids
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
 from hermes_cli.bundle_migration.pending_state import load_pending_reregister_services
 from hermes_cli.bundle_migration.services import (

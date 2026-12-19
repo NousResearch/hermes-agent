@@ -732,6 +732,13 @@ export async function guardSourceToBundleMigration(
       return { action: 'continue', reason: 'no-source-install' }
     }
 
+    // Before the deferral: a running update's autostash makes its checkout read as modified.
+    const updating = report.running_update_pids ?? []
+
+    if (updating.length > 0) {
+      return await waitForSourceUpdate(deps, updating)
+    }
+
     // Don't repair or redirect custom installations, even after a previous switch.
     if (shouldDeferMigration(report)) {
       return { action: 'continue', reason: 'migration-deferred' }
@@ -753,12 +760,6 @@ export async function guardSourceToBundleMigration(
       deps.log(`[migration] skipping source migration by saved preference (${saved.outcome ?? 'dismissed'})`)
 
       return { action: 'continue', reason: 'dismissed' }
-    }
-
-    const updating = report.running_update_pids ?? []
-
-    if (updating.length > 0) {
-      return await waitForSourceUpdate(deps, updating)
     }
 
     const risk = hasDowngradeRisk(report)

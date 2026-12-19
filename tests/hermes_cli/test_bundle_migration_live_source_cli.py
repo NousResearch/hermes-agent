@@ -16,23 +16,38 @@ from tests.waiting import wait_until
 from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _init_source_repo, _seed_hermes_home
 
 
-def _start_source_hermes(source_root: Path, hermes_home: Path, *command: str) -> subprocess.Popen:
-    # The old install's console entry point, run the way its launcher runs it: python <checkout>\...\hermes <cmd>.
-    entry = source_root / "venv" / ("Scripts" if os.name == "nt" else "bin") / "hermes"
-    entry.parent.mkdir(parents=True, exist_ok=True)
-    entry.write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
-    proc = subprocess.Popen([sys.executable, str(entry), *command], env={**os.environ, "HERMES_HOME": str(hermes_home)},
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def _wait_started(proc: subprocess.Popen, marker: str) -> subprocess.Popen:
     import psutil
 
     def started() -> bool:  # its argv is readable once the interpreter is up
         try:
-            return str(entry) in psutil.Process(proc.pid).cmdline()
+            return any(marker in arg for arg in psutil.Process(proc.pid).cmdline())
         except psutil.Error:
             return False
 
     wait_until(started, timeout=30)
     return proc
+
+
+def _start_source_hermes(source_root: Path, hermes_home: Path, *command: str) -> subprocess.Popen:
+    """The old install's console entry point: python <checkout>\\venv\\...\\hermes <cmd>."""
+    entry = source_root / "venv" / ("Scripts" if os.name == "nt" else "bin") / "hermes"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(entry), *command], env={**os.environ, "HERMES_HOME": str(hermes_home)},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return _wait_started(proc, str(entry))
+
+
+def _start_published_launcher(source_root: Path, hermes_home: Path, *command: str) -> subprocess.Popen:
+    """The old install's published launcher shape: python -I -c "<bootstrap: sys.path.insert(0, checkout)>" <cmd>."""
+    from hermes_cli._launchers import runtime_command
+
+    (source_root / "hermes_bootstrap.py").write_text("", encoding="utf-8")
+    (source_root / "hermes_cli" / "main.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+    argv = runtime_command(source_root, command, python=sys.executable, home=hermes_home)
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return _wait_started(proc, "hermes_bootstrap")
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -56,7 +71,7 @@ def test_the_switch_waits_for_the_old_update_then_stops_the_old_dashboard(tmp_pa
     _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     source_root = hermes_home / "hermes-agent"
     _init_source_repo(source_root)
-    update = _start_source_hermes(source_root, hermes_home, "update")
+    update = _start_published_launcher(source_root, hermes_home, "update")
     dashboard = _start_source_hermes(source_root, hermes_home, "dashboard", "--no-open")
     stopped: list[int] = []
     bundle = _fake_bundle_root(tmp_path)

@@ -123,6 +123,63 @@ def test_one_connection_serves_every_call(owner, tmp_path):
     assert (owner.connections, owner.tickets) == (1, 1)
 
 
+def test_adoption_redials_a_refused_owner_with_a_new_ticket_before_sending(owner, tmp_path, monkeypatch):
+    from agent import runtime_session_store as store
+    from websockets.sync import client
+    connect = client.connect
+
+    def restarting(*args, **kwargs):
+        if owner.tickets < 3:
+            raise ConnectionRefusedError('owner restarting')
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(client, 'connect', restarting)
+    monkeypatch.setattr(store, '_RECOVERY_REDIAL_PAUSE_S', 0)
+    rpc = store.WorkerRPC(tmp_path)
+    try:
+        assert rpc('worker.adopt') == {'n': 1}
+        assert (owner.tickets, owner.requests) == (3, ['worker.adopt'])
+    finally:
+        rpc.close()
+
+
+@pytest.mark.parametrize(('state', 'reason', 'calls'), [
+    ('inaccessible', 'control_timeout', 3), ('absent', None, 3), ('starting', None, 3),
+    ('inaccessible', 'authorization', 1), ('draining', None, 1),
+    ('incompatible', 'runtime_protocol', 1),
+])
+def test_adoption_rediscovers_only_an_owner_that_is_not_ready_yet(tmp_path, monkeypatch, state, reason, calls):
+    from unittest.mock import Mock
+    from agent import runtime_session_store as store
+    from hermes_cli import gateway_runtime
+    discover = Mock(return_value=SimpleNamespace(state=state, reason_code=reason, endpoint=None))
+    monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint', discover)
+    monkeypatch.setattr(store, '_RECOVERY_REDIAL_PAUSE_S', 0)
+    with pytest.raises(store.WorkerOwnerUnavailable, match='owner_unavailable'):
+        store.WorkerRPC(tmp_path)('worker.adopt')
+    assert discover.call_count == calls
+
+
+def test_other_methods_do_not_retry_an_unready_owner(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from agent import runtime_session_store as store
+    from hermes_cli import gateway_runtime
+    discover = Mock(return_value=SimpleNamespace(state='starting', reason_code=None, endpoint=None))
+    monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint', discover)
+    with pytest.raises(store.WorkerOwnerUnavailable):
+        store.WorkerRPC(tmp_path)('worker.persist')
+    assert discover.call_count == 1
+
+
+def test_adoption_does_not_resend_an_unacknowledged_request(owner, tmp_path):
+    from agent.runtime_session_store import WorkerRPC
+    from websockets.exceptions import ConnectionClosed
+    owner.drop = 'before_reply'
+    with pytest.raises(ConnectionClosed):
+        WorkerRPC(tmp_path)('worker.adopt')
+    assert (owner.tickets, owner.requests) == (1, ['worker.adopt'])
+
+
 def test_reconnects_with_a_fresh_ticket_after_the_owner_drops_it(owner, tmp_path):
     from agent.runtime_session_store import WorkerRPC
     rpc = WorkerRPC(tmp_path)

@@ -115,12 +115,14 @@ const fmtDuration = (seconds: number | undefined, a: Translations['agents']) => 
     return ''
   }
 
-  if (seconds < 60) {
+  // Pick the unit from the value as displayed, so 59.97 never reads "60.0s" and 119.7 never "1m 60s".
+  if (Number(seconds.toFixed(1)) < 60) {
     return a.durationSeconds(seconds.toFixed(1))
   }
 
-  const m = Math.floor(seconds / 60)
-  const s = Math.round(seconds % 60)
+  const total = Math.round(seconds)
+  const m = Math.floor(total / 60)
+  const s = total % 60
 
   return a.durationMinutes(m, s)
 }

@@ -872,7 +872,7 @@ class WebhookAdapter(BasePlatformAdapter):
                            or isinstance(coalesce, dict))
         if non_durable and (refused := await self._claim_non_durable_delivery(delivery_identity, receipt_home, now)):
             return refused
-        if route_config.get("cron_job"):
+        if route_config is not None and route_config.get("cron_job"):
             if isinstance(route_config.get("batch"), dict):
                 return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt)
             return self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)

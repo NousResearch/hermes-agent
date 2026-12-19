@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**决策模型 {score}（{band}，{prompt} 起会询问）: 未询问你就执行了**"
     notice_head_unscored: "**决策模型（未评分）: 未询问你就执行了**"
+    usage: "用法：`/gate ok <id>`（这次放行是正确的） | `/gate wrong <id>`（不正确） | `/gate status`"
+    admin_only: "只有网关管理员可以回答决策闸门通知。"
+    unknown_id: "没有 id 为 `{verdict_id}` 的决策闸门记录。"
+    other_session: "记录 `{verdict_id}` 属于另一个聊天会话。"
+    ok_done: "记录 `{verdict_id}` 已标记为正确放行。此聊天不保留任何类别。"
+    wrong_done: "记录 `{verdict_id}` 已标记为错误放行。{classes} 现在会在本聊天转交人工确认。"
+    wrong_no_class: "记录 `{verdict_id}` 已标记为错误放行，但它没有标记任何类别，因此不保留任何内容。"
+    status: "决策闸门（已读取 {tail} 行日志）：{records} 条记录，{passes} 次模型放行，{prompts} 次模型询问，{feedback} 个反馈事件。"
+    status_failed: "决策闸门状态不可用：{error}"
+    notice_pass_head: "**决策模型 {score}（{band}，{prompt} 起会询问）: 让一条已标记的命令未经询问就运行了**"
+    notice_pass_head_unscored: "**决策模型（未评分）: 让一条已标记的命令未经询问就运行了**"
+    notice_rule: "策略规则“{policy}”"
+    notice_no_rule: "没有规则给出评分"
+    notice_pass_hint: "**这次放行是否正确？** 回复 `/gate wrong {verdict_id}` 即可让此类别从现在起转交确认，若放行正确则回复 `/gate ok {verdict_id}`。"
     notice_band_low: "低"
     notice_band_mid: "中"
     notice_band_high: "高"
@@ -1642,6 +1656,8 @@ slash:
     description: "开关 YOLO 模式（跳过所有危险命令审批）"
   approvals:
     description: "显示或设置持久的危险命令审批模式"
+  gate:
+    description: "回答决策模型放行：/gate ok|wrong <id>，/gate status"
   reasoning:
     description: "管理推理力度与显示"
   fast:

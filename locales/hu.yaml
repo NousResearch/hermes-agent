@@ -642,6 +642,20 @@ gateway:
   gate:
     notice_head: "**Döntési modell {score} ({band}, {prompt} értéknél kérdez): kérdezés nélkül futott**"
     notice_head_unscored: "**Döntési modell (pontozás nélkül): kérdezés nélkül futott**"
+    usage: "Használat: `/gate ok <id>` (az átengedés helyes volt) | `/gate wrong <id>` (nem volt az) | `/gate status`"
+    admin_only: "Csak a gateway adminisztrátorai válaszolhatnak egy döntési kapu értesítésére."
+    unknown_id: "Nincs döntési kapu bejegyzés ezzel az azonosítóval: `{verdict_id}`."
+    other_session: "A(z) `{verdict_id}` bejegyzés egy másik csevegés munkamenetéhez tartozik."
+    ok_done: "A(z) `{verdict_id}` bejegyzés helyes átengedésként megjelölve. Ebben a csevegésben nincs visszatartott osztály."
+    wrong_done: "A(z) `{verdict_id}` bejegyzés hibás átengedésként megjelölve. A(z) {classes} mostantól az emberi kérdéshez kerül ebben a csevegésben."
+    wrong_no_class: "A(z) `{verdict_id}` bejegyzés hibás átengedésként megjelölve, de nem jelölt meg osztályt, így semmi sincs visszatartva."
+    status: "Döntési kapu ({tail} naplósor beolvasva): {records} bejegyzés, {passes} modell-átengedés, {prompts} modell-kérdés, {feedback} visszajelzési esemény."
+    status_failed: "A döntési kapu állapota nem érhető el: {error}"
+    notice_pass_head: "**Döntési modell {score} ({band}, {prompt} értéknél kérdez): megjelölt parancsot engedett futni kérdezés nélkül**"
+    notice_pass_head_unscored: "**Döntési modell (pontozás nélkül): megjelölt parancsot engedett futni kérdezés nélkül**"
+    notice_rule: "a \"{policy}\" szabály"
+    notice_no_rule: "egyetlen szabály sem kapott pontot"
+    notice_pass_hint: "**Helyes volt ez?** Válaszolj `/gate wrong {verdict_id}` üzenettel, hogy ez az osztály mostantól a kérdéshez kerüljön, vagy `/gate ok {verdict_id}` üzenettel, ha az átengedés helyes volt."
     notice_band_low: "alacsony"
     notice_band_mid: "közepes"
     notice_band_high: "magas"
@@ -1659,6 +1673,8 @@ slash:
     description: "YOLO mód be-/kikapcsolása (minden veszélyes parancs jóváhagyásának kihagyása)"
   approvals:
     description: "A veszélyes parancsok tartós jóváhagyási módjának megjelenítése vagy beállítása"
+  gate:
+    description: "Döntési modell átengedésének megválaszolása: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Gondolkodási erőfeszítés és megjelenítés kezelése"
   fast:

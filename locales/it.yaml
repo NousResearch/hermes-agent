@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**Modello decisionale {score} ({band}, chiede a {prompt}): eseguito senza chiedertelo**"
     notice_head_unscored: "**Modello decisionale (senza punteggio): eseguito senza chiedertelo**"
+    usage: "Uso: `/gate ok <id>` (il passaggio era corretto) | `/gate wrong <id>` (non lo era) | `/gate status`"
+    admin_only: "Solo gli amministratori del gateway possono rispondere a un avviso del cancello decisionale."
+    unknown_id: "Nessun record del cancello decisionale con id `{verdict_id}`."
+    other_session: "Il record `{verdict_id}` appartiene alla sessione di un'altra chat."
+    ok_done: "Record `{verdict_id}` contrassegnato come passaggio corretto. Nessuna classe viene trattenuta in questa chat."
+    wrong_done: "Record `{verdict_id}` contrassegnato come passaggio sbagliato. {classes} ora va alla richiesta umana in questa chat."
+    wrong_no_class: "Record `{verdict_id}` contrassegnato come passaggio sbagliato, ma non ha segnalato alcuna classe, quindi nulla viene trattenuto."
+    status: "Cancello decisionale ({tail} righe di log lette): {records} record, {passes} passaggi del modello, {prompts} richieste del modello, {feedback} eventi di feedback."
+    status_failed: "Stato del cancello decisionale non disponibile: {error}"
+    notice_pass_head: "**Modello decisionale {score} ({band}, chiede a {prompt}): ha lasciato eseguire un comando segnalato senza chiedertelo**"
+    notice_pass_head_unscored: "**Modello decisionale (senza punteggio): ha lasciato eseguire un comando segnalato senza chiedertelo**"
+    notice_rule: "regola di policy \"{policy}\""
+    notice_no_rule: "nessuna regola ha ottenuto un punteggio"
+    notice_pass_hint: "**Era corretto?** Rispondi `/gate wrong {verdict_id}` per inviare questa classe alla richiesta d'ora in poi, oppure `/gate ok {verdict_id}` se il passaggio era corretto."
     notice_band_low: "basso"
     notice_band_mid: "medio"
     notice_band_high: "alto"
@@ -1642,6 +1656,8 @@ slash:
     description: "Attiva/disattiva la modalità YOLO (salta tutte le approvazioni dei comandi pericolosi)"
   approvals:
     description: "Mostra o imposta la modalità permanente di approvazione dei comandi pericolosi"
+  gate:
+    description: "Rispondi a un passaggio del modello decisionale: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Gestisci lo sforzo di ragionamento e la sua visualizzazione"
   fast:

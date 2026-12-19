@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**Modelo de decisão {score} ({band}, pergunta em {prompt}): executado sem perguntar a você**"
     notice_head_unscored: "**Modelo de decisão (sem pontuação): executado sem perguntar a você**"
+    usage: "Uso: `/gate ok <id>` (a passagem estava certa) | `/gate wrong <id>` (não estava) | `/gate status`"
+    admin_only: "Apenas administradores do gateway podem responder a um aviso do portão de decisão."
+    unknown_id: "Nenhum registro do portão de decisão com id `{verdict_id}`."
+    other_session: "O registro `{verdict_id}` pertence à sessão de outro chat."
+    ok_done: "Registro `{verdict_id}` marcado como passagem correta. Nenhuma classe fica retida neste chat."
+    wrong_done: "Registro `{verdict_id}` marcado como passagem errada. {classes} agora vai para a solicitação humana neste chat."
+    wrong_no_class: "Registro `{verdict_id}` marcado como passagem errada, mas não sinalizou nenhuma classe, então nada fica retido."
+    status: "Portão de decisão ({tail} linhas de log lidas): {records} registros, {passes} passagens do modelo, {prompts} solicitações do modelo, {feedback} eventos de feedback."
+    status_failed: "Status do portão de decisão indisponível: {error}"
+    notice_pass_head: "**Modelo de decisão {score} ({band}, pergunta em {prompt}): deixou um comando sinalizado executar sem perguntar a você**"
+    notice_pass_head_unscored: "**Modelo de decisão (sem pontuação): deixou um comando sinalizado executar sem perguntar a você**"
+    notice_rule: "regra de política \"{policy}\""
+    notice_no_rule: "nenhuma regra pontuou"
+    notice_pass_hint: "**Isso estava certo?** Responda `/gate wrong {verdict_id}` para enviar esta classe à solicitação de agora em diante, ou `/gate ok {verdict_id}` se a passagem estava certa."
     notice_band_low: "baixo"
     notice_band_mid: "médio"
     notice_band_high: "alto"
@@ -1642,6 +1656,8 @@ slash:
     description: "Alternar o modo YOLO (pular todas as aprovações de comandos perigosos)"
   approvals:
     description: "Mostrar ou definir o modo persistente de aprovação de comandos perigosos"
+  gate:
+    description: "Responder a uma passagem do modelo de decisão: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Gerenciar o esforço e a exibição do raciocínio"
   fast:

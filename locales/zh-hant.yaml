@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**決策模型 {score}（{band}，{prompt} 起會詢問）: 未詢問你就執行了**"
     notice_head_unscored: "**決策模型（未評分）: 未詢問你就執行了**"
+    usage: "用法：`/gate ok <id>`（這次放行是正確的） | `/gate wrong <id>`（不正確） | `/gate status`"
+    admin_only: "只有閘道管理員可以回答決策閘門通知。"
+    unknown_id: "沒有 id 為 `{verdict_id}` 的決策閘門記錄。"
+    other_session: "記錄 `{verdict_id}` 屬於另一個聊天工作階段。"
+    ok_done: "記錄 `{verdict_id}` 已標記為正確放行。此聊天不保留任何類別。"
+    wrong_done: "記錄 `{verdict_id}` 已標記為錯誤放行。{classes} 現在會在本聊天轉交人工確認。"
+    wrong_no_class: "記錄 `{verdict_id}` 已標記為錯誤放行，但它沒有標記任何類別，因此不保留任何內容。"
+    status: "決策閘門（已讀取 {tail} 行日誌）：{records} 筆記錄，{passes} 次模型放行，{prompts} 次模型詢問，{feedback} 個回饋事件。"
+    status_failed: "決策閘門狀態無法使用：{error}"
+    notice_pass_head: "**決策模型 {score}（{band}，{prompt} 起會詢問）: 讓一條已標記的指令未經詢問就執行了**"
+    notice_pass_head_unscored: "**決策模型（未評分）: 讓一條已標記的指令未經詢問就執行了**"
+    notice_rule: "政策規則「{policy}」"
+    notice_no_rule: "沒有規則給出評分"
+    notice_pass_hint: "**這次放行是否正確？** 回覆 `/gate wrong {verdict_id}` 即可讓此類別從現在起轉交確認，若放行正確則回覆 `/gate ok {verdict_id}`。"
     notice_band_low: "低"
     notice_band_mid: "中"
     notice_band_high: "高"
@@ -1642,6 +1656,8 @@ slash:
     description: "切換 YOLO 模式（略過所有危險指令批准）"
   approvals:
     description: "顯示或設定持久的危險指令批准模式"
+  gate:
+    description: "回答決策模型放行：/gate ok|wrong <id>，/gate status"
   reasoning:
     description: "管理推理強度與顯示"
   fast:

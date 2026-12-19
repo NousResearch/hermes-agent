@@ -639,6 +639,20 @@ gateway:
   gate:
     notice_head: "**Entscheidungsmodell {score} ({band}, fragt ab {prompt}): ohne Rückfrage ausgeführt**"
     notice_head_unscored: "**Entscheidungsmodell (ohne Wert): ohne Rückfrage ausgeführt**"
+    usage: "Verwendung: `/gate ok <id>` (der Durchlauf war richtig) | `/gate wrong <id>` (er war es nicht) | `/gate status`"
+    admin_only: "Nur Gateway-Admins können eine Entscheidungstor-Benachrichtigung beantworten."
+    unknown_id: "Kein Entscheidungstor-Eintrag mit der ID `{verdict_id}`."
+    other_session: "Eintrag `{verdict_id}` gehört zur Sitzung eines anderen Chats."
+    ok_done: "Eintrag `{verdict_id}` als korrekten Durchlauf markiert. In diesem Chat wird keine Klasse zurückgehalten."
+    wrong_done: "Eintrag `{verdict_id}` als falschen Durchlauf markiert. {classes} geht jetzt in diesem Chat an die menschliche Abfrage."
+    wrong_no_class: "Eintrag `{verdict_id}` als falschen Durchlauf markiert, aber er hat keine Klasse gekennzeichnet, also wird nichts zurückgehalten."
+    status: "Entscheidungstor ({tail} Protokollzeilen gelesen): {records} Einträge, {passes} Modell-Durchläufe, {prompts} Modell-Abfragen, {feedback} Feedback-Ereignisse."
+    status_failed: "Status des Entscheidungstors nicht verfügbar: {error}"
+    notice_pass_head: "**Entscheidungsmodell {score} ({band}, fragt ab {prompt}): hat einen markierten Befehl ohne Rückfrage laufen lassen**"
+    notice_pass_head_unscored: "**Entscheidungsmodell (ohne Wert): hat einen markierten Befehl ohne Rückfrage laufen lassen**"
+    notice_rule: "Richtlinienregel \"{policy}\""
+    notice_no_rule: "keine Regel ergab einen Wert"
+    notice_pass_hint: "**War das richtig?** Antworte `/gate wrong {verdict_id}`, um diese Klasse ab jetzt an die Abfrage zu senden, oder `/gate ok {verdict_id}`, wenn der Durchlauf richtig war."
     notice_band_low: "niedrig"
     notice_band_mid: "mittel"
     notice_band_high: "hoch"
@@ -1642,6 +1656,8 @@ slash:
     description: "YOLO-Modus umschalten (alle Genehmigungen gefährlicher Befehle überspringen)"
   approvals:
     description: "Dauerhaften Genehmigungsmodus für gefährliche Befehle anzeigen oder festlegen"
+  gate:
+    description: "Einen Durchlauf des Entscheidungsmodells beantworten: /gate ok|wrong <id>, /gate status"
   reasoning:
     description: "Reasoning-Stärke und -Anzeige verwalten"
   fast:

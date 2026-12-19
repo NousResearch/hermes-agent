@@ -51,7 +51,7 @@ def test_resolve_detached_python_swaps_legacy_pythonw_for_console_sibling(tmp_pa
     assert extra == []
 
 @pytest.mark.platforms("windows")
-def test_restart_spec_normalizes_legacy_pythonw_argv(tmp_path):
+def test_restart_spec_normalizes_legacy_pythonw_argv(tmp_path, monkeypatch):
     """A pre-rework Scheduled Task argv snapshot (leading pythonw.exe) must be
     respawned through the console python + hidden-console launch, with every
     argument after the interpreter preserved verbatim.
@@ -63,9 +63,10 @@ def test_restart_spec_normalizes_legacy_pythonw_argv(tmp_path):
     pythonw, python = _make_venv(tmp_path, with_console_python=True)
 
     argv = [str(pythonw), "-m", "hermes_cli.main", "gateway", "run"]
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     with mock.patch.object(
         gateway_windows, "_stable_gateway_working_dir", return_value=str(tmp_path)
-    ), mock.patch("hermes_cli.config.get_hermes_home", return_value=str(tmp_path)):
+    ):
         new_argv, cwd, env = gateway_windows.windowless_gateway_restart_spec(list(argv))
 
     assert new_argv[0] == str(python)

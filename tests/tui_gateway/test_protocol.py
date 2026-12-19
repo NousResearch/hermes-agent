@@ -40,10 +40,10 @@ def server():
     # server's ``current_transport()`` never reads (first-in-process test sees ``_stdio_transport`` as caller).
     import tui_gateway.server_requests
     import tui_gateway.transport
-    import hermes_constants  # real get_process_hermes_home: a mocked one put state.db under the cwd (repo)
+    # hermes_constants stays real: a MagicMock module here left its stand-in get_hermes_home bound in
+    # tui_gateway.server (and any module first imported in the window) for the rest of the process, and a
+    # mocked get_process_hermes_home put state.db under the cwd (repo). The home comes from HERMES_HOME.
     with patch.dict("sys.modules", {
-        "hermes_constants": MagicMock(get_hermes_home=MagicMock(return_value="/tmp/hermes_test"),
-                                      get_process_hermes_home=hermes_constants.get_process_hermes_home),
         "hermes_cli.env_loader": MagicMock(),
         "hermes_cli.banner": MagicMock(),
         "hermes_state": MagicMock(),

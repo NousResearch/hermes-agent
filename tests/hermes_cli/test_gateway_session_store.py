@@ -279,7 +279,7 @@ def test_store_is_falsy_once_the_gateway_connection_closed(store):
 def test_reader_opens_once_the_gateway_created_state_db(store, tmp_path, monkeypatch):
     """The startup maintenance probe runs before the gateway exists; that miss is not latched."""
     db, _ = store
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     assert db.get_session("x") is None and db._reader is None
     from persistence_assembly import open_persistence, profile_scope
     open_persistence(profile_scope(home=tmp_path), eager=True).close()
@@ -318,7 +318,7 @@ def test_rename_refusal_prints_mains_title_in_use_text(store, tmp_path, monkeypa
     """The owner's ValueError text never crosses the wire (bounded reason codes); the rename copy
     main prints comes from the read-only reader."""
     db, client = store
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
     with open_persistence(profile_scope(home=tmp_path)) as writer:
@@ -345,7 +345,7 @@ def test_renaming_a_later_compression_segment_sends_that_rows_revision(store, tm
     conversation's root snapshot. The rename is fenced on the row it names, so the root's revision
     was a revision_conflict on every try."""
     db, client = store
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from persistence.conversation.lineage import CompressionChild
     from persistence.conversation.messages import NewMessage
     from persistence_assembly import open_persistence, profile_scope
@@ -472,7 +472,7 @@ def test_cli_listings_include_gateway_rows_created_by_the_cli(store, tmp_path, m
     """The gateway labels an interactive local row ``local`` (``created_source`` keeps the surface), so
     main's ``source='cli'`` listings (/resume picker, /sessions, /history, bare -c) read both labels."""
     db, _ = store
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_holder import raw_holder
     from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -496,7 +496,7 @@ def test_cli_listings_include_gateway_rows_created_by_the_cli(store, tmp_path, m
 def test_a_negative_limit_lists_every_session(store, tmp_path, monkeypatch):
     """``hermes sessions list/browse --limit -1`` lists every session: a negative limit is no limit, as in SQL."""
     db, _ = store
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_messages, seed_session
     with open_persistence(profile_scope(home=tmp_path)) as writer:

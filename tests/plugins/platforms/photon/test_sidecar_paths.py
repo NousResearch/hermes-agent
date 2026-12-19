@@ -168,7 +168,7 @@ def test_mirror_falls_back_to_the_source_for_a_deleted_or_renamed_profile_home(t
     _seed_source(source)
     _freeze_writability(monkeypatch, writable=False)
     monkeypatch.delenv("PHOTON_SIDECAR_DIR", raising=False)
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     assert sidecar_paths.resolve_sidecar_dir(source) == source
     assert not home.exists()
 

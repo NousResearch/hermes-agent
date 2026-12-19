@@ -105,7 +105,7 @@ def test_zero_event_retry_prunes_oversized_tool_output_and_logs_size_delta(monke
     from tools.results import PERSISTED_OUTPUT_TAG
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path, raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     agent = _build_agent(monkeypatch)
     seen: list = []
     agent.client = _zero_event_then_completed_client(seen)
@@ -150,7 +150,7 @@ def test_zero_event_retry_keeps_a_skill_whole_and_spills_the_oversized_sibling(m
     from tools.results import PERSISTED_OUTPUT_TAG
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path, raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     agent = _build_agent(monkeypatch)
     seen: list = []
     agent.client = _zero_event_then_completed_client(seen)

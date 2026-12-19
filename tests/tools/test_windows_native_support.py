@@ -475,7 +475,7 @@ class TestWindowlessGatewayRestartSpec:
         assert env == {}
 
     @pytest.mark.platforms("windows")
-    def test_windows_keeps_console_python_and_preserves_tail(self):
+    def test_windows_keeps_console_python_and_preserves_tail(self, tmp_path, monkeypatch):
         """On Windows the console interpreter is kept (hidden-console launch,
         NOT a pythonw swap — #54220/#56747) while every subsequent argument
         is preserved verbatim.
@@ -502,11 +502,12 @@ class TestWindowlessGatewayRestartSpec:
         ]
 
         # Only the environment-dependent lookups are stubbed — the host is
-        # genuinely Windows here.
+        # genuinely Windows here. The home comes from HERMES_HOME: patching
+        # get_hermes_home would leave the stand-in bound in every module first
+        # imported inside the patch (hermes_cli.gateway, hermes_cli.setup).
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         with mock.patch.object(
             gw, "_stable_gateway_working_dir", return_value="C:/hermes"
-        ), mock.patch(
-            "hermes_cli.config.get_hermes_home", return_value="C:/hermes"
         ):
             new_argv, cwd, env = gw.windowless_gateway_restart_spec(list(argv))
 

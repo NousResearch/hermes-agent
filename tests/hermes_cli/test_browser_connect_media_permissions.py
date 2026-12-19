@@ -29,9 +29,7 @@ def _no_managed(monkeypatch, home):
     monkeypatch.delenv("HERMES_HOME_MODE", raising=False)
     monkeypatch.delenv("HERMES_UID", raising=False)
     monkeypatch.delenv("HERMES_GID", raising=False)
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home)
-
-
+    monkeypatch.setenv("HERMES_HOME", str(home))
 def test_chrome_debug_data_dir_created_owner_only(tmp_path, monkeypatch):
     """A fresh chrome-debug profile dir lands 0700, not the umask-derived 0755."""
     home = tmp_path / "hh"

@@ -512,14 +512,13 @@ def test_home_profile_name_is_cached_per_home_never_across_homes(monkeypatch, tm
         assert home_profile_name() == name
 
 
-def test_an_unresolvable_home_keeps_the_shared_default_key(monkeypatch):
-    import hermes_constants
+def test_an_unresolvable_home_keeps_the_shared_default_key(stub_get_hermes_home):
     from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
     from terminal_backends.config import home_profile_name
 
     def _boom():
         raise RuntimeError("no home")
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", _boom)
+    stub_get_hermes_home(_boom)
     assert home_profile_name() == "default"
     assert _docker_sandbox_dir_candidates()[0] == "default"

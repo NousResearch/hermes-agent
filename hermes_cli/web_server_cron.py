@@ -317,11 +317,20 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
             repeat = normalize_repeat_value(repeat)
         _validate_dashboard_cron_effective_job(
             {"prompt": body.prompt, "skills": skills, "script": script, "no_agent": no_agent})
+        # Optional knobs go to create_job only when sent, so an older client's request (and a
+        # paused draft's replay digest) is unchanged.
+        from cron.job_args import _normalize_deliver_param
+        optional: dict[str, Any] = {}
+        if "failure_deliver" in body.model_fields_set and body.failure_deliver is not None:
+            optional["failure_deliver"] = _normalize_deliver_param(body.failure_deliver)
+        if "reasoning_effort" in body.model_fields_set and body.reasoning_effort is not None:
+            optional["reasoning_effort"] = body.reasoning_effort
         _validate_dashboard_cron_security(profile_name, {
             "prompt": body.prompt,
             "provider": _cron_optional_text(body.provider),
             "base_url": _cron_optional_text(body.base_url, strip_trailing_slash=True),
             "deliver": _cron_optional_text(body.deliver) or "local",
+            "failure_deliver": optional.get("failure_deliver"),
         })
         return _mutate_cron_for_profile(
             profile_name,
@@ -345,6 +354,7 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
             timezone=_cron_optional_text(body.timezone),
             grace_minutes=body.grace_minutes,
             wrap_response=body.wrap_response,
+            **optional,
             **{key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
                if key in body.model_fields_set})
     except HTTPException:

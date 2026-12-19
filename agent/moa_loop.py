@@ -287,7 +287,8 @@ def _slot_runtime(slot: dict[str, Any]) -> dict[str, Any]:
 
 def _auxiliary_picks_pool_key(provider: str, rt: dict[str, Any]) -> bool:
     """True when ``rt``'s key is the pick of a pool the auxiliary layer picks from the same way once the key is
-    left out: the pool is the slot provider's own (a bare ``custom`` slot can resolve a named endpoint's pool,
+    left out: the pool is the one the auxiliary key peek reads for the slot's spelling (``runtime_pool_owner``:
+    an alias with rows of its own peeks its own; a bare ``custom`` slot can resolve a named endpoint's pool,
     which the auxiliary layer would not look up for it), and every row serves the resolved endpoint (the
     auxiliary pick is not endpoint-filtered, so a row bound elsewhere would have its key sent to this URL).
     Anything else keeps the resolved key pinned, as before."""
@@ -295,16 +296,18 @@ def _auxiliary_picks_pool_key(provider: str, rt: dict[str, Any]) -> bool:
     if pool is None or not rt.get("api_key"):
         return False
     from agent.auxiliary_client import _normalize_aux_provider
+    from agent.credential_pool import runtime_pool_owner
+    from hermes_cli.route_identity import normalize_route_base_url as norm
     pool_provider = str(getattr(pool, "provider", "") or "")
-    if pool_provider.startswith("custom") or pool_provider != _normalize_aux_provider(provider):
+    if pool_provider.startswith("custom") or pool_provider != runtime_pool_owner(_normalize_aux_provider(provider), provider):
         return False
-    base = str(rt.get("base_url") or "").rstrip("/")
-    bases = {str(entry.runtime_base_url or "").rstrip("/") for entry in pool.entries()}
+    base = norm(rt.get("base_url"))
+    bases = {norm(entry.runtime_base_url) for entry in pool.entries()}
     if "" in bases and len(bases) > 1:
         # A row without its own URL (a seeded OAuth login) serves the provider's default endpoint.
         from providers import get_provider_profile
         profile = get_provider_profile(pool_provider)
-        bases = (bases - {""}) | {str(getattr(profile, "base_url", "") or "").rstrip("/")}
+        bases = (bases - {""}) | {norm(getattr(profile, "base_url", ""))}
         return bases <= {base}  # an unknown default ("") never matches a resolved URL
     return bases - {""} <= {base}  # rows that all lack a URL serve whatever the resolver resolved
 

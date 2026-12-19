@@ -558,13 +558,15 @@ class CredentialPoolSelectionMixin:
         return entry
 
     def choose(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
-               as_called: AsCalled = None) -> Optional[PooledCredential]:
+               as_called: AsCalled = None, prefer: Optional[str] = None) -> Optional[PooledCredential]:
         """The entry ``select`` would pick now, without counting it, rotating the pool, refreshing a token
         or saving anything; ``commit`` records it once its key is actually used. Under ``random`` a later
-        ``select`` may pick another entry."""
+        ``select`` may pick another entry. ``prefer``, an entry id, wins while it is among the candidates
+        (a side task bills the row its main turn sends)."""
         with self._lock:
             available = _serving(self._available_entries(model=model)[0], endpoint_url, as_called)
-            return self._strategy_pick(available) if available else None
+            return next((e for e in available if e.id == prefer), None) or (
+                self._strategy_pick(available) if available else None)
 
     def commit(self, credential_id: str, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
                as_called: AsCalled = None) -> Optional[PooledCredential]:

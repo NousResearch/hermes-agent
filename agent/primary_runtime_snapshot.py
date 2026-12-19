@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, runtime_entry_owner
+from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, pool_matches_runtime, runtime_entry_owner
 
 
 def _snapshot_primary_runtime(agent):
@@ -54,11 +54,11 @@ def live_pool_entry(agent, rt: dict[str, Any]) -> Any:
     pool, entry_id = getattr(agent, "_credential_pool", None), getattr(agent, "_credential_pool_entry_id", None)
     if pool is None or not entry_id or getattr(agent, "api_key", None) == rt.get("api_key"):
         return None
-    from agent.credential_pool import _pool_keys_for_custom_entry, credential_pool_matches_provider
+    from agent.credential_pool import _pool_keys_for_custom_entry
     if owner := rt.get(SNAPSHOT_OWNER_KEY):
         if str(getattr(pool, "provider", "") or "").strip().lower() not in _pool_keys_for_custom_entry(owner["name"], owner):
             return None
-    elif not credential_pool_matches_provider(pool, rt.get("provider"), base_url=rt.get("base_url")):
+    elif not pool_matches_runtime(pool, rt.get("provider"), rt.get("requested_provider"), rt.get("base_url")):
         return None
     return next((e for e in pool.entries() if getattr(e, "id", None) == entry_id), None)
 

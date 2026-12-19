@@ -216,3 +216,42 @@ def test_idle_expiry_keeps_a_daemon_another_process_is_using(isolated_sessions, 
     timeout[0] = 0
     lifecycle.cleanup_inactive_sessions()
     assert reloaded == ["shared"]
+
+
+def test_a_call_never_starts_beside_an_expiry_stop_in_another_process(isolated_sessions, monkeypatch, tmp_path):
+    """#121095: another Hermes process is stopping the daemon (it holds the expiry gate through its --reload).
+    A call that cannot get the gate in time returns a retryable error and never runs; once the stop is
+    over the same call runs."""
+    import json
+    import subprocess
+    import sys
+
+    from tools import browser_harness_lease
+
+    monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:47001")
+    monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
+    ran = tmp_path / "ran"
+    cli = tmp_path / "harness_stand_in.py"
+    cli.write_text(f"import sys\nsys.stdin.read()\nopen({str(ran)!r}, 'a').write('x')\nprint('ok')\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(cli)])
+    for name in ("_driven_daemons", "_daemon_calls_in_flight", "_daemon_last_use"):
+        monkeypatch.setattr(bu_cli, name, {}, raising=False)
+    monkeypatch.setattr(browser_harness_lease, "_GATE_WAIT_S", 0.5)
+    assert json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))["success"] is True
+    [daemon] = list(bu_cli._driven_daemons)
+    ran.unlink()
+    pid_file = bu_cli.harness_pid_file(bu_cli.daemon_env(bu_cli._base_subprocess_env(), daemon))
+    stopper = subprocess.Popen(  # a second Hermes process inside its expiry window, mid-stop
+        [sys.executable, "-c", "import sys; from pathlib import Path; from tools import browser_harness_lease as l\n"
+         f"with l.expiry_window(Path({str(pid_file)!r}), 0) as idle:\n    print(idle, flush=True); sys.stdin.read()"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(Path(bu_cli.__file__).parents[1]))
+    try:
+        assert stopper.stdout.readline().strip() == "True"
+        result = json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))
+        assert result.get("retryable") is True and "Retry" in result["error"]
+        assert not ran.exists(), "the call ran beside the stop"
+    finally:
+        stopper.communicate("", timeout=30)
+    assert json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))["success"] is True
+    assert ran.exists()

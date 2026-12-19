@@ -22,7 +22,7 @@ from hermes_cli.bundle_migration.launchers import (
     is_repairable_managed_shim,
     is_valid_source_checkout,
 )
-from hermes_cli.bundle_migration.live_cli import find_running_source_cli_pids
+from hermes_cli.bundle_migration.live_cli import find_running_source_cli
 from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
 from hermes_cli.bundle_migration.pending_state import load_pending_reregister_services
 from hermes_cli.bundle_migration.services import (
@@ -212,8 +212,8 @@ def inspect_source_install(
         reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
         git_state = replace(git_state, safe_to_delete=False, safe_to_switch=False, keep_reasons=reasons)
     running_pids = tuple(find_running_source_gateway_pids(source_root, home, platform=plat))
-    dashboard_pids, update_pids = find_running_source_cli_pids(source_root, home, platform=plat)
-    running_start_times = capture_pid_start_times((*running_pids, *dashboard_pids))
+    dashboard_pids, update_pids, dashboard_started = find_running_source_cli(source_root, home, platform=plat)
+    running_start_times = capture_pid_start_times(running_pids)
     live_units = tuple(collect_live_work_units(home)) if running_pids else ()
     cli_shims = tuple(str(p) for p in find_source_cli_shims(source_root, home, platform=plat))
     gui_leftovers = tuple(
@@ -244,4 +244,5 @@ def inspect_source_install(
         running_gateway_start_times=running_start_times,
         running_dashboard_pids=tuple(dashboard_pids),
         running_update_pids=tuple(update_pids),
+        running_dashboard_start_times=tuple(sorted(dashboard_started.items())),
     )

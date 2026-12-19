@@ -10,6 +10,7 @@ Never calls ``hermes_cli.uninstall._perform_uninstall`` wholesale:
 
 from __future__ import annotations
 
+import contextlib
 from contextlib import suppress
 import os
 from pathlib import Path
@@ -562,6 +563,43 @@ def _cleanup_dangling_artifacts_only(
     )
 
 
+_CUSTODY: list = []  # the updater checkout lock this migration holds, released before the checkout goes
+
+
+@contextlib.contextmanager
+def _checkout_custody(home: Path, source_root: Path | None, running_bundle_root: Path | None, platform: str | None):
+    """Hold the source checkout's updater lock (``hermes_cli.update_lock``) for the whole handoff, so a
+    `hermes update` of the old install cannot start during it; yields a refusal when an update holds it."""
+    from hermes_cli.bundle_migration.inspect import detect_source_root
+    from hermes_cli.update_lock import UpdateLock
+
+    root, _via, _dangling = detect_source_root(home, running_bundle_root=running_bundle_root,
+                                               explicit_source_root=source_root, platform=platform)
+    if root is None or not (root / ".git").exists():
+        yield None
+        return
+    lock = UpdateLock(install_root=root)
+    if not lock.acquire_checkout(root):
+        holder = lock.holder
+        yield MigrationResult(
+            ok=False, status="refused", source_root=str(root), deleted_checkout=False,
+            error=("Your previous Hermes install is updating right now"
+                   + (f" (process {holder.pid})" if holder is not None and holder.pid else "")
+                   + ". Let it finish, then reopen Hermes to switch to this app. Nothing was changed."),
+        )
+        return
+    _CUSTODY.append(lock)
+    try:
+        yield None
+    finally:
+        _release_checkout_custody()
+
+
+def _release_checkout_custody() -> None:
+    while _CUSTODY:
+        _CUSTODY.pop().release()
+
+
 def migrate_from_source(
     *,
     source_root: Path | None = None,
@@ -592,7 +630,10 @@ def migrate_from_source(
         else get_default_hermes_root().resolve()
     )
     try:
-        with bundle_migration_lock(lock_home):
+        with bundle_migration_lock(lock_home), _checkout_custody(
+                lock_home, source_root, running_bundle_root, platform) as busy:
+            if busy is not None:
+                return busy
             return _migrate_from_source_locked(
                 source_root=source_root,
                 hermes_home=lock_home,
@@ -664,18 +705,18 @@ def _stop_source_dashboards(
     platform: str,
     stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None,
 ) -> list[int]:
-    """The old dashboard serves the old layout to whatever opens it (the Start-menu entry, #125437 V). It
-    stops after the gateways, identity-checked the same way, without their planned-stop marker."""
+    """The old dashboard serves the old layout to whatever opens it (the Start-menu entry, #125437 V). It is
+    stopped after the gateways by the same matcher that found it (``live_cli``), each PID alone."""
+    from hermes_cli.bundle_migration.live_cli import stop_source_dashboards
+
     pids = inspection.running_dashboard_pids
     if not pids:
         return []
     if stop_pids_fn is not None:
         return stop_pids_fn(pids, home, warnings)
-    return _stop_source_gateway_pids(
-        pids, home, warnings, source_root=source_root,
-        expected_start_times=dict(inspection.running_gateway_start_times), platform=platform,
-        planned_stop_markers=False,
-    )
+    return stop_source_dashboards(pids, source_root, home, warnings,
+                                  expected_start_times=dict(inspection.running_dashboard_start_times),
+                                  platform=platform)
 
 
 def _migrate_from_source_locked(
@@ -914,6 +955,7 @@ def _migrate_from_source_locked(
     deleted_checkout = False
     removed_runtimes: list[str] = []
     if delete_checkout and inspection.can_delete_checkout:
+        _release_checkout_custody()  # its lock file lives in the checkout's git directory
         try:
             deleted_checkout = bool(_remove_path_safe(target_root))
         except OSError as exc:

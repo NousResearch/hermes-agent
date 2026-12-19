@@ -109,6 +109,7 @@ class SourceInstallInspection:
     # Live `hermes dashboard` / `hermes update` processes started from the checkout (#125437 facet V).
     running_dashboard_pids: tuple[int, ...] = ()
     running_update_pids: tuple[int, ...] = ()
+    running_dashboard_start_times: tuple[tuple[int, float], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -326,13 +326,8 @@ def _stop_source_gateway_pids(
     allowed_roots_by_pid: Mapping[int, Sequence[Path]] | None = None,
     expected_start_times: Mapping[int, float | None] | None = None,
     platform: str | None = None,
-    planned_stop_markers: bool = True,
 ) -> list[int]:
-    """Stop running source-owned gateway processes cleanly (planned-stop marker + SIGTERM + bounded kill).
-
-    *planned_stop_markers* False stops a non-gateway process (a source dashboard) the same identity-checked
-    way without touching the home's one gateway stop marker, which a gateway still draining reads; Windows
-    sends such a process no signal before the force stop, so it skips the drain grace too."""
+    """Stop running source-owned gateway processes cleanly (planned-stop marker + SIGTERM + bounded kill)."""
     if not pids:
         return []
     from gateway.status import _pid_exists, terminate_pid
@@ -365,8 +360,7 @@ def _stop_source_gateway_pids(
         if action != "signal":
             continue
         targets.append((pid, start_time))
-        if planned_stop_markers:
-            _write_planned_stop_markers(pid, start_time, hermes_home)
+        _write_planned_stop_markers(pid, start_time, hermes_home)
         if os.name != "nt":
             try:
                 terminate_pid(pid, expected_start_time=start_time)
@@ -375,7 +369,7 @@ def _stop_source_gateway_pids(
             except (PermissionError, OSError) as exc:
                 warnings.append(f"Could not terminate gateway PID {pid}: {exc}")
 
-    grace_end = time.monotonic() + (_STOP_GRACE_S if planned_stop_markers or os.name != "nt" else 0)
+    grace_end = time.monotonic() + _STOP_GRACE_S
     while time.monotonic() < grace_end:
         if all(not _pid_exists(pid) for pid, _ in targets):
             break

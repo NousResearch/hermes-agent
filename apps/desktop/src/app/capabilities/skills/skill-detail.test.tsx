@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
 import { queryClient } from '@/lib/query-client'
+import type * as HubActions from '@/store/hub-actions'
 import type { SkillInfo } from '@/types/hermes'
 
 import { SkillDetail } from './skill-detail'
@@ -12,11 +13,24 @@ import { skillsQueryKey } from './skills-data'
 
 const setSkillLocked = vi.fn()
 const notifyError = vi.fn()
+const getSkillHubUpdates = vi.fn()
+const updateHubSkill = vi.fn()
+const uninstallHubSkill = vi.fn()
+const confirm = vi.fn()
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   getSkillContent: async (name: string) => ({ content: `---\nname: ${name}\n---\n\n# body\n`, name, path: '' }),
+  getSkillHubUpdates: (profile?: unknown) => getSkillHubUpdates(profile),
   setSkillLocked: (name: string, locked: boolean, profile?: unknown) => setSkillLocked(name, locked, profile)
+}))
+
+vi.mock('@/store/confirm', () => ({ confirm: (...args: unknown[]) => confirm(...args) }))
+
+vi.mock('@/store/hub-actions', async importOriginal => ({
+  ...(await importOriginal<typeof HubActions>()),
+  uninstallHubSkill: (...args: unknown[]) => uninstallHubSkill(...args),
+  updateHubSkill: (...args: unknown[]) => updateHubSkill(...args)
 }))
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: (...args: unknown[]) => notifyError(...args) }))
@@ -83,5 +97,98 @@ describe('SkillDetail lock control', () => {
     await waitFor(() => expect(notifyError).toHaveBeenCalled())
     expect(lockedOf('mine')).toBe(true)
     expect(screen.getByRole('button', { name: /locked/i }).getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('SkillDetail hub actions', () => {
+  beforeEach(() => {
+    for (const fn of [setSkillLocked, notifyError, getSkillHubUpdates, updateHubSkill, uninstallHubSkill, confirm]) {
+      fn.mockReset()
+    }
+
+    getSkillHubUpdates.mockResolvedValue({ updates: [] })
+    updateHubSkill.mockResolvedValue(undefined)
+    uninstallHubSkill.mockResolvedValue(undefined)
+    queryClient.clear()
+  })
+
+  afterEach(() => cleanup())
+
+  const hubSkill = (name = 'anatomy'): SkillInfo => ({
+    category: 'x',
+    description: '',
+    enabled: true,
+    name,
+    provenance: 'hub'
+  })
+
+  it('offers a real Update button for a hub skill with an update, scoped to that skill', async () => {
+    getSkillHubUpdates.mockResolvedValue({ updates: [{ identifier: 'o/anatomy', name: 'anatomy', source: 'github' }] })
+    seed(hubSkill())
+    renderDetail('anatomy')
+
+    const update = await screen.findByRole('button', { name: /update: anatomy/i })
+    fireEvent.click(update)
+
+    expect(updateHubSkill).toHaveBeenCalledWith('anatomy', PROFILE)
+  })
+
+  it('hides Update when upstream has no newer version or the update is for another skill', async () => {
+    getSkillHubUpdates.mockResolvedValue({ updates: [{ identifier: 'o/other', name: 'other', source: 'github' }] })
+    seed(hubSkill())
+    renderDetail('anatomy')
+
+    await waitFor(() => expect(getSkillHubUpdates).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: /update/i })).toBeNull()
+  })
+
+  it('reports a failed update', async () => {
+    getSkillHubUpdates.mockResolvedValue({ updates: [{ identifier: 'o/anatomy', name: 'anatomy', source: 'github' }] })
+    updateHubSkill.mockRejectedValue(new Error('scan blocked'))
+    seed(hubSkill())
+    renderDetail('anatomy')
+
+    fireEvent.click(await screen.findByRole('button', { name: /update: anatomy/i }))
+    await waitFor(() => expect(notifyError).toHaveBeenCalled())
+  })
+
+  it('confirms before uninstalling a hub skill, then uninstalls it by name', async () => {
+    confirm.mockResolvedValue(true)
+    seed(hubSkill())
+    renderDetail('anatomy')
+
+    fireEvent.click(screen.getByRole('button', { name: /remove: anatomy/i }))
+
+    await waitFor(() => expect(uninstallHubSkill).toHaveBeenCalled())
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ destructive: true }))
+    expect(uninstallHubSkill.mock.calls[0]?.[1]).toBe('anatomy')
+    expect(uninstallHubSkill.mock.calls[0]?.[2]).toBe(PROFILE)
+    // The removed skill leaves the list cache immediately.
+    await waitFor(() =>
+      expect(queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(PROFILE))?.some(r => r.name === 'anatomy')).toBe(
+        false
+      )
+    )
+  })
+
+  it('does nothing when the uninstall confirmation is declined', async () => {
+    confirm.mockResolvedValue(false)
+    seed(hubSkill())
+    renderDetail('anatomy')
+
+    fireEvent.click(screen.getByRole('button', { name: /remove: anatomy/i }))
+
+    await waitFor(() => expect(confirm).toHaveBeenCalled())
+    expect(uninstallHubSkill).not.toHaveBeenCalled()
+  })
+
+  it.each(['bundled', 'agent', 'external'] as const)('offers no hub Update/Remove for %s skills', async provenance => {
+    seed({ ...hubSkill('mine'), provenance })
+    renderDetail('mine')
+
+    await screen.findByRole('button', { name: /lock/i })
+    expect(getSkillHubUpdates).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /remove: mine/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /update: mine/i })).toBeNull()
   })
 })

@@ -181,6 +181,11 @@ export function updateHubSkills(profile?: ProfileScope): Promise<void> {
   return runHubAction(UPDATE_ALL_KEY, 'update', () => updateSkillsFromHub(profile), profile)
 }
 
+/** Update one installed hub skill by name; its own key keeps the fleet-wide "Update installed" state untouched. */
+export function updateHubSkill(name: string, profile?: ProfileScope): Promise<void> {
+  return runHubAction(`update:${name}`, 'update', () => updateSkillsFromHub(profile, name), profile)
+}
+
 export function closeHubLog(): void {
   $hubActiveLog.set(null)
 }

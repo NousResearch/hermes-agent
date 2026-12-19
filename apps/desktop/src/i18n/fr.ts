@@ -1047,7 +1047,7 @@ export const frOverrides = {
         lockedDesc:
           "Détecté. L'agent vous demandera de le déverrouiller lorsqu'il en a besoin, ou déverrouillez maintenant.",
         unlockedDesc:
-          "Déverrouillé pour cette session. Se verrouille automatiquement après 30 minutes d'inactivité ou lorsque Hermes se ferme.",
+          'Se verrouille 30 minutes après la dernière utilisation d’un identifiant. Reste déverrouillé au redémarrage de l’application pour que les tâches planifiées et les chats gardent accès aux identifiants. Sélectionnez Verrouiller pour couper l’accès immédiatement.',
         statusLocked: 'Verrouillé',
         statusNotDetected: 'Non détecté',
         statusOff: 'Désactivé',

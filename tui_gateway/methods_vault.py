@@ -113,12 +113,8 @@ def _(rid, params: dict) -> dict:
 @method("vault.unlock")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
-    """Unlock a manager with the master password typed in the Settings dialog (consumed by the CLI on stdin).
-    The app owns this unlock: it ends once no app is connected (``app_vault_lock.py``)."""
+    """Unlock a manager with the master password typed in the Settings dialog (consumed by the CLI on stdin)."""
     from agent.vault_backends import enabled_backends
-    from agent.vault_backends.unlock import owned_by_app
-    from tui_gateway import app_vault_lock
-    from tui_gateway.transport import current_transport
 
     name = str(params.get("name") or "")
     password = str(params.get("password") or "")
@@ -128,9 +124,7 @@ def _(rid, params: dict) -> dict:
     if not password:
         return _err(rid, 5095, "master password is required")
     try:
-        app_vault_lock.unlock_started(current_transport())
-        with owned_by_app():
-            backend.unlock(password)  # type: ignore[attr-defined]
+        backend.unlock(password)  # type: ignore[attr-defined]
     except Exception as e:
         return _err(rid, 5095, str(e).replace(password, "[REDACTED]"))
     finally:

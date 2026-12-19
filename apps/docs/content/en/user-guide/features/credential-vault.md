@@ -124,11 +124,10 @@ is ever typed as browser input.
 
 - **Desktop → Settings → Passwords & Logins**: everything saved, the detected
   password managers with Unlock/Lock, Add, Remove. A manager unlocked here locks
-  again after 30 minutes without a login being used (opening this page does not
-  count), and 20 seconds after the last Hermes app or Webapp tab disconnects from
-  the gateway, even though the gateway keeps running in the background. Scheduled
-  jobs and messaging chats served by that gateway can use it only until then;
-  after that, one that cannot show the unlock prompt reports the manager as locked.
+  30 minutes after the last use of a login. Browsing this page doesn’t reset the
+  timer. While the gateway keeps running, the manager stays unlocked across app
+  restarts so scheduled jobs and chats can still use it. Select **Lock** to end
+  access immediately.
 - **CLI**: `hermes vault list`, `hermes vault add`, `hermes vault rm <handle>`,
   `hermes vault sources`, `hermes vault key`.
 

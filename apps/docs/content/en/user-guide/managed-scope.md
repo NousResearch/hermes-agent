@@ -226,15 +226,31 @@ Sessions without the local-only mark are never affected.
 
 Pinned in the managed `config.yaml`, the value wins over the user's own
 `privacy.restricted_inference`, and the managed `restricted_destinations`
-replace the user's list, so a personal setting can only add restriction. If a
+replace the user's list, so a personal setting can only add restriction. A
+managed pin that omits `restricted_destinations` allows loopback only, whatever
+the user's own list says. If a
 managed `config.yaml` exists but cannot be read, local-only sessions may only
 reach loopback endpoints until it is fixed; reading and exporting sessions
 locally keep working.
 
-This rule covers the turn's own model requests (and side questions). It does
-not classify content by itself: only sessions someone marked local-only are
-protected. Auxiliary tasks (title generation, compression summaries, vision)
-and the `codex_app_server` runtime are not checked by it yet.
+The same rule covers the other ways a local-only session's text can reach a
+model:
+
+- **Auxiliary requests** made for the session (automatic titles, compression
+  summaries, vision and other auxiliary tasks) are checked on every attempt,
+  fallbacks included. A refused title keeps the instant title; a refused
+  compression summary still compacts, using a local fallback route if one is
+  configured or a static marker.
+- **`codex_app_server` runtime:** Hermes cannot establish where the Codex
+  subprocess sends a turn, so a local-only session is refused before anything
+  is handed to it.
+- **`session_search`** run from a session that is not itself local-only omits
+  local-only sessions from its results (`restricted_omitted` counts them) and
+  refuses to read one.
+
+It does not classify content by itself: only sessions someone marked
+local-only are protected. Auxiliary work started outside a session's turn
+(cron jobs, gateway idle work) has no session to check and is not covered.
 
 ## Security model and limitations (v1)
 

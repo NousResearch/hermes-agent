@@ -73,7 +73,10 @@ def test_scope_and_adoption(tmp_path, target):
         ("0.22.6", "{}", "notgithub", False),
         ("0.23.6", "{}", "gemini", False),
         ("1.0.0", "{}", "gemini", True),
-        ("1.0.1", "custom_providers: [{name: gemini, base_url: local}]", "gemini", False),
+        # r4 #8: a legacy entry without a valid URL is not in the compatible view and shadows nothing.
+        ("1.0.1", "custom_providers: [{name: gemini, base_url: local}]", "gemini", True),
+        # A noncanonical alias that names the user's own endpoint is not Copilot use.
+        ("0.22.6", "custom_providers: [{name: GitHub, base_url: 'https://proxy.test'}]", "github", False),
         ("1.0.2", "model: {base_url: 'https://generativelanguage.googleapis.com/openai'}", "", False),
         ("1.0.2", "model: {base_url: 'https://aiplatform.googleapis.com'}", "", True),
     ],
@@ -563,8 +566,6 @@ def test_unresolved_creation(tmp_path):
 @pytest.mark.parametrize(
     "dotenv",
     [
-        b"AGENT_BROWSER_ENGINE=chr#ome\n",
-        b"AGENT_BROWSER_ARGS='a\nb'\n",
         b"AGENT_BROWSER_HEADED=${MISSING}\n",
         b"AGENT_BROWSER_PROFILE=relative\n",
     ],
@@ -581,11 +582,31 @@ def test_uncarried_browser_setting_withholds_creation(tmp_path, dotenv):
     assert not (root / "config.yaml").exists()
 
 
+@pytest.mark.parametrize(
+    "dotenv,browser",
+    [
+        (b"AGENT_BROWSER_ENGINE=chr#ome\n", None),
+        (b"AGENT_BROWSER_ARGS='a\nb'\n", {"chromium_args": ["a", "b"]}),
+        (b"AGENT_BROWSER_ENGINE=chrome # note\n", {"engine": "chrome"}),
+        (b'AGENT_BROWSER_ARGS="--a\\n--b"\n', {"chromium_args": ["--a", "--b"]}),
+    ],
+)
+def test_local_browser_setting_is_carried(tmp_path, dotenv, browser):
+    # r1 #9, r2 #7, r3 #16: the first stamp moves what the home's own dotenv layer resolves to
+    # (v0.22.6 hermes_cli/config_migrations_browser.py:22-60): an inline comment, a quoted multi-line
+    # value or an escape is the parser's, not unknown provenance. `chr#ome` is a value, not an engine.
+    root = tmp_path / "home"
+    (root / "plugins/camofox").mkdir(parents=True)
+    (root / ".env").write_bytes(b"CAMOFOX_URL=x\n" + dotenv)
+    assert run_owed(root, "0.22.6") == []
+    assert yaml.safe_load((root / "config.yaml").read_bytes()).get("browser") == browser
+
+
 def test_publication():
     from hermes_upgrade.passes.registry import coverage
 
     complete = [t for t in TARGETS if "left-core" in coverage()[t].implemented_passes]
-    assert complete == list(RELEASES[RELEASES.index("0.21.6") : RELEASES.index("0.22.5") + 1])
+    assert complete == list(TARGETS)
 
 
 @pytest.mark.parametrize(

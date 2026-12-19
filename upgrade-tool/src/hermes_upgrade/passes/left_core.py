@@ -4,8 +4,11 @@ v0.21.6 hermes_cli/source_build.py:200-205 and hermes_cli/left_core_migration.py
 345-358; v1.0.2 hermes_cli/left_core_migration/migrate.py:271-326,525-542. No live install.
 """
 
+import codecs
+import io
 from contextlib import contextmanager
 from copy import deepcopy
+from pathlib import PurePosixPath
 
 from ruamel.yaml import YAMLError
 
@@ -15,10 +18,12 @@ from hermes_upgrade.lib import envfile
 from hermes_upgrade.lib.release_data import defaults
 from hermes_upgrade.lib.writers import config as writer
 from hermes_upgrade.lib.writers import since
+from hermes_upgrade.passes import left_core_routes as routes
 from hermes_upgrade.passes.api import Binding, Member, NoticePredicate
-from hermes_upgrade.passes.browser_env import local_values, moves
+from hermes_upgrade.passes.browser_env import moves
 from hermes_upgrade.passes.left_core_memory import (
     INSTALLED,
+    SCOPED,
     USED,
     Memory,
     State,
@@ -33,12 +38,8 @@ from hermes_upgrade.passes.scoped_write import stage
 from hermes_upgrade.routines import left_core_preserve_scope, left_core_record_existing_install
 
 CANDIDATES = (*left_core_preserve_scope.VARIANTS, *left_core_record_existing_install.VARIANTS)
-# Published only where the author's report claims the tested local contract complete (targets
-# 0.21.6..0.22.5). The variants from 0.22.6 on are implemented and unit-tested but have known gaps
-# (first-stamp browser paths, provider route resolution, unfinished plugin identity: card report,
-# c-left-core/REPORT.md section 7); leaving them unregistered keeps the pass incomplete at those targets.
-_PUBLISHED = frozenset({"0.21.6", "0.21.7", "0.22.0", "0.22.5"})
-VARIANTS = tuple(v for v in CANDIDATES if v.since in _PUBLISHED)
+# Every variant is published, 0.21.6..1.0.2 (SK01; the later targets' tag audit is in the SK01 HANDOFF).
+VARIANTS = CANDIDATES
 CONFIG = "config.yaml"
 
 
@@ -67,7 +68,10 @@ def snapshot(ctx: StepContext, member: Member, machine: Machine) -> tuple[dict, 
         raw = None
     if raw is None or (original is None and home.exists(CONFIG)):
         return {}, Memory(original, {}, {}, {}, frozenset(), False)
-    config = effective.read_home(ctx.target, home, machine)
+    later = since(ctx.target, "0.22.6")
+    # From 0.22.6 every setting the rows read comes through the gateway loader's view (routes.gateway_view).
+    config = routes.gateway_view(ctx.target, home, machine) if later else effective.read_home(
+        ctx.target, home, machine)
     # v1.0.2 hermes_cli/env_loader.py:539-555: managed layer sees own. HASS reads own only.
     data = home.read_bytes(".env") if home.is_file(".env") else b""
     admin = machine.managed_file(".env") or b""
@@ -76,20 +80,76 @@ def snapshot(ctx: StepContext, member: Member, machine: Machine) -> tuple[dict, 
         memory.error = (f"{layer_name}: NUL bytes or a UTF-16 encoding make the release's reading depend on "
                         "the update's launch home; left unconverted.")
         return {}, memory
-    env = layer(envfile.bindings(data, ctx.target), ctx.target)
+    data, admin = _decoded(ctx.target, data), _decoded(ctx.target, admin)
+    elsewhere = since(ctx.target, "0.23.4") and _runs_elsewhere(ctx, home)
+    # v1.0.1 hermes_cli/env_loader.py:570-575: a home a plugin runs elsewhere has no dotenv layer of its own
+    # in the resolver (the managed layer stays); v1.0.0 and earlier still read it (:744 only gates the load).
+    own = b"" if elsewhere and since(ctx.target, "1.0.1") else data
+    env = layer(envfile.bindings(own, ctx.target), ctx.target)
     managed = layer(envfile.bindings(admin, ctx.target, env), ctx.target)
     managed.pop("HASS_TOKEN", None)
     env.update(managed)
     browser = {}
-    if original is None and since(ctx.target, "0.22.6"):
+    if original is None and later:
         # v0.22.6 hermes_cli/config_version_stamp.py:78-94 note_first_stamp moves AGENT_BROWSER_* with
         # the first stamp (config_migrations_browser.py:22-60); None withholds the creation (C52).
-        browser = moves(env, local_values(home, machine, ctx.target), machine)
+        browser = moves(env, _local_values(own, admin, machine, ctx.target), machine)
     valid = config is not effective.NOT_REPRODUCIBLE and config is not effective.UNRESOLVED
     pins = effective.managed_keys(ctx.target, machine.managed_file(CONFIG))
-    local = secrets(data, ctx.target)
-    memory = Memory(original, raw, config, env, pins, valid, browser=browser, secrets=local)
+    # v0.23.4 agent/secret_scope.py:409-412 (v1.0.2 hermes_cli/profile_env.py:164-166): the profile
+    # tokenizer reads a run-elsewhere home's .env as empty (r2 #4).
+    local = {} if elsewhere else secrets(data, ctx.target)
+    memory = Memory(original, raw, config, env, pins, valid, browser=browser, secrets=local,
+                    rows=left_core_record_existing_install.sweep(ctx.target))
     return deepcopy(raw), memory
+
+
+# Copied from hermes-agent v1.0.2 hermes_cli/dotenv_parser.py:21-38 (v1.0.1 same); changes: only the
+# branch lib/envfile does not share. A UTF-16 BOM file that does not decode reads as Latin-1, NULs
+# stripped (r3 #10, r4 #15), where lib/envfile reads it as empty. Earlier targets: unchanged (the
+# UTF-16 case is reported by _repaired_reading).
+def _decoded(target: str, raw: bytes) -> bytes:
+    if not since(target, "1.0.1") or not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw
+    try:
+        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16", newline=None) as f:
+            text = f.read()
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    return text.replace("\x00", "").encode("utf-8")
+
+
+# Copied from hermes-agent v0.23.4 hermes_cli/profiles_run_elsewhere.py:189-235 (`_read_folder`,
+# `_home_readings`, `_entry_in`; v1.0.2 :189-293 same rule); changes: by name only (a marked profile
+# whose home is a link to this one is not followed). The marker is <root>/profiles_run_elsewhere/<id>.json,
+# `default` for the root home; a folder that cannot be listed (other than permission) marks every home.
+def _runs_elsewhere(ctx: StepContext, home: HomeView) -> bool:
+    root, folder = ctx.root, "profiles_run_elsewhere"
+    try:
+        if not root.exists(folder):
+            return False
+        if not root.is_dir(folder):
+            return True
+        names = {PurePosixPath(p).name for p in root.iterdir(folder)}
+    except PermissionError:
+        return False
+    except OSError:
+        return True
+    return f"{'default' if home.is_root else str(home.profile).lower()}.json" in names
+
+
+# The home's own browser bindings the first stamp may carry: its own dotenv layer as the resolver reads it
+# (v0.22.6 hermes_cli/env_loader.py:375-417 `resolve_home_dotenv`), quoted, multi-line or commented values
+# included (r1 #9, r2 #7, r3 #16); a value needing an outside variable is unresolved and not carried; a
+# name the administrator's layer binds is not the home's (its value cannot be copied, C52).
+# Original: replaces browser_env.local_values for left-core (plugin-defaults keeps its own reader).
+def _local_values(own: bytes, admin: bytes, machine: Machine, target: str) -> dict:
+    values = {k: v for k, v in layer(envfile.bindings(own, target), target).items() if isinstance(v, str)}
+    for binding in envfile.bindings(admin, target):
+        values.pop(binding.name, None)
+        if machine.platform.fold_env_keys:
+            values.pop(binding.name.upper(), None)
+    return values
 
 
 # Before 0.22.6 the resolver reads a dotenv as utf-8-sig (latin-1 fallback) with no repair: a NUL stays
@@ -101,9 +161,14 @@ def snapshot(ctx: StepContext, member: Member, machine: Machine) -> tuple[dict, 
 # turn `TERMINAL_\0ENV` into a positive selection. Where the repaired and the unrepaired readings differ the
 # home is reported and left unconverted (SK01); a NUL in a comment changes nothing and is ignored.
 # Original: the layer whose reading depends on the repair, or None.
+# The same holds through 1.0.0: `resolve_home_dotenv` decodes without repair (v0.22.6 env_loader.py:350-364,
+# v0.23.5 :403-417, v1.0.0 :426-436; the repairing `_dotenv_assignments` only feeds the pre-boot bootstrap)
+# and so does the profile tokenizer (v0.23.6 agent/secret_scope.py:341-355, v1.0.0 :392-406). From 1.0.1
+# both read through dotenv_parser.decode_dotenv_bytes, which repairs (v1.0.1 hermes_cli/dotenv_parser.py
+# :21-38).
 def _repaired_reading(target: str, data: bytes, admin: bytes) -> str | None:
-    if since(target, "0.22.6"):
-        return None  # from 0.22.6 the resolver strips NULs itself (v0.22.6 env_loader.py:476)
+    if since(target, "1.0.1"):
+        return None
     for name, raw in ((".env", data), ("The administrator's .env", admin)):
         if raw.startswith((b"\xff\xfe", b"\xfe\xff")) and any(True for _ in envfile.bindings(raw, target)):
             return name
@@ -163,29 +228,22 @@ def save(work: dict, state: State, stopped: bool):
         return
     home, machine, target = state.home, state.machine, state.target
     original = state.extra.original
-    if INSTALLED in state.extra.additions:
-        order = state.extra.order
-        first = state.extra.additions[INSTALLED]
-        earlier = {
-            k: work[k]
-            for k in work
-            if k in state.extra.additions and order.index(state.extra.additions[k]) < order.index(first)
-        }
-        work = {**state.extra.raw, **earlier, INSTALLED: work[INSTALLED], **work}
+    stamp = {}
     if original is None and since(target, "0.22.6"):
         # A withheld first stamp is reported with its home and creates nothing (never a silent skip).
-        work["_config_version"] = defaults(target)["_config_version"]
+        stamp["_config_version"] = defaults(target)["_config_version"]
         try:
             if camofox(state):
-                mark(work, USED, "camofox")
+                mark(stamp, USED, "camofox")
         except Unknown:
             state.hold("C55", f"{CONFIG} not created: the browser selection is unresolved.")
             return
         if state.extra.browser is None:
             state.hold("C52", f"{CONFIG} not created: browser settings cannot be carried exactly.")
             return
-    if state.extra.browser:
-        work["browser"] = state.extra.browser
+        if state.extra.browser:
+            stamp["browser"] = state.extra.browser
+    work = _ordered(work, state, stamp)
     info = home.info(CONFIG)
     image = writer.save(
         target,
@@ -205,12 +263,41 @@ def save(work: dict, state: State, stopped: bool):
         state.hold("left-core", f"{CONFIG}: cannot be written ({type(exc).__name__}); left unconverted.")
 
 
+_ROW_KEYS = (INSTALLED, "known_plugin_toolsets", "agent", SCOPED)
+
+
+# The release writes each row in sweep order (v0.22.6 hermes_cli/left_core_migration.py:896-936,948-958;
+# v1.0.2 left_core_migration/migrate.py:226-234,257-260,284-288,311-314): the receipt, then
+# known_plugin_toolsets, agent and the scope mark, each new key appended (utils.py:666-676 `dst[key] = ...`);
+# the row that creates the file stamps it first (`_stamp_created`: _config_version, then
+# config_version_stamp.note_first_stamp's _left_core_used and browser moves), so those keys follow that
+# row's keys, before any later row's (r1 #8, r2 #8, r3 #17).
+# Original: the two slots' additions put back in that order.
+def _ordered(work: dict, state: State, stamp: dict) -> dict:
+    added: dict[str, list] = {}
+    for key, row in state.extra.additions.items():
+        added.setdefault(row, []).append(key)
+    rank = {k: i for i, k in enumerate(_ROW_KEYS)}
+    result = {k: work[k] for k in state.extra.raw if k in work}
+    for row in (*state.extra.rows, *sorted(added.keys() - set(state.extra.rows))):
+        for key in sorted(added.get(row, ()), key=lambda k: rank.get(k, len(rank))):
+            result.setdefault(key, work[key])
+        if stamp and added.get(row):
+            result.update(stamp)
+            stamp = {}
+    return {**result, **stamp, **work}
+
+
 # Original: one set of refused rows per member invocation (left_core_memory.apply_row).
 def _invocation(ctx: StepContext, member: Member, machine: Machine) -> set:
     return set()
 
 
-BINDING = Binding(open_work, save=save, invocation=_invocation)
+# A row's write can put a later row in use (Camofox turns a string-saved platform list into a list that names
+# Yuanbao, which the next row's use test reads: v0.23.5 hermes_cli/left_core_migration.py:1113-1118,
+# 1206-1210; r2 #2). The release sees it in the same sweep; here the reopened member settles it in the
+# next round, so the work's contents are the progress token (a dict has no default one).
+BINDING = Binding(open_work, save=save, invocation=_invocation, progress_key=repr)
 
 
 # Original: A26 is deliberately non-firing (coordinator ruling on SK08). Its condition is a retained

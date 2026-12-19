@@ -5,12 +5,12 @@ import codecs
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 
 from hermes_upgrade.engine.api import HomeView
 from hermes_upgrade.lib import effective_config as effective
 from hermes_upgrade.lib import envfile, jsonio
 from hermes_upgrade.lib.writers import since
+from hermes_upgrade.passes import left_core_routes as routes
 from hermes_upgrade.passes.api import Deviation, PassState
 
 INSTALLED = "_left_core_installed"
@@ -83,6 +83,8 @@ class Memory:
     valid: bool
     additions: dict = field(default_factory=dict)
     order: tuple = ()
+    rows: tuple = ()  # the target's sweep order (record slot rows), for a sweep the release stops
+    stop: tuple | None = None  # (row the sweep stops at, rows after it), computed once per open
     browser: dict | None = field(default_factory=dict)  # None: first-stamp moves not carried (C52)
     secrets: dict = field(default_factory=dict)  # the home's .env as the profile tokenizer reads it
     rejected: set = field(default_factory=set)  # rows whose write the release refuses (omission guard)
@@ -93,8 +95,8 @@ class Memory:
 type State = PassState[Memory]
 
 
-class Unknown(Exception):
-    """An unresolved input cannot prove a positive or the absence of a veto."""
+# An unresolved input cannot prove a positive or the absence of a veto (shared with the route rows).
+Unknown = routes.Unknown
 
 
 def known(value):
@@ -224,7 +226,11 @@ def listed(state, own, names):
 # without a known match is unknown.
 def plugins(state, key, *names):
     unknown = False
-    for x in items(setting(state, "plugins." + key)):
+    value = setting(state, "plugins." + key)
+    # v0.23.6 hermes_cli/plugin_identity.py:64-68 (v1.0.2 :71-75): list, tuple or set, string entries only;
+    # through v0.23.5 a list (hermes_cli/left_core_migration.py `_plugins_listed`, `str(n) in names`).
+    collections = (list, tuple, set, frozenset) if since(state.target, "0.23.6") else (list,)
+    for x in value if isinstance(value, collections) else ():
         if x is effective.UNRESOLVED or x is effective.NOT_REPRODUCIBLE:
             unknown = True
         elif x in names:
@@ -248,9 +254,88 @@ def either(*tests):
     return False
 
 
+# Old bundled manifest names of the platforms that left core (v1.0.2 hermes_cli/left_core_migration/hints.py
+# :160-165 from rows.py:242-312 plugin_names; the same six rows at v0.23.6 rows.py:225-295).
+_RETIRED = {f"{p}-platform": p for p in ("yuanbao", "dingtalk", "wecom", "weixin", "qqbot", "feishu")}
+
+
+# Copied from hermes-agent v0.23.6 gateway/config.py `platform_value` (v1.0.2 :336-346); changes: a bundled
+# plugin's other manifest name is not resolved (no left-core platform has one).
+def platform_value(key) -> str:
+    if not isinstance(key, str) or not key.strip():
+        return ""
+    value = key.strip().lower()
+    return _RETIRED.get(value, value)
+
+
+class _Malformed(Exception):
+    """`{**extra}` of a non-mapping: the loader's merge raises TypeError."""
+
+
+# Copied from hermes-agent v1.0.2 gateway/config_loader.py:149-176 (identical v0.22.6..v1.0.2 by `ast`);
+# changes: raise _Malformed where the release raises TypeError.
+def _merge(platforms: dict, source) -> None:
+    for key, part in source.items() if isinstance(source, dict) else ():
+        if not isinstance(part, dict):
+            continue
+        existing = platforms.get(key, {})
+        existing = existing if isinstance(existing, dict) else {}
+        old, new = existing.get("extra", {}), part.get("extra", {})
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            raise _Malformed
+        extra = {**old, **new}
+        if "enabled" in part:
+            extra["_enabled_explicit"] = True
+        merged = {**existing, **part}
+        if extra:
+            merged["extra"] = extra
+        platforms[key] = merged
+
+
+# From 0.23.6 the rows read `config_loader.platform_blocks` (v0.23.6 hermes_cli/left_core_migration/
+# homes.py `_merged_platform_block`, same through v1.0.2; v1.0.2 gateway/config_loader.py:670-726): every
+# layer merged by its original key in the loader's order (gateway.json, gateway.platforms, platforms,
+# gateway.<name>), then each key normalized (`platform_value`: case and the retired manifest names) and the
+# LAST block naming the platform taken (r3 #3). A malformed `extra` anywhere in config.yaml's blocks makes
+# the loader drop config.yaml for this read (`with_yaml_fallback`, :545-562): gateway.json alone (r3 #4).
+# Copied from hermes-agent v1.0.2 gateway/config_loader.py:670-726; changes: no managed cross-shape pins
+# (the managed overlay is already in the gateway view), a top-level `<name>:` block bridged as below.
+def gateway_platform(state, name):
+    config = state.extra.config
+    gateway = block(config.get("gateway"))
+    base = block(document(state.home, "gateway.json").get("platforms"))
+    shorthand = {k: v for k, v in gateway.items() if k != "platforms" and isinstance(v, dict)
+                 and (platform_value(k) == name or platform_value(k) in PLATFORMS)}
+    sources = (gateway.get("platforms"), config.get("platforms"), shorthand)
+    platforms, authored, fallback = dict(base), {}, False
+    try:
+        for source in sources:
+            _merge(platforms, source)
+        for source in sources:
+            _merge(authored, source)
+    except _Malformed:
+        platforms, authored, fallback = dict(base), {}, True
+    named = [(k, b) for k, b in platforms.items() if platform_value(k) == name and isinstance(b, dict)]
+    row = dict(named[-1][1]) if named else {}
+    nested = [block(b.get("extra")) for k, b in authored.items() if platform_value(k) == name]
+    nested = nested[-1] if nested else {}
+    nested = {k: v for k, v in nested.items() if k != "_enabled_explicit"}
+    extra = {k: v for k, v in row.items() if k not in ("enabled", "token", "extra")}
+    extra.update(block(row.get("extra")))
+    root = {} if fallback else block(setting(state, name))
+    if "enabled" in root:
+        row["enabled"] = root["enabled"]
+    extra.update({k: v for k, v in root.items() if k not in ("enabled", "token", "extra")})
+    extra.update(block(root.get("extra")))
+    extra.update(nested)
+    return row, extra
+
+
 # gateway/config.py:547-576: fold untyped fields under explicit extra. Only use fields consumed below.
 # Copied from hermes-agent v1.0.2 gateway/config_loader.py:149-183; changes: merge a single platform.
 def platform(state, name):
+    if since(state.target, "0.23.6"):
+        return gateway_platform(state, name)
     row = block(block(document(state.home, "gateway.json").get("platforms")).get(name)).copy()
     authored = {}
     for key in ("gateway.platforms.", "platforms.", "gateway."):
@@ -372,71 +457,89 @@ def on(row):
     return bool(text(row.get("token")))
 
 
-# Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/platform_use.py:44-128; changes:
-# no live scope.
-# Additional field sets :142-182,252-255. WeCom bot and callback share a receipt.
+# Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/platform_use.py:44-87 `platform_in_use`
+# (v0.23.1 hermes_cli/left_core_migration.py:151-174 the same for Yuanbao); changes: no live scope. The
+# credential sets :140-182,252-255. Alternatives are three-valued (r3 #11): a proved one wins over an
+# unresolved sibling. WeCom bot and callback share a receipt.
+_TOOLS = {
+    "yuanbao": ("yuanbao", "hermes-yuanbao"),
+    "feishu": ("feishu_doc", "feishu_drive", "hermes-feishu"),
+    "qqbot": ("hermes-qqbot",),
+    "dingtalk": ("hermes-dingtalk",),
+}
+_CREDENTIALS = {
+    "yuanbao": ((("app_id", "YUANBAO_APP_ID", "YUANBAO_APP_KEY"), ("app_secret", "YUANBAO_APP_SECRET")),),
+    "qqbot": ((("app_id", "QQ_APP_ID"), ("client_secret", "QQ_CLIENT_SECRET")),),
+    # v1.0.2 platform_use.py:252-255: the env pair's fields carry the key "" too, so `extra: {"": x}`
+    # satisfies both (r3 #14).
+    "feishu": ((("", "FEISHU_APP_ID"), ("", "FEISHU_APP_SECRET")), (("app_id",),)),
+    "dingtalk": ((("client_id", "DINGTALK_CLIENT_ID"), ("client_secret", "DINGTALK_CLIENT_SECRET")),),
+    "wecom": ((("bot_id",),), (("bot_id", "WECOM_BOT_ID"), ("secret", "WECOM_SECRET"))),
+    "wecom_callback": (
+        (("corp_id",),),
+        (("apps",),),
+        (("corp_id", "WECOM_CALLBACK_CORP_ID"), ("corp_secret", "WECOM_CALLBACK_CORP_SECRET")),
+    ),
+}
+
+
+def every(*tests):
+    unknown = False
+    for test in tests:
+        try:
+            if not test():
+                return False
+        except Unknown:
+            unknown = True
+    if unknown:
+        raise Unknown
+    return True
+
+
 def adapter(state, name):
     plugin = "wecom" if name == "wecom_callback" else name
     if plugins(state, "disabled", "platforms/" + plugin, plugin + "-platform"):
         return False
     row, extra = platform(state, name)
-
-    def field(key, *names):
-        return text(extra.get(key)) or any(env(state, n) for n in names)
-
     if name == "weixin":
-        account_env = env(state, "WEIXIN_ACCOUNT_ID")
-        token_env = env(state, "WEIXIN_TOKEN")
-        if account_env and token_env:
-            return True
-        account = text(extra.get("account_id")) or account_env
-        explicit = known(extra.get("_enabled_explicit")) or "enabled" in block(state.extra.raw.get(name))
-        if not account or not (
-            ("enabled" in row and on(row)) or (not explicit and (account_env or token_env or field("token")))
-        ):
-            return False
-        if text(row.get("token")) or field("token") or token_env:
-            return True
-        if account.startswith(".") or any(c in account for c in "/\\:\x00"):
-            return False
-        return bool(text(document(state.home, f"weixin/accounts/{account}.json").get("token")))
-    tools = {
-        "yuanbao": ("yuanbao", "hermes-yuanbao"),
-        "feishu": ("feishu_doc", "feishu_drive", "hermes-feishu"),
-        "qqbot": ("hermes-qqbot",),
-        "dingtalk": ("hermes-dingtalk",),
-    }
-    if listed(state, name, tools.get(name, ())) or on(row):
+        return weixin(state, row, extra)
+
+    def present(key, *names):
+        return either(lambda: text(extra.get(key)), *(lambda n=n: env(state, n) for n in names))
+
+    def credentials():
+        return either(*(lambda f=f: every(*(lambda x=x: present(*x) for x in f)) for f in _CREDENTIALS[name]))
+
+    tests = [lambda: listed(state, name, _TOOLS.get(name, ())), lambda: on(row)]
+    if name == "dingtalk":
+        tests.append(lambda: present("webhook_url", "DINGTALK_WEBHOOK_URL"))
+    if "enabled" not in row:
+        tests.append(credentials)
+    return either(*tests)
+
+
+# Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/platform_use.py:100-128 (identical from
+# v0.23.6); changes: none. The token is the first truthy of the block's and extra's, trimmed after (r3 #5);
+# the saved login file is refused only for a separator or leading dot (r3 #6); a NUL cannot name a file
+# (the release's open raises ValueError, caught), nor a colon on Windows (an NTFS stream, not the file).
+def weixin(state, row, extra):
+    account_env, token_env = env(state, "WEIXIN_ACCOUNT_ID"), env(state, "WEIXIN_TOKEN")
+    if account_env and token_env:
         return True
-    if name == "dingtalk" and field("webhook_url", "DINGTALK_WEBHOOK_URL"):
-        return True
-    if "enabled" in row:
+    root = block(state.extra.raw.get("weixin"))
+    explicit = bool(known(extra.get("_enabled_explicit"))) or "enabled" in root
+    account = text(extra.get("account_id")) or account_env
+    token = str(known(row.get("token")) or known(extra.get("token")) or "").strip() or token_env
+    enabled = ("enabled" in row and on(row)) or (
+        not explicit and bool(token_env or account_env or (account and text(extra.get("token")))))
+    if not enabled or not account:
         return False
-    match name:
-        case "yuanbao":
-            return field("app_id", "YUANBAO_APP_ID", "YUANBAO_APP_KEY") and field(
-                "app_secret", "YUANBAO_APP_SECRET"
-            )
-        case "qqbot":
-            return field("app_id", "QQ_APP_ID") and field("client_secret", "QQ_CLIENT_SECRET")
-        case "feishu":
-            return field("app_id") or (env(state, "FEISHU_APP_ID") and env(state, "FEISHU_APP_SECRET"))
-        case "dingtalk":
-            return field("client_id", "DINGTALK_CLIENT_ID") and field(
-                "client_secret", "DINGTALK_CLIENT_SECRET"
-            )
-        case "wecom":
-            return field("bot_id") or (env(state, "WECOM_BOT_ID") and field("secret", "WECOM_SECRET"))
-        case "wecom_callback":
-            return (
-                field("corp_id")
-                or field("apps")
-                or (
-                    env(state, "WECOM_CALLBACK_CORP_ID")
-                    and field("corp_secret", "WECOM_CALLBACK_CORP_SECRET")
-                )
-            )
-    return False
+    if token:
+        return True
+    windows = state.machine.family == "win32"
+    if any(c in account for c in ("/", "\\", "\x00", *(":" if windows else ()))) or account.startswith("."):
+        return False
+    return bool(text(document(state.home, f"weixin/accounts/{account}.json").get("token")))
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/feature_use.py:99-118; changes:
@@ -447,8 +550,11 @@ def camofox(state):
         return False
     if truth(browser.get("use_gateway")):
         return False
-    provider = text(browser.get("cloud_provider")).lower()
-    return provider == "camofox" if provider else bool(env(state, "CAMOFOX_URL"))
+    # v0.22.6 hermes_cli/left_core_migration.py:234-238 (v1.0.2 feature_use.py:114-118): only None is
+    # no selection; `false`, 0 or an empty container stringify to a nonempty one (r1 #2).
+    provider = known(browser.get("cloud_provider"))
+    selected = str(provider).strip().lower() if provider is not None else ""
+    return selected == "camofox" if selected else bool(env(state, "CAMOFOX_URL"))
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/feature_use.py:20-96; changes:
@@ -486,9 +592,11 @@ def uses(state, name, exclude_own):
         case "camofox":
             return camofox(state)
         case "github-copilot" | "google":
-            return provider(state, name)
+            return routes.in_use(name, state.extra.config, document(state.home, "auth.json"),
+                                 document(state.home, "cron/jobs.json").get("jobs"),
+                                 state.extra.env.get, state.target)
         case "wecom":
-            return adapter(state, name) or adapter(state, "wecom_callback")
+            return either(lambda: adapter(state, name), lambda: adapter(state, "wecom_callback"))
         case _:
             return adapter(state, name)
 
@@ -497,6 +605,7 @@ ALIASES = {
     "langfuse": "observability/langfuse",
     "teams-pipeline": "teams_pipeline",
     "google-meet": "google_meet",
+    "google": "model-providers/google",
     **{p: "platforms/" + p for p in ("wecom", "weixin", "yuanbao", "qqbot", "feishu", "dingtalk")},
 }
 
@@ -520,10 +629,27 @@ def present(state, name, placement):
     )
     if not any(state.home.exists(f"cache/{p}-{name}") for p in prefixes):
         return True
-    names = (name,) if placement == 1 else (name, ALIASES.get(name, name))
-    if placement == 2 and ALIASES.get(name, "").startswith("platforms/"):
-        names = (*names, name + "-platform")
+    names = (name,) if placement == 1 else tree_identity(state, name)
     return plugins(state, "enabled", *names) or plugins(state, "disabled", *names)
+
+
+# v0.23.6 hermes_cli/left_core_migration/homes.py `_tree_lists` (v1.0.2 :147-150,206-214): an unfinished
+# tree answers to the names the loader gives it (`plugin_identity.tree_identity`, v1.0.2 :281-291): a
+# loaded winner's manifest identity, else its directory and catalog names with their legacy keys (r3 #1;
+# Google's `model-providers/google` from 1.0.0, r3 #2). The data-only discovery of plugin-defaults
+# (routines/plugins_record_settled_defaults/identity.py, v1.0.x) applies at 0.23.6 as at 1.0.0:
+# v0.23.6 and v1.0.0 hermes_cli/plugin_identity.py are one blob and their bundled manifest sets are equal.
+# Original: the shared reader, keyed by the release whose identity rules match.
+def tree_identity(state, name) -> tuple[str, ...]:
+    from hermes_upgrade.routines.left_core_record_existing_install import tree_names
+
+    rules = state.target if since(state.target, "1.0.0") else "1.0.0"
+    found = tree_names(state.home, rules).get("plugins/" + name)
+    if found is None:
+        found = {name, *([ALIASES[name]] if name in ALIASES else [])}  # the Google row exists from 1.0.0 only
+        if ALIASES.get(name, "").startswith("platforms/"):
+            found.add(name + "-platform")
+    return tuple(sorted(found))
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/migrate.py:142-173; changes: plugin string.
@@ -535,13 +661,50 @@ def mark(raw, key, name):
     raw[key] = sorted({*map(str, items(raw.get(key))), name})
 
 
+THRESHOLDS = {"camofox": 52, "dingtalk": 55, "wecom": 55}
+
+
+# v0.22.6 hermes_cli/left_core_migration.py:837-842,948-955,1069-1075 (v0.23.5 :1083-1088,1216-1223,
+# 1394-1400; v1.0.2 left_core_migration/migrate.py:156-159,298-314,540-546): `_predates_split` catches only
+# (TypeError, ValueError) around int(_config_version), after the row's use test and before its write
+# catch. An infinite stamp on an in-use threshold row escapes to the per-home handler: the rows already
+# written stay, this row and every later row in the sweep are left (r1 #7, r2 #11, r3 #15).
+# Original: (row the sweep stops at, rows after it); an unresolved use of that row may stop it too.
+def sweep_stop(state):
+    if state.extra.stop is None:
+        raw, rows, found = state.extra.raw, state.extra.rows, (None, frozenset())
+        for i, name in enumerate(rows):
+            if (name not in THRESHOLDS or marked(raw, INSTALLED, name) or marked(raw, USED, name)
+                    or "_config_version" not in raw):
+                continue
+            try:
+                int(raw["_config_version"])
+                continue
+            except TypeError, ValueError:
+                continue
+            except OverflowError:
+                pass
+            try:
+                used = uses(state, name, True)
+            except Unknown:
+                used = True
+            if used:
+                found = name, frozenset(rows[i + 1:])
+                break
+        state.extra.stop = found
+    return state.extra.stop
+
+
 def eligible(state, name, exclude_own, placement=None):
     raw = state.extra.raw
     if not state.extra.valid or marked(raw, INSTALLED, name) or name in refused(state):
         return False
-    if placement is None and marked(raw, SCOPED, name):
+    stop, after = sweep_stop(state)
+    if name == stop:
+        return True  # apply_row reports the stop
+    if name in after or (placement is None and marked(raw, SCOPED, name)):
         return False
-    threshold = {"camofox": 52, "dingtalk": 55, "wecom": 55}.get(name)
+    threshold = THRESHOLDS.get(name)
     if threshold and not marked(raw, USED, name):
         if "_config_version" not in raw:
             if threshold == 55:
@@ -550,7 +713,7 @@ def eligible(state, name, exclude_own, placement=None):
             try:
                 if int(raw["_config_version"]) >= threshold:
                     return False
-            except TypeError, ValueError, OverflowError:
+            except TypeError, ValueError:
                 return False
     # A new document must also stamp its pre-split use; an unresolved one is reported at save (C55).
     try:
@@ -580,9 +743,7 @@ def carried(selection, tools, off):
 def disable(raw, name, tools, saved):
     agent = block(raw.get("agent"))
     value = agent.get("disabled_toolsets")
-    disabled = list(map(str, selection(value) or []))
-    if isinstance(value, str) and selection(value) is None and value:
-        disabled = [value]
+    disabled = string_list(value) if value else []
     if name == "camofox":
         for k, v in saved.items():
             selected = selection(v)
@@ -599,6 +760,23 @@ def disable(raw, name, tools, saved):
         return
     agent["disabled_toolsets"] = disabled
     raw["agent"] = agent
+
+
+# Copied from hermes-agent v0.22.6 agent/skill_utils.py:293-309 (v1.0.2 :258-275); changes: a set's
+# members sorted (the release iterates it in hash order). A YAML !!set loads as one (hermes_yaml.py safe).
+def string_list(value) -> list[str]:
+    if isinstance(value, str):
+        if value.strip().startswith("["):
+            try:
+                parsed = ast.literal_eval(value.strip())
+            except ValueError, SyntaxError:
+                parsed = None
+            if isinstance(parsed, list):
+                return [str(item) for item in parsed]
+        return [value]
+    if isinstance(value, set | frozenset):
+        return sorted(map(str, value))
+    return [str(item) for item in value] if isinstance(value, list | tuple) else []
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/migrate.py:234-257; changes: scope slot only.
@@ -624,135 +802,6 @@ def preserve(raw, name):
         raw["known_plugin_toolsets"] = known_tools
     disable(raw, name, tools, saved)
     mark(raw, SCOPED, name)
-
-
-# Copied from hermes-agent v1.0.2 hermes_cli/auth.py:280-312; changes: persisted strings only.
-def usable(value):
-    value = text(value).lower()
-    if len(value) < 4 or value in {
-        "changeme",
-        "your_api_key",
-        "your_api_key_here",
-        "your-api-key",
-        "placeholder",
-        "example",
-        "dummy",
-        "null",
-        "none",
-    }:
-        return False
-    if value.startswith("your_") and value.endswith("_here"):
-        return False
-    for prefix in ("sk-", "ghp_", "hf_"):
-        if value.startswith(prefix) and set(value[len(prefix) :]) == {"x"}:
-            return False
-    return set(value) - set(" -_") != {"x"}
-
-
-# Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/provider_use.py:15-108; changes:
-# stored slots.
-def routes(state):
-    def chain(value):
-        return [value] if isinstance(value, dict) else items(value)
-
-    slots = [
-        block(setting(state, "model")),
-        *chain(setting(state, "fallback_providers")),
-        *chain(setting(state, "fallback_model")),
-        *block(setting(state, "auxiliary")).values(),
-        {"provider": setting(state, "cron.model_provider")},
-    ]
-    delegation = block(setting(state, "delegation"))
-    delegates = [delegation]
-    for backend in block(delegation.get("backends")).values():
-        delegates.extend(items(block(backend).get("options")))
-    for route in delegates:
-        slots.extend([route, *chain(block(route).get("fallback_providers"))])
-    for preset in block(setting(state, "moa.presets")).values():
-        slots.extend([*items(block(preset).get("reference_models")), block(preset).get("aggregator")])
-    slots.extend(items(document(state.home, "cron/jobs.json").get("jobs")))
-    custom = setting(state, "custom_providers")
-    entries = items(custom).copy()
-    for source in (custom, setting(state, "providers")):
-        entries.extend({"name": key, **block(value)} for key, value in block(source).items())
-    shadow = set()
-    for entry in map(block, entries):
-        if url := text(entry.get("base_url")):
-            slots.append({"base_url": url})
-            shadow.update(text(entry.get(k)).lower() for k in ("name", "provider_key"))
-    return list(map(block, slots)), shadow
-
-
-# Copied from hermes-agent v1.0.2 agent/gemini_urls.py:62-67; changes: inline Vertex Express (:24-30).
-def native(url):
-    return not url.endswith("/openai") and (
-        "generativelanguage.googleapis.com" in url
-        or ("aiplatform.googleapis.com" in url and "/endpoints/" not in url)
-    )
-
-
-# Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/provider_use.py:113-188; changes:
-# local env only.
-# v0.22.6 hermes_cli/left_core_migration.py:339-348,514,590; include hosts even without a named provider.
-def provider(state, name):
-    slots, shadow = routes(state)
-    auth = document(state.home, "auth.json")
-    primary = env(state, "HERMES_INFERENCE_PROVIDER").lower()
-    chosen = {text(row.get("provider")).lower() for row in slots}
-    chosen.update((primary, text(auth.get("active_provider")).lower()))
-    chosen -= shadow
-    urls = {text(row.get("base_url")).lower().rstrip("/") for row in slots}
-    if name == "github-copilot":
-        if chosen & {
-            "copilot",
-            "github-copilot",
-            "github-models",
-            "github-model",
-            "github",
-            "copilot-acp",
-            "github-copilot-acp",
-            "copilot-acp-agent",
-        }:
-            return True
-        for url in urls:
-            try:
-                host = urlsplit(url).hostname or ""
-            except ValueError:
-                continue
-            if any(
-                host == domain or host.endswith("." + domain)
-                for domain in ("githubcopilot.com", "models.github.ai")
-            ):
-                return True
-        return False
-    if chosen & {
-        "gemini",
-        "google",
-        "google-gemini",
-        "google-ai-studio",
-        "google-ai-ultra",
-        "google-account",
-        "solstice",
-        "solstice-oauth",
-    } or any(map(native, urls)):
-        return True
-    if primary not in ("", "auto"):
-        return False
-    for key in ("model.provider", "model.base_url"):
-        if effective.lookup(state.extra.raw, key) is not None or key in state.extra.pins:
-            value = text(setting(state, key)).lower()
-            if value and not (key == "model.provider" and value == "auto"):
-                return False
-    pool = block(auth.get("credential_pool"))
-    if any(
-        usable(block(row).get(key))
-        for row in items(pool.get("openrouter"))
-        for key in ("api_key", "access_token", "agent_key")
-    ):
-        return False
-    if any(usable(env(state, k)) for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY")):
-        return False
-    return any(usable(env(state, k)) for k in ("GOOGLE_API_KEY", "GEMINI_API_KEY"))
 
 
 # Original: rows refused in this member's invocation (kept across reopens; see BINDING.invocation).
@@ -786,6 +835,14 @@ def omitted(existing, proposed, prefix=()):
 def apply_row(work, state, name, rows=None):
     rejected = refused(state)
     if name in rejected:
+        return
+    if name == sweep_stop(state)[0]:
+        rejected.add(name)
+        state.ctx.owe(
+            "damaged",
+            f"left-core: {name}: _config_version is not a finite number; the release stops this home's "
+            "sweep at this row, so it and the later rows are left unconverted.",
+        )
         return
     previous = deepcopy(work)
     installed = work.get(INSTALLED)

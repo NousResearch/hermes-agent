@@ -16,6 +16,8 @@ def apply(target, raw, env=None, files=None, trees=()):
     home.read_bytes.side_effect = files.__getitem__
     home.exists.side_effect = files.__contains__
     home.is_dir.side_effect = lambda path: path in {"plugins/" + p for p in trees}
+    tree_paths = sorted("plugins/" + p for p in trees)
+    home.iterdir.side_effect = lambda rel="": iter(tree_paths if rel == "plugins" else ())
     variant = next(v for v in VARIANTS if v.since == target)
     work = deepcopy(raw)
     for i in range(2):

@@ -1250,7 +1250,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         return null
       }
       const box = metrics ?? { clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }
-      const top = readingAnchorTop(node, target) ?? threadScrollTargetTop(target, box)
+      // Record the same clamped top the browser will report in its scroll
+      // event. A temporarily unreachable reply can still land on resize.
+      const desired = readingAnchorTop(node, target) ?? threadScrollTargetTop(target, box)
+      const top = Math.max(0, Math.min(box.scrollHeight - box.clientHeight, desired))
 
       // One geometry read, then a write only when the viewport is actually off
       // target. Reading scrollTop back after the write forced a second layout
@@ -1424,7 +1427,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // Input wins even at a clamped top, where no scroll event fires.
       stopScroll()
       loadSettledRef.current = true
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined, target)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 

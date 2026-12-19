@@ -7,6 +7,7 @@ from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 import sqlite3
+import time
 import uuid
 
 from gateway.config import Platform
@@ -1196,21 +1197,30 @@ class AuthorityConnection:
             self.actor, ref, params['admission_id'], params['execution_generation']))
 
     async def interrupt(self, ref, params):
+        interrupted_at = time.time()
         from gateway.session_managed_worker import interrupt_managed
         from gateway.session_queue_hold import hold, store_hold
-        if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
+        generation = params.get('execution_generation')
+        if interrupt_managed(self.authority, self.actor, ref, generation):
             handle = self.authority._handle(ref)
         else:
-            handle = await self.authority.interrupt(self.actor, ref, params.get('execution_generation'))
+            handle = await self.authority.interrupt(self.actor, ref, generation)
         # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
         # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
         # Then stored, so the queue stays paused across an owner restart. A failed store keeps the Stop and
         # this owner's hold, but says so (``hold_stored``): a restart would release that hold.
+        result = asdict(handle)
         if params.get('hold_queue') is True:
-            queued = hold(self.authority, ref, params.get('execution_generation'))
+            queued = hold(self.authority, ref, generation)
             if queued and not await store_hold(self.authority, ref, queued):
-                return {**asdict(handle), 'hold_stored': False}
-        return asdict(handle)
+                result['hold_stored'] = False
+        # A person can also stop without parking anything (explicit false). Send now, rewind and
+        # other internal interrupts omit the flag. Idle replays can still match the last generation.
+        if (isinstance(params.get('hold_queue'), bool) and handle.execution_state == 'running'
+                and handle.execution_generation == generation):
+            from gateway.session_control_actions import pause_interrupted_goal
+            await pause_interrupted_goal(self.authority, ref, interrupted_at)
+        return result
 
     def _resolve_response(self, frame):
         from gateway.session_presence import seen

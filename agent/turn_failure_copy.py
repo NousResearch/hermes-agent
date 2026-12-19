@@ -68,6 +68,13 @@ AUTOMATION_INTERRUPTED_NOTICE = (
     "An automated delivery was interrupted and was not run again. Some "
     "actions may already have run; verify their effects."
 )
+# A person's chat message (Telegram, Discord, Slack, ...) whose turn was lost when Hermes restarted
+# uncleanly: it settles interrupted, is never re-run, and the chat is told so and keeps going (#164405).
+LOST_CHAT_TURN_NOTICE = (
+    "Hermes restarted before it finished your last message, so that request was stopped and will "
+    "not be run again. It may have partly run: check what it did before you send it again. The "
+    "conversation is not paused, so your next message runs normally."
+)
 
 
 # ---- safety-refused turn, retained for display only -------------------------------------------
@@ -85,7 +92,7 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     """``FAILED_TURN_DISPLAY_KIND`` for a boundary row persisted before the closers typed it
     (exact notice text, so a real reply quoting it stays a reply); read-side only."""
     if role == "assistant" and isinstance(content, str) and content.strip() in (
-        FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE,
+        FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE,
     ):
         return FAILED_TURN_DISPLAY_KIND
     return None

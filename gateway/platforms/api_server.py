@@ -2852,7 +2852,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 # No reachable profile authority to hand the chat to: this process runs the turn.
                 return None
             # Only the canonical Bot Chat's own lineage: a peer turn into any other session runs here.
-            if owner is None or bot_chat_target(store, session_id) != owner["session_id"]:
+            if owner is None or not bot_chat_target(store, owner["session_id"], member=session_id):
                 return None
             return deliver_to_live_owner(home, owner, message, author=author)
 

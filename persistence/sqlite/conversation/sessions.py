@@ -15,7 +15,7 @@ from persistence import AuthorityRefusal, RetiredSessionError, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
-    END_REASON_SESSION_RESET, ArchiveChange, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
+    END_REASON_SESSION_RESET, ArchiveChange, BotChatHead, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
     ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
@@ -313,9 +313,12 @@ def _read_bot_sessions(holder, subject, operator, rule):
         canonical = conn.execute(f'SELECT * FROM sessions WHERE title=? AND {_LOCAL_CHAT}',
                                  ('Bot Chat', LEGACY_PREFIX)).fetchone()
         if canonical and (same_owner(canonical['user_id'], subject, rule) or operator) and not canonical['archived']:
-            owner = local_lineage_owner(conn, canonical['id'])
-            tip = stored_reads.current_segments_on(holder, conn, [owner]).get(owner)
-            fields['canonical_session'] = summary(canonical, tip)
+            head = BotChatHead.resolve(canonical['id'], lambda sid: local_lineage_owner(conn, sid),
+                                       lambda ids: stored_reads.current_segments_on(holder, conn, ids))
+            root = conn.execute('SELECT * FROM sessions WHERE id=?', (head.owner,)).fetchone() or canonical
+            chat = summary(root, head.tip)
+            chat['title'] = head.display_title(root['title'], root['end_reason'], chat['title'])
+            fields['canonical_session'] = chat
         # The newest conversation a picker shows: a hidden row (a Bot Chat, group member plumbing)
         # never wins.
         latest = conn.execute(

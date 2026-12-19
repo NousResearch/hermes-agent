@@ -18,7 +18,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
 from bots.failure_reasons import HELD_NOT_SENT, OWNER_STATE_REFUSALS, UNKNOWN
-from bots.live_delivery import _TERMINAL, _delivery_id, _read
+from bots.live_delivery import _TERMINAL, _delivery_id, _read, bot_chat_target
 logger = logging.getLogger(__name__)
 from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_receipt,
     scan_receipts, remember_receipt, track_receipt_task, withdraw_pin, refuse_pin, requeue_pin)
@@ -185,7 +185,7 @@ async def _target(authority, actor):
         if (ref := await _create_bot_chat(authority, actor)) is None:
             row = store.sessions.get_by_title('Bot Chat')
     if ref is None:
-        target = store.sessions.get(store.lineage.tip(row.session_id))
+        target = store.sessions.get(bot_chat_target(store, row.session_id).tip)
         if target is None:
             raise AuthorityRefusal('not_found')
         from gateway.session_local_migration import resolve_local_target
@@ -214,7 +214,7 @@ def displaceable_bot_chat(authority, row, subject=None):
     if str(row.get('chat_id') or '').startswith('local-'):
         return None  # every delivery asks: a bound local chat answers from its own row, with no read
     store = authority_persistence(authority)
-    tip = store.sessions.get(store.lineage.tip(row['id']))
+    tip = store.sessions.get(bot_chat_target(store, row['id']).tip)
     tip = None if tip is None else _row_fields(tip)
     from gateway.session_route_recovery import handed_off_ref, superseded_hand_off
     if tip is not None and (lane := handed_off_ref(authority, tip['id'])) is not None:
@@ -275,7 +275,7 @@ def release_superseded_bot_chat(persistence, store, route, session_id):
 def release_superseded_bot_chat_at_boot(persistence, store):
     row = persistence.sessions.get_by_title('Bot Chat')
     if row is not None:
-        tip = persistence.sessions.get(persistence.lineage.tip(row.session_id)) or row
+        tip = persistence.sessions.get(bot_chat_target(persistence, row.session_id).tip) or row
         release_superseded_bot_chat(persistence, store, tip.session_key, row.session_id)
 
 
@@ -320,7 +320,7 @@ def _moved_aside_by_this_door(authority, holder, pinned):
     if holder is None:
         return False
     store = authority_persistence(authority)
-    if pinned not in (holder.session_id, store.lineage.tip(holder.session_id)):
+    if pinned not in (holder.session_id, bot_chat_target(store, holder.session_id).tip):
         return False
     current = store.sessions.get(holder.session_id)
     return str((current.title if current is not None else None) or '').startswith('Bot Chat (')
@@ -721,6 +721,8 @@ async def _migrate(authority, actor, home, root):
         owner = record['owner']
         if owner['profile_home'] != str(home):
             continue
+        # A legacy receipt already pins a specific admission. Compression can
+        # carry it forward; a reset must never retarget that old delivery.
         if authority_persistence(authority).lineage.tip(owner['session_id']) != entry.session_id:
             continue
         from gateway.session_local_migration import registry_unprovable, writer_held
@@ -769,7 +771,7 @@ async def recover_bot_deliveries(authority):
         row = store.sessions.get_by_title('Bot Chat')
         if row is None:
             return
-        target = store.sessions.get(store.lineage.tip(row.session_id))
+        target = store.sessions.get(bot_chat_target(store, row.session_id).tip)
         if target is None:
             return
         if not store.bindings.binding_marks(target.chat_id or target.session_id).policy:
@@ -940,7 +942,7 @@ def _not_sent_record(authority, actor, home, key, message, author, category):
     if admitted or row is None:
         raise AuthorityRefusal('unknown_execution')
     from gateway.session_automation import automation_notification_metadata
-    record = dict(delivery_id=key, profile_home=str(home), session_id=store.lineage.tip(row.session_id),
+    record = dict(delivery_id=key, profile_home=str(home), session_id=bot_chat_target(store, row.session_id).tip,
                   principal_id=actor.subject, message=message, status='failed', refused=True, reply='',
                   error='Settled as not sent after a session-writer refusal', reason=HELD_NOT_SENT)
     record.update(automation_notification_metadata({'notification_category': category}))

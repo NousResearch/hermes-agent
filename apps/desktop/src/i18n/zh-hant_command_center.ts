@@ -252,6 +252,27 @@ export const zhHantCommandCenter = {
       noNewAccount: (platform: string) =>
         `此代碼已失效，且沒有出現新帳號。如果你的 ${platform} 帳號不在清單中，請取得新代碼後再試一次。`
     },
+    smsLimits: {
+      title: '傳送限制',
+      enable: '限制外寄簡訊',
+      note: '須以美元計費，且收件號碼以 +1 開頭。無法取得用量時會停止傳送。額度依 UTC 重設。即使已為延遲入帳的費用保留金額，最終帳單仍可能較高。',
+      cutoff: '預估停止傳送金額',
+      monthly_cents: '每月預算',
+      reserve_cents: '預留金額',
+      warning_cents: '記錄警告的金額',
+      segment_cents: '每段費用',
+      daily_segments: '每日簡訊段數',
+      burst_messages: '每個時段的訊息數',
+      burst_minutes: '時段長度（分鐘）',
+      duplicate_minutes: '阻擋重複傳送（分鐘）',
+      amount: '請輸入有效金額，最多保留兩位小數。',
+      minutes: '請輸入不超過 1440 的整數分鐘數。',
+      count: '請輸入正整數。',
+      reserve: '請至少預留一段簡訊的費用。',
+      warning: '警告金額不可高於停止傳送金額。',
+      invalid: '請檢查設定中的簡訊限制。',
+      zero: '將警告金額或防重複時長設為 0 即可停用對應功能。'
+    },
     telegramQr: {
       title: '選擇連接 Telegram 機器人的方式',
       subtitle: '兩種方式都會連接由你控制的機器人，憑證僅儲存在此 Hermes 安裝中。',

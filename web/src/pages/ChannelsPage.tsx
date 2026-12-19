@@ -1,3 +1,4 @@
+import { supportsSmsLimits } from "@hermes/shared/sms-limits";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -42,6 +43,7 @@ import { usePageHeader } from "@/contexts/usePageHeader";
 import { cn, themedBody } from "@/lib/utils";
 import { errorMessage } from "@/lib/api-error";
 import { RelayLinkPanel } from "./ChannelsRelayLink";
+import { SmsLimits } from "./ChannelsSmsLimits";
 import { AvailablePlatforms } from "./ChannelsCatalog";
 
 // State → badge mapping. The backend emits a small, fixed vocabulary plus
@@ -743,6 +745,7 @@ export default function ChannelsPage() {
                   </div>
                   )}
                 </div>
+                {supportsSmsLimits(platform) && <SmsLimits />}
                 {platform.relay_fronted && (
                   <RelayLinkPanel platform={platform} showToast={showToast} />
                 )}

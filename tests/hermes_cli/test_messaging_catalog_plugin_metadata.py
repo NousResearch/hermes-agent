@@ -15,13 +15,14 @@ def test_plugin_entry_declares_card_metadata_and_env_value_rules():
         required_env=["CARDTEST_TOKEN", "CARDTEST_HOST"], install_hint="pip install cardtest",
         dashboard_label="Card Test (beta)", dashboard_description="Talk to Hermes over Card Test.",
         docs_url="https://example.invalid/cardtest", dashboard_env_vars=("CARDTEST_TOKEN",),
-        dashboard_required_env=("CARDTEST_TOKEN",),
+        dashboard_required_env=("CARDTEST_TOKEN",), dashboard_settings=("custom_card",),
         env_value_rules={"CARDTEST_TOKEN": (lambda v: v.startswith("ct-"), "must start with ct-")},
     )
     platform_registry.register(entry, scope=platform_registry.current_scope_key())
     try:
         card = _build_catalog_entry("cardtest", entry)
         assert card["name"] == "Card Test (beta)"
+        assert card["settings"] == ("custom_card",)
         assert card["description"] == "Talk to Hermes over Card Test."
         assert card["docs_url"] == "https://example.invalid/cardtest"
         assert card["env_vars"][0] == "CARDTEST_TOKEN"

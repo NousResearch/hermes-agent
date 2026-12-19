@@ -2579,6 +2579,27 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openPortal: string
       noNewAccount: (platform: string) => string
     }
+    smsLimits: {
+      title: string
+      enable: string
+      note: string
+      cutoff: string
+      monthly_cents: string
+      reserve_cents: string
+      warning_cents: string
+      segment_cents: string
+      daily_segments: string
+      burst_messages: string
+      burst_minutes: string
+      duplicate_minutes: string
+      amount: string
+      minutes: string
+      count: string
+      reserve: string
+      warning: string
+      invalid: string
+      zero: string
+    }
     telegramQr: {
       title: string
       subtitle: string

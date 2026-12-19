@@ -204,6 +204,7 @@ def _build_catalog_entry(platform_id: str, plugin_entry: Any | None = None,
         "env_vars": env_vars,
         "env_info": {key: env_table[key] for key in env_vars if key in env_table},
         "required_env": required_env,
+        "settings": getattr(plugin_entry, "dashboard_settings", ()),
     }
 
 

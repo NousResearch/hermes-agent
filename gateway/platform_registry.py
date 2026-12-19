@@ -206,6 +206,8 @@ class PlatformEntry:
     thread_reply_anchor: bool = False
     # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
     opus_voice: bool = False
+    # Settings panels the installed adapter can enforce. Older backends omit this hint.
+    dashboard_settings: tuple[str, ...] = ()
 
 
 def registered_trait(platform, field_name: str, default: Any = None) -> Any:

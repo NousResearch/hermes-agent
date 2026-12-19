@@ -35,6 +35,7 @@
     "./reasoning-effort": "./src/reasoning-effort.ts",
     "./reconnect-backoff": "./src/reconnect-backoff.ts",
     "./skin": "./src/skin.ts",
+    "./sms-limits": "./src/sms-limits.ts",
     "./slash": "./src/slash.ts",
     "./slash-input": "./src/slash-input.ts",
     "./slash-score": "./src/slash-score.ts",

@@ -37,6 +37,7 @@ import { type CatalogInstallHandlers, CatalogPlatformDetail } from './catalog-pl
 import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
 import { MessagingChips } from './portal-list'
 import { RelayLinkSetup } from './relay-link'
+import { SmsLimits } from './sms-limits'
 import { TelegramQrSetup } from './telegram-qr-setup'
 
 export function MessagingField({
@@ -350,6 +351,8 @@ export function PlatformSheet({
                 />
               </div>
             )}
+
+            <SmsLimits key={profileScopeKey(scopeProfile)} platform={platform} scopeProfile={scopeProfile} />
 
             {platform.disabled_by_relay && !viaRelay ? (
               <p className="msg-sheet-help">{m.relayLink.managedNote(platform.name)}</p>

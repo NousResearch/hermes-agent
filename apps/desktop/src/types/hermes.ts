@@ -429,6 +429,7 @@ export interface MessagingHomeChannel {
 }
 
 export interface MessagingPlatformInfo {
+  settings?: string[]
   configured: boolean
   description: string
   docs_url: string

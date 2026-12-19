@@ -16,8 +16,10 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from gateway.platforms._shared import loopback_peer_uid
+from hermes_cli.web_deps import late
 from hermes_cli.dashboard_auth.request_utils import _http_origin
+
+loopback_peer_uid = late("loopback_peer_uid", "gateway.platforms._shared")
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
     BatchTicketParseError, GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, MAX_BATCH_TICKET_BODY_BYTES,

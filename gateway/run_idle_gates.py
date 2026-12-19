@@ -9,10 +9,64 @@ read or a corrupt row is "cannot prove emptiness", never "idle".
 from __future__ import annotations
 
 import logging
+import os
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger("gateway.run")
+
+_IDLE_CACHE_MAX = 256
+_idle_cache_lock = threading.Lock()
+# (kind, db_path_str) -> settled (dev, ino, db_mtime_ns, db_size, wal_mtime_ns, wal_size)
+# Only stores PROVEN-FALSE ("no pending work") results for settled on-disk SQLite files.
+# Any write to state.db or state.db-wal moves the signature and forces a live SQLite check.
+_idle_false_cache: dict[tuple[str, str], tuple] = {}
+
+
+def _settled_state_db_sig(db_path: Path) -> Optional[tuple]:
+    """Return a settled file signature for *db_path* (+ its WAL), or None when missing/racy."""
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    wal_mtime: Optional[int] = None
+    wal_size: Optional[int] = None
+    try:
+        wst = os.stat(f"{db_path}-wal")
+        wal_mtime = wst.st_mtime_ns
+        wal_size = wst.st_size
+    except OSError:
+        pass
+    newest_mtime = st.st_mtime_ns if wal_mtime is None else max(st.st_mtime_ns, wal_mtime)
+    try:
+        from utils import mtime_is_racy
+        if mtime_is_racy(newest_mtime):
+            return None
+    except (ImportError, OSError, ValueError, TypeError):
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, wal_mtime, wal_size)
+
+
+def _cached_false_gate(kind: str, db_path: Path, probe: Callable[[], bool]) -> bool:
+    """Short-circuit a proven-False idle probe when *db_path* (+ WAL) has not moved since the last
+    settled False answer. Never caches True and always runs live when the file is missing or racy."""
+    key = (kind, str(db_path))
+    sig = _settled_state_db_sig(db_path)
+    if sig is not None:
+        with _idle_cache_lock:
+            if _idle_false_cache.get(key) == sig:
+                return False
+    result = probe()
+    with _idle_cache_lock:
+        if result:
+            _idle_false_cache.pop(key, None)
+        elif sig is not None:
+            if len(_idle_false_cache) >= _IDLE_CACHE_MAX:
+                _idle_false_cache.clear()
+            _idle_false_cache[key] = sig
+    return result
 
 
 def _profile_session_db_probe(profile_home: Path) -> Optional[Any]:
@@ -30,21 +84,26 @@ def _profile_session_db_probe(profile_home: Path) -> Optional[Any]:
         reset_hermes_home_override(token)
 
 
-def _gate(profile_home: Path, store_has_work: Callable[[Any], bool]) -> bool:
-    db = _profile_session_db_probe(profile_home)
-    if db is None:
-        return True
-    try:
-        return store_has_work(db)
-    except Exception:
-        logger.debug("idle probe failed for %s; keeping the full sweep", profile_home, exc_info=True)
-        return True
+def _gate(profile_home: Path, store_has_work: Callable[[Any], bool], *, cache_kind: str = "") -> bool:
+    def _run() -> bool:
+        db = _profile_session_db_probe(profile_home)
+        if db is None:
+            return True
+        try:
+            return store_has_work(db)
+        except Exception:
+            logger.debug("idle probe failed for %s; keeping the full sweep", profile_home, exc_info=True)
+            return True
+
+    if cache_kind:
+        return _cached_false_gate(cache_kind, Path(profile_home) / "state.db", _run)
+    return _run()
 
 
 def profile_has_active_heartbeat(profile_home: Path) -> bool:
     from hermes_cli.heartbeat import store_has_active_heartbeat
 
-    return _gate(profile_home, store_has_active_heartbeat)
+    return _gate(profile_home, store_has_active_heartbeat, cache_kind="heartbeat")
 
 
 def profile_active_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:
@@ -64,11 +123,40 @@ def profile_active_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:
 def profile_has_active_loop(profile_home: Path) -> bool:
     from hermes_cli.loops import store_has_active_loop
 
-    return _gate(profile_home, store_has_active_loop)
+    return _gate(profile_home, store_has_active_loop, cache_kind="loop")
 
 
 def profile_has_pending_handoff(profile_home: Path) -> bool:
-    return _gate(profile_home, lambda store: store.coordination.has_pending_handoffs())
+    return _gate(profile_home, lambda store: store.coordination.has_pending_handoffs(), cache_kind="handoff")
+
+
+def root_store_idle_unchanged(kind: str, db_path: Optional[Path]) -> bool:
+    """True when *db_path* has a settled signature matching a previously recorded False idle check."""
+    if db_path is None:
+        return False
+    sig = _settled_state_db_sig(Path(db_path))
+    if sig is None:
+        return False
+    with _idle_cache_lock:
+        return _idle_false_cache.get((kind, str(db_path))) == sig
+
+
+def record_root_store_idle(kind: str, db_path: Optional[Path], *, has_work: bool) -> None:
+    """Record whether a root-store poll found work; caches only settled False answers."""
+    if db_path is None:
+        return
+    key = (kind, str(db_path))
+    if has_work:
+        with _idle_cache_lock:
+            _idle_false_cache.pop(key, None)
+        return
+    sig = _settled_state_db_sig(Path(db_path))
+    if sig is None:
+        return
+    with _idle_cache_lock:
+        if len(_idle_false_cache) >= _IDLE_CACHE_MAX:
+            _idle_false_cache.clear()
+        _idle_false_cache[key] = sig
 
 
 async def off_loop_gate(runner: object, probe: Callable[[], bool]) -> bool:
@@ -78,3 +166,55 @@ async def off_loop_gate(runner: object, probe: Callable[[], bool]) -> bool:
     if not callable(offload):
         return True
     return bool(await offload(probe))
+
+
+_HANDOFF_SCOPES_TTL_S = 10.0
+
+
+def cached_handoff_watch_scopes(
+    runner: object, get_home_fn: Callable[[], Path], resolver: Callable[[Any], Any]
+) -> list:
+    config = getattr(runner, "config", None)
+    if config is None or not getattr(config, "multiplex_profiles", False):
+        return [(None, None)]
+    profiles_dir = get_home_fn() / "profiles"
+    try:
+        dir_mtime = os.stat(profiles_dir).st_mtime_ns
+    except OSError:
+        dir_mtime = None
+    now = time.monotonic()
+    cached = getattr(runner, "_handoff_scopes_cache", None)
+    if (
+        cached is not None
+        and cached[0] is config
+        and cached[1] is resolver
+        and cached[2] == dir_mtime
+        and now - cached[3] < _HANDOFF_SCOPES_TTL_S
+    ):
+        return list(cached[4])
+    scopes: list = [(None, None)]
+    ok = True
+    try:
+        for name, home in resolver(config):
+            if home is None or not name or name == "default":
+                continue
+            scopes.append((name, home))
+    except Exception:
+        ok = False
+        logger.debug("Could not resolve multiplex homes for handoff watcher", exc_info=True)
+    if ok:
+        try:
+            setattr(runner, "_handoff_scopes_cache", (config, resolver, dir_mtime, now, list(scopes)))
+        except (AttributeError, TypeError):
+            logger.debug("Could not cache handoff watch scopes on runner", exc_info=True)
+    return scopes
+
+
+async def list_pending_handoffs_guarded(store: Any, profile_name: Optional[str]) -> list:
+    db_path = getattr(store, "db_path", None) if profile_name is None else None
+    if db_path is not None and root_store_idle_unchanged("handoff_root", db_path):
+        return []
+    pending = await store.aio.coordination.list_pending_handoffs()
+    if db_path is not None:
+        record_root_store_idle("handoff_root", db_path, has_work=bool(pending))
+    return pending

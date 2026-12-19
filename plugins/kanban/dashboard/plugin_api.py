@@ -1334,6 +1334,10 @@ def dispatch(dry_run: bool = Query(False), max_n: Optional[int] = Query(None, al
             return {"result": str(result)}
 
 
+_MODEL_OPTIONS_CACHE: dict[tuple, tuple[float, dict]] = {}
+_MODEL_OPTIONS_TTL_S = 5.0
+
+
 @router.get("/model-options")
 def model_options():
     """Providers + curated models for the override dropdown via ``inventory.build_models_payload``
@@ -1341,15 +1345,43 @@ def model_options():
     and custom-provider probes: a slow/offline local endpoint must not hang the drawer."""
     try:
         from hermes_cli.inventory import build_models_payload, load_picker_context
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
+        from hermes_constants import get_hermes_home
 
-        payload = build_models_payload(
-            load_picker_context(), explicit_only=True, canonical_order=True, probe_custom_providers=False)
-        return {
+        home = Path(get_hermes_home())
+        def _stat(name: str):
+            try:
+                st = (home / name).stat()
+                return (st.st_mtime_ns, st.st_size)
+            except OSError:
+                return None
+
+        key = (
+            str(home),
+            _stat("config.yaml"),
+            _stat(".env"),
+            _stat("auth.json"),
+            id(build_models_payload),
+            id(load_picker_context),
+        )
+        now = time.monotonic()
+        cached = _MODEL_OPTIONS_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _MODEL_OPTIONS_TTL_S:
+            return cached[1]
+
+        with secret_snapshot_batch():
+            payload = build_models_payload(
+                load_picker_context(), explicit_only=True, canonical_order=True, probe_custom_providers=False)
+        result = {
             "providers": [
                 {"slug": row.get("slug", ""), "label": row.get("label") or row.get("slug", ""),
                  "models": list(row.get("models") or [])}
                 for row in payload.get("providers", [])
                 if row.get("models")]}
+        if len(_MODEL_OPTIONS_CACHE) >= 8:
+            _MODEL_OPTIONS_CACHE.clear()
+        _MODEL_OPTIONS_CACHE[key] = (time.monotonic(), result)
+        return result
     except Exception:
         log.exception("kanban model-options failed")
         return {"providers": []}  # empty catalog → the UI falls back to a free-text input

@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.parse
@@ -24,7 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from starlette.concurrency import run_in_threadpool
@@ -34,15 +35,68 @@ from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
     _config_profile_scope, config_scoped_to_thread, config_write_allowed_or_409,
 )
-from hermes_cli.local_runtime import (
-    binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
-    load_progress, presets, supervisor,
-)
-from agent.memory_provider import spawn_context_thread
-from pm.downloader import Download, DownloadPaused, Source
 
-from hermes_cli.local_runtime.endpoint import _state_endpoint, child_query
-from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, split_parts
+
+class _LazyModule:
+    """Defer importing heavy local_runtime submodules until a local-models route is called."""
+
+    __slots__ = ("_name", "_mod")
+
+    def __init__(self, name: str) -> None:
+        object.__setattr__(self, "_name", name)
+        object.__setattr__(self, "_mod", None)
+
+    def _load(self):
+        mod = object.__getattribute__(self, "_mod")
+        if mod is None:
+            import importlib
+            mod = importlib.import_module(object.__getattribute__(self, "_name"))
+            object.__setattr__(self, "_mod", mod)
+        return mod
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(self._load(), attr)
+
+    def __setattr__(self, attr: str, value: Any) -> None:
+        setattr(self._load(), attr, value)
+
+    def __delattr__(self, attr: str) -> None:
+        delattr(self._load(), attr)
+
+
+binaries = _LazyModule("hermes_cli.local_runtime.binaries")
+bootstrap = _LazyModule("hermes_cli.local_runtime.bootstrap")
+catalog = _LazyModule("hermes_cli.local_runtime.catalog")
+context_policy = _LazyModule("hermes_cli.local_runtime.context_policy")
+estimator = _LazyModule("hermes_cli.local_runtime.estimator")
+growth = _LazyModule("hermes_cli.local_runtime.growth")
+hardware = _LazyModule("hermes_cli.local_runtime.hardware")
+hf_browse = _LazyModule("hermes_cli.local_runtime.hf_browse")
+load_progress = _LazyModule("hermes_cli.local_runtime.load_progress")
+presets = _LazyModule("hermes_cli.local_runtime.presets")
+supervisor = _LazyModule("hermes_cli.local_runtime.supervisor")
+
+spawn_context_thread = web_deps.late("spawn_context_thread", "agent.memory_provider")
+_state_endpoint = web_deps.late("_state_endpoint", "hermes_cli.local_runtime.endpoint")
+child_query = web_deps.late("child_query", "hermes_cli.local_runtime.endpoint")
+split_parts = web_deps.late("split_parts", "hermes_cli.local_runtime.gguf")
+
+_LAZY_ATTRS: dict[str, tuple[str, str]] = {
+    "Download": ("pm.downloader", "Download"),
+    "DownloadPaused": ("pm.downloader", "DownloadPaused"),
+    "Source": ("pm.downloader", "Source"),
+    "SPLIT_PART_RE": ("hermes_cli.local_runtime.gguf", "SPLIT_PART_RE"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_ATTRS.get(name)
+    if target is not None:
+        import importlib
+        val = getattr(importlib.import_module(target[0]), target[1])
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +263,7 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
 def _check_job_pause(job: dict[str, Any]) -> None:
     pause = _RUNNING.get(job["job_id"], {}).get("pause")
     if pause is not None and pause.is_set():
+        from pm.downloader import DownloadPaused
         raise DownloadPaused("download paused")
 
 
@@ -233,6 +288,7 @@ def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail
     pause = threading.Event()
 
     def _run():
+        from pm.downloader import DownloadPaused
         status = "done"
         try:
             body()
@@ -474,14 +530,18 @@ def _download_progress_hook(job: dict[str, Any]):
 
 def _download_job(job: dict[str, Any], plan) -> None:
     """Model bytes use the same resumable transfer as pinned PM archives."""
+    mod = sys.modules[__name__]
+    download_cls = getattr(mod, "Download")
+    source_cls = getattr(mod, "Source")
     running = _RUNNING.get(job["job_id"], {})
-    dl = Download([Source(url, dest) for url, dest, _ in plan], pause_event=running.get("pause"))
+    dl = download_cls([source_cls(url, dest) for url, dest, _ in plan], pause_event=running.get("pause"))
     dl.run(progress=_download_progress_hook(job))
 
 
 def _download_optional(job: dict[str, Any], plan) -> bool:
     """Download files that only speed generation up, such as a DFlash draft. A failure leaves the
     model running without them, so it is logged instead of failing the job; a pause still pauses."""
+    from pm.downloader import DownloadPaused
     try:
         _download_job(job, plan)
     except DownloadPaused:
@@ -521,6 +581,7 @@ def _staged_row(gguf: Path) -> dict[str, Any] | None:
     # A split model is every part on disk; its first file can be a metadata stub of a few MB.
     # Discovery is only a snapshot: volumes and individual shards can disappear before sizing.
     try:
+        from hermes_cli.local_runtime.gguf import SPLIT_PART_RE
         parts = split_parts(gguf) or [gguf]
         split = SPLIT_PART_RE.search(gguf.name)
         if split is not None and len(parts) != int(split.group(2)):
@@ -545,10 +606,49 @@ def _active_llamacpp_model_id() -> str | None:
     return _quiet(read, None)
 
 
+_LOCAL_MODELS_STATUS_CACHE_LOCK = threading.Lock()
+_LOCAL_MODELS_STATUS_TTL_S = 1.5
+_LOCAL_MODELS_STATUS_CACHE: Optional[tuple[Any, float, bytes, str]] = None
+
+
+def _invalidate_local_models_status_cache() -> None:
+    global _LOCAL_MODELS_STATUS_CACHE
+    with _LOCAL_MODELS_STATUS_CACHE_LOCK:
+        _LOCAL_MODELS_STATUS_CACHE = None
+
+
+def _local_models_status_fingerprint() -> tuple[Any, ...]:
+    from hermes_constants import get_hermes_home
+    home = str(get_hermes_home())
+    def _st(p: str):
+        try:
+            st = os.stat(p)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+    return (
+        home,
+        _st(os.path.join(home, "config.yaml")),
+        _st(os.path.join(home, "local_models")),
+        id(_load_config),
+        id(_state_endpoint),
+    )
+
+
 @router.get("/api/local-models/status")
-def local_models_status():
+def local_models_status(request: Request = None):
     """Cheap, immediate: config state + installed runtime + staged models + supervisor state (GPU facts live
     in /hardware). Sync def on purpose: blocking urlopen/scans run in the threadpool."""
+    global _LOCAL_MODELS_STATUS_CACHE
+    if request is not None:
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        fp = _local_models_status_fingerprint()
+        now = time.monotonic()
+        with _LOCAL_MODELS_STATUS_CACHE_LOCK:
+            cached = _LOCAL_MODELS_STATUS_CACHE
+        if cached is not None and (now - cached[1]) < _LOCAL_MODELS_STATUS_TTL_S and cached[0] == fp:
+            if not _quiet(load_progress.get_loading_progress, {}):
+                return _conditional_response_from_encoded(request, cached[2], cached[3])
     section = _runtime_section()
     engine = binaries.installed_engine(section.get("backend", "auto"))
     runtime_backend = engine.backend if engine is not None else None
@@ -565,7 +665,8 @@ def local_models_status():
     # silent: an empty dict here renders as 'Not in memory' on a machine whose VRAM is visibly full.
     loaded, placement = ({}, {}) if running is None else _quiet(
         lambda: _loaded_models(running), ({}, {}), warn="loaded-models read failed: %r")
-    return {
+    loading = _quiet(load_progress.get_loading_progress, {})
+    payload = {
         "enabled": bool(section.get("enabled")), "tag": tag, "configured_tag": configured_tag,
         "update_available": bool(section.get("enabled") and engine is not None and current is None),
         "runtime_installed": runtime_backend is not None, "runtime_backend": runtime_backend,
@@ -573,12 +674,19 @@ def local_models_status():
         "active_model_id": _active_llamacpp_model_id(), "loaded_models": loaded,
         # Live load progress per model (SSE-fed): {model_id: {stage, value, percent}}.
         # The chat's loading bar and the picker rows poll this; garnish, never a 500.
-        "loading": _quiet(load_progress.get_loading_progress, {}),
+        "loading": loading,
         "placement": placement,
         "models": [row for gguf in bootstrap.staged_models() if (row := _staged_row(gguf)) is not None]
         if mdir.exists() else [],
         "models_dir": str(mdir),
     }
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    if not loading:
+        with _LOCAL_MODELS_STATUS_CACHE_LOCK:
+            _LOCAL_MODELS_STATUS_CACHE = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 # ── hardware: what this machine can do ───────────────────────
@@ -597,9 +705,44 @@ def _nvidia_smi_facts() -> dict:
     )
 
 
+_HARDWARE_CACHE_LOCK = threading.Lock()
+_HARDWARE_CACHE: Optional[tuple[float, dict[str, Any]]] = None
+_HARDWARE_CACHE_TTL_SECONDS = 3.0
+_CATALOG_CACHE_LOCK = threading.Lock()
+_CATALOG_CACHE: Optional[tuple[float, dict[str, Any]]] = None
+_CATALOG_CACHE_TTL_SECONDS = 5.0
+_DEFAULT_NVIDIA_SMI = _nvidia_smi_facts
+_DEFAULT_PROBE_BUDGET: Any = None
+_DEFAULT_STAGED_MODEL_IDS: Any = None
+_DEFAULT_INSTALLED_ENGINE: Any = None
+
+
+def _ensure_local_model_defaults() -> None:
+    global _DEFAULT_PROBE_BUDGET, _DEFAULT_STAGED_MODEL_IDS, _DEFAULT_INSTALLED_ENGINE
+    if _DEFAULT_PROBE_BUDGET is None:
+        from hermes_cli.local_runtime import binaries as _bin, bootstrap as _boot, hardware as _hw
+        _DEFAULT_PROBE_BUDGET = _hw.probe_budget
+        _DEFAULT_STAGED_MODEL_IDS = _boot.staged_model_ids
+        _DEFAULT_INSTALLED_ENGINE = _bin.installed_engine
+
+
+def _invalidate_local_models_catalog_cache() -> None:
+    global _CATALOG_CACHE
+    with _CATALOG_CACHE_LOCK:
+        _CATALOG_CACHE = None
+
+
 @router.get("/api/local-models/hardware")
 def local_models_hardware():
     """The budget as plain facts, polled by the pane and statusbar. Sync def: shells out to nvidia-smi — threadpool."""
+    global _HARDWARE_CACHE
+    _ensure_local_model_defaults()
+    use_cache = hardware.probe_budget is _DEFAULT_PROBE_BUDGET and _nvidia_smi_facts is _DEFAULT_NVIDIA_SMI
+    if use_cache:
+        now = time.monotonic()
+        with _HARDWARE_CACHE_LOCK:
+            if _HARDWARE_CACHE is not None and (now - _HARDWARE_CACHE[0]) < _HARDWARE_CACHE_TTL_SECONDS:
+                return dict(_HARDWARE_CACHE[1])
     budget = hardware.probe_budget()
     ram_total, ram_avail = hardware._ram_bytes()
     out = {
@@ -610,6 +753,9 @@ def local_models_hardware():
     # The CPU engine's budget is system RAM: the card's memory reading would be set against it.
     if not budget.cpu_engine:
         out.update(_quiet(_nvidia_smi_facts, {}))
+    if use_cache:
+        with _HARDWARE_CACHE_LOCK:
+            _HARDWARE_CACHE = (time.monotonic(), dict(out))
     return out
 
 
@@ -684,9 +830,21 @@ def local_models_catalog():
     get. The row advertises the BEST build for this machine (highest quality fully on GPU at the 64K floor;
     else the smallest that works, spilled and priced). No entry is hidden; unaffordable models show WHY.
     Sync def: blocking I/O -> threadpool."""
+    global _CATALOG_CACHE
     # Serve the in-memory catalog; a TTL-gated background fetch lands new entries for the next call
     # (day-0 models without an app release).
     catalog.refresh_catalog_soon()
+    _ensure_local_model_defaults()
+    use_cache = (
+        hardware.probe_budget is _DEFAULT_PROBE_BUDGET
+        and bootstrap.staged_model_ids is _DEFAULT_STAGED_MODEL_IDS
+        and binaries.installed_engine is _DEFAULT_INSTALLED_ENGINE
+    )
+    if use_cache:
+        now = time.monotonic()
+        with _CATALOG_CACHE_LOCK:
+            if _CATALOG_CACHE is not None and (now - _CATALOG_CACHE[0]) < _CATALOG_CACHE_TTL_SECONDS:
+                return _CATALOG_CACHE[1]
     # Planning budget: machine capacity, not live-free VRAM — a loaded model must not make every row unaffordable.
     budget = hardware.probe_budget(planning=True)
     # The reason key ships with the row so the Recommended badge's tooltip is the branch that actually
@@ -697,7 +855,11 @@ def local_models_catalog():
     # Completeness-checked staging (split parts all present) — same answer the picker and router see, so a
     # mid-download model never reads as downloaded.
     staged_ids = set(bootstrap.staged_model_ids())
-    return {"models": [_catalog_row(e, budget, recommended_id, recommended_reason, staged_ids) for e in catalog.CATALOG]}
+    res = {"models": [_catalog_row(e, budget, recommended_id, recommended_reason, staged_ids) for e in catalog.CATALOG]}
+    if use_cache:
+        with _CATALOG_CACHE_LOCK:
+            _CATALOG_CACHE = (time.monotonic(), res)
+    return res
 
 
 # ── runtime install (job) ────────────────────────────────────

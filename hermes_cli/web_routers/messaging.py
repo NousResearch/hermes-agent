@@ -6,12 +6,14 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -20,7 +22,7 @@ from pathlib import Path
 from collections.abc import Collection
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS as _LISTENER_MIRRORS
 from gateway.status import resolve_gateway_liveness, retained_gateway_state
@@ -158,7 +160,8 @@ def _require_platform(platform_id: str) -> dict[str, Any]:
 
 def _platform_enablement(
     platform_id: str, entry: dict[str, Any], env_on_disk: dict[str, str], scoped: bool,
-    source_keys: Collection[str] = (),
+    source_keys: Collection[str] = (), *,
+    profile_config: Any = None, gateway_config: Any = None,
 ) -> tuple[bool, bool, dict | None]:
     """(enabled, configured, home_channel). Profile-scoped: the profile's config.yaml, .env and
     enabled secret sources only, never ``load_gateway_config()`` (see ``builtin_platform_status``)."""
@@ -167,7 +170,7 @@ def _platform_enablement(
         # ``source_keys``: names the profile's enabled secret sources resolved (1Password, Bitwarden, a plugin).
         configured = bool(required) and all(env_on_disk.get(key) or key in source_keys for key in required)
         try:
-            config = load_config()
+            config = profile_config if profile_config is not None else load_config()
             plat_cfg = (config.get("platforms") or {}).get(platform_id)
             plat_cfg = plat_cfg if isinstance(plat_cfg, dict) else {}
             hc = plat_cfg.get("home_channel")
@@ -186,11 +189,11 @@ def _platform_enablement(
     try:
         from gateway.config import Platform, load_gateway_config
 
-        gateway_config = load_gateway_config()
+        gw_cfg = gateway_config if gateway_config is not None else load_gateway_config()
         platform = Platform(platform_id)
-        platform_config = gateway_config.platforms.get(platform)
+        platform_config = gw_cfg.platforms.get(platform)
         enabled = bool(platform_config and platform_config.enabled)
-        configured = bool(platform_config and gateway_config._is_platform_connected(platform, platform_config))
+        configured = bool(platform_config and gw_cfg._is_platform_connected(platform, platform_config))
         home_channel = platform_config.home_channel.to_dict() if platform_config and platform_config.home_channel else None
     except Exception:
         enabled, home_channel = False, None
@@ -198,7 +201,7 @@ def _platform_enablement(
     return enabled, configured, home_channel
 
 
-def _relay_disabled_platform_ids(scoped: bool) -> frozenset[str]:
+def _relay_disabled_platform_ids(scoped: bool, *, gateway_config: Any = None) -> frozenset[str]:
     """Platforms the GATEWAY_RELAY_URL relay-exclusive rule switches off at gateway load
     (#141175), read from the same load_gateway_config() the unscoped enablement arm uses, so the
     page can say "Team Gateway" instead of a bare "Disabled" that reverts every restart.
@@ -208,7 +211,7 @@ def _relay_disabled_platform_ids(scoped: bool) -> frozenset[str]:
     try:
         from gateway.config import load_gateway_config
 
-        platforms = load_gateway_config().platforms
+        platforms = (gateway_config if gateway_config is not None else load_gateway_config()).platforms
         return frozenset(p.value for p, cfg in platforms.items() if cfg.disabled_by_relay)
     except Exception:  # health: allow BLE001 -- advisory label; an unreadable config keeps the plain state
         _log.debug("relay-disabled platform lookup failed", exc_info=True)
@@ -219,6 +222,7 @@ def _messaging_platform_payload(
     entry: dict[str, Any], env_on_disk: dict[str, str], runtime: dict | None,
     scoped: bool = False, profile_home: Optional[Path] = None, source_keys: Collection[str] = (),
     relay_disabled: frozenset[str] = frozenset(), relay_view: tuple[frozenset[str], bool] = (frozenset(), False),
+    *, gateway_running: Optional[bool] = None, profile_config: Any = None, gateway_config: Any = None,
 ) -> dict[str, Any]:
     platform_id = entry["id"]
     rt = runtime if isinstance(runtime, dict) else {}
@@ -231,12 +235,13 @@ def _messaging_platform_payload(
     # scoped to a named profile: gateway/status readers resolve process-level paths
     # and do NOT follow the HERMES_HOME contextvar override, so without it messaging
     # silently reports another profile's gateway.
-    gateway_running = resolve_gateway_liveness(
-        profile_dir=profile_home, runtime=runtime,
-        health_probe=_probe_gateway_health if _GATEWAY_HEALTH_URL else None,
-        pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
-        runtime_pid_probe=get_runtime_status_running_pid,
-    ).running
+    if gateway_running is None:
+        gateway_running = resolve_gateway_liveness(
+            profile_dir=profile_home, runtime=runtime,
+            health_probe=_probe_gateway_health if _GATEWAY_HEALTH_URL else None,
+            pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
+            runtime_pid_probe=get_runtime_status_running_pid,
+        ).running
     if not gateway_running:
         # gateway_state.json outlives its writer and keeps per-platform entries across
         # restarts, so a stopped gateway that once ran WITHOUT credentials still says
@@ -258,7 +263,10 @@ def _messaging_platform_payload(
             "value": value if info["is_list"] else None, **info,
         })
 
-    enabled, configured, home_channel = _platform_enablement(platform_id, entry, env_on_disk, scoped, source_keys)
+    enabled, configured, home_channel = _platform_enablement(
+        platform_id, entry, env_on_disk, scoped, source_keys,
+        profile_config=profile_config, gateway_config=gateway_config,
+    )
     if gateway_running and runtime_platform.get("mirrored_from") and platform_id in _LISTENER_MIRRORS:
         # Served secondary: the default's shared listener already answers this platform at
         # /p/<profile>/... (enabling it locally 409s), so the secondary's own empty config
@@ -328,11 +336,32 @@ def _platform_payloads(scoped_dir: Optional[Path], entries) -> list[dict[str, An
     scoped = scoped_dir is not None
     source_values = get_secret_source_values(scoped_dir) if scoped else {}
     source_keys = frozenset(key for key, value in source_values.items() if str(value).strip())
-    relay_disabled = _relay_disabled_platform_ids(scoped)
+    # Compute shared liveness + config ONCE per request instead of 26x across platforms.
+    gateway_running = resolve_gateway_liveness(
+        profile_dir=scoped_dir, runtime=runtime,
+        health_probe=_probe_gateway_health if _GATEWAY_HEALTH_URL else None,
+        pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
+        runtime_pid_probe=get_runtime_status_running_pid,
+    ).running
+    profile_config: Any = None
+    gateway_config: Any = None
+    if scoped:
+        try:
+            profile_config = load_config()
+        except (OSError, ValueError, TypeError, RuntimeError):
+            profile_config = None
+    else:
+        try:
+            from gateway.config import load_gateway_config
+            gateway_config = load_gateway_config()
+        except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+            gateway_config = None
+    relay_disabled = _relay_disabled_platform_ids(scoped, gateway_config=gateway_config)
     relay_view = _relay_channel_view(own_home)
     return [_messaging_platform_payload(entry, env_on_disk, runtime, scoped=scoped, profile_home=scoped_dir,
                                         source_keys=source_keys, relay_disabled=relay_disabled,
-                                        relay_view=relay_view)
+                                        relay_view=relay_view, gateway_running=gateway_running,
+                                        profile_config=profile_config, gateway_config=gateway_config)
             for entry in entries]
 
 
@@ -996,8 +1025,26 @@ async def cancel_telegram_onboarding(pairing_id: str):
 # ── platform list / update / test ──────────────────────────────
 
 
+_PLATFORMS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_PLATFORMS_CACHE_LOCK = threading.Lock()
+_PLATFORMS_TTL_S = 3.0
+
+
+def _invalidate_platforms_cache() -> None:
+    with _PLATFORMS_CACHE_LOCK:
+        _PLATFORMS_CACHE.clear()
+
+
+def _path_stat_sig(p: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 @router.get("/api/messaging/platforms")
-async def get_messaging_platforms(profile: Optional[str] = None):
+async def get_messaging_platforms(request: Request, profile: Optional[str] = None):
     # Profile-scoped so the global profile switcher shows the TARGET profile's channel state.
     def _run():
         # Profile-scoped so the dashboard's global profile switcher shows the TARGET profile's channel
@@ -1007,17 +1054,54 @@ async def get_messaging_platforms(profile: Optional[str] = None):
         with _profile_scope(profile) as scoped_dir:
             # Taken before the list is built: a move while it builds shows up as a changed signature on
             # the page's next poll instead of being lost.
-            signature = platform_list_signature(get_hermes_home())
-            return {
+            home = Path(get_hermes_home())
+            signature = platform_list_signature(home)
+            env_path = Path(get_env_path())
+            st_mod = sys.modules.get("hermes_cli.web_routers.status")
+            gw_status_mod = sys.modules.get("gateway.status")
+            state_dir = Path(scoped_dir) if scoped_dir is not None else home
+            cache_key = (
+                str(scoped_dir),
+                str(home),
+                profile or "",
+                signature,
+                _path_stat_sig(env_path),
+                _path_stat_sig(home / "config.yaml"),
+                _path_stat_sig(state_dir / "gateway_state.json"),
+                _path_stat_sig(state_dir / "gateway.pid"),
+                id(_platform_payloads),
+                id(available_catalog_platforms),
+                id(_messaging_platform_catalog),
+                id(resolve_gateway_liveness),
+                id(getattr(gw_status_mod, "resolve_gateway_liveness", None)) if gw_status_mod else 0,
+                id(getattr(st_mod, "_read_gateway_pid_and_state", None)) if st_mod else 0,
+            )
+            now = time.monotonic()
+            with _PLATFORMS_CACHE_LOCK:
+                cached = _PLATFORMS_CACHE.get(cache_key)
+                if cached is not None and (now - cached[0]) < _PLATFORMS_TTL_S:
+                    return cached[1], cached[2]
+
+            payload = {
                 "signature": signature,
-                "env_path": str(get_env_path()),
+                "env_path": str(env_path),
                 "gateway_start_command": " ".join(["hermes", *_gateway_subcommand(profile, "start")]),
                 "platforms": _platform_payloads(scoped_dir, _messaging_platform_catalog()),
                 # Catalog platforms this profile can add: picking one installs it (POST below).
                 "available": [row.to_dict() for row in available_catalog_platforms()],
             }
+            body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+            with _PLATFORMS_CACHE_LOCK:
+                if len(_PLATFORMS_CACHE) >= 16:
+                    _PLATFORMS_CACHE.clear()
+                _PLATFORMS_CACHE[cache_key] = (time.monotonic(), body, etag)
+            return body, etag
 
-    return await asyncio.to_thread(_run)
+    body, etag = await asyncio.to_thread(_run)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
 
 @router.get("/api/messaging/platforms/signature")
@@ -1042,7 +1126,9 @@ async def install_messaging_catalog_platform(name: str, body: MessagingCatalogIn
     installer serializes its own config writes), like the Plugins page's installs."""
     def _run():
         with _config_profile_scope(body.profile or profile):
-            return install_catalog_platform(name)
+            res = install_catalog_platform(name)
+            _invalidate_platforms_cache()
+            return res
 
     return await asyncio.to_thread(_run)
 
@@ -1151,6 +1237,7 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
 
     with http_failure(f"PUT /api/messaging/platforms/{platform_id} failed", 500, detail="Internal server error"):
         await asyncio.to_thread(_apply)
+        _invalidate_platforms_cache()
 
         # Audit trail for channel config mutations: names only, never values.
         _log.info(

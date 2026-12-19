@@ -5,11 +5,15 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 """
 
 import asyncio
+import hashlib
+import json
 import logging
+import threading
+import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
@@ -51,12 +55,49 @@ def _set_dashboard_key(key: str, value, profile: Optional[str] = None) -> None:
         save_config(config)
 
 
+_DASHBOARD_THEMES_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_DASHBOARD_PLUGINS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_DASHBOARD_PLUGINS_HUB_CACHE: dict[tuple, tuple[Any, float, bytes, str]] = {}
+_DASHBOARD_UI_CACHE_LOCK = threading.Lock()
+_DASHBOARD_UI_TTL_S = 5.0
+
+
+def _invalidate_dashboard_ui_caches() -> None:
+    with _DASHBOARD_UI_CACHE_LOCK:
+        _DASHBOARD_THEMES_CACHE.clear()
+        _DASHBOARD_PLUGINS_CACHE.clear()
+        _DASHBOARD_PLUGINS_HUB_CACHE.clear()
+
+
+def _dir_stat_sig(p: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 @router.get("/api/dashboard/themes")
-async def get_dashboard_themes(profile: Optional[str] = None):
+async def get_dashboard_themes(request: Request, profile: Optional[str] = None):
     """Available themes + the active one. Built-ins ship name/label/description only
     (the frontend owns their definitions in `web/src/themes/presets.ts`); user themes
     from `~/.hermes/dashboard-themes/*.yaml` ship their normalised `definition`."""
     def _run():
+        from hermes_constants import get_hermes_home
+        home = Path(get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            _dir_stat_sig(home / "config.yaml"),
+            _dir_stat_sig(home / "dashboard-themes"),
+            id(_discover_user_themes),
+        )
+        now = time.monotonic()
+        with _DASHBOARD_UI_CACHE_LOCK:
+            cached = _DASHBOARD_THEMES_CACHE.get(key)
+            if cached is not None and (now - cached[0]) < _DASHBOARD_UI_TTL_S:
+                return cached[1], cached[2]
+
         config = load_config()
         active = cfg_get(config, "dashboard", "theme", default="default")
         themes = list(_BUILTIN_DASHBOARD_THEMES)
@@ -66,15 +107,26 @@ async def get_dashboard_themes(profile: Optional[str] = None):
                 continue
             themes.append({"name": t["name"], "label": t["label"], "description": t["description"], "definition": t})
             seen.add(t["name"])
-        return {"themes": themes, "active": active}
+        payload = {"themes": themes, "active": active}
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+        with _DASHBOARD_UI_CACHE_LOCK:
+            if len(_DASHBOARD_THEMES_CACHE) >= 16:
+                _DASHBOARD_THEMES_CACHE.clear()
+            _DASHBOARD_THEMES_CACHE[key] = (time.monotonic(), body, etag)
+        return body, etag
 
-    return await config_scoped_to_thread(profile, _run)
+    body, etag = await config_scoped_to_thread(profile, _run)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
 
 @router.put("/api/dashboard/theme")
 async def set_dashboard_theme(body: ThemeSetBody, profile: Optional[str] = None):
     """Set the active dashboard theme (persists to config.yaml)."""
     await asyncio.to_thread(_set_dashboard_key, "theme", body.name, profile)
+    _invalidate_dashboard_ui_caches()
     return {"ok": True, "theme": body.name}
 
 
@@ -110,37 +162,97 @@ async def set_dashboard_font(body: FontSetBody, profile: Optional[str] = None):
 
 
 @router.get("/api/dashboard/plugins")
-async def get_dashboard_plugins(profile: Optional[str] = None):
+async def get_dashboard_plugins(request: Request, profile: Optional[str] = None):
     """Return discovered dashboard plugins (excludes user-hidden and non-enabled ones)."""
     def _run():
+        from hermes_constants import get_hermes_home
+        home = Path(get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            _dir_stat_sig(home / "config.yaml"),
+            _dir_stat_sig(home / "plugins"),
+            id(_get_dashboard_plugins._target() if hasattr(_get_dashboard_plugins, "_target") else _get_dashboard_plugins),
+        )
+        now = time.monotonic()
+        with _DASHBOARD_UI_CACHE_LOCK:
+            cached = _DASHBOARD_PLUGINS_CACHE.get(key)
+            if cached is not None and (now - cached[0]) < _DASHBOARD_UI_TTL_S:
+                return cached[1], cached[2]
+
         hidden: list = cfg_get(load_config(), "dashboard", "hidden_plugins", default=[]) or []
         # The consent the asset route and the API gates apply, so no listed tab fails to load.
-        return [p for p in _get_dashboard_plugins()
-                if p.get("name", "") not in hidden and not _plugin_consent_withheld(p)]
+        rows = [
+            {k: v for k, v in p.items() if not k.startswith("_")}
+            for p in _get_dashboard_plugins()
+            if p.get("name", "") not in hidden and not _plugin_consent_withheld(p)
+        ]
+        body = json.dumps(rows, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+        with _DASHBOARD_UI_CACHE_LOCK:
+            if len(_DASHBOARD_PLUGINS_CACHE) >= 16:
+                _DASHBOARD_PLUGINS_CACHE.clear()
+            _DASHBOARD_PLUGINS_CACHE[key] = (time.monotonic(), body, etag)
+        return body, etag
 
-    # Strip internal fields before sending to frontend.
-    return [{k: v for k, v in p.items() if not k.startswith("_")}
-            for p in await config_scoped_to_thread(profile, _run)]
+    body, etag = await config_scoped_to_thread(profile, _run)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
 
 @router.get("/api/dashboard/plugins/rescan")
 async def rescan_dashboard_plugins(profile: Optional[str] = None):
     """Force re-scan of the selected profile's dashboard plugins (its own cache, PLG-3)."""
+    _invalidate_dashboard_ui_caches()
     plugins = await config_scoped_to_thread(profile, lambda: _get_dashboard_plugins(force_rescan=True))
     return {"ok": True, "count": len(plugins)}
+
+
+def _plugins_hub_fingerprint(home_str: str) -> tuple[Any, ...]:
+    home = Path(home_str)
+    return (
+        home_str,
+        _dir_stat_sig(home / "config.yaml"),
+        _dir_stat_sig(home / "plugins"),
+        _dir_stat_sig(home / "desktop-plugins"),
+        id(_merged_plugins_hub),
+    )
 
 
 @router.get("/api/dashboard/plugins/hub")
 async def get_plugins_hub(request: Request, profile: Optional[str] = None):
     """Unified agent plugins + dashboard extension metadata (session protected)."""
     _require_token(request)
+    from hermes_constants import get_hermes_home
+    from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+    cache_key = (str(get_hermes_home()), (profile or "").strip())
+    now = time.monotonic()
+    with _DASHBOARD_UI_CACHE_LOCK:
+        cached = _DASHBOARD_PLUGINS_HUB_CACHE.get(cache_key)
+    if cached is not None and (now - cached[1]) < _DASHBOARD_UI_TTL_S:
+        cached_fp, _ts, body, etag = cached
+        if _plugins_hub_fingerprint(cached_fp[0]) == cached_fp:
+            return _conditional_response_from_encoded(request, body, etag)
+
+    def _run():
+        scoped_home = str(get_hermes_home())
+        return _merged_plugins_hub(), scoped_home
+
     try:
-        return await config_scoped_to_thread(profile, _merged_plugins_hub)
+        payload, scoped_home = await config_scoped_to_thread(profile, _run)
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not a hub failure
     except Exception as exc:
         _log.warning("plugins/hub failed: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to build plugins hub.") from exc
+    fp = _plugins_hub_fingerprint(scoped_home)
+    body, etag = _encode_conditional_list(payload)
+    with _DASHBOARD_UI_CACHE_LOCK:
+        if len(_DASHBOARD_PLUGINS_HUB_CACHE) >= 16:
+            _DASHBOARD_PLUGINS_HUB_CACHE.clear()
+        _DASHBOARD_PLUGINS_HUB_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 def _plugin_action(result: dict, fallback_error: str, *, rescan: bool,
@@ -156,13 +268,36 @@ def _plugin_action(result: dict, fallback_error: str, *, rescan: bool,
     if rescan:
         _get_dashboard_plugins(force_rescan=True)
     _invalidate_plugins_hub_cache()
+    _invalidate_plugins_catalog_cache()
+    _invalidate_dashboard_ui_caches()
     return result
+
+
+_PLUGINS_CATALOG_CACHE_LOCK = threading.Lock()
+_PLUGINS_CATALOG_CACHE: Optional[tuple[float, bytes, str]] = None
+_PLUGINS_CATALOG_TTL_SECONDS = 15.0
+
+
+def _invalidate_plugins_catalog_cache() -> None:
+    global _PLUGINS_CATALOG_CACHE
+    with _PLUGINS_CATALOG_CACHE_LOCK:
+        _PLUGINS_CATALOG_CACHE = None
 
 
 @router.get("/api/dashboard/plugins/catalog")
 async def get_plugins_catalog(request: Request):
     """Curated plugin catalog merged with installed state (session protected)."""
+    global _PLUGINS_CATALOG_CACHE
     _require_token(request)
+
+    inm = request.headers.get("if-none-match", "")
+    now = time.monotonic()
+    with _PLUGINS_CATALOG_CACHE_LOCK:
+        hit = _PLUGINS_CATALOG_CACHE
+        if hit is not None and (now - hit[0]) < _PLUGINS_CATALOG_TTL_SECONDS:
+            if inm and inm.strip() == hit[2]:
+                return Response(status_code=304, headers={"ETag": hit[2]})
+            return Response(content=hit[1], media_type="application/json", headers={"ETag": hit[2]})
 
     def _run():
         from hermes_cli.plugins_cmd import _discover_all_plugins, _get_disabled_set, _get_enabled_set
@@ -174,10 +309,18 @@ async def get_plugins_catalog(request: Request):
             aliases = {name, key} - {""}
             info = {"dir": dir_str, "runtime_status": _plugin_runtime_status(aliases, enabled, disabled)}
             installed.update({alias: info for alias in aliases})
-        return installed_catalog_state(installed)
+        payload = installed_catalog_state(installed)
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:16]}"'
+        return raw, etag
 
     try:
-        return await asyncio.to_thread(_run)
+        raw, etag = await asyncio.to_thread(_run)
+        with _PLUGINS_CATALOG_CACHE_LOCK:
+            _PLUGINS_CATALOG_CACHE = (time.monotonic(), raw, etag)
+        if inm and inm.strip() == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(content=raw, media_type="application/json", headers={"ETag": etag})
     except Exception as exc:
         _log.warning("plugins/catalog failed: %s", exc)
         raise HTTPException(status_code=500, detail="Failed to build plugins catalog.") from exc

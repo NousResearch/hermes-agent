@@ -32,17 +32,15 @@ from typing import Callable, Dict, Optional, Any, List, Tuple, cast
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
-from agent.conversation_compression import (
+from agent.status_constants import (
     COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS, COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE,
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
-    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
-    PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
+    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE, INTERRUPT_WAITING_FOR_MODEL_PREFIX,
+    PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE, compression_made_progress)
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
-from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
-from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
 from hermes_cli.terminal_env import apply_terminal_env
@@ -1580,20 +1578,10 @@ def _enable_multiplex_log_routing(config: object) -> bool:
 
 def _handoff_watch_scopes(runner: object) -> list:
     """``(profile_name, home)`` pairs whose ``state.db`` the watcher must poll; ``(None, None)`` = root
-    poll, always first. ``/handoff`` writes into the store of the profile the CLI ran under; an unscoped
-    watcher polls only the ROOT store, so a secondary profile's handoff would never be seen (CLI times
-    out). A raising resolver degrades to the root poll rather than silently disabling the watcher."""
-    scopes: list = [(None, None)]
-    try:
-        config = getattr(runner, "config", None)
-        if config is not None and getattr(config, "multiplex_profiles", False):
-            for name, home in _multiplex_profile_homes(config):
-                if home is None or not name or name == "default":
-                    continue
-                scopes.append((name, home))
-    except Exception:
-        logger.debug("Could not resolve multiplex homes for handoff watcher", exc_info=True)
-    return scopes
+    poll, always first. A raising resolver degrades to the root poll rather than disabling the watcher."""
+    from gateway.run_idle_gates import cached_handoff_watch_scopes
+
+    return cached_handoff_watch_scopes(runner, get_hermes_home, _multiplex_profile_homes)
 
 
 async def _resolve_handoff_watch_scopes(runner: object) -> list:
@@ -1834,12 +1822,19 @@ def _bridge_max_turns_to_env(agent_cfg: Any) -> None:
 def _bridge_auxiliary_config_to_env(_auxiliary_cfg: dict) -> None:
     """Bridge auxiliary model/endpoint overrides (vision, approval, plugins); compression reads yaml."""
     _aux_bridged_keys = {"vision", "approval"}
-    try:
-        from hermes_cli.plugins import get_plugin_auxiliary_tasks
-        for _entry in get_plugin_auxiliary_tasks():
-            _aux_bridged_keys.add(_entry["key"])
-    except Exception:
-        pass  # plugin discovery failure must not break startup; built-in bridging stays intact
+    # Only run plugin discovery when config.yaml actually contains a non-builtin
+    # auxiliary task section; otherwise get_plugin_auxiliary_tasks() can never
+    # match anything in _auxiliary_cfg and would eagerly import every plugin at boot.
+    if any(
+        _k not in ("vision", "approval", "compression") and isinstance(_v, dict) and _v
+        for _k, _v in _auxiliary_cfg.items()
+    ):
+        try:
+            from hermes_cli.plugins import get_plugin_auxiliary_tasks
+            for _entry in get_plugin_auxiliary_tasks():
+                _aux_bridged_keys.add(_entry["key"])
+        except Exception:
+            pass  # plugin discovery failure must not break startup; built-in bridging stays intact
     for _task_key in _aux_bridged_keys:
         _task_cfg = _auxiliary_cfg.get(_task_key, {})
         if not isinstance(_task_cfg, dict):

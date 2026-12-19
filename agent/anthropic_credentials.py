@@ -311,6 +311,18 @@ def _find_claude_code_keychain_item() -> Optional[tuple[str, dict[str, Any]]]:
     return account, payload
 
 
+_KEYCHAIN_CACHE_LOCK = threading.Lock()
+_KEYCHAIN_PAYLOAD_CACHE: Optional[tuple[float, Optional[dict[str, Any]]]] = None
+_KEYCHAIN_PAYLOAD_TTL_SECONDS = 5.0
+_DEFAULT_SUBPROCESS_RUN = subprocess.run
+
+
+def _invalidate_keychain_payload_cache() -> None:
+    global _KEYCHAIN_PAYLOAD_CACHE
+    with _KEYCHAIN_CACHE_LOCK:
+        _KEYCHAIN_PAYLOAD_CACHE = None
+
+
 def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
     """Raw ``{"claudeAiOauth": {...}, ...}`` payload from the macOS Keychain, or None.
 
@@ -318,8 +330,16 @@ def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
     write can merge the rotated token triple over the existing metadata
     (``subscriptionType`` / ``rateLimitTier`` / ``scopes``) instead of clobbering it.
     """
+    global _KEYCHAIN_PAYLOAD_CACHE
     if platform.system() != "Darwin":
         return None
+    can_cache = subprocess.run is _DEFAULT_SUBPROCESS_RUN
+    if can_cache:
+        now = time.monotonic()
+        with _KEYCHAIN_CACHE_LOCK:
+            if _KEYCHAIN_PAYLOAD_CACHE is not None and (now - _KEYCHAIN_PAYLOAD_CACHE[0]) < _KEYCHAIN_PAYLOAD_TTL_SECONDS:
+                cached = _KEYCHAIN_PAYLOAD_CACHE[1]
+                return dict(cached) if isinstance(cached, dict) else None
     try:
         result = subprocess.run(
             ["security", "find-generic-password", "-s", _CLAUDE_CODE_KEYCHAIN_SERVICE, "-w"],
@@ -331,16 +351,26 @@ def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
         return None
     if result.returncode != 0:
         logger.debug("Keychain: no entry found for %r", _CLAUDE_CODE_KEYCHAIN_SERVICE)
+        if can_cache:
+            with _KEYCHAIN_CACHE_LOCK:
+                _KEYCHAIN_PAYLOAD_CACHE = (time.monotonic(), None)
         return None
     raw = result.stdout.strip()
     if not raw:
+        if can_cache:
+            with _KEYCHAIN_CACHE_LOCK:
+                _KEYCHAIN_PAYLOAD_CACHE = (time.monotonic(), None)
         return None
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         logger.debug("Keychain: credentials payload is not valid JSON")
         return None
-    return payload if isinstance(payload, dict) else None
+    resolved = payload if isinstance(payload, dict) else None
+    if can_cache:
+        with _KEYCHAIN_CACHE_LOCK:
+            _KEYCHAIN_PAYLOAD_CACHE = (time.monotonic(), dict(resolved) if resolved is not None else None)
+    return resolved
 
 
 def _keychain_mirror_command(account: str, payload: dict[str, Any]) -> tuple[list[str], str]:
@@ -774,6 +804,7 @@ def _mirror_claude_code_credentials_to_keychain(
     if result.returncode != 0:
         raise CredentialPersistError(_KEYCHAIN_STORE, RuntimeError(
             f"security -i exited {result.returncode}: {(result.stderr or '').strip()[:200]}"))
+    _invalidate_keychain_payload_cache()
 
 
 # ── Resolution ──

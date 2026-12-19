@@ -7,12 +7,15 @@ web_server — reached via the late-binding seam so tests that mutate
 
 import asyncio
 from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
 import secrets
 import threading
 import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 
 from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
@@ -77,22 +80,68 @@ def _mcp_oauth_callback_url(request: Request, server_name: str) -> str:
     return urlunparse(base._replace(path=f"{prefix}{suffix}", params="", query="", fragment=""))
 
 
+_MCP_SERVERS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_MCP_SERVERS_CACHE_LOCK = threading.Lock()
+_MCP_SERVERS_TTL_S = 5.0
+
+
+def _invalidate_mcp_servers_cache() -> None:
+    with _MCP_SERVERS_CACHE_LOCK:
+        _MCP_SERVERS_CACHE.clear()
+
+
+def _mcp_stat_sig(p: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 @router.get("/api/mcp/servers")
-async def list_mcp_servers(profile: Optional[str] = None):
+async def list_mcp_servers(request: Request, profile: Optional[str] = None):
     from hermes_cli.mcp_config import _get_mcp_servers
 
     def _read():
-        config_servers = _get_mcp_servers()
+        from hermes_constants import get_hermes_home
         from tui_gateway.mcp_rpc_helpers import plugin_server_descriptions, server_configs_with_sources
 
-        servers, plugins = server_configs_with_sources(config_servers)
-        return servers, plugins, plugin_server_descriptions()
+        home = Path(get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            _mcp_stat_sig(home / "config.yaml"),
+            _mcp_stat_sig(home / ".env"),
+            _mcp_stat_sig(home / "plugins"),
+            id(_get_mcp_servers),
+            id(server_configs_with_sources),
+            id(plugin_server_descriptions),
+        )
+        now = time.monotonic()
+        with _MCP_SERVERS_CACHE_LOCK:
+            cached = _MCP_SERVERS_CACHE.get(key)
+            if cached is not None and (now - cached[0]) < _MCP_SERVERS_TTL_S:
+                return cached[1], cached[2]
 
-    servers, plugins, descriptions = await asyncio.to_thread(_secret_scoped(profile, _read))
-    return {"servers": [
-        _mcp_server_summary(name, cfg, plugins[name], description=descriptions.get(name))
-        for name, cfg in sorted(servers.items())
-    ]}
+        config_servers = _get_mcp_servers()
+        servers, plugins = server_configs_with_sources(config_servers)
+        descriptions = plugin_server_descriptions()
+        payload = {"servers": [
+            _mcp_server_summary(name, cfg, plugins[name], description=descriptions.get(name))
+            for name, cfg in sorted(servers.items())
+        ]}
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+        with _MCP_SERVERS_CACHE_LOCK:
+            if len(_MCP_SERVERS_CACHE) >= 16:
+                _MCP_SERVERS_CACHE.clear()
+            _MCP_SERVERS_CACHE[key] = (time.monotonic(), body, etag)
+        return body, etag
+
+    body, etag = await asyncio.to_thread(_secret_scoped(profile, _read))
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
 
 @router.post("/api/mcp/servers")
@@ -145,6 +194,7 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
     except Exception as exc:
         _log.exception("POST /api/mcp/servers failed")
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _invalidate_mcp_servers_cache()
     return _mcp_server_summary(name, server_config)
 
 
@@ -169,6 +219,7 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
     ok, issues = await asyncio.to_thread(_run)
     if not ok:
         raise HTTPException(status_code=400, detail="; ".join(issues))
+    _invalidate_mcp_servers_cache()
     return {"ok": True}
 
 
@@ -191,6 +242,7 @@ async def remove_mcp_server(name: str, profile: Optional[str] = None):
 
     if not await asyncio.to_thread(_run):
         raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
+    _invalidate_mcp_servers_cache()
     return {"ok": True}
 
 
@@ -418,7 +470,9 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "name": name, "enabled": enabled}
 
-    return await asyncio.to_thread(_run)
+    res = await asyncio.to_thread(_run)
+    _invalidate_mcp_servers_cache()
+    return res
 
 
 @router.put("/api/mcp/servers/{name}/tools")
@@ -438,7 +492,9 @@ async def set_mcp_server_tools(name: str, body: MCPServerToolsUpdate, profile: O
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "name": name, "tools": tools}
 
-    return await asyncio.to_thread(_run)
+    res = await asyncio.to_thread(_run)
+    _invalidate_mcp_servers_cache()
+    return res
 
 
 @router.get("/api/mcp/catalog")

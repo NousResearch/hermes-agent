@@ -7,7 +7,10 @@ import json
 import os
 import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
+import hashlib
+import mimetypes
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -286,10 +289,71 @@ def mount_spa(application: FastAPI):
             content=css, media_type="text/css", headers={"Cache-Control": _IMMUTABLE_ASSET_CACHE_CONTROL}
         )
 
+    _IMMUTABLE_MEM_MAX_FILE_BYTES = 256 * 1024
+    _IMMUTABLE_MEM_MAX_ENTRIES = 384
+
     class _ImmutableAssetFiles(StaticFiles):
-        """StaticFiles that marks hashed bundle assets immutable so reloads skip revalidation."""
+        """StaticFiles that marks hashed bundle assets immutable so reloads skip revalidation.
+
+        Small hashed JS/CSS/SVG assets (<= 256 KB) are cached in a bounded in-memory LRU
+        keyed by (resolved_path, st_mtime_ns, st_size) so cold webapp loads with 100+ module
+        chunks avoid per-file Starlette FileResponse thread-pool streaming overhead.
+        """
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._mem_lock = threading.Lock()
+            self._mem_cache: OrderedDict[str, tuple[int, int, bytes, str, str]] = OrderedDict()
+            self._resolved_root: Optional[Path] = None
+
+        def _load_cached_asset(self, path: str):
+            root = self._resolved_root
+            if root is None:
+                root = Path(self.directory).resolve()
+                self._resolved_root = root
+            candidate = (root / path.lstrip("/")).resolve()
+            if not candidate.is_relative_to(root):
+                return None
+            st = os.stat(candidate)
+            if not os.path.isfile(candidate) or st.st_size > _IMMUTABLE_MEM_MAX_FILE_BYTES:
+                return None
+            key = str(candidate)
+            with self._mem_lock:
+                entry = self._mem_cache.get(key)
+                if entry is not None and entry[0] == st.st_mtime_ns and entry[1] == st.st_size:
+                    self._mem_cache.move_to_end(key)
+                    return entry
+            raw = candidate.read_bytes()
+            media_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
+            etag = f'"{hashlib.md5(f"{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()}"'
+            hit = (st.st_mtime_ns, st.st_size, raw, media_type, etag)
+            with self._mem_lock:
+                self._mem_cache[key] = hit
+                self._mem_cache.move_to_end(key)
+                while len(self._mem_cache) > _IMMUTABLE_MEM_MAX_ENTRIES:
+                    self._mem_cache.popitem(last=False)
+            return hit
 
         async def get_response(self, path: str, scope):
+            method = scope.get("method", "GET")
+            if method in ("GET", "HEAD") and self.directory is not None and path and ".." not in path.split("/"):
+                headers_raw = scope.get("headers") or ()
+                has_range = any(k.lower() == b"range" for k, _ in headers_raw)
+                if not has_range:
+                    if_none_match = next(
+                        (v.decode("latin-1", errors="ignore") for k, v in headers_raw if k.lower() == b"if-none-match"),
+                        None,
+                    )
+                    try:
+                        hit = await asyncio.to_thread(self._load_cached_asset, path)
+                    except OSError:
+                        hit = None
+                    if hit is not None:
+                        _, _, raw, media_type, etag = hit
+                        resp_headers = {"Cache-Control": _IMMUTABLE_ASSET_CACHE_CONTROL, "ETag": etag}
+                        if if_none_match and etag in if_none_match:
+                            return Response(status_code=304, headers=resp_headers)
+                        return Response(content=b"" if method == "HEAD" else raw, media_type=media_type, headers=resp_headers)
             response = await super().get_response(path, scope)
             if response.status_code == 200:
                 response.headers["Cache-Control"] = _IMMUTABLE_ASSET_CACHE_CONTROL

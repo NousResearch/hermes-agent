@@ -279,8 +279,11 @@ def _due_changed() -> None:
 
 def _broadcast(record: SetupRecord) -> None:
     try:
-        from tui_gateway.server import _broadcast_global_event
-        _broadcast_global_event(SETUP_READY_EVENT, record.as_payload())
+        import sys
+        srv = sys.modules.get("tui_gateway.server")
+        if srv is None:
+            return
+        srv._broadcast_global_event(SETUP_READY_EVENT, record.as_payload())
     except Exception as exc:  # no serve process (plain CLI): nobody to tell
         logger.debug("setup.ready not broadcast: %s", exc)
 

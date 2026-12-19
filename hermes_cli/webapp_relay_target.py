@@ -11,27 +11,34 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import sys
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional
 
-import httpx
-
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_reach as reach
-from hermes_cli.cloud_agents.passes import MachineAsleep, PassRefused
-from hermes_cli.cloud_agents.state import SIGN_IN_REFUSAL_CODES as _SIGN_IN_CODES
 from hermes_cli.gateway_connections_ssh_transport import SshReachError
 
 #: The socket that opens only with a ticket of its own (``web_session_sockets.HOST_TERMINAL_SOCKET``).
 _OWN_TICKET_PATHS = {"/api/host-terminal": "host-terminal"}
 #: What resolving a saved connection can refuse with: a reason the browser is shown.
 _REACH_ERRORS = (store.ConnectionStoreError, oauth.NotSignedIn, oauth.OAuthSignInError, SshReachError)
-_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gateway-reach")
+_POOL: Optional[ThreadPoolExecutor] = None
+_POOL_LOCK = threading.Lock()
 _resolving: dict[tuple[str, str, bool, str], Future] = {}
 _resolving_lock = threading.Lock()
+
+
+def _get_pool() -> ThreadPoolExecutor:
+    global _POOL
+    if _POOL is None:
+        with _POOL_LOCK:
+            if _POOL is None:
+                _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gateway-reach")
+    return _POOL
 
 
 class Unreachable(LookupError):
@@ -86,14 +93,19 @@ def _resolve(connection_id: str, rejected_token: str, background: bool, actor_to
                                                  actor_token=actor_token)
     except store.NoSuchConnection:
         return None
-    except MachineAsleep as exc:
-        raise Asleep(str(exc)) from exc
-    except PassRefused as exc:
-        if exc.code in _SIGN_IN_CODES:
-            raise SignInRequired(str(exc), exc.code) from exc
-        raise Unreachable(str(exc)) from exc
-    except _REACH_ERRORS as exc:
-        raise Unreachable(str(exc)) from exc
+    except Exception as exc:
+        passes_mod = sys.modules.get("hermes_cli.cloud_agents.passes")
+        if passes_mod is not None:
+            if isinstance(exc, passes_mod.MachineAsleep):
+                raise Asleep(str(exc)) from exc
+            if isinstance(exc, passes_mod.PassRefused):
+                from hermes_cli.cloud_agents.state import SIGN_IN_REFUSAL_CODES as _SIGN_IN_CODES
+                if exc.code in _SIGN_IN_CODES:
+                    raise SignInRequired(str(exc), exc.code) from exc
+                raise Unreachable(str(exc)) from exc
+        if isinstance(exc, _REACH_ERRORS):
+            raise Unreachable(str(exc)) from exc
+        raise
     if not any(k in headers for k in ("Authorization", reach.SESSION_TOKEN_HEADER)):
         raise Unreachable(f"{entry['label']} has no saved credential. Edit it in Settings → Gateways.")
     return Target(connection_id=connection_id, label=entry["label"], base_url=base_url, headers=headers,
@@ -101,7 +113,7 @@ def _resolve(connection_id: str, rejected_token: str, background: bool, actor_to
 
 
 def _submit(fn, *args) -> Future:
-    return _POOL.submit(contextvars.copy_context().run, fn, *args)
+    return _get_pool().submit(contextvars.copy_context().run, fn, *args)
 
 
 def _settled(key: tuple[str, str, bool, str], done: Future) -> None:
@@ -133,6 +145,7 @@ async def resolve_target(connection_id: str, *, rejected: Optional[Target] = Non
 def _socket_credential(target: Target, path: str) -> tuple[str, str]:
     own = _OWN_TICKET_PATHS.get(path)
     if own is not None:
+        import httpx
         with httpx.Client(timeout=8.0, trust_env=False, follow_redirects=False) as client:
             response = client.post(f"{target.base_url}/api/webapp/socket-ticket?socket={own}", headers=target.headers)
         ticket = response.json().get("ticket") if response.status_code == 200 else None

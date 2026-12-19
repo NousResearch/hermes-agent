@@ -70,33 +70,36 @@ async def standalone_lifespan(app: "FastAPI"):
 
     record_boot_fingerprint()
 
-    # Hosted Bot rooms belong to the backend process. Recovery may need a
-    # contended state.db migration, so keep it off the pre-yield path: Group
-    # Chat must degrade on its own rather than block every Desktop feature.
-    from tui_gateway import methods_groups as _hosted_groups
-    import tui_gateway.server
+    # Register the TUI message injector lazily so web_server boot (especially
+    # under default dashboard.sessions=gateway relay mode) does not eagerly
+    # import tui_gateway.server (~40 MB / 350+ modules) when no local TUI
+    # sessions exist yet.
+    from tui_gateway import plugin_inject as _plugin_inject
 
     try:
-        tui_gateway.server.install_tui_message_injector()
+        _plugin_inject.install_lazy_tui_message_injector()
     except Exception:
         logger.warning("TUI message injector did not install", exc_info=True)
 
     hosted_room_start_cancel = threading.Event()
-
-    def _start_hosted_rooms() -> None:
-        try:
-            _hosted_groups.start_hosted_room_service()
-        except Exception:
-            logger.exception("Hosted Group Chat recovery failed during backend startup")
-        finally:
-            if hosted_room_start_cancel.is_set():
-                _hosted_groups.stop_hosted_room_service(timeout=1.0)
+    _hosted_groups = None
 
     # dashboard.sessions=gateway: rooms ride the relayed socket to the gateway, which runs its own service.
     from hermes_cli.web_server_session_relay import hosted_rooms_on_gateway
 
     hosted_room_start_thread: threading.Thread | None = None
     if not hosted_rooms_on_gateway(app):
+        from tui_gateway import methods_groups as _hosted_groups
+
+        def _start_hosted_rooms() -> None:
+            try:
+                _hosted_groups.start_hosted_room_service()
+            except Exception:
+                logger.exception("Hosted Group Chat recovery failed during backend startup")
+            finally:
+                if hosted_room_start_cancel.is_set():
+                    _hosted_groups.stop_hosted_room_service(timeout=1.0)
+
         hosted_room_start_thread = threading.Thread(
             target=_start_hosted_rooms,
             daemon=True,
@@ -177,10 +180,10 @@ async def standalone_lifespan(app: "FastAPI"):
         if session_relay is not None:
             await session_relay.stop()  # releases the gateway; one it auto-started idle-exits on its own
         try:
-            tui_gateway.server.clear_tui_message_injector()
+            _plugin_inject.clear_lazy_tui_message_injector()
         except Exception:
             logger.debug("TUI message injector clear skipped", exc_info=True)
-        if hosted_room_start_thread is not None:
+        if hosted_room_start_thread is not None and _hosted_groups is not None:
             hosted_room_start_cancel.set()
             _hosted_groups.stop_hosted_room_service(timeout=5.0)
             hosted_room_start_thread.join(timeout=1.0)

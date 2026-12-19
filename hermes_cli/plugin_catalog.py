@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -340,12 +341,45 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 
 # ── In-tree catalog ──────────────────────────────────────────────────────────
 
+_IN_TREE_CATALOG_CACHE_LOCK = threading.Lock()
+_IN_TREE_CATALOG_CACHE: dict[str, tuple[tuple[tuple[str, int, int], ...], tuple[PluginCatalogEntry, ...]]] = {}
+_LIVE_CATALOG_ENTRIES_LOCK = threading.Lock()
+_LIVE_CATALOG_ENTRIES_CACHE: tuple[tuple[str, str, tuple[tuple[str, int, int], ...]], tuple[PluginCatalogEntry, ...]] | None = None
+_LIVE_REMOVED_CACHE: tuple[tuple[str, str], tuple[RemovedEntry, ...]] | None = None
+
+
+def _catalog_dir_fingerprint(root: Path) -> Optional[tuple[tuple[str, int, int], ...]]:
+    try:
+        items: list[tuple[str, int, int]] = []
+        with os.scandir(root) as it:
+            for entry in it:
+                name = entry.name
+                if name.endswith(".yaml") and name != "removed.yaml":
+                    st = entry.stat()
+                    items.append((name, st.st_mtime_ns, st.st_size))
+        items.sort()
+        return tuple(items)
+    except OSError:
+        return None
+
+
 def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
     Malformed entries are skipped with a warning — never raises."""
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []
+    use_cache = _read_yaml is _DEFAULT_READ_YAML and entry_from_mapping is _DEFAULT_ENTRY_FROM_MAPPING
+    cache_key: Optional[str] = None
+    fp: Optional[tuple[tuple[str, int, int], ...]] = None
+    if use_cache:
+        cache_key = str(root.resolve())
+        fp = _catalog_dir_fingerprint(root)
+        if fp is not None:
+            with _IN_TREE_CATALOG_CACHE_LOCK:
+                hit = _IN_TREE_CATALOG_CACHE.get(cache_key)
+                if hit is not None and hit[0] == fp:
+                    return list(hit[1])
     entries = []
     for path in sorted(root.glob("*.yaml")):
         if path.name == "removed.yaml":
@@ -354,6 +388,11 @@ def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]
         entry = entry_from_mapping(data, str(path)) if data is not None else None
         if entry is not None:
             entries.append(entry)
+    if use_cache and cache_key is not None and fp is not None:
+        with _IN_TREE_CATALOG_CACHE_LOCK:
+            if len(_IN_TREE_CATALOG_CACHE) >= 16:
+                _IN_TREE_CATALOG_CACHE.clear()
+            _IN_TREE_CATALOG_CACHE[cache_key] = (fp, tuple(entries))
     return entries
 
 
@@ -766,8 +805,29 @@ def load_catalog_live() -> list[PluginCatalogEntry]:
     """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
+    global _LIVE_CATALOG_ENTRIES_CACHE
+    can_cache = (
+        _update_catalog.get() is None
+        and fetch_live_catalog is _DEFAULT_FETCH_LIVE_CATALOG
+        and load_catalog is _DEFAULT_LOAD_CATALOG
+        and entry_from_mapping is _DEFAULT_ENTRY_FROM_MAPPING
+        and _read_yaml is _DEFAULT_READ_YAML
+    )
+    sig: Optional[tuple[str, str, tuple[tuple[str, int, int], ...]]] = None
+    if can_cache:
+        live_sig = live_cache_signature()
+        tree_root = get_catalog_dir()
+        tree_fp = _catalog_dir_fingerprint(tree_root) if tree_root.is_dir() else ()
+        if live_sig is not None and tree_fp is not None:
+            sig = (str(_live_cache_path()), live_sig, tree_fp)
+            with _LIVE_CATALOG_ENTRIES_LOCK:
+                if _LIVE_CATALOG_ENTRIES_CACHE is not None and _LIVE_CATALOG_ENTRIES_CACHE[0] == sig:
+                    return list(_LIVE_CATALOG_ENTRIES_CACHE[1])
     merged = entries_from_live_payload(_catalog_payload())
     if merged is not None:
+        if can_cache and sig is not None:
+            with _LIVE_CATALOG_ENTRIES_LOCK:
+                _LIVE_CATALOG_ENTRIES_CACHE = (sig, tuple(merged))
         return merged
     return [dataclasses.replace(e, shipped_fallback=True) for e in load_catalog()]
 
@@ -787,8 +847,22 @@ def _with_curated_fields(live: PluginCatalogEntry, tree: Optional[PluginCatalogE
 
 
 def live_removed_list() -> list[RemovedEntry]:
+    global _LIVE_REMOVED_CACHE
+    can_cache = _update_catalog.get() is None and fetch_live_catalog is _DEFAULT_FETCH_LIVE_CATALOG
+    sig: Optional[tuple[str, str]] = None
+    if can_cache:
+        live_sig = live_cache_signature()
+        if live_sig is not None:
+            sig = (str(_live_cache_path()), live_sig)
+            with _LIVE_CATALOG_ENTRIES_LOCK:
+                if _LIVE_REMOVED_CACHE is not None and _LIVE_REMOVED_CACHE[0] == sig:
+                    return list(_LIVE_REMOVED_CACHE[1])
     data = _catalog_payload()
-    return _removed_from_list(data.get("removed")) if data else []
+    result = _removed_from_list(data.get("removed")) if data else []
+    if can_cache and sig is not None:
+        with _LIVE_CATALOG_ENTRIES_LOCK:
+            _LIVE_REMOVED_CACHE = (sig, tuple(result))
+    return result
 
 
 def get_live_catalog_entry(name: str) -> Optional[PluginCatalogEntry]:
@@ -828,3 +902,9 @@ def entry_capability_summary(entry: PluginCatalogEntry) -> str:
         # without blocking the install.
         bits.append(f"Known issues: {'; '.join(entry.known_issues)}.")
     return " ".join(bits)
+
+
+_DEFAULT_READ_YAML = _read_yaml
+_DEFAULT_ENTRY_FROM_MAPPING = entry_from_mapping
+_DEFAULT_LOAD_CATALOG = load_catalog
+_DEFAULT_FETCH_LIVE_CATALOG = fetch_live_catalog

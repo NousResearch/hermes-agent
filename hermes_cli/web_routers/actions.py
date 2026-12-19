@@ -6,7 +6,10 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
+import os
 import re
 import secrets
 import subprocess
@@ -16,7 +19,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from gateway.action_handoff import restart_successor_result
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
@@ -595,8 +598,46 @@ async def _build_update_check_payload(*, force: bool, profile: Optional[str]) ->
     return payload
 
 
+_UPDATE_CHECK_CACHE: dict[tuple, tuple[float, bytes, str, dict[str, Any]]] = {}
+_UPDATE_CHECK_TTL_S = 30.0
+
+
+def _update_check_stat_sig(root: Path, profile: Optional[str]) -> tuple:
+    try:
+        from hermes_cli.source_check import check_for_updates as _cfu
+    except ImportError:
+        _cfu = None
+    try:
+        from hermes_cli.update_contract import evaluate_update_admission as _eua
+    except ImportError:
+        _eua = None
+    try:
+        cfg_path = Path(get_hermes_home()) / "config.yaml"
+        st = cfg_path.stat()
+        cfg_sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        cfg_sig = None
+    try:
+        git_head = (root / ".git" / "HEAD").read_bytes()
+    except OSError:
+        git_head = b""
+    return (
+        str(root),
+        profile or "",
+        os.environ.get("HERMES_HOME", ""),
+        cfg_sig,
+        git_head,
+        bool(_dashboard_local_update_managed_externally()),
+        id(_cfu),
+        id(_eua),
+        id(get_version_info),
+        id(is_commit_build),
+        id(detect_install_method._target() if hasattr(detect_install_method, "_target") else detect_install_method),
+    )
+
+
 @router.get("/api/hermes/update/check")
-async def check_hermes_update(force: bool = False, profile: Optional[str] = None):
+async def check_hermes_update(request: Request, force: bool = False, profile: Optional[str] = None):
     """Report whether a Hermes update is available, without applying it.
 
     Returns install_method ('apt'|'git'|'docker'|'nix'|'nixos'|'unknown'),
@@ -608,7 +649,26 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
     ahead_of_release when resolved, and for git installs that are behind, commits
     [{sha, summary, author, at}] (additive; existing consumers ignore them).
     """
-    return await _build_update_check_payload(force=force, profile=profile)
+    root = _server_path("PROJECT_ROOT")
+    key = _update_check_stat_sig(root, profile)
+    now = time.monotonic()
+    if not force:
+        cached = _UPDATE_CHECK_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _UPDATE_CHECK_TTL_S:
+            _, body, etag, _ = cached
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers={"ETag": etag})
+            return Response(content=body, media_type="application/json", headers={"ETag": etag})
+
+    payload = await _build_update_check_payload(force=force, profile=profile)
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+    if len(_UPDATE_CHECK_CACHE) >= 16:
+        _UPDATE_CHECK_CACHE.clear()
+    _UPDATE_CHECK_CACHE[key] = (time.monotonic(), body, etag, payload)
+    if not force and request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
 
 @router.post("/api/hermes/update/channel")
@@ -675,6 +735,7 @@ async def set_hermes_update_channel(request: Request, profile: Optional[str] = N
         except ConfigBackendUnavailable as exc:
             raise HTTPException(status_code=503, detail="Configuration storage is currently unavailable.") from exc
 
+    _UPDATE_CHECK_CACHE.clear()
     return await _build_update_check_payload(force=True, profile=profile)
 
 

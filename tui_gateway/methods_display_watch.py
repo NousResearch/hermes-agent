@@ -18,6 +18,7 @@ from pathlib import Path
 from .method_ctx import bind_module
 
 _LEASE_POLL_S = 0.5
+_LEASE_IDLE_POLL_S = 2.0
 _lease_watcher_started = threading.Event()
 # profile key → last epoch broadcast or seen (in-process transitions record theirs too, so a change
 # made by THIS process is not re-broadcast when its file write is noticed a tick later).
@@ -27,6 +28,7 @@ _lease_mtimes: dict[str, int | None] = {}
 # identity. A start or stop made by another process (CLI, gateway auto-start) moves a file; a crash
 # leaves both files and only flips liveness.
 _runtime_marks: dict[str, tuple] = {}
+_any_bot_desktop_dir = False
 
 
 def _lease_event_payload(profile_key: str, lease) -> dict:
@@ -82,14 +84,35 @@ def _poll_runtime_files() -> None:
     """Broadcast ``display.status`` when a home's screen started/stopped outside this process — a
     file move (start/stop by the CLI or gateway) or the launcher dying without touching its files
     (Xvnc crash: env and launcher.pid stay put, only the pid stops being live)."""
+    global _any_bot_desktop_dir
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
     from bots.desktop import runtime as _bd_runtime
+    found_dir = False
     for home in _watched_lease_homes():
         key = hermes_home_key(home)
         sd = home / "bot-desktop"
+        sd_mtime = _mtime(sd)
+        if sd_mtime is None:
+            mark = (None, None, False)
+            first = key not in _runtime_marks
+            if _runtime_marks.get(key) == mark:
+                continue
+            _runtime_marks[key] = mark
+            if first:
+                continue
+            from agent.runtime_scope import bind_profile_scope
+            with bind_profile_scope(home):
+                payload = _display_snapshot()
+            _broadcast_global_event("display.status", payload)
+            _notify_agents_of_screen_change(key, payload)
+            continue
+        found_dir = True
+        env_mtime = _mtime(sd / "env")
+        pid_mtime = _mtime(sd / "launcher.pid")
         token = set_hermes_home_override(home)
         try:
-            mark = (_mtime(sd / "env"), _mtime(sd / "launcher.pid"), _bd_runtime._launcher_pid() is not None)
+            alive = (_bd_runtime._launcher_pid() is not None) if pid_mtime is not None else False
+            mark = (env_mtime, pid_mtime, alive)
             first = key not in _runtime_marks
             if _runtime_marks.get(key) == mark:
                 continue
@@ -101,6 +124,7 @@ def _poll_runtime_files() -> None:
             reset_hermes_home_override(token)
         _broadcast_global_event("display.status", payload)
         _notify_agents_of_screen_change(key, payload)
+    _any_bot_desktop_dir = found_dir
 
 
 _IDLE_CHECK_S = 30.0
@@ -165,12 +189,14 @@ def _ensure_lease_watcher() -> None:
     def _loop() -> None:
         while True:
             try:
-                _poll_lease_files()
-                _poll_idle_screens()
                 _poll_runtime_files()
+                if _any_bot_desktop_dir or _lease_mtimes:
+                    _poll_lease_files()
+                if _any_bot_desktop_dir:
+                    _poll_idle_screens()
             except Exception:
                 logger.debug("lease watcher poll failed", exc_info=True)
-            time.sleep(_LEASE_POLL_S)
+            time.sleep(_LEASE_POLL_S if _any_bot_desktop_dir else _LEASE_IDLE_POLL_S)
     threading.Thread(target=_loop, name="hermes-lease-watcher", daemon=True).start()
 
 

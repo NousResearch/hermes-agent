@@ -295,12 +295,57 @@ def _collect_profile_gateway_topology_cached() -> dict[str, Any]:
         return data
 
 
+_CONFIGURED_PLATFORMS_CACHE: dict[str, tuple[Any, Any, float, frozenset[str]]] = {}
+_CONFIGURED_PLATFORMS_CACHE_LOCK = threading.Lock()
+_CONFIGURED_PLATFORMS_TTL_S = 5.0
+
+
+def _configured_platforms_stat(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _configured_platforms_fp(home: Path) -> tuple[Any, ...]:
+    return (
+        str(home),
+        _configured_platforms_stat(home / "config.yaml"),
+        _configured_platforms_stat(home / "gateway.json"),
+        _configured_platforms_stat(home / ".env"),
+        _configured_platforms_stat(home / "credential_pools.json"),
+        tuple(os.environ.items()),
+    )
+
+
 def _load_configured_gateway_platforms() -> set[str]:
     """Connected platform names; synchronous by design — the first ``load_gateway_config()`` does
     platform discovery and can outlast Desktop's WS connect timeout on Windows, so ``get_status``
     runs this in Starlette's worker pool."""
-    from gateway.config import load_gateway_config
-    return {platform.value for platform in load_gateway_config().get_connected_platforms()}
+    from gateway import config as gateway_config_mod
+    loader = gateway_config_mod.load_gateway_config
+    home = get_hermes_home()
+    key = str(home)
+    fp = _configured_platforms_fp(home)
+    now = time.monotonic()
+    with _CONFIGURED_PLATFORMS_CACHE_LOCK:
+        cached = _CONFIGURED_PLATFORMS_CACHE.get(key)
+        if (
+            cached is not None
+            and cached[0] is loader
+            and cached[1] == fp
+            and (now - cached[2]) < _CONFIGURED_PLATFORMS_TTL_S
+        ):
+            return set(cached[3])
+    result = frozenset(platform.value for platform in loader().get_connected_platforms())
+    # Re-fingerprint after loader() in case yaml_env_transaction bridged YAML keys into os.environ.
+    fp_after = _configured_platforms_fp(home)
+    with _CONFIGURED_PLATFORMS_CACHE_LOCK:
+        if len(_CONFIGURED_PLATFORMS_CACHE) >= 32:
+            _CONFIGURED_PLATFORMS_CACHE.clear()
+        _CONFIGURED_PLATFORMS_CACHE[key] = (loader, fp_after, time.monotonic(), result)
+    return set(result)
 
 
 _WINDOWS_11_MIN_BUILD = 22000

@@ -24,12 +24,13 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, TYPE_CHECKING
 from urllib.parse import parse_qs, urlencode, urlparse
 
-import httpx
-
 from hermes_cli import gateway_connections as store
+
+if TYPE_CHECKING:
+    import httpx
 
 NATIVE_FLOW_ID = "native_pkce"
 CALLBACK_PATH = "/webapp/gateway-connections/oauth/callback"
@@ -133,6 +134,7 @@ def loopback_redirect_uri(bound_host: str, bound_port: int) -> str:
 
 
 def _client() -> httpx.Client:
+    import httpx
     # No proxy settings from the environment and no redirects: the remote's answer is read as is.
     return httpx.Client(timeout=_HTTP_TIMEOUT_S, trust_env=False, follow_redirects=False)
 
@@ -149,6 +151,7 @@ def _post_json(url: str, body: dict, headers: dict) -> httpx.Response:
 
 
 def _remote_status(base_url: str, headers: dict) -> dict:
+    import httpx
     try:
         with _client() as client:
             response = client.get(_endpoint(base_url, "/api/status"), headers=headers)
@@ -261,6 +264,7 @@ def _redeem(flight: _Flight, code: str, error: str, error_description: str) -> d
         # Re-pointed while the browser was away: its headers now belong to the new address.
         raise OAuthSignInError("The connection changed while signing in; sign in again.")
     headers = snap["headers"]
+    import httpx
     try:
         response = _post_json(_endpoint(flight.base_url, "/auth/native/token"),
                               {"code": code, "code_verifier": flight.verifier}, headers)
@@ -370,6 +374,7 @@ def _refresh(connection_id: str, headers: dict, tokens: dict) -> Grant:
     # The refresh token goes only to the gateway that issued it (the snapshot hands out a set
     # only while the entry still names that URL).
     base_url = str(tokens["baseUrl"]).rstrip("/")
+    import httpx
     try:
         response = _post_json(_endpoint(base_url, "/auth/native/refresh"),
                               {"refresh_token": tokens["refreshToken"], "provider": tokens.get("provider") or ""},

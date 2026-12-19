@@ -588,7 +588,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             store = getattr(self, "persistence", None)
             if store is None:
                 return
-            pending = await store.aio.coordination.list_pending_handoffs()
+            pending = await __import__("gateway.run_idle_gates", fromlist=["list_pending_handoffs_guarded"]).list_pending_handoffs_guarded(store, profile_name)
             for handoff in pending:
                 session_id = handoff.session_id
                 if not session_id or session_id in inflight:

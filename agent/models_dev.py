@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -288,6 +289,84 @@ def _validate_registry(data: Any) -> bool:
     return isinstance(data, dict) and len(data) > 0
 
 
+_DROP_PROVIDER_KEYS = frozenset({"npm"})
+_DROP_MODEL_KEYS = frozenset({
+    "description", "reasoning_options", "canonical_model_id", "last_updated",
+})
+_DROP_JSON_KEYS = _DROP_PROVIDER_KEYS | _DROP_MODEL_KEYS
+
+
+def _compact_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Single-pass ``json.load`` object_pairs_hook: strips unused bulk fields and interns
+    repeated keys/short strings while parsing, avoiding a 2x peak-RAM spike."""
+    intern = sys.intern
+    out: dict[str, Any] = {}
+    is_record = False
+    for k, _ in pairs:
+        if k == "id" or k == "models" or k == "limit" or k == "cost":
+            is_record = True
+            break
+    for k, v in pairs:
+        if is_record and k in _DROP_JSON_KEYS:
+            continue
+        ik = intern(k)
+        if isinstance(v, str) and len(v) <= 48:
+            v = intern(v)
+        elif isinstance(v, list):
+            v = [intern(x) if isinstance(x, str) and len(x) <= 64 else x for x in v]
+        out[ik] = v
+    return out
+
+
+def _compact_registry(data: dict[str, Any]) -> dict[str, Any]:
+    """Strip unused bulk fields and intern repeated keys/short strings to cut resident RAM."""
+    intern = sys.intern
+    out: dict[str, Any] = {}
+    for pk, pv in data.items():
+        ipk = intern(pk) if isinstance(pk, str) else pk
+        if not isinstance(pv, dict):
+            out[ipk] = pv
+            continue
+        npv: dict[str, Any] = {}
+        for k, v in pv.items():
+            if k in _DROP_PROVIDER_KEYS:
+                continue
+            ik = intern(k) if isinstance(k, str) else k
+            if k == "models" and isinstance(v, dict):
+                nm: dict[str, Any] = {}
+                for mk, mv in v.items():
+                    if not isinstance(mv, dict):
+                        nm[mk] = mv
+                        continue
+                    nmv: dict[str, Any] = {}
+                    for fk, fv in mv.items():
+                        if fk in _DROP_MODEL_KEYS:
+                            continue
+                        ifk = intern(fk) if isinstance(fk, str) else fk
+                        if isinstance(fv, str) and len(fv) <= 48:
+                            fv = intern(fv)
+                        elif isinstance(fv, dict):
+                            fv = {
+                                (intern(sk) if isinstance(sk, str) else sk): (
+                                    [intern(x) if isinstance(x, str) else x for x in sv]
+                                    if isinstance(sv, list)
+                                    else (intern(sv) if isinstance(sv, str) and len(sv) <= 48 else sv)
+                                )
+                                for sk, sv in fv.items()
+                            }
+                        nmv[ifk] = fv
+                    nm[mk] = nmv
+                npv[ik] = nm
+            elif isinstance(v, list):
+                npv[ik] = [intern(x) if isinstance(x, str) and len(x) <= 64 else x for x in v]
+            elif isinstance(v, str) and len(v) <= 64:
+                npv[ik] = intern(v)
+            else:
+                npv[ik] = v
+        out[ipk] = npv
+    return out
+
+
 def _load_disk_cache() -> dict[str, Any]:
     """Load the disk cache; a corrupt/empty one is quarantined with a warning so it never
     masquerades as ``{}`` and breaks provider/model resolution."""
@@ -295,7 +374,7 @@ def _load_disk_cache() -> dict[str, Any]:
         cache_path = _get_cache_path()
         if cache_path.exists():
             with open(cache_path, encoding="utf-8-sig") as f:
-                data = json.load(f)
+                data = json.load(f, object_pairs_hook=_compact_json_pairs)
             if _validate_registry(data):
                 return data
             logger.warning("models.dev disk cache is corrupt or empty; quarantining (will refetch from network)")
@@ -404,18 +483,20 @@ def _serve_stale(msg: str, *args: Any) -> dict[str, Any]:
     return _models_dev_cache
 
 
-def _commit_registry(data: dict[str, Any], *, etag: str = "", where: str) -> None:
+def _commit_registry(data: dict[str, Any], *, etag: str = "", where: str) -> dict[str, Any]:
     """Persist a fetched registry: disk + in-mem + clear backoff. Callers hold ``_models_dev_fetch_lock``
     so a failing refresh on one path can never stomp state a succeeding refresh just committed."""
     global _models_dev_cache, _models_dev_cache_time, _models_dev_retry_after
-    _save_disk_cache(data, etag)
-    _models_dev_cache = data
+    compacted = _compact_registry(data)
+    _save_disk_cache(compacted, etag)
+    _models_dev_cache = compacted
     _models_dev_cache_time = time.time()
     _models_dev_retry_after = 0
     logger.debug(
-        "Refreshed models.dev registry (%s): %d providers, %d total models", where, len(data),
-        sum(len(p.get("models", {})) for p in data.values() if isinstance(p, dict)),
+        "Refreshed models.dev registry (%s): %d providers, %d total models", where, len(compacted),
+        sum(len(p.get("models", {})) for p in compacted.values() if isinstance(p, dict)),
     )
+    return compacted
 
 
 def _confirm_cache_not_modified(*, where: str) -> None:
@@ -447,8 +528,7 @@ def _refresh_locked(where: str) -> Optional[dict[str, Any]]:
     registry to serve, or None when the fetch failed (backoff armed)."""
     try:
         data, etag = _fetch_models_dev_from_network(conditional=bool(_models_dev_cache))
-        _commit_registry(data, etag=etag, where=where)
-        return data
+        return _commit_registry(data, etag=etag, where=where)
     except _NotModified:
         _confirm_cache_not_modified(where=where)
         return _models_dev_cache

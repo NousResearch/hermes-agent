@@ -7,11 +7,14 @@ monkeypatching on web_server stays authoritative.
 
 import asyncio
 import copy
+import os
 import subprocess
 import sys
+import threading
+import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
@@ -234,8 +237,39 @@ def _no_models(name: str) -> dict:
     return {"name": name, "has_models": False, "models": [], "current": None, "default": None}
 
 
+_TOOLSETS_CACHE_LOCK = threading.Lock()
+_TOOLSETS_CACHE_TTL_S = 5.0
+_TOOLSETS_CACHE_MAX = 16
+# (hermes_home_str, profile_key) -> (fingerprint, monotonic_ts, body_bytes, etag)
+_TOOLSETS_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+
+
+def _invalidate_toolsets_cache() -> None:
+    with _TOOLSETS_CACHE_LOCK:
+        _TOOLSETS_CACHE.clear()
+
+
+def _tools_path_sig(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _toolsets_fingerprint(home_str: str) -> tuple[Any, ...]:
+    return (
+        home_str,
+        _tools_path_sig(os.path.join(home_str, "config.yaml")),
+        _tools_path_sig(os.path.join(home_str, ".env")),
+        _tools_path_sig(os.path.join(home_str, "auth.json")),
+        hash(tuple(sorted(os.environ.items()))),
+        id(load_config._resolve()),
+    )
+
+
 @router.get("/api/tools/toolsets")
-async def get_toolsets(profile: Optional[str] = None):
+async def get_toolsets(profile: Optional[str] = None, request: Request = None):
     from hermes_cli.tools_config import (
         _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _toolset_configuration_platform,
         _toolset_has_keys, get_nous_subscription_features, gui_toolset_label)
@@ -244,8 +278,23 @@ async def get_toolsets(profile: Optional[str] = None):
     from tools.toolsets import resolve_toolset
     from utils import is_truthy_value
 
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip())
+        now = time.monotonic()
+        with _TOOLSETS_CACHE_LOCK:
+            cached = _TOOLSETS_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _TOOLSETS_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if _toolsets_fingerprint(cached_fp[0]) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
     def _read():
-        with _profile_scope(profile):
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
+        from hermes_constants import get_hermes_home
+        with _profile_scope(profile), secret_snapshot_batch():
+            scoped_home = str(get_hermes_home())
             config = load_config()
             toolset_rows = _get_effective_configurable_toolsets()
             target_platforms = {
@@ -257,9 +306,10 @@ async def get_toolsets(profile: Optional[str] = None):
             # Credential presence resolves through the profile's secret scope: outside this block
             # it read the dashboard process env (another profile's keys) or fails closed.
             configured = {name: _toolset_has_keys(name, config, features=features) for name, _, _ in toolset_rows}
-        return config, toolset_rows, enabled_by_platform, configured
+        fp = _toolsets_fingerprint(scoped_home) if request is not None else None
+        return config, toolset_rows, enabled_by_platform, configured, fp
 
-    config, toolset_rows, enabled_by_platform, configured = await run_in_threadpool(_read)
+    config, toolset_rows, enabled_by_platform, configured, fp = await run_in_threadpool(_read)
     result = []
     for name, label, desc in toolset_rows:
         try:
@@ -281,7 +331,14 @@ async def get_toolsets(profile: Optional[str] = None):
             "platform_label": gui_toolset_label(platform_label(target_platform, target_platform)),
             "enabled": is_enabled, "available": is_enabled,
             "configured": configured[name], "tools": tools})
-    return result
+    if request is None:
+        return result
+    body, etag = _encode_conditional_list(result)
+    with _TOOLSETS_CACHE_LOCK:
+        if len(_TOOLSETS_CACHE) >= _TOOLSETS_CACHE_MAX:
+            _TOOLSETS_CACHE.clear()
+        _TOOLSETS_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @router.put("/api/tools/toolsets/{name}")
@@ -315,6 +372,7 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
             _save_platform_tools(config, target_platform, enabled)
 
     await asyncio.to_thread(_run)
+    _invalidate_toolsets_cache()
 
     # Install-on-enable: a provider whose post_setup install predicate is
     # UNSATISFIED (cua-driver binary missing, etc.) gets the same background
@@ -711,11 +769,26 @@ async def run_toolset_post_setup(
     return result
 
 
+_TERMINAL_BACKENDS_CACHE_LOCK = threading.Lock()
+_TERMINAL_BACKENDS_CACHE: dict[str, tuple[float, dict]] = {}
+_TERMINAL_BACKENDS_TTL_SECONDS = 5.0
+_DEFAULT_PROBE_TERMINAL_BACKEND = _probe_terminal_backend
+
+
 @router.get("/api/tools/terminal/backends")
 async def get_terminal_backends(profile: Optional[str] = None):
     """Terminal backend rows with health probes: ``status`` is ``ready`` /
     ``needs_setup`` / ``unavailable``; a probe failure is a status, never an
     error response."""
+    use_cache = _probe_terminal_backend is _DEFAULT_PROBE_TERMINAL_BACKEND
+    cache_key = profile or ""
+    if use_cache:
+        now = time.monotonic()
+        with _TERMINAL_BACKENDS_CACHE_LOCK:
+            hit = _TERMINAL_BACKENDS_CACHE.get(cache_key)
+            if hit is not None and (now - hit[0]) < _TERMINAL_BACKENDS_TTL_SECONDS:
+                return hit[1]
+
     def _read():
         with _profile_scope(profile):
             config = load_config()
@@ -735,7 +808,11 @@ async def get_terminal_backends(profile: Optional[str] = None):
                     "active": row["name"] == active, "status": status, "detail": detail})
         return {"active": active, "backends": backends}
 
-    return await asyncio.to_thread(_read)
+    result = await asyncio.to_thread(_read)
+    if use_cache:
+        with _TERMINAL_BACKENDS_CACHE_LOCK:
+            _TERMINAL_BACKENDS_CACHE[cache_key] = (time.monotonic(), result)
+    return result
 
 
 @router.put("/api/tools/terminal/backend")
@@ -760,7 +837,15 @@ async def select_terminal_backend(
             save_config(config)
 
     await asyncio.to_thread(_run)
+    _invalidate_toolsets_cache()
+    with _TERMINAL_BACKENDS_CACHE_LOCK:
+        _TERMINAL_BACKENDS_CACHE.clear()
     return {"ok": True, "backend": backend}
+
+
+_COMPUTER_USE_STATUS_CACHE_LOCK = threading.Lock()
+_COMPUTER_USE_STATUS_CACHE: dict[str, tuple[float, dict]] = {}
+_COMPUTER_USE_STATUS_TTL_SECONDS = 5.0
 
 
 @router.get("/api/tools/computer-use/status")
@@ -769,7 +854,20 @@ async def get_computer_use_status(profile: Optional[str] = None):
     ``tools.computer_use.permissions.computer_use_status``)."""
     from tools.computer_use.permissions import computer_use_status
 
-    return await scoped_to_thread(profile, computer_use_status)
+    cache_key = profile or ""
+    now = time.monotonic()
+    with _COMPUTER_USE_STATUS_CACHE_LOCK:
+        hit = _COMPUTER_USE_STATUS_CACHE.get(cache_key)
+        if hit is not None and (now - hit[0]) < _COMPUTER_USE_STATUS_TTL_SECONDS:
+            return dict(hit[1])
+
+    result = await scoped_to_thread(profile, computer_use_status)
+    if isinstance(result, dict):
+        with _COMPUTER_USE_STATUS_CACHE_LOCK:
+            if len(_COMPUTER_USE_STATUS_CACHE) >= 16:
+                _COMPUTER_USE_STATUS_CACHE.clear()
+            _COMPUTER_USE_STATUS_CACHE[cache_key] = (time.monotonic(), dict(result))
+    return result
 
 
 @router.post("/api/tools/computer-use/permissions/grant")
@@ -779,6 +877,8 @@ async def grant_computer_use_permissions(profile: Optional[str] = None):
     The frontend polls ``GET /api/actions/computer-use-grant/status``."""
     if sys.platform != "darwin":
         raise _bad_request("Computer Use permission grants are a macOS concept.")
+    with _COMPUTER_USE_STATUS_CACHE_LOCK:
+        _COMPUTER_USE_STATUS_CACHE.clear()
     return spawn_profile_action(
         profile, ["computer-use", "permissions", "grant"], "computer-use-grant",
         log_msg="Failed to spawn computer-use permissions grant",

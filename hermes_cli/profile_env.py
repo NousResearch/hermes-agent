@@ -153,7 +153,16 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     returns a fresh dict, so a caller may change what it gets back.
     """
     key = str(env_path)
+    from hermes_cli.secret_snapshot import _ENV_FILE_BATCH
+    batch = _ENV_FILE_BATCH.get()
+    if batch is not None:
+        bkey = (key, for_overwrite_check)
+        hit = batch.get(bkey)
+        if hit is not None:
+            return dict(hit)
     if not for_overwrite_check and profiles_run_elsewhere.home_runs_elsewhere(Path(env_path).parent):
+        if batch is not None:
+            batch[(key, for_overwrite_check)] = {}
         return {}
     try:
         with open(env_path, "rb") as handle:
@@ -161,12 +170,16 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     except OSError:
         with _ENV_FILE_CACHE_LOCK:
             _ENV_FILE_CACHE.pop(key, None)
+        if batch is not None:
+            batch[(key, for_overwrite_check)] = {}
         return {}
 
     with _ENV_FILE_CACHE_LOCK:
         cached = _ENV_FILE_CACHE.get(key)
         if cached is not None and cached[0] == raw:
             _ENV_FILE_CACHE.move_to_end(key)
+            if batch is not None:
+                batch[(key, for_overwrite_check)] = cached[1]
             return dict(cached[1])
     secrets = _parse_env_text(_dotenv_parser.decode_dotenv_bytes(raw))
     with _ENV_FILE_CACHE_LOCK:
@@ -174,4 +187,6 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
         _ENV_FILE_CACHE.move_to_end(key)
         while len(_ENV_FILE_CACHE) > _ENV_FILE_CACHE_MAX:
             _ENV_FILE_CACHE.popitem(last=False)
+    if batch is not None:
+        batch[(key, for_overwrite_check)] = dict(secrets)
     return secrets

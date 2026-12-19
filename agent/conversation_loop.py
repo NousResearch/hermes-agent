@@ -222,7 +222,7 @@ _COMPRESSION_TIMEOUT_FINAL_RESPONSE = (
 
 
 # Stable prefix ACP/TUI match on to treat the text as cancellation metadata, not assistant prose.
-INTERRUPT_WAITING_FOR_MODEL_PREFIX = "Operation interrupted: waiting for model response ("
+from agent.status_constants import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
 
 def _should_rearm_compression_budget(

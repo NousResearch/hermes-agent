@@ -192,6 +192,12 @@ def invalidate_host_gateway_cache() -> None:
     """Forget the memoized probe (called by ``host_rendezvous`` on every record write)."""
     global _cached_probe
     _cached_probe = None
+    try:
+        from gateway.host_topology import invalidate_host_topology_cache
+
+        invalidate_host_topology_cache()
+    except (ImportError, RuntimeError):
+        logger.debug("Could not invalidate host topology cache", exc_info=True)
 
 
 def _probe_host_gateway(wait_for_channel: float) -> Optional[HostGateway]:

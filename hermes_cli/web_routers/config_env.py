@@ -6,8 +6,10 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import contextlib
 import logging
+import os
 import re
 import asyncio
+import threading
 import time
 import urllib.parse
 from fastapi import APIRouter
@@ -80,22 +82,82 @@ def _env_write_errors(log_msg: str):
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+_CONFIG_CACHE_LOCK = threading.Lock()
+_CONFIG_CACHE_TTL_S = 5.0
+_CONFIG_CACHE_MAX = 16
+# (hermes_home_str, profile_key, include_defaults) -> (fingerprint, monotonic_ts, body_bytes, etag)
+_CONFIG_RESPONSE_CACHE: dict[tuple[str, str, bool], tuple[Any, float, bytes, str]] = {}
+_CONFIG_ISSUES_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+_CUSTOM_ENDPOINTS_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+_EGRESS_STATUS_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+_DEFAULTS_ENCODED_CACHE: Optional[tuple[int, bytes, str]] = None
+
+
+def _invalidate_config_read_caches() -> None:
+    with _CONFIG_CACHE_LOCK:
+        _CONFIG_RESPONSE_CACHE.clear()
+        _CONFIG_ISSUES_CACHE.clear()
+        _CUSTOM_ENDPOINTS_CACHE.clear()
+        _EGRESS_STATUS_CACHE.clear()
+
+
+def _config_fingerprint(home_str: str, *, include_env: bool = True) -> tuple[Any, ...]:
+    if include_env:
+        secret_fp: Any = hash(tuple(sorted(os.environ.items())))
+        env_sig = _schema_path_sig(os.path.join(home_str, ".env"))
+    else:
+        secret_fp = None
+        env_sig = None
+    return (
+        home_str,
+        _schema_path_sig(os.path.join(home_str, "config.yaml")),
+        env_sig,
+        secret_fp,
+        id(load_config._resolve()),
+        id(read_raw_config),
+        id(_normalize_config_for_web),
+    )
+
+
 @config_router.get("/api/config")
-async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
+async def get_config(profile: Optional[str] = None, include_defaults: bool = True, request: Request = None):
     # _profile_scope blocks on the process-wide _SKILLS_PROFILE_LOCK and
     # load_config() reads from disk; a slow lock-holder on the event loop froze
     # the whole gateway for >1s. asyncio.to_thread copies the contextvar
     # context, so the profile override stays scoped to the worker thread.
     # Opt in to saved values so clients can distinguish user choices from defaults.
-    config = await scoped_to_thread(
-        profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
-    )
-    # Strip internal keys that the frontend shouldn't see or send back
-    return {k: v for k, v in config.items() if not k.startswith("_")}
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip(), bool(include_defaults))
+        now = time.monotonic()
+        with _CONFIG_CACHE_LOCK:
+            cached = _CONFIG_RESPONSE_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _CONFIG_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if _config_fingerprint(cached_fp[0], include_env=include_defaults) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
+    def _read():
+        from hermes_constants import get_hermes_home
+        scoped_home = str(get_hermes_home())
+        config = _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
+        return {k: v for k, v in config.items() if not k.startswith("_")}, scoped_home
+
+    payload, scoped_home = await scoped_to_thread(profile, _read)
+    if request is None:
+        return payload
+    fp = _config_fingerprint(scoped_home, include_env=include_defaults)
+    body, etag = _encode_conditional_list(payload)
+    with _CONFIG_CACHE_LOCK:
+        if len(_CONFIG_RESPONSE_CACHE) >= _CONFIG_CACHE_MAX:
+            _CONFIG_RESPONSE_CACHE.clear()
+        _CONFIG_RESPONSE_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @config_router.get("/api/config/issues")
-async def get_config_issues(profile: Optional[str] = None):
+async def get_config_issues(profile: Optional[str] = None, request: Request = None):
     """The startup config.yaml warnings (``print_config_warnings``) for clients that never see stderr.
 
     The gateway and classic CLI print these at launch; Desktop and the dashboard read them here so a
@@ -103,20 +165,91 @@ async def get_config_issues(profile: Optional[str] = None):
     """
     from hermes_cli.config import validate_config_structure
 
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip())
+        now = time.monotonic()
+        with _CONFIG_CACHE_LOCK:
+            cached = _CONFIG_ISSUES_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _CONFIG_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if _config_fingerprint(cached_fp[0], include_env=False) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
+    def _read():
+        from hermes_constants import get_hermes_home
+        scoped_home = str(get_hermes_home())
+        fp = _config_fingerprint(scoped_home, include_env=False) if request is not None else None
+        issues = validate_config_structure()
+        return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}, fp
+
     try:
-        issues = await scoped_to_thread(profile, validate_config_structure)
+        payload, fp = await scoped_to_thread(profile, _read)
     except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    with _CONFIG_CACHE_LOCK:
+        if len(_CONFIG_ISSUES_CACHE) >= _CONFIG_CACHE_MAX:
+            _CONFIG_ISSUES_CACHE.clear()
+        _CONFIG_ISSUES_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @config_router.get("/api/config/defaults")
-async def get_defaults():
-    return DEFAULT_CONFIG
+async def get_defaults(request: Request = None):
+    global _DEFAULTS_ENCODED_CACHE
+    if request is None:
+        return DEFAULT_CONFIG
+    from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+    cached = _DEFAULTS_ENCODED_CACHE
+    cur_id = id(DEFAULT_CONFIG)
+    if cached is None or cached[0] != cur_id:
+        body, etag = _encode_conditional_list(DEFAULT_CONFIG)
+        cached = (cur_id, body, etag)
+        _DEFAULTS_ENCODED_CACHE = cached
+    return _conditional_response_from_encoded(request, cached[1], cached[2])
+
+
+_DEFAULT_SCHEMA_BUILDER = _schema_with_dynamic_provider_options
+_SCHEMA_CACHE_TTL_S = 5.0
+_SCHEMA_CACHE_MAX = 16
+_SCHEMA_CACHE_LOCK = threading.Lock()
+# (hermes_home_str, profile_str) -> (fingerprint, monotonic_ts, body_bytes, etag)
+_SCHEMA_RESPONSE_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+
+
+def _schema_path_sig(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _schema_fingerprint(home_str: str) -> tuple[Any, ...]:
+    return (
+        home_str,
+        _schema_path_sig(os.path.join(home_str, "config.yaml")),
+        _schema_path_sig(os.path.join(home_str, "plugins")),
+        _schema_path_sig(os.path.join(home_str, "memories")),
+    )
+
+
+def _build_and_encode_schema() -> tuple[bytes, str, str, tuple[Any, ...]]:
+    from hermes_constants import get_hermes_home
+    from hermes_cli.web_routers.sessions import _encode_conditional_list
+    home_str = str(get_hermes_home())
+    fp = _schema_fingerprint(home_str)
+    fields = _schema_with_dynamic_provider_options()
+    body, etag = _encode_conditional_list({"fields": fields, "category_order": _CATEGORY_ORDER})
+    return body, etag, home_str, fp
 
 
 @config_router.get("/api/config/schema")
-async def get_schema(profile: Optional[str] = None):
+async def get_schema(profile: Optional[str] = None, request: Request = None):
     # Discovery-driven provider options (voice command providers + memory
     # provider plugins) are merged per-request so providers added after server
     # start still show up, scoped to the requested profile's config. That merge
@@ -124,17 +257,66 @@ async def get_schema(profile: Optional[str] = None):
     # thread: on the event loop it froze every other request — including
     # /api/ws — for as long as the scan took. asyncio.to_thread copies the
     # contextvar context, so the profile override stays scoped to the worker.
-    fields = await config_scoped_to_thread(profile, _schema_with_dynamic_provider_options)
-    return {"fields": fields, "category_order": _CATEGORY_ORDER}
+    if request is None or _schema_with_dynamic_provider_options is not _DEFAULT_SCHEMA_BUILDER:
+        fields = await config_scoped_to_thread(profile, _schema_with_dynamic_provider_options)
+        payload = {"fields": fields, "category_order": _CATEGORY_ORDER}
+        if request is None:
+            return payload
+        from hermes_cli.web_routers.sessions import _conditional_list_response
+        return _conditional_list_response(request, payload)
+
+    from hermes_constants import get_hermes_home
+    from hermes_cli.web_routers.sessions import _conditional_response_from_encoded
+    cache_key = (str(get_hermes_home()), (profile or "").strip())
+    now = time.monotonic()
+    with _SCHEMA_CACHE_LOCK:
+        cached = _SCHEMA_RESPONSE_CACHE.get(cache_key)
+    if cached is not None and (now - cached[1]) < _SCHEMA_CACHE_TTL_S:
+        cached_fp, _ts, body, etag = cached
+        if _schema_fingerprint(cached_fp[0]) == cached_fp:
+            return _conditional_response_from_encoded(request, body, etag)
+
+    body, etag, _scoped_home, fp = await config_scoped_to_thread(profile, _build_and_encode_schema)
+    with _SCHEMA_CACHE_LOCK:
+        if len(_SCHEMA_RESPONSE_CACHE) >= _SCHEMA_CACHE_MAX:
+            _SCHEMA_RESPONSE_CACHE.clear()
+        _SCHEMA_RESPONSE_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @config_router.get("/api/egress/status")
-async def get_egress_status(profile: Optional[str] = None):
+async def get_egress_status(profile: Optional[str] = None, request: Request = None):
     """Dashboard/Desktop-readable egress proxy status and remediation text."""
     from hermes_cli.proxy_cli import format_status_text
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip())
+        now = time.monotonic()
+        with _CONFIG_CACHE_LOCK:
+            cached = _EGRESS_STATUS_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _CONFIG_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if _config_fingerprint(cached_fp[0], include_env=True) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
+    def _read():
+        from hermes_constants import get_hermes_home
+        scoped_home = str(get_hermes_home())
+        return {"text": format_status_text()}, scoped_home
+
     # Reads the profile's ``proxy:`` config block from disk; on the event loop
     # that read stalled every other dashboard request for its duration.
-    return {"text": await config_scoped_to_thread(profile, format_status_text)}
+    payload, scoped_home = await config_scoped_to_thread(profile, _read)
+    if request is None:
+        return payload
+    fp = _config_fingerprint(scoped_home, include_env=True)
+    body, etag = _encode_conditional_list(payload)
+    with _CONFIG_CACHE_LOCK:
+        if len(_EGRESS_STATUS_CACHE) >= _CONFIG_CACHE_MAX:
+            _EGRESS_STATUS_CACHE.clear()
+        _EGRESS_STATUS_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 def _drop_carried_route_state(existing: dict, merged: dict) -> None:
@@ -228,6 +410,7 @@ async def update_config(
         # refresh live sessions' cached approval/YOLO indicators after a mode
         # change. Own-profile saves only: a profile-scoped save targets a
         # different HERMES_HOME than this process's gateway sessions.
+        _invalidate_config_read_caches()
         if approvals_mode_changed and not _is_other_profile(body.profile or profile):
             _broadcast_gateway_session_info()
         return {"ok": True}
@@ -336,11 +519,78 @@ def _catalog_provider_env_metadata() -> dict:
     return meta
 
 
+_ENV_RESPONSE_CACHE_LOCK = threading.Lock()
+# key -> (expires_monotonic, env_fingerprint, etag, pre_encoded_bytes, raw_dict)
+_ENV_RESPONSE_CACHE: dict[str, tuple[float, tuple, str, bytes, dict]] = {}
+_ENV_RESPONSE_CACHE_TTL = 5.0
+_ENV_RESPONSE_CACHE_MAX = 16
+
+
+def _invalidate_env_cache(profile: Optional[str] = None) -> None:
+    with _ENV_RESPONSE_CACHE_LOCK:
+        if profile is None:
+            _ENV_RESPONSE_CACHE.clear()
+        else:
+            _ENV_RESPONSE_CACHE.pop(profile, None)
+            _ENV_RESPONSE_CACHE.pop("", None)
+
+
+def _env_stat_fingerprint(profile: Optional[str]) -> Optional[tuple]:
+    try:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_server_profiles import _resolve_profile_dir
+        home = _resolve_profile_dir(profile) if profile else get_hermes_home()
+        env_p = home / ".env"
+        cfg_p = home / "config.yaml"
+        def _st(p):
+            try:
+                s = os.stat(p)
+                return (s.st_mtime_ns, s.st_size)
+            except OSError:
+                return None
+        return (str(home), _st(env_p), _st(cfg_p))
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return None
+
+
 @router.get("/api/env")
-async def get_env_vars(profile: Optional[str] = None):
+async def get_env_vars(profile: Optional[str] = None, request: Request = None):
     # _profile_scope takes _SKILLS_PROFILE_LOCK and load_env()/catalog
     # discovery read from disk — keep the whole build off the event loop.
-    return await asyncio.to_thread(_get_env_vars_sync, profile)
+    import hashlib
+    import json as _json
+    from fastapi.responses import Response
+
+    can_cache = _get_env_vars_sync is _DEFAULT_GET_ENV_VARS_SYNC and load_env is _DEFAULT_LOAD_ENV
+    cache_key = profile or ""
+    fp: Optional[tuple] = None
+    if can_cache:
+        fp = _env_stat_fingerprint(profile)
+        if fp is not None:
+            now = time.monotonic()
+            with _ENV_RESPONSE_CACHE_LOCK:
+                hit = _ENV_RESPONSE_CACHE.get(cache_key)
+                if hit is not None and hit[0] > now and hit[1] == fp:
+                    _, _, etag, body, raw_dict = hit
+                    if request is None:
+                        return raw_dict
+                    if request.headers.get("if-none-match") == etag:
+                        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+                    return Response(content=body, media_type="application/json", headers={"ETag": etag, "Cache-Control": "no-cache"})
+
+    raw_dict = await asyncio.to_thread(_get_env_vars_sync, profile)
+    if request is None:
+        return raw_dict
+    body = _json.dumps(raw_dict, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    etag = f'"{hashlib.blake2b(body, digest_size=12).hexdigest()}"'
+    if can_cache and fp is not None:
+        with _ENV_RESPONSE_CACHE_LOCK:
+            if len(_ENV_RESPONSE_CACHE) >= _ENV_RESPONSE_CACHE_MAX:
+                _ENV_RESPONSE_CACHE.clear()
+            _ENV_RESPONSE_CACHE[cache_key] = (time.monotonic() + _ENV_RESPONSE_CACHE_TTL, fp, etag, body, raw_dict)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
 def _get_env_vars_sync(profile: Optional[str] = None):
@@ -407,6 +657,7 @@ def _get_env_vars_sync(profile: Optional[str] = None):
 
 @router.put("/api/env")
 async def set_env_var(body: EnvVarUpdate, profile: Optional[str] = None):
+    _invalidate_env_cache(profile)
     # Unified credential lifecycle: writes .env AND reconciles any config.yaml
     # mirror still holding the previous value of this var (model.api_key /
     # auxiliary.*.api_key / custom_providers[*]), so a rotation can't leave a
@@ -956,7 +1207,7 @@ _ROUTE_SECTIONS = ("model", "providers", "custom_providers")
 
 
 @router.get("/api/providers/custom-endpoints")
-def list_custom_endpoints(profile: Optional[str] = None):
+def list_custom_endpoints(profile: Optional[str] = None, request: Request = None):
     """Return configured OpenAI-compatible custom endpoints for Desktop.
 
     Scoped to the requested profile's config.yaml: the desktop settings UI
@@ -964,8 +1215,30 @@ def list_custom_endpoints(profile: Optional[str] = None):
     rather than the process-level HERMES_HOME (mirrors ``/api/config``).
     """
     with http_failure("GET /api/providers/custom-endpoints failed", 500, detail="Failed to list custom endpoints"):
+        if request is not None:
+            from hermes_constants import get_hermes_home
+            from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+            cache_key = (str(get_hermes_home()), (profile or "").strip())
+            now = time.monotonic()
+            with _CONFIG_CACHE_LOCK:
+                cached = _CUSTOM_ENDPOINTS_CACHE.get(cache_key)
+            if cached is not None and (now - cached[1]) < _CONFIG_CACHE_TTL_S:
+                cached_fp, _ts, body, etag = cached
+                if _config_fingerprint(cached_fp[0], include_env=True) == cached_fp:
+                    return _conditional_response_from_encoded(request, body, etag)
         with _config_profile_scope(profile):
-            return _custom_endpoint_response(load_config())
+            from hermes_constants import get_hermes_home
+            scoped_home = str(get_hermes_home())
+            payload = _custom_endpoint_response(load_config())
+        if request is None:
+            return payload
+        fp = _config_fingerprint(scoped_home, include_env=True)
+        body, etag = _encode_conditional_list(payload)
+        with _CONFIG_CACHE_LOCK:
+            if len(_CUSTOM_ENDPOINTS_CACHE) >= _CONFIG_CACHE_MAX:
+                _CUSTOM_ENDPOINTS_CACHE.clear()
+            _CUSTOM_ENDPOINTS_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+        return _conditional_response_from_encoded(request, body, etag)
 
 
 @router.post("/api/providers/custom-endpoints")
@@ -991,6 +1264,7 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = 
             home = get_hermes_home()
         if created:  # editing an endpoint that exists sets nothing new up
             _record_custom_endpoint_setup(home)
+        _invalidate_config_read_caches()
         response["ok"] = True
         response["id"] = endpoint_id
         return response
@@ -1055,6 +1329,7 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
             cfg["model"] = model_cfg
             with refusing_locked_omissions(*_ROUTE_SECTIONS):
                 save_config(cfg)
+        _invalidate_config_read_caches()
         return {"ok": True, "provider": provider_key, "model": model}
 
 
@@ -1088,6 +1363,7 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
                 remove_env_value(env_var)
             save_config(cfg)
             response = _custom_endpoint_response(cfg)
+        _invalidate_config_read_caches()
         response["ok"] = True
         return response
 
@@ -1308,6 +1584,7 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
 
 @router.delete("/api/env")
 async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
+    _invalidate_env_cache(profile)
     # Unified credential lifecycle: clears the .env entry AND every mirror of
     # the credential — env-seeded credential_pool entries in auth.json (stale
     # ones kept providers alive in the model picker), the affected providers'
@@ -1349,3 +1626,7 @@ async def reveal_env_var(
 
     _log.info("env/reveal: %s", body.key)
     return {"key": body.key, "value": value}
+
+
+_DEFAULT_GET_ENV_VARS_SYNC = _get_env_vars_sync
+_DEFAULT_LOAD_ENV = load_env

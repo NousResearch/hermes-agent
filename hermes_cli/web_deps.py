@@ -35,6 +35,7 @@ def late(name: str, module: str = WEB_SERVER):
 
     _proxy.__name__ = name
     _proxy.__qualname__ = name
+    _proxy._resolve = lambda: getattr(_server(module), name)
     return _proxy
 
 

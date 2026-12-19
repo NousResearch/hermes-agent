@@ -165,6 +165,14 @@ class _Redaction:
         return self._ctx.policy.redact_registered(text)
 
 
+class _Tools:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def call(self, name: str, args: Mapping[str, object]) -> object:
+        return self._ctx.call_tool(name, dict(args))
+
+
 class _Llm:
     def __init__(self, ctx: "Registrar") -> None:
         self._ctx = ctx
@@ -256,9 +264,16 @@ def _media_dir(kind: str) -> Path:
 
 def bind_services(ctx: "Registrar") -> "Services":
     from hermes_sdk import Services
+    from hermes_sdk.services import Profiles
+
+    def profiles() -> Profiles:
+        names, active = ctx.sdk_profiles()
+        return Profiles(tuple(names), active)
 
     return Services(
         _Settings(ctx), _Secrets(ctx), _Llm(ctx), _Redaction(ctx), ctx.policy,
         _OAuth(ctx), lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
         _media_dir, ctx.has_provider, ctx.inventory,
+        tools=_Tools(ctx), _profiles=profiles,
+        _process_role=ctx.process_role,
     )

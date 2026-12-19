@@ -182,6 +182,15 @@ async def _resume_latest(client, args):
                                  "or list sessions with `hermes sessions list`.") from None
 
 
+async def _bind_attached_session(session_id, oneshot, emitter):
+    """An interactive terminal records its breadcrumb (bare ``-c``); a JSONL run reports the id."""
+    if not oneshot:
+        from hermes_cli.terminal_breadcrumbs import write_breadcrumb
+        await asyncio.to_thread(write_breadcrumb, session_id)
+    if emitter is not None:
+        emitter.bind_session(session_id)
+
+
 async def run_gateway_chat(args, emitter=None):
     from hermes_cli.gateway_chat_view import GatewayChatView
     query = getattr(args, "query", None) or getattr(args, "q", None)
@@ -249,11 +258,10 @@ async def run_gateway_chat(args, emitter=None):
                 print(f"Warning: {warning}", file=sys.stderr)
         if not isinstance(oneshot_prompt, str):  # main's -z writes nothing to stderr on success
             print("Session: " + snapshot["stored_session_id"], file=sys.stderr, flush=True)
-        if not oneshot:
-            from hermes_cli.terminal_breadcrumbs import write_breadcrumb
-            await asyncio.to_thread(write_breadcrumb, snapshot["stored_session_id"])
-        if emitter is not None:
-            emitter.bind_session(snapshot["stored_session_id"])
+        await _bind_attached_session(snapshot["stored_session_id"], oneshot, emitter)
+        if getattr(args, "input_format", "text") == "stream-json":
+            from hermes_cli.stream_json_input import run_duplex
+            return await run_duplex(client, snapshot, emitter)
         from hermes_cli.program_resume import bypass_flags
         view = GatewayChatView(client, snapshot, quiet=quiet, emitter=emitter,
                                usage_file=getattr(args, "usage_file", None),
@@ -408,7 +416,9 @@ def launch_from_args(args) -> int:
                 return failed(f"cannot read --query-file {query_file}: {exc}", 2)
             if not args.query.strip():
                 return failed(f"--query-file {query_file} is empty", 2)
-        if not (getattr(args, "query", None) or getattr(args, "q", None) or getattr(args, "oneshot", None) or sys.stdin.isatty()):
+        duplex = getattr(args, "input_format", "text") == "stream-json"
+        if not (duplex or getattr(args, "query", None) or getattr(args, "q", None) or getattr(args, "oneshot", None)
+                or sys.stdin.isatty()):
             raise GatewayClientError("Noninteractive chat requires --query or --oneshot")
         return asyncio.run(run_gateway_chat(args, emitter=emitter))
     except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:

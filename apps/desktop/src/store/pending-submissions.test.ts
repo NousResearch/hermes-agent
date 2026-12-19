@@ -328,18 +328,23 @@ it('projects the owner queue even when its receipt cannot be persisted', () => {
   const snapshot = (sequence: number) => ({ epoch: 'quota', sequence })
 
   try {
-    reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
-    reconcilePendingSubmissions('quota-chat', [], snapshot(9))
+    reconcilePendingSubmissions('quota-tip', listed, snapshot(10))
+    $sessions.set([{ id: 'quota-tip', _lineage_root_id: 'quota-chat' } as SessionInfo])
+    migrateQueuedPrompts('quota-tip', 'quota-chat')
+    reconcilePendingSubmissions('quota-tip', [], snapshot(9))
     expect(getQueuedPrompts('quota-chat')).toMatchObject([{ id: 'served', serverStatus: 'queued' }])
 
     reconcilePendingSubmissions('quota-chat', [], snapshot(11))
     reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
     expect(getQueuedPrompts('quota-chat')).toEqual([])
+
+    write.mockRestore()
+    reconcilePendingSubmissions('quota-tip', listed, snapshot(10))
   } finally {
     write.mockRestore()
+    $sessions.set([])
   }
 
-  reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
   const key = 'hermes.desktop.pendingSubmissions.v2:' + JSON.stringify(['quota-chat', 'served'])
   expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').status).toBe('retired')
 })

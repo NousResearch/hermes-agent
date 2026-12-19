@@ -247,6 +247,19 @@ describe('preview store', () => {
     expect($previewTarget.get()?.renderMode).toBe('preview')
   })
 
+  it('keeps another session’s HTML source choice separate when reopening a document', () => {
+    const target = fileTarget('/work/draft.html')
+    const card = (id: string) => openPreview({ ...target, documentScope: { sessionId: id } }, id)
+    card('a')
+    setPreviewRenderMode(previewTabId(target, 'a'), 'source')
+    card('b')
+    card('a')
+    expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.renderMode])).toEqual([
+      ['a', 'source'],
+      ['b', 'preview']
+    ])
+  })
+
   it('renders an agent hand-over of an HTML file even when its tab sits in Source', () => {
     const target = fileTarget('/work/handed.html')
 
@@ -487,6 +500,26 @@ describe('preview session scoping (#73890)', () => {
     expect($previewTabs.get()).toHaveLength(1)
     expect($previewTabs.get()[0]).toMatchObject({ id, pinned: true, sessionId: 'sess-1' })
     expect($rightRailActiveTabId.get()).toBe(id)
+  })
+
+  it('opens a document card in its own session when another session pinned the path', () => {
+    $selectedStoredSessionId.set('sess-1')
+    const target = fileTarget('/work/report.md')
+    openPreview(target, 'sess-1', null, 'default', 'local')
+    const pin = $previewTabs.get()[0]!
+    setPreviewTabPinned(pin.id, true)
+
+    $selectedStoredSessionId.set('sess-2')
+    openPreview({ ...target, documentScope: { sessionId: 'sess-2' } }, 'sess-2', null, 'default', 'local')
+
+    expect($previewTabs.get()).toHaveLength(2)
+    const opened = $previewTabs.get().find(tab => tab.sessionId === 'sess-2')!
+    expect(opened).toMatchObject({ connectionId: 'local', pinned: false })
+    expect($rightRailActiveTabId.get()).toBe(opened.id)
+    expect($previewTabs.get()[0]).toMatchObject({ id: pin.id, pinned: true, target })
+
+    expect(closePreviewForSource(target.source)).toBe(true)
+    expect($previewTabs.get().map(tab => tab.id)).toEqual([pin.id])
   })
 
   it('prunes a deleted session tabs but keeps its pins', () => {

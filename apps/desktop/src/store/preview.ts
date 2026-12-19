@@ -1,4 +1,4 @@
-import { pathToFileUrl, randomUuid } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
@@ -10,6 +10,7 @@ import {
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
+import type { DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
@@ -27,7 +28,7 @@ import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
-import { $dirtyPreviewUrls } from './preview-edit'
+import { isPreviewDirty } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -71,9 +72,11 @@ export interface PreviewTarget {
    * path the preview can't reliably re-read. Rendered directly and NOT
    * persisted (it would bloat localStorage). */
   dataUrl?: string
+  /** The reply's file scope, captured when its document card opens the tab. */
+  documentScope?: DesktopFsSessionScope
   /** `artifact` targets have nothing behind them on disk or on the network —
-   * `url` is an id into the artifact registry, which owns the content. They
-   * are what lets the rail preview generated HTML the workspace never saw. */
+   *  `url` is an id into the artifact registry, which owns the content. They
+   *  are what lets the rail preview generated HTML the workspace never saw. */
   kind: 'artifact' | 'file' | 'url'
   label: string
   large?: boolean
@@ -888,10 +891,18 @@ function canonicalFileKey(target: Pick<PreviewTarget, 'path' | 'url'>): string {
 }
 
 /** The tab already showing `target`'s file in `tabs` (a session's visible set). */
-function fileTabFor(tabs: readonly PreviewTab[], target: PreviewTarget): PreviewTab | undefined {
+function fileTabFor(
+  tabs: readonly PreviewTab[],
+  target: PreviewTarget,
+  ownerConnectionId?: null | string
+): PreviewTab | undefined {
   const key = canonicalFileKey(target)
-
-  return tabs.find(tab => tab.target.kind === 'file' && canonicalFileKey(tab.target) === key)
+  return tabs.find(
+    tab =>
+      tab.target.kind === 'file' &&
+      canonicalFileKey(tab.target) === key &&
+      (!ownerConnectionId || (tab.connectionId ?? LOCAL_CONNECTION_ID) === ownerConnectionId)
+  )
 }
 
 /** `base`, suffixed until no tab holds it: a file's owner-derived id can be
@@ -1220,7 +1231,7 @@ export function applyPreparedPreviewTarget(
   expectedUrl: string,
   prepared: Pick<PreviewTarget, 'dataUrl' | 'renderMode' | 'transient'>
 ): void {
-  if ($dirtyPreviewUrls.get()[expectedUrl]) {
+  if (isPreviewDirty(tabId, expectedUrl)) {
     return
   }
 
@@ -1287,7 +1298,7 @@ function retargetSinglePreviewTab(
   tab: PreviewTab,
   oldNorm: string,
   newNorm: string,
-  dirtyUrls: Record<string, boolean>,
+  keepSourceWhileEditing: boolean,
   remote: boolean
 ): { nextTab: PreviewTab; pendingHtml?: RetargetedHtmlTab } | null {
   const key = canonicalFileKey(tab.target)
@@ -1308,7 +1319,6 @@ function retargetSinglePreviewTab(
         : tab.target.source
   const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
   const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
-  const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
   const deferRemoteHtml = Boolean(remote && reclassified?.previewKind === 'html')
 
   const nextTarget: PreviewTarget = {
@@ -1360,7 +1370,6 @@ export function retargetPreviewTabsForRename(
   const isActiveScope = ownerScope?.isActiveScope ?? isViewBucket
   const allowUnownedForeground = isViewBucket && isActiveScope
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
-  const dirtyUrls = isViewBucket ? $dirtyPreviewUrls.get() : {}
   const remote = Boolean(ownerScope?.remote)
   const current = isViewBucket ? $previewTabs.get() : (tabsByProfile.get(targetProfileKey) ?? [])
   const pendingHtml: RetargetedHtmlTab[] = []
@@ -1374,7 +1383,8 @@ export function retargetPreviewTabsForRename(
       return tab
     }
 
-    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirtyUrls, remote)
+    const dirty = isViewBucket && isPreviewDirty(tab.id, tab.target.url)
+    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirty, remote)
 
     if (!retargeted) {
       return tab
@@ -1460,14 +1470,15 @@ export function openPreview(
     current,
     ownerIdentity({ profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner }),
     viewKey,
-    viewKey
+    viewKey,
+    !target.documentScope
   )
 
   const existing =
     target.kind === 'url'
       ? browserTabFor(visible, $rightRailActiveTabId.get())
       : target.kind === 'file'
-        ? fileTabFor(visible, target)
+        ? fileTabFor(visible, target, ownerConnectionId)
         : current.find(tab => tab.id === previewTabId(target))
 
   const id =
@@ -1707,7 +1718,23 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
 /** Close the tab showing `source` in the CURRENT session, if one is open.
  *  Returns whether it closed. */
 export function closePreviewForSource(source: string): boolean {
-  return closePreviewMatching(source)
+  const query = source.trim()
+
+  if (!query) {
+    return false
+  }
+
+  // A pin from another session may precede this session's copy of the same file.
+  const matches = $visiblePreviewTabs.get().filter(tab => tab.target.source === query)
+  const own = bucketTabsFor(matches, ownerIdentity($focusedStoredSessionId.get()), viewKey, viewKey, false)
+  const tab = resolveActiveTab(own, $rightRailActiveTabId.get())
+
+  if (!tab) {
+    return closePreviewMatching(source)
+  }
+
+  closeRightRailTab(tab.id)
+  return true
 }
 
 /** Close the first docked Browser tab whose current page URL matches.

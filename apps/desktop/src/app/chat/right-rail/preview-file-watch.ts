@@ -1,15 +1,24 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
 import { sessionFileOwnerScope } from '@/api/client'
 import type { Translations } from '@/i18n'
-import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl, readDesktopFileText } from '@/lib/desktop-fs'
+import {
+  desktopFsCacheKey,
+  type DesktopFsSessionScope,
+  isDesktopFsRemoteMode,
+  isReadFileErrorResult,
+  previewFileScope,
+  readDesktopFileDataUrl,
+  readDesktopFileText
+} from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { composeRemotePreview, decodeRemoteHtml, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
 import type { PreviewTarget } from '@/store/preview'
 import { $connection } from '@/store/session'
 
+import type { PreviewNavigationSurface } from './preview-browser-frame'
 import { compactUrl } from './preview-console'
 import type { ConsoleEntry } from './preview-console-state'
 
@@ -22,16 +31,29 @@ export function usePreviewFileWatch(
   sessionId: string | undefined,
   copy: Translations['preview']['web'],
   appendConsoleEntry: (entry: Omit<ConsoleEntry, 'id'>) => void,
-  reloadPreview: () => void
+  reloadPreview: (reopen?: AbortSignal) => void
 ): void {
   const fsScopeKey = desktopFsCacheKey(useStore($connection))
+  const documentScope = target.documentScope
+  const reopenDocument = useEffectEvent((signal: AbortSignal) => reloadPreview(signal))
+
+  // Each card click captures a fresh scope. A mounted guest may have followed
+  // a link, or the previous watch may still have a disk change queued.
+  useEffect(() => {
+    if (documentScope && target.previewKind === 'html' && target.renderMode !== 'source') {
+      const controller = new AbortController()
+      reopenDocument(controller.signal)
+      return () => controller.abort()
+    }
+  }, [documentScope, target.previewKind, target.renderMode])
 
   useEffect(() => {
+    const scope = previewFileScope(sessionId, documentScope)
     const serverBacked = hostHas('serverBackedPreviewWatch')
 
     if (
       target.kind !== 'file' ||
-      (!serverBacked && isDesktopFsRemoteMode()) ||
+      (!serverBacked && isDesktopFsRemoteMode(scope)) ||
       !window.hermesDesktop?.watchPreviewFile ||
       !window.hermesDesktop?.onPreviewFileChanged
     ) {
@@ -84,9 +106,10 @@ export function usePreviewFileWatch(
       }, FILE_RELOAD_DEBOUNCE_MS)
     })
 
-    const owner = serverBacked && sessionId ? sessionFileOwnerScope(sessionId) : null
+    const watchSession = scope.sessionId || undefined
+    const owner = serverBacked && (scope.owner ?? (watchSession ? sessionFileOwnerScope(watchSession) : null))
     const started = owner
-      ? window.hermesDesktop.watchPreviewFile(target.url, { ...owner, sessionId })
+      ? window.hermesDesktop.watchPreviewFile(target.url, { ...owner, sessionId: watchSession })
       : window.hermesDesktop.watchPreviewFile(target.url)
 
     void started
@@ -132,12 +155,12 @@ export function usePreviewFileWatch(
         void window.hermesDesktop?.stopPreviewFileWatch?.(watchId)
       }
     }
-  }, [appendConsoleEntry, copy, fsScopeKey, reloadPreview, sessionId, target.kind, target.url])
+  }, [appendConsoleEntry, copy, documentScope, fsScopeKey, reloadPreview, sessionId, target.kind, target.url])
 }
 
 // Transient targets start in source mode. Only an explicit Preview selection
 // requests full markup. Never put that payload in the tab store or editor.
-function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reload: number, sessionId?: string) {
+function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reload: number, scope: DesktopFsSessionScope) {
   const [snapshot, setSnapshot] = useState<{ key: string; preview: ReturnType<typeof composeRemotePreview> }>()
 
   useEffect(() => {
@@ -155,7 +178,7 @@ function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reloa
       }
     }
 
-    void readDesktopFileText(target.path || target.source, { sessionId }, true)
+    void readDesktopFileText(target.path || target.source, scope, true)
       .then(result => {
         // An older gateway ignores full_html and sends only the first 512 KiB.
         const valid = !result.truncated && !result.binary && result.mimeType === 'text/html'
@@ -167,7 +190,7 @@ function useFullHtml(target: PreviewTarget, key: string, enabled: boolean, reloa
     return () => {
       active = false
     }
-  }, [enabled, key, reload, sessionId, target.path, target.source])
+  }, [enabled, key, reload, scope, target.path, target.source])
 
   return snapshot?.key === key ? snapshot : undefined
 }
@@ -185,12 +208,14 @@ export function useRemoteHtmlPreviewData(
   fullRead: boolean
   reload: () => void
 } {
+  const documentScope = target.documentScope
+  const scope = useMemo(() => previewFileScope(sessionId, documentScope), [sessionId, documentScope])
   const fsScopeKey = desktopFsCacheKey(useStore($connection))
-  const key = `${target.url}\0${target.dataUrl ?? ''}\0${sessionId ?? ''}\0${fsScopeKey}`
+  const key = `${target.url}\0${target.dataUrl ?? ''}\0${JSON.stringify(scope)}\0${fsScopeKey}`
   const [reloadState, setReloadState] = useState<{ forKey: string; seq: number }>({ forKey: '', seq: 0 })
   const [refreshed, setRefreshed] = useState<{ dataUrl: string; forKey: string } | null>(null)
 
-  const full = useFullHtml(target, key, isRemoteHtml && !target.dataUrl, reloadState.seq, sessionId)
+  const full = useFullHtml(target, key, isRemoteHtml && !target.dataUrl, reloadState.seq, scope)
 
   const reload = useCallback(() => {
     setReloadState(prev => ({ forKey: key, seq: prev.seq + 1 }))
@@ -204,7 +229,7 @@ export function useRemoteHtmlPreviewData(
     let active = true
     const filePath = target.path || fileUrlToNativePath(target.url) || target.source
 
-    void readDesktopFileDataUrl(filePath, { sessionId })
+    void readDesktopFileDataUrl(filePath, scope)
       .then(raw => {
         if (!active) {
           return
@@ -227,7 +252,7 @@ export function useRemoteHtmlPreviewData(
     return () => {
       active = false
     }
-  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.dataUrl, target.path, target.source, target.url])
+  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, scope, target.dataUrl, target.path, target.source, target.url])
 
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
   const inline = useMemo(() => (isRemoteHtml && dataUrl ? composeRemotePreview(decodeRemoteHtml(dataUrl)) : null), [dataUrl, isRemoteHtml])
@@ -243,12 +268,12 @@ export function useRemoteHtmlPreviewData(
 export function useLocalFileAutoRefresh(
   autoReloadKey: number,
   filePath: string,
-  sessionId: string | undefined,
+  scope: DesktopFsSessionScope,
   editingRef: RefObject<boolean>,
   baselineRef: RefObject<string>,
   setConflict: (value: boolean) => void,
   setSelfReload: (updater: (n: number) => number) => void,
-  readText: (filePath: string, sessionId?: string) => Promise<{ binary?: boolean; text?: string }>
+  readText: (filePath: string, scope: DesktopFsSessionScope) => Promise<{ binary?: boolean; text?: string }>
 ): void {
   useEffect(() => {
     if (autoReloadKey === 0) {
@@ -263,7 +288,7 @@ export function useLocalFileAutoRefresh(
 
     let active = true
 
-    void readText(filePath, sessionId)
+    void readText(filePath, scope)
       .then(current => {
         if (active && editingRef.current && !current.binary && (current.text ?? '') !== baselineRef.current) {
           setConflict(true)
@@ -276,37 +301,121 @@ export function useLocalFileAutoRefresh(
     return () => {
       active = false
     }
-  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, sessionId, setConflict, setSelfReload])
+  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, scope, setConflict, setSelfReload])
 }
 
 export async function resolveBinaryPreviewDataUrl(
   filePath: string,
   initialDataUrl: string | undefined,
   forceRefresh: boolean,
-  sessionId?: string
+  scope: DesktopFsSessionScope
 ): Promise<string> {
   if (!forceRefresh && initialDataUrl) {
     return initialDataUrl
   }
 
   if (filePath && !/^(?:data:|blob:)/i.test(filePath)) {
-    return readDesktopFileDataUrl(filePath, { sessionId })
+    return readDesktopFileDataUrl(filePath, scope)
   }
 
   return initialDataUrl || ''
 }
 
+/** A native file's address bar and its document card share one pending load.
+ * Electron may start accepting loadURL before the first dom-ready event, so
+ * even a successful call must retire an earlier deferred navigation. */
+function queueFileNavigation(ref: RefObject<PreviewNavigationSurface | null>) {
+  const guest = ref.current
+  if (!(guest instanceof HTMLElement)) {
+    return
+  }
+
+  let cancel: (() => void) | undefined
+  const surface: PreviewNavigationSurface = {
+    reload: () => guest.reload?.(),
+    loadURL(url) {
+      cancel?.()
+      try {
+        return guest.loadURL?.(url) ?? Promise.resolve()
+      } catch {
+        return new Promise<void>((resolve, reject) => {
+          const ready = () => {
+            cancel = undefined
+            try {
+              resolve(guest.loadURL?.(url))
+            } catch (error) {
+              reject(error)
+            }
+          }
+          cancel = () => {
+            cancel = undefined
+            guest.removeEventListener('dom-ready', ready)
+            resolve()
+          }
+          guest.addEventListener('dom-ready', ready, { once: true })
+        })
+      }
+    }
+  }
+  ref.current = surface
+  return {
+    surface,
+    unbind() {
+      cancel?.()
+      if (ref.current === surface) {
+        ref.current = guest
+      }
+    }
+  }
+}
+
+function useFileNavigation(ref: RefObject<PreviewNavigationSurface | null>, enabled: boolean) {
+  const binding = useRef<ReturnType<typeof queueFileNavigation>>(undefined)
+  const unbind = useCallback(() => {
+    binding.current?.unbind()
+    binding.current = undefined
+  }, [])
+  const bind = useCallback(() => {
+    if (!enabled || binding.current?.surface === ref.current) {
+      return
+    }
+    unbind()
+    binding.current = queueFileNavigation(ref)
+  }, [enabled, ref, unbind])
+
+  // PreviewPane installs its guest later in the effect pass. It can replace
+  // that guest even at the same URL (e.g. after a locale change).
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+    let active = true
+    queueMicrotask(() => {
+      if (active) {
+        bind()
+      }
+    })
+    return () => {
+      active = false
+    }
+  })
+  useEffect(() => (enabled ? unbind : undefined), [enabled, unbind])
+  return bind
+}
+
 export function usePreviewReloads(
-  setLoadError: (error: null) => void,
+  setLoadError: (error: { description: string; url: string } | null) => void,
   isRemoteHtml: boolean,
   isRemoteHtmlTarget: boolean,
   isWebPreview: boolean,
-  navigationRef: RefObject<{ reload?: () => void } | null>,
+  navigationRef: RefObject<PreviewNavigationSurface | null>,
   reloadRemoteHtml: () => void,
   targetUrl: string,
   webviewRef: RefObject<{ reloadIgnoringCache?: () => void } | null>
 ) {
   const [localReloadKey, setLocalReloadKey] = useState(0)
+
+  const bindFileNavigation = useFileNavigation(navigationRef, isWebPreview && !isRemoteHtmlTarget && targetUrl.startsWith('file:'))
   const [localAutoReload, setLocalAutoReload] = useState<{ forUrl: string; seq: number }>({ forUrl: '', seq: 0 })
 
   const trigger = useCallback(
@@ -346,7 +455,27 @@ export function usePreviewReloads(
   )
 
   const reloadPreview = useCallback(() => trigger(false), [trigger])
-  const autoRefreshPreview = useCallback(() => trigger(true), [trigger])
+  const autoRefreshPreview = useCallback(
+    (reopen?: AbortSignal) => {
+      if (!reopen) {
+        trigger(true)
+        return
+      }
+
+      bindFileNavigation()
+      const guest = navigationRef.current
+      if (!isWebPreview || isRemoteHtmlTarget || !guest?.loadURL) {
+        return
+      }
+      setLoadError(null)
+      void guest.loadURL(targetUrl)?.catch(error => {
+        if (!reopen.aborted && navigationRef.current === guest && error?.code !== 'ERR_ABORTED') {
+          setLoadError({ description: error instanceof Error ? error.message : String(error), url: targetUrl })
+        }
+      })
+    },
+    [bindFileNavigation, isRemoteHtmlTarget, isWebPreview, navigationRef, setLoadError, targetUrl, trigger]
+  )
 
   return {
     autoRefreshPreview,

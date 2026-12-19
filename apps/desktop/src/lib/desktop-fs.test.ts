@@ -302,6 +302,23 @@ describe('desktop filesystem facade', () => {
     }
   })
 
+  it('keeps preview Git queries on the file owner when the primary window is remote', async () => {
+    $connection.set({ connectionId: 'work', mode: 'remote', profile: 'default' } as never)
+    setApiRequestConnection('work')
+    const owner = { connectionId: 'local', profile: 'writer' }
+    const scope = { owner, sessionId: 'notes' }
+
+    await expect(readDesktopFileText('/work/file.md', scope)).resolves.toMatchObject({ text: 'remote' })
+    await expect(desktopGitRoot('/work/file.md', scope)).resolves.toBe('/remote')
+    await expect(desktopFileDiff('/remote', '/work/file.md', scope)).resolves.toBe('remote diff')
+    expect(api).toHaveBeenCalledTimes(3)
+    for (const [request] of api.mock.calls) {
+      expect(request).toMatchObject(owner)
+    }
+    expect(gitRoot).not.toHaveBeenCalled()
+    expect(readFileText).not.toHaveBeenCalled()
+  })
+
   it('pins remote filesystem requests to the active registry connection', async () => {
     $connection.set({ connectionId: 'mr-small', mode: 'remote', profile: 'default' } as never)
     setApiRequestConnection('mr-small')

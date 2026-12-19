@@ -28,8 +28,11 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
+  type DesktopFsSessionScope,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   isReadFileErrorResult,
+  previewFileScope,
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
@@ -292,13 +295,12 @@ function dataUrlToBlob(dataUrl: string) {
   return new Blob([bytes], { type: 'application/pdf' })
 }
 
-async function readTextPreview(filePath: string, sessionId?: string, full?: boolean) {
+async function readTextPreview(filePath: string, scope: DesktopFsSessionScope, full?: boolean) {
   try {
-    return await readDesktopFileText(filePath, { sessionId }, full ? { full: true } : undefined)
+    return await readDesktopFileText(filePath, scope, full ? { full: true } : undefined)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-
-    if (!message.includes("No handler registered for 'hermes:readFileText'")) {
+    if (isDesktopFsRemoteMode(scope) || !message.includes("No handler registered for 'hermes:readFileText'")) {
       throw error
     }
   }
@@ -751,6 +753,13 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+function defaultFilePreviewMode(hasDiff: boolean, isMarkdown: boolean, preferRendered?: boolean): PreviewViewMode {
+  if (hasDiff && !(isMarkdown && preferRendered)) {
+    return 'diff'
+  }
+  return isMarkdown ? 'rendered' : 'source'
+}
+
 class FileRenamedDuringSaveError extends Error {
   constructor() {
     super('This file was renamed while saving. Save again to write to the new path.')
@@ -767,18 +776,15 @@ async function runCoordinatedFileSave(options: {
   saveScope: string
   saveScopeChangedMessage: string
   saveTarget: PreviewTarget
-  sessionId?: string
+  scope: DesktopFsSessionScope
 }): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
-  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId } =
+  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, scope } =
     options
-  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
+  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: scope })
   const startFileRenameSeq = getFileRenameSeq()
 
   const requireEditorOwner = () => {
-    if (
-      fileEditScopeKey() !== saveScope ||
-      desktopFsRequestRouteKey({ sessionScope: { sessionId } }) !== saveRouteKey
-    ) {
+    if (fileEditScopeKey() !== saveScope || desktopFsRequestRouteKey({ sessionScope: scope }) !== saveRouteKey) {
       throw new Error(saveScopeChangedMessage)
     }
   }
@@ -803,7 +809,7 @@ async function runCoordinatedFileSave(options: {
     // choice. `force` is the user picking "overwrite" from that banner.
     if (!force) {
       try {
-        const current = await readTextPreview(filePath, sessionId)
+        const current = await readTextPreview(filePath, scope)
 
         requireEditorOwner()
         requirePathUnchanged()
@@ -826,7 +832,7 @@ async function runCoordinatedFileSave(options: {
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId })
+    await writeDesktopFileText(filePath, writtenDraft, scope)
     requirePathUnchanged()
 
     return { kind: 'saved', writtenDraft }
@@ -867,13 +873,13 @@ function useInPlaceRenameReset(
   }, [filePath, reloadKey])
 }
 
-function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
+function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, scope, text, truncated }: {
   canEdit: boolean
   filePath: string
   isMarkdown: boolean
   mode: PreviewViewMode
   onEdit: () => void
-  sessionId?: string
+  scope: DesktopFsSessionScope
   text: string
   truncated?: boolean
 }) {
@@ -887,7 +893,7 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
 
   return (
     <>
-      {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
+      {exportable && <ReportExportMenu filePath={filePath} text={text} {...scope} />}
       {canEdit && (
         <Tip label={`${t.preview.edit} (e)`}>
           <button
@@ -970,23 +976,29 @@ function buildTextPreviewState(
   }
 }
 
-async function loadOptionalFileDiff(filePath: string): Promise<string> {
-  try {
-    const root = await desktopGitRoot(filePath)
+async function loadOptionalFileDiff(filePath: string, scope: DesktopFsSessionScope, document: boolean): Promise<string> {
+  // The gateway Git endpoints do not address a session's filesystem.
+  if (document && isDesktopFsRemoteMode(scope)) {
+    return ''
+  }
 
-    return root ? await desktopFileDiff(root, filePath) : ''
+  try {
+    const root = await desktopGitRoot(filePath, scope)
+
+    return root ? await desktopFileDiff(root, filePath, scope) : ''
   } catch {
     return ''
   }
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId, target }: {
   autoReloadKey?: number
   initialSource?: boolean
   onClose?: () => void
   onSelectRendered?: () => void
   reloadKey: number
   sessionId?: string
+  tabId?: string
   target: PreviewTarget
 }) {
   const { t } = useI18n()
@@ -1019,8 +1031,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // hover flag (no state — only the keydown handler reads it).
   const readViewRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef(false)
-  const connection = useStore($connection)
-  const fsCacheKey = desktopFsCacheKey(connection)
+  const fsCacheKey = desktopFsCacheKey(useStore($connection))
+  const scope = useMemo(() => previewFileScope(sessionId, target.documentScope), [sessionId, target.documentScope])
   const filePath = filePathForTarget(target)
   const forcePreview = forcedPath === filePath
   const filePathRef = useRef(filePath)
@@ -1029,7 +1041,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(autoReloadKey, filePath, scope, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
   useInPlaceRenameReset(
     filePath,
@@ -1091,7 +1103,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
             filePath,
             target.dataUrl,
             reloadKey > 0 || selfReload > 0,
-            sessionId
+            scope
           )
 
           if (active) {
@@ -1101,7 +1113,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           return
         }
 
-        const result = await readTextPreview(filePath, sessionId, forcePreview)
+        const result = await readTextPreview(filePath, scope, forcePreview)
 
         if (!active) {
           return
@@ -1111,7 +1123,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setState(nextState)
 
         if (!shouldBlock) {
-          const diff = await loadOptionalFileDiff(filePath)
+          const diff = await loadOptionalFileDiff(filePath, scope, Boolean(target.documentScope))
 
           if (active && diff.trim()) {
             setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
@@ -1150,9 +1162,10 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     isPdf,
     isText,
     reloadKey,
+    scope,
     selfReload,
-    sessionId,
     target.dataUrl,
+    target.documentScope,
     target.language,
     target.url
   ])
@@ -1198,13 +1211,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setDirty(prev => (prev === next ? prev : next))
   }, [])
 
-  // Publish the unsaved state to the rail so the tab can show a modified dot.
-  // Keyed by url; cleared on unmount/tab-change so a stale dot never lingers.
+  const dirtyKey = tabId ?? target.url
   useEffect(() => {
-    setPreviewDirty(target.url, editing && dirty)
+    setPreviewDirty(dirtyKey, editing && dirty)
 
-    return () => setPreviewDirty(target.url, false)
-  }, [target.url, editing, dirty])
+    return () => setPreviewDirty(dirtyKey, false)
+  }, [dirtyKey, editing, dirty])
 
   const beginEdit = () => {
     editStartAutoKeyRef.current = autoReloadKey
@@ -1295,7 +1307,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         saveScope: editorScopeRef.current,
         saveScopeChangedMessage: t.preview.saveScopeChanged,
         saveTarget: target,
-        sessionId
+        scope
       })
 
       if (outcome.kind === 'conflict') {
@@ -1466,7 +1478,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       modes.push('diff')
     }
 
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
+    const autoMode = defaultFilePreviewMode(hasDiff, isMarkdown, Boolean(target.documentScope))
     // The pane hands an HTML file over only once Source was picked; that pick
     // outranks the diff-first default.
     const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
@@ -1505,7 +1517,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
               isMarkdown={isMarkdown}
               mode={mode}
               onEdit={beginEdit}
-              sessionId={sessionId}
+              scope={scope}
               text={state.text}
               truncated={state.truncated}
             />

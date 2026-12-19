@@ -367,6 +367,8 @@ Explore and preview the working directory without leaving the app — useful for
 
 ### Artifacts
 
+When `write_file` or a single-file find-and-replace `patch` reports the absolute path of a Markdown or HTML file it changed, the reply includes a document card. Click **Open preview** to read the current file, even after another turn or after reopening the chat. Local Markdown opens in Preview. Select **Diff** to compare uncommitted changes, or use the changed-files card to open Review. Gateway-backed document cards offer Preview and Source. An HTML card opens in Preview by default. If you chose Source for that tab, reopening the card keeps your selection and any unsaved edits.
+
 Preview links above the composer are session suggestions, not a task-completion checklist. Dismissing one keeps historical tool rows from bringing it back after navigation or reload. A new successful tool completion can offer the file again. Read-only file inspection and failed writes do not create suggestions. Files with the same name show enough directory context to distinguish them; dismissing a suggestion does not delete its file or transcript. Changing a `/goal` does not erase a conversation's artifacts.
 
 When connected to a remote machine, opening a file artifact downloads it through that machine, using the artifact’s originating agent and session. Relative paths resolve against the session’s saved working directory; home-relative paths use the remote machine’s home, never the Desktop computer’s home. Windows-style relative paths are recognized alongside forward-slash paths, and file URIs retain drive and network-share information for the remote machine to interpret. Missing sessions or working directories produce an error rather than selecting a different local file.

@@ -55,8 +55,8 @@ export function desktopFsCacheKey(connection: HermesConnection | null = $connect
   return connectionCacheKey(connection)
 }
 
-export function isDesktopFsRemoteMode() {
-  return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
+export function isDesktopFsRemoteMode(scope?: DesktopFsSessionScope): boolean {
+  return !readsThisMachine(scope && fsRoute(scope))
 }
 
 /** Whether a request for `scope` goes to a gateway rather than this computer's disk: the window
@@ -94,6 +94,13 @@ export interface DesktopFsSessionScope {
   sessionId?: null | string
 }
 
+export function previewFileScope(
+  sessionId: string | undefined,
+  documentScope: DesktopFsSessionScope | undefined
+): DesktopFsSessionScope {
+  return { owner: documentScope?.owner, sessionId: sessionId ?? documentScope?.sessionId }
+}
+
 interface FsRoute {
   owner: { connectionId?: string; profile?: string }
   sessionId?: string
@@ -120,10 +127,11 @@ export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connecti
 /** Whether a file request (read or write) uses this machine's disk: only when the window's primary is
  *  local AND the owner route is too. A session owned by another registry connection keeps its files
  *  there, so its requests go through that connection even from a local-primary window. */
-function readsThisMachine(route: FsRoute): boolean {
-  const connectionId = route.owner.connectionId
+function readsThisMachine(route?: FsRoute): boolean {
+  const connectionId = route?.owner.connectionId
+  const local = $connection.get()?.mode !== 'remote' && hostHas('nativeHostFiles')
 
-  return !isDesktopFsRemoteMode() && (!connectionId || connectionId === LOCAL_CONNECTION_ID)
+  return local && (!connectionId || connectionId === LOCAL_CONNECTION_ID)
 }
 
 /** Canonical key for the exact filesystem backend + profile that a read, write,
@@ -355,14 +363,15 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
   return readDesktopFileDataUrl(path)
 }
 
-export async function desktopGitRoot(path: string): Promise<string | null> {
+export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
   const desktop = bridge()
+  const route = fsRoute(scope)
 
-  if (!isDesktopFsRemoteMode()) {
+  if (readsThisMachine(route)) {
     return desktop.gitRoot ? desktop.gitRoot(path) : null
   }
 
-  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
+  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path), undefined, route.owner)).root
 }
 
 export async function desktopDefaultCwd(scope?: DesktopFsSessionScope): Promise<{ branch: string; cwd: string } | null> {
@@ -503,10 +512,14 @@ export async function copyTextToClipboard(text: string): Promise<void> {
 
 // Working-tree-vs-HEAD diff for one file. Empty when unchanged / not a repo.
 // Remote gateway → backend git (/api/git/file-diff); local → Electron git.
-export async function desktopFileDiff(repoRoot: string, filePath: string): Promise<string> {
-  if (isDesktopFsRemoteMode()) {
+export async function desktopFileDiff(repoRoot: string, filePath: string, scope?: DesktopFsSessionScope): Promise<string> {
+  const route = fsRoute(scope)
+
+  if (!readsThisMachine(route)) {
     const result = await remoteFsApi<{ diff: string }>(
-      `/api/git/file-diff?path=${encodeURIComponent(repoRoot)}&file=${encodeURIComponent(filePath)}`
+      `/api/git/file-diff?path=${encodeURIComponent(repoRoot)}&file=${encodeURIComponent(filePath)}`,
+      undefined,
+      route.owner
     )
 
     return result.diff || ''

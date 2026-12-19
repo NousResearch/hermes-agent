@@ -47,21 +47,27 @@ function basename(path: string) {
 
 /** The session and connection an export ran under, captured before the request is sent. */
 interface ExportOwner {
+  fromDocument: boolean
   scope: DesktopFsSessionScope & { owner: { connectionId?: string; profile?: string } }
 }
 
-export function captureExportOwner(sessionId?: string): ExportOwner {
-  const scope = sessionId ? { sessionId } : undefined
-
-  return { scope: { ...scope, owner: desktopFsSessionOwner(scope) } }
+export function captureExportOwner(scope: DesktopFsSessionScope): ExportOwner {
+  return { fromDocument: Boolean(scope.owner), scope: { ...scope, owner: desktopFsSessionOwner(scope) } }
 }
 
 /** Open an exported file on the host that wrote it, even if the window has moved to another gateway. */
-export async function openExported(path: string, { scope }: ExportOwner) {
+export async function openExported(path: string, { fromDocument, scope }: ExportOwner) {
   const target = await normalizeOrLocalPreviewTarget(path, null, scope)
 
   if (target) {
-    openPreview(target, scope.sessionId ?? undefined, undefined, scope.owner.profile ?? null, scope.owner.connectionId ?? null)
+    // The pane reads the file again. A stored session alone may not identify the card's gateway.
+    openPreview(
+      fromDocument ? { ...target, documentScope: scope } : target,
+      scope.sessionId ?? undefined,
+      undefined,
+      scope.owner.profile ?? null,
+      scope.owner.connectionId ?? null
+    )
   }
 }
 
@@ -101,9 +107,14 @@ function announce(
   })
 }
 
+interface ReportExportMenuProps extends DesktopFsSessionScope {
+  filePath: string
+  text: string
+}
+
 /** Export menu for a rendered Markdown report: says which formats this host can write before any
  *  work starts, then exports the exact text the preview showed when the menu was opened. */
-export function ReportExportMenu({ filePath, sessionId, text }: { filePath: string; sessionId?: string; text: string }) {
+export function ReportExportMenu({ filePath, text, ...scope }: ReportExportMenuProps) {
   const { t } = useI18n()
   const copy = t.preview.reportExport
   const [preflight, setPreflight] = useState<Preflight>({ kind: 'loading' })
@@ -115,7 +126,7 @@ export function ReportExportMenu({ filePath, sessionId, text }: { filePath: stri
 
   const load = () => {
     const request = ++generation.current
-    const owner = captureExportOwner(sessionId)
+    const owner = captureExportOwner(scope)
     snapshot.current = { owner, path: filePath, text }
     setPreflight({ kind: 'loading' })
     preflightReportExport(filePath, owner.scope).then(

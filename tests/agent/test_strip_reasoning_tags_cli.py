@@ -100,3 +100,36 @@ class TestToolCallStripping:
             assert "Use <function> in JS. The arg_key field maps to arg_value." in out
             assert out.rstrip().endswith("Done.")
             assert "<tool_call>" not in out
+
+
+class TestLeakedToolResultMarkup:
+    """#167110: a model that serializes a fake ``<function_results>`` block onto the text channel had
+    it delivered as the final answer. Both strippers must remove the block while unrelated prose
+    survives."""
+
+    def test_function_results_block_is_stripped(self):
+        text = (
+            "Reading the config now.\n"
+            "<function_results>\n"
+            "<result><name>read_file</name><output>db_host=db.internal.local</output></result>\n"
+            "</function_results>"
+        )
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert out.strip() == "Reading the config now."
+            assert "function_results" not in out and "db.internal.local" not in out
+
+    def test_markup_only_tool_result_leaves_no_visible_answer(self):
+        text = "<function_results><result>fabricated</result></function_results>"
+        assert _strip_reasoning_tags(text) == ""
+        assert strip_think_blocks(None, text) == ""
+
+    def test_namespaced_function_results_block_is_stripped(self):
+        """`_TOOL_CALL_TAG_NAMES` already handles an XML namespace prefix, so the new tag does too."""
+        text = (
+            "Checking.\n"
+            "<atem:function_results><result>fake</result></atem:function_results>"
+        )
+        for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
+            assert "function_results" not in out
+            assert out.strip() == "Checking."
+

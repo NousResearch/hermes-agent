@@ -522,18 +522,19 @@ def test_load_auth_rides_out_a_transient_windows_permission_error(
 
     A bare open() hits PermissionError (Errno 13) on Windows while a concurrent atomic
     save swaps the store in; _load_auth now goes through read_store_text's retry budget.
+    Patching Path.open intersects both implementations (Path.read_text opens through it).
     """
     photon_auth.store_photon_token("abc123def456")
     auth_path = tmp_hermes_home / "auth.json"
-    real_read_text = Path.read_text
+    real_open = Path.open
     calls = {"n": 0}
 
-    def flaky_read_text(self, *args, **kwargs):
+    def flaky_open(self, *args, **kwargs):
         if self == auth_path and calls["n"] == 0:
             calls["n"] += 1
             raise PermissionError(13, "Permission denied")
-        return real_read_text(self, *args, **kwargs)
+        return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    monkeypatch.setattr(Path, "open", flaky_open)
     assert photon_auth.load_photon_token() == "abc123def456"
     assert calls["n"] == 1

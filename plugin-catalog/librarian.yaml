@@ -1,11 +1,11 @@
 name: librarian
 title: The Librarian
 repo: https://github.com/code-ministry-ltd/the-librarian
-sha: 80c0902e9f493652aa5ea553ce501d8cf0380d41
+sha: c77ab063ad25521fed8e09b6a8616f936e0c703f
 subdir: integrations/hermes/librarian
-version: "1.54.6"
+version: "2.0.0"
 requires_hermes: ">=0.21.6"
-description: "Portable cross-session memory, conversation journaling, and cross-harness handoffs backed by a self-hosted or remote Librarian HTTP MCP server. Provides the 8-verb agent surface (recall, remember, flag_memory, store_handoff, list_handoffs, claim_handoff, search_references, journal), session-start primer and journal injection, automatic per-turn capture with forward-only private mode, and optional /librarian-handoff, /takeover, and /toggle-private slash commands. Stdlib-only at runtime. Disclosure — on by default, every completed turn is sent to the Librarian server you configure (POST /transcript; turn it off with `auto_save: false`), and the server's primer and recent journal are added to the system prompt at session start (turn the journal off with `journal: false`); MCP tool calls, transcript posts and journal fetches carry LIBRARIAN_AGENT_TOKEN, while GET /primer.md and /healthz are unauthenticated; all traffic goes only to that configured URL and redirects are refused. Non-secret config lives in $HERMES_HOME/librarian/config.json and per-session capture state in $HERMES_HOME/librarian-plugin/capture/ (pruned after 7 days)."
+description: "Cross-session transcript search and token analytics for The Librarian 2.0. Provides four read-only MCP tools, a session-start primer, automatic client-redacted capture and /librarian-private. Once the provider is configured, it sends completed turns and token usage to your chosen Librarian server unless capture is disabled. Private sessions send only anonymous usage. Requests authenticate with a Bearer header and refuse redirects. The plugin reads your Hermes configuration and The Librarian's client settings and stores per-session capture state locally. Stdlib-only at runtime."
 maintainer: JimJafar
 tier: community
 category: memory
@@ -16,11 +16,16 @@ platforms:
   - macos
   - windows
 capabilities:
-  provides_tools: []
+  provides_tools:
+    - list_sessions
+    - search_sessions
+    - read_session
+    - query_sessions
   provides_hooks: []
   provides_middleware: []
   requires_env:
     - LIBRARIAN_AGENT_TOKEN
 known_issues:
-  - Requires a running Librarian server (local or remote). Run `hermes memory setup` after installation to select `librarian` and enter your `/mcp` endpoint URL, and set `LIBRARIAN_AGENT_TOKEN` in your Hermes profile environment.
-  - To enable the optional `/librarian-handoff`, `/takeover`, and `/toggle-private` slash commands in addition to the memory provider, also run `hermes plugins enable librarian`.
+  - Requires a Librarian 2.0 server. Before updating from the 1.x plugin, follow the migration guide at https://librarian-docs.codeministry.net/start-here/upgrading-from-v1/.
+  - Run `hermes memory setup` to select `librarian` and configure the 2.0 `/mcp` endpoint and device token. Saved Hermes settings take precedence over The Librarian client settings.
+  - Enable the `librarian` plugin as well as choosing the memory provider if you want the `/librarian-private` command.

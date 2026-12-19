@@ -1,5 +1,6 @@
 """Session-scoped busy preferences and controls of the existing execution only."""
 import asyncio
+import time
 from functools import partial
 from pathlib import Path
 
@@ -277,6 +278,7 @@ async def steer_attachments(authority, attachments):
 
 
 async def correct(connection, ref, params, *, verb):
+    interrupted_at = time.time()
     attachments = params.get('attachments')
     if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside', 'attachments'}
             or not isinstance(params.get('text'), str)
@@ -338,4 +340,8 @@ async def correct(connection, ref, params, *, verb):
                 'text': params['text'], 'execution_generation': generation,
                 'authority_epoch': authority.epoch}
 
-    return await authority.with_running_generation_async(ref.session_id, generation, apply)
+    result = await authority.with_running_generation_async(ref.session_id, generation, apply)
+    if result['status'] in ('queued', 'redirected') and not voice:
+        from gateway.session_control_actions import pause_interrupted_goal
+        await pause_interrupted_goal(authority, ref, interrupted_at)
+    return result

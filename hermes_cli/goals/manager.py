@@ -69,9 +69,15 @@ _FREEZE_SKIP_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".
 _FREEZE_MAX_FILES = 10_000
 
 
+_STEERING_PRIORITY = (
+    "If the user interrupts, address their message before doing more goal work. "
+    "Answer questions first; never infer permission to resume from a notification."
+)
+
 CONTINUATION_PROMPT_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
+    + _STEERING_PRIORITY + "\n\n"
     "Continue working toward this goal. Take the next concrete step. "
     "If you believe the goal is complete, state so explicitly and stop. "
     "If you are blocked and need input from the user, say so clearly and stop."
@@ -82,6 +88,7 @@ CONTINUATION_PROMPT_TEMPLATE = (
 CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
+    + _STEERING_PRIORITY + "\n\n"
     "Completion contract:\n"
     "{contract_block}\n\n"
     "Continue working toward the outcome above. Take the next concrete step. "
@@ -96,6 +103,7 @@ CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
 CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
+    + _STEERING_PRIORITY + "\n\n"
     "Goal checklist (✓ previously reported, ○ outstanding; recheck if contradicted):\n"
     "{subgoals_block}\n\n"
     "Continue working toward the goal AND all additional criteria. Take "
@@ -119,6 +127,7 @@ BLOCKER_VERIFY_PROMPT_TEMPLATE = (
 CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE = (
     "[Continuing toward your standing goal — a quality gate failed]\n"
     "Goal: {goal}\n\n"
+    + _STEERING_PRIORITY + "\n\n"
     "The quality gate command below must pass before this goal can be "
     "declared done, and it just failed (attempt {attempt}/{max_retries}):\n"
     "  $ {command}\n"
@@ -539,6 +548,7 @@ class GoalState:
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
+    resumed_at: float = 0.0
     criteria_initialized: bool = False
     evidence: dict[str, list[str]] = field(default_factory=dict)
 
@@ -563,6 +573,7 @@ class GoalState:
             last_verdict=data.get("last_verdict"),
             last_reason=data.get("last_reason"),
             paused_reason=data.get("paused_reason"),
+            resumed_at=float(data.get("resumed_at") or 0),
             criteria_initialized=bool(data.get("criteria_initialized")),
             evidence=data.get("evidence") or {},
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
@@ -1161,7 +1172,7 @@ def _identity(state: GoalState) -> tuple:
     """What a slow judge's save must still match: the same goal, in the same round."""
     return (state.created_at, state.goal, state.round, state.status, state.paused_reason,
             state.waiting_since, state.waiting_on_pid, state.waiting_on_session, state.waiting_until,
-            tuple(state.subgoals), state.criteria_initialized, state.contract.to_dict())
+            tuple(state.subgoals), state.criteria_initialized, state.contract.to_dict(), state.resumed_at)
 
 
 class GoalManager:
@@ -1328,6 +1339,7 @@ class GoalManager:
             self._state.max_turns = int(max_turns)
         self._state.status = "active"
         self._state.paused_reason = None
+        self._state.resumed_at = time.time()
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False

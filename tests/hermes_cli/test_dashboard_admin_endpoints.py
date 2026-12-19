@@ -239,6 +239,35 @@ class TestMemoryEndpoints:
             "/api/memory/reset", json={"target": "bogus"}
         ).status_code == 400
 
+    @staticmethod
+    def _refresh_epoch(session_id="sess-1"):
+        from hermes_cli.web_server_sessions import _open_session_db_for_profile
+
+        store = _open_session_db_for_profile(None, read_only=False)
+        try:
+            return store.sessions.prompt_refresh_epoch(session_id)
+        finally:
+            store.close()
+
+    def test_reset_requests_a_prompt_refresh(self):
+        """A stored prompt embeds the memory snapshot, so erasing memory must rebuild it."""
+        from hermes_constants import get_hermes_home
+
+        (get_hermes_home() / "memories" / "MEMORY.md").write_text("notes")
+        assert self._refresh_epoch() == 0
+
+        r = self.client.post("/api/memory/reset", json={"target": "memory"})
+
+        assert r.status_code == 200 and r.json()["deleted"] == ["MEMORY.md"]
+        assert r.json()["prompt_refresh_epoch"] == self._refresh_epoch() >= 1
+
+    def test_reset_with_nothing_to_delete_requests_no_refresh(self):
+        r = self.client.post("/api/memory/reset", json={"target": "all"})
+
+        assert r.status_code == 200 and r.json()["deleted"] == []
+        assert r.json()["prompt_refresh_epoch"] is None
+        assert self._refresh_epoch() == 0
+
     _SCOPEDPROV_INIT = """
 from agent.memory_provider import MemoryProvider
 from agent.secret_scope import get_secret

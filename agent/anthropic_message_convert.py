@@ -298,7 +298,8 @@ def _replay_text(b: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 def _replay_thinking(b: dict[str, Any]) -> dict[str, Any]:
     out = {"type": "thinking", "thinking": b.get("thinking", "")}
-    return {**out, "signature": b["signature"]} if b.get("signature") else out
+    # Keep an empty signature: OpenRouter's Kimi returns `signature: ""` and requires it back (#171843).
+    return {**out, "signature": b["signature"]} if isinstance(b.get("signature"), str) else out
 
 
 def _replay_redacted_thinking(b: dict[str, Any]) -> Optional[dict[str, Any]]:

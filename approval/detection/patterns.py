@@ -573,6 +573,10 @@ DANGEROUS_PATTERNS = [
     # delete from a positional script whose first command is not itself a delete verb, whether or
     # not a `powershell` prefix precedes it.
     (r'\|\s*' + _PS_DELETE_VERB + r'(?![\w-])[^\n;|&]*\s(?:' + _PS_RECURSE + r'|' + _PS_FORCE + r')', "PowerShell destructive delete (alias after pipe)"),
+    # Robocopy deletes destination files with /MIR (mirror = /E + /PURGE), /PURGE, or removes the
+    # source after copying with /MOV or /MOVE. Plain /E only copies and stays ungated.
+    (_CMDPOS + r'(?:cmd(?:\.exe)?\s+/[ck]\s+)?robocopy(?:\.exe)?\b[^;\n|&]*\s/(?:mir|purge|mov(?:e)?)\b',
+     "robocopy mirror/purge/move deletes files"),
     # Bare cmd builtins with /s (recurse) or /q (quiet); plain `del file.txt` is covered only by the prefixed rule.
     (r'\b(?:del|erase|rd|rmdir)\s+(?:/[a-z]\s+)*/[sq]\b', "Windows destructive delete (recursive/quiet switch)"),
     # Remote content piped to Invoke-Expression — PowerShell's `curl | sh`.
@@ -723,6 +727,9 @@ DANGEROUS_PATTERNS = [
     (_CMDPOS + r'find\s[^;|&\n]*(?<!\S)-(?:\{[^}\s]*(?:delete|exec(?:dir)?)[^}\s]*\}|(?:del(?:ete?)?|exec(?:dir)?)[*?\[])',
      "find dynamic shell word may expand to destructive flag"),
     (r'\bfind\b.*-delete\b', "find -delete"),
+    # rsync --delete (and its unambiguous --del spelling / --delete-* family) removes destination
+    # files that are absent from the source, the POSIX counterpart of rm.
+    (_CMDPOS + r'rsync\b[^;|&\n]*\s(?:--delete(?:-[a-z-]+)?|--del)\b', "rsync --delete removes destination files"),
     # Same for program-bearing read-tool options, which _execution_flag_findings() parses structurally
     # only when the option is spelled literally.
     (r'\b(?:rg|sort|ag|man)\b[^;|&\n]*(?<!\S)--(?:pre|hostname-bin|compress-program|pager|html)(?:\{|[*?\[])',

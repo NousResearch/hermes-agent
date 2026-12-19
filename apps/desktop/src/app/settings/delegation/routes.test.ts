@@ -4,6 +4,7 @@ import type { DelegationModelMap } from '@/hermes'
 
 import {
   draftFromRoute,
+  emptyRouteDraft,
   removeRoute,
   routeFromDraft,
   toggleProfileRoute,
@@ -43,15 +44,7 @@ describe('route editing keeps a default while routes exist', () => {
   })
 
   it('refuses incomplete or clashing drafts; an edit keeps keys the dialog does not edit and names its source', () => {
-    const draft = {
-      name: 'deep',
-      description: '',
-      provider: '',
-      model: '',
-      reasoning_effort: '',
-      service_tier: '',
-      daybreak: false
-    }
+    const draft = { ...emptyRouteDraft(), name: 'deep' }
 
     expect(validateRouteDraft(draft, ['deep'])).toEqual({
       name: 'duplicate',

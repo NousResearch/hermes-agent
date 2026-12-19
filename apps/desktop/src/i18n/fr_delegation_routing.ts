@@ -86,7 +86,29 @@ export const frDelegationRouting: DelegationRoutingTranslations = {
   daybreakNeedsPlugin:
     'Votre plugin Advanced Delegation ne gère pas encore les routes Daybreak. Mettez-le à jour ou désactivez ceci.',
   optional: 'facultatif',
-  errors: { required: 'Obligatoire', spaces: "Pas d'espaces", duplicate: 'Une autre route utilise déjà ce nom' },
+  workerTitle: 'Conditions du worker',
+  workerDesc:
+    "Pour un worker comme un navigateur : l'agent lui confie la longue tâche et reçoit un seul résultat borné.",
+  visionLabel: 'Vision',
+  visionOff: 'Non requise',
+  visionOn: 'Requise',
+  visionHint:
+    "Vérifiée sur le modèle propre de cette route au lancement d'une tâche. Un modèle sans vision refuse la tâche ; il ne change jamais de modèle.",
+  resultCharsLabel: 'Limite du résultat',
+  resultCharsPlaceholder: 'Limite commune',
+  resultCharsHint: "Nombre maximal de caractères reçus par l'agent ; le texte complet est conservé dans un fichier.",
+  usageLabelLabel: "Libellé d'utilisation",
+  usageLabelPlaceholder: 'browser',
+  usageLabelHint: "Indiqué avec les tokens et le coût de ce worker, séparément de ceux de l'agent.",
+  workerNeedsPlugin: "Votre plugin de routes de modèle n'applique pas encore ceci. Mettez-le à jour pour l'utiliser.",
+  workerNeedsPluginSet:
+    "Votre plugin de routes de modèle n'applique pas ceci : la route ne peut pas être enregistrée avec. Effacez-le ou mettez le plugin à jour.",
+  errors: {
+    resultChars: 'Un nombre entier d’au moins 200',
+    required: 'Obligatoire',
+    spaces: "Pas d'espaces",
+    duplicate: 'Une autre route utilise déjà ce nom'
+  },
   saveRoute: 'Enregistrer la route',
   createRoute: 'Ajouter une route',
 

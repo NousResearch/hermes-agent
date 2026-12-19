@@ -13,6 +13,8 @@ export interface DelegationBackendInfo {
   builtin: boolean
   /** The backend's own route-entry keys an editor may write (e.g. `daybreak`); absent on older cores. */
   route_keys?: string[]
+  /** Core route keys the backend passes from its entries to the child (e.g. `requires`); absent on older cores. */
+  forwarded_route_keys?: string[]
 }
 
 /** One entry of `delegation.backends.model_map.options`. Unknown keys round-trip untouched. */
@@ -27,6 +29,10 @@ export interface DelegationModelRoute {
   /** Display-only preview when set; sending it back keeps the stored key. */
   api_key?: string
   fallback_providers?: unknown[]
+  /** Worker terms: capabilities the route's own model must have, its result bound and its usage label. */
+  requires?: string[]
+  result_chars?: number
+  usage_label?: string
   [key: string]: unknown
 }
 

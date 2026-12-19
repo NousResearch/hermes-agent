@@ -27,8 +27,7 @@ export const arDelegationRouting: DelegationRoutingTranslations = {
   blockedDetail: 'هذا الوضع محفوظ، لذا يرفض Hermes كل وكيل فرعي بدلًا من استخدام الوضع الافتراضي بصمت.',
   blockedMissing: 'لن يبدأ الوكلاء الفرعيون حتى تُثبَّت الإضافة Advanced Delegation.',
   blockedDisabled: 'لن يبدأ الوكلاء الفرعيون حتى تُفعَّل الإضافة Advanced Delegation لهذا الملف الشخصي.',
-  blockedNotLoaded:
-    'لن يبدأ الوكلاء الفرعيون حتى يحمّل Hermes الإضافة Advanced Delegation. أعد تشغيل Hermes لإكمال ذلك.',
+  blockedNotLoaded: 'لن يبدأ الوكلاء الفرعيون حتى يحمّل Hermes الإضافة Advanced Delegation. أعد تشغيل Hermes لإكمال ذلك.',
   blockedUnavailable: label => `لن يبدأ الوكلاء الفرعيون حتى يتمكن ${label} من العمل هنا. تفيد إضافته بأنه لا يستطيع.`,
   blockedUnregistered: name => `لن يبدأ الوكلاء الفرعيون حتى تُثبَّت وتُفعَّل إضافة توفّر «${name}».`,
   thirdPartyDescription: 'من إضافة. إعداداته موجودة في تلك الإضافة.',
@@ -74,7 +73,27 @@ export const arDelegationRouting: DelegationRoutingTranslations = {
   daybreakUnlisted: 'هذا النموذج غير مدرج لـ Daybreak في حسابك. أوقفه أو اختر نموذجًا آخر.',
   daybreakNeedsPlugin: 'إضافة Advanced Delegation لديك لا تشغّل مسارات Daybreak بعد. حدّثها أو أوقف هذا الخيار.',
   optional: 'اختياري',
-  errors: { required: 'مطلوب', spaces: 'بلا مسافات', duplicate: 'مسار آخر يستخدم هذا الاسم بالفعل' },
+  workerTitle: 'شروط العامل',
+  workerDesc: 'لعامل مثل المتصفح: يسلّمه الوكيل المهمة الطويلة ويستلم نتيجة واحدة محدودة.',
+  visionLabel: 'الرؤية',
+  visionOff: 'غير مطلوبة',
+  visionOn: 'مطلوبة',
+  visionHint:
+    'يُتحقق منها على نموذج هذا المسار نفسه عند تشغيل المهمة. النموذج الذي لا يرى يرفض المهمة ولا يُستبدل بنموذج آخر.',
+  resultCharsLabel: 'حد النتيجة',
+  resultCharsPlaceholder: 'الحد المشترك',
+  resultCharsHint: 'أقصى عدد أحرف يستلمه الوكيل؛ ويُحفظ النص الكامل في ملف.',
+  usageLabelLabel: 'تسمية الاستخدام',
+  usageLabelPlaceholder: 'browser',
+  usageLabelHint: 'تُعرض مع رموز هذا العامل وتكلفته بمعزل عن الوكيل.',
+  workerNeedsPlugin: 'إضافة مسارات النماذج لديك لا تطبّق هذا بعد. حدّث الإضافة لاستخدامه.',
+  workerNeedsPluginSet: 'إضافة مسارات النماذج لديك لا تطبّق هذا، لذا لا يمكن حفظ المسار به. امسحه أو حدّث الإضافة.',
+  errors: {
+    resultChars: 'عدد صحيح لا يقل عن 200',
+    required: 'مطلوب',
+    spaces: 'بلا مسافات',
+    duplicate: 'مسار آخر يستخدم هذا الاسم بالفعل'
+  },
   saveRoute: 'حفظ المسار',
   createRoute: 'إضافة مسار',
 

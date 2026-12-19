@@ -113,6 +113,7 @@ function RoutingBody({ routing, scope }: { routing: DelegationRouting; scope: Pr
       {mode === 'model_map' && (
         <div className="mt-6">
           <ModelRoutesEditor
+            forwardedKeys={routing.backends.find(b => b.name === 'model_map')?.forwarded_route_keys ?? []}
             providerNames={providerNames}
             routeKeys={routing.backends.find(b => b.name === 'model_map')?.route_keys ?? []}
             routes={routing.model_map}

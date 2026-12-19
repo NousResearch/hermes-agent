@@ -66,7 +66,21 @@ export interface DelegationRoutingTranslations {
   daybreakUnlisted: string
   daybreakNeedsPlugin: string
   optional: string
-  errors: { required: string; spaces: string; duplicate: string }
+  workerTitle: string
+  workerDesc: string
+  visionLabel: string
+  visionOff: string
+  visionOn: string
+  visionHint: string
+  resultCharsLabel: string
+  resultCharsPlaceholder: string
+  resultCharsHint: string
+  usageLabelLabel: string
+  usageLabelPlaceholder: string
+  usageLabelHint: string
+  workerNeedsPlugin: string
+  workerNeedsPluginSet: string
+  errors: { required: string; spaces: string; duplicate: string; resultChars: string }
   saveRoute: string
   createRoute: string
 

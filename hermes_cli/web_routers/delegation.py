@@ -150,6 +150,35 @@ def _check_default(default: Optional[str], names: list[str], what: str) -> Optio
     return value or None
 
 
+#: A worker route's terms. Each only works if the backend hands it to the child: a stored ``requires`` that never
+#: arrives runs the task on a model that cannot see, a lost ``result_chars``/``usage_label`` silently does nothing.
+WORKER_KEYS = ("requires", "result_chars", "usage_label")
+
+
+def _check_worker_terms(label: str, row: dict, forwarded: tuple[str, ...]) -> None:
+    """Refuse a worker key the backend does not forward (fail closed, never a save that does nothing), then check
+    the values with the same reader that applies them when a task runs."""
+    from agent.delegation_provider import DelegationRouteError
+    from agent.subagents.routes import _route_worker_terms
+
+    present = [key for key in WORKER_KEYS if key in row]
+    missing = [key for key in present if key not in forwarded]
+    if missing:
+        keys = ", ".join(f"`{key}`" for key in missing)
+        raise _bad_request(f"{label} sets {keys}, but the installed model routes backend does not apply "
+                           f"{'it' if len(missing) == 1 else 'them'}, so the setting would do nothing. Update the "
+                           f"plugin that provides model routes, or remove {keys} from this route.")
+    if not present:
+        return
+    try:
+        _route_worker_terms(row)
+    except DelegationRouteError as exc:
+        raise _bad_request(f"{label}: {str(exc).removeprefix('this route').strip()}") from exc
+    if row.get("requires") and row.get("fallback_providers"):
+        raise _bad_request(f"{label} requires a capability, so it cannot carry fallback providers: a fallback "
+                           "model would answer without that check.")
+
+
 def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
                         declared: tuple[str, ...] = (), forwarded: tuple[str, ...] = ()) -> dict[str, Any]:
     from agent.delegation_provider import ROUTE_KEYS
@@ -189,12 +218,7 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
     for field in sorted(ROUTE_KEYS - validated):
         if entry.get(field) not in (None, "", [], {}):
             row[field] = entry[field]
-    # ``requires`` is a safety key: a backend that stores it but never passes it on would run the route's task on a
-    # model that lacks the capability. Refuse it unless the backend declares it forwards it (fail closed).
-    if "requires" in row and "requires" not in forwarded:
-        raise _bad_request(f"{label} sets `requires`, but the installed model routes backend does not apply it, so the "
-                           "task would run without that check. Update the plugin that provides model routes, or "
-                           "remove `requires` from this route.")
+    _check_worker_terms(label, row, forwarded)
     # The backend's own keys (DelegationProvider.route_keys, e.g. a ``daybreak`` opt-in) are kept as sent; the
     # backend validates them. Presence decides, not the value: null is a value, absent = the editor turned it off.
     for field in declared:

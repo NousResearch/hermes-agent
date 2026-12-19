@@ -42,12 +42,17 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
-function mount(route: DelegationModelRoute, routeKeys: readonly string[] = ['daybreak']) {
+function mount(
+  route: DelegationModelRoute,
+  routeKeys: readonly string[] = ['daybreak'],
+  forwardedKeys: readonly string[] = []
+) {
   const onSave = vi.fn(async (_route: DelegationModelRoute) => true)
 
   render(
     <QueryClientProvider client={queryClient}>
       <ModelRouteDialog
+        forwardedKeys={forwardedKeys}
         onClose={() => {}}
         onSave={onSave}
         route={route}
@@ -115,5 +120,47 @@ describe('model route dialog: Daybreak', () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect('daybreak' in onSave.mock.calls[0][0]).toBe(false)
+  })
+})
+
+const WORKER = ['requires', 'result_chars', 'usage_label']
+const BROWSER = { name: 'browser', description: 'Browse', provider: 'openai-codex', model: 'gpt-6-sol' }
+
+describe('model route dialog: worker terms', () => {
+  it('saves vision, a result limit and a usage label where the backend forwards them', async () => {
+    const onSave = mount(BROWSER, [], WORKER)
+
+    await screen.findByText('OpenAI Codex')
+    fireEvent.click(screen.getByRole('combobox', { name: /Vision/ }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Required' }))
+    fireEvent.change(screen.getByLabelText(/Result limit/), { target: { value: '150' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+    await screen.findByText('A whole number of at least 200')
+    expect(onSave).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText(/Result limit/), { target: { value: '1200' } })
+    fireEvent.change(screen.getByLabelText(/Usage label/), { target: { value: 'browser' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ requires: ['vision'], result_chars: 1200, usage_label: 'browser' })
+  })
+
+  it('turns the controls off with the reason when the backend does not apply them, and never saves a stored one', async () => {
+    const onSave = mount({ ...BROWSER, usage_label: 'browser' }, [], ['requires'])
+
+    await screen.findByText('OpenAI Codex')
+    expect((screen.getByLabelText(/Result limit/) as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getAllByText(/does not apply this yet/)).toHaveLength(1)
+    expect(screen.getAllByText(/cannot be saved with it/)).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(onSave).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText(/Usage label/), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect('usage_label' in onSave.mock.calls[0][0]).toBe(false)
   })
 })

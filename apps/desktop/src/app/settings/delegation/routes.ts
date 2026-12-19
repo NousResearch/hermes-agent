@@ -10,11 +10,21 @@ export interface ModelRouteDraft {
   service_tier: string
   /** OpenAI Daybreak for this route only (advanced-delegation's `daybreak: true`); false is not stored. */
   daybreak: boolean
+  /** Worker terms (core route keys): the route's own model must see images (`requires: [vision]`), the most summary
+   *  characters the parent receives (`result_chars`, blank = the shared cap) and the label its usage is reported under. */
+  requires_vision: boolean
+  result_chars: string
+  usage_label: string
 }
 
-export type RouteField = Exclude<keyof ModelRouteDraft, 'daybreak'>
-type TextField = RouteField
-export type RouteError = 'duplicate' | 'required' | 'spaces'
+/** Core route keys a worker route writes; each is offered only where the backend forwards it to the child. */
+export const WORKER_KEYS = ['requires', 'result_chars', 'usage_label'] as const
+export type WorkerKey = (typeof WORKER_KEYS)[number]
+export const MIN_RESULT_CHARS = 200
+
+export type RouteField = Exclude<keyof ModelRouteDraft, 'daybreak' | 'requires_vision'>
+type TextField = Exclude<RouteField, 'result_chars' | 'usage_label'>
+export type RouteError = 'duplicate' | 'required' | 'resultChars' | 'spaces'
 
 /** Saved as written: an explicit `normal` turns a provider's own Fast setting off; no tier leaves it alone. */
 export const SERVICE_TIERS = ['normal', 'fast', 'ultrafast'] as const
@@ -26,7 +36,10 @@ export const emptyRouteDraft = (): ModelRouteDraft => ({
   model: '',
   reasoning_effort: '',
   service_tier: '',
-  daybreak: false
+  daybreak: false,
+  requires_vision: false,
+  result_chars: '',
+  usage_label: ''
 })
 
 export const draftFromRoute = (route: DelegationModelRoute): ModelRouteDraft => ({
@@ -36,8 +49,22 @@ export const draftFromRoute = (route: DelegationModelRoute): ModelRouteDraft => 
   model: route.model ?? '',
   reasoning_effort: route.reasoning_effort ?? '',
   service_tier: route.service_tier ?? '',
-  daybreak: route.daybreak === true
+  daybreak: route.daybreak === true,
+  requires_vision: Array.isArray(route.requires) && route.requires.includes('vision'),
+  result_chars: typeof route.result_chars === 'number' ? String(route.result_chars) : '',
+  usage_label: typeof route.usage_label === 'string' ? route.usage_label : ''
 })
+
+/** The worker keys a draft sets (what the server checks against the backend's forwarded keys). */
+export function draftWorkerKeys(draft: ModelRouteDraft): WorkerKey[] {
+  const set: Record<WorkerKey, boolean> = {
+    requires: draft.requires_vision,
+    result_chars: Boolean(draft.result_chars.trim()),
+    usage_label: Boolean(draft.usage_label.trim())
+  }
+
+  return WORKER_KEYS.filter(key => set[key])
+}
 
 /** Field → problem, empty when the draft can be saved. `taken` = names of the OTHER routes.
  *  A stored route with only a base_url (hand-written YAML) keeps it and needs no provider. */
@@ -65,6 +92,12 @@ export function validateRouteDraft(
 
   if (!draft.provider.trim() && !hasBaseUrl) {
     errors.provider = 'required'
+  }
+
+  const chars = draft.result_chars.trim()
+
+  if (chars && (!/^\d+$/.test(chars) || Number(chars) < MIN_RESULT_CHARS)) {
+    errors.result_chars = 'resultChars'
   }
 
   return errors
@@ -98,6 +131,31 @@ export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationMode
     next.daybreak = true
   } else {
     delete next.daybreak
+  }
+
+  // `requires` keeps any other capability a hand-written route lists; the toggle owns `vision` only.
+  const others = (Array.isArray(previous?.requires) ? previous.requires : []).filter(c => c !== 'vision')
+  const requires = draft.requires_vision ? [...others, 'vision'] : others
+
+  if (requires.length) {
+    next.requires = requires
+  } else {
+    delete next.requires
+  }
+
+  const chars = draft.result_chars.trim()
+  const label = draft.usage_label.trim()
+
+  if (chars) {
+    next.result_chars = Number(chars)
+  } else {
+    delete next.result_chars
+  }
+
+  if (label) {
+    next.usage_label = label
+  } else {
+    delete next.usage_label
   }
 
   return next as DelegationModelRoute

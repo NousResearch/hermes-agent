@@ -19,10 +19,17 @@ interface ModelRoutesEditorProps {
   providerNames: ReadonlyMap<string, string>
   /** Route keys the installed backend declares; an editor control appears only for these. */
   routeKeys: readonly string[]
+  forwardedKeys?: readonly string[]
 }
 
 /** `delegation.backends.model_map`: the named routes the agent picks between, with create / edit / delete. */
-export function ModelRoutesEditor({ scope, routes, providerNames, routeKeys }: ModelRoutesEditorProps) {
+export function ModelRoutesEditor({
+  scope,
+  routes,
+  providerNames,
+  routeKeys,
+  forwardedKeys = []
+}: ModelRoutesEditorProps) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
   // undefined = closed, null = creating, a route = editing it.
@@ -80,6 +87,7 @@ export function ModelRoutesEditor({ scope, routes, providerNames, routeKeys }: M
       )}
       {editing !== undefined && (
         <ModelRouteDialog
+          forwardedKeys={forwardedKeys}
           onClose={() => setEditing(undefined)}
           onSave={route => save(upsertRoute(routes, editing?.name ?? null, route))}
           route={editing}

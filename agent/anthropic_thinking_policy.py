@@ -71,23 +71,46 @@ def _is_off_anthropic(base_url: Any) -> bool:
     return _is_third_party_anthropic_endpoint(base_url) and not _is_nous_portal_endpoint(base_url)
 
 
-# First match wins; an unmatched relay host is ``third_party``. DeepSeek models never sign, so they keep
-# the unsigned-only contract on any host but Anthropic's own, Claude platforms included.
+_SIGNED_THINKING_CAPABILITY = "anthropic_signed_thinking"
+
+
+def _declared_signed_relay(base_url: Any, model: Any) -> bool:
+    """A ``providers`` entry vouches that this relay forwards Anthropic-signed thinking unchanged.
+
+    ``models.<id>.anthropic_signed_thinking`` names the exact runtime id (an alias such as ``fable``
+    included); the entry-level ``capabilities:`` flag covers the relay's Claude ids only, since a
+    gateway that also serves other vendors cannot vouch for blocks Anthropic never signed.
+    """
+    if not isinstance(base_url, str) or not isinstance(model, str) or not model:
+        return False
+    from hermes_cli.config_providers import (
+        get_custom_provider_model_capability, get_custom_provider_route_capability)
+    per_model = get_custom_provider_model_capability(model, base_url, _SIGNED_THINKING_CAPABILITY)
+    if per_model is not None:
+        return per_model
+    return "claude" in model.lower() and (
+        get_custom_provider_route_capability(base_url, _SIGNED_THINKING_CAPABILITY) is True)
+
+
+# First match wins; an unmatched, undeclared relay host is ``third_party``. DeepSeek models never sign,
+# so they keep the unsigned-only contract on any host but Anthropic's own, Claude platforms included.
 _ROUTE_RULES = (
     ("kimi", lambda url, model: _is_kimi_family_endpoint(url, model)),
     ("deepseek", lambda url, model: _is_deepseek_anthropic_endpoint(url)
         or (_is_off_anthropic(url) and _model_name_is_deepseek_thinking(model))),
     ("native", lambda url, model: not _is_off_anthropic(url) or _is_claude_platform_endpoint(url)),
     ("minimax", lambda url, model: _is_minimax_anthropic_endpoint(url)),
+    ("native", _declared_signed_relay),
 )
 
 
 def anthropic_thinking_route(base_url: Any, model: Any) -> str:
     """Which thinking-replay contract an Anthropic Messages request follows: ``kimi`` (replay as-is),
     ``deepseek`` (unsigned only), ``native`` (Anthropic-signed blocks: the direct API, Nous Portal,
-    Bedrock, Vertex AI, Azure AI Foundry), ``minimax`` (its own signed blocks, returned unchanged on
-    every turn as its docs require) or ``third_party`` (an unknown relay that cannot verify Anthropic
-    signatures: strip all). The converter, accounting and signature-rejection state share this."""
+    Bedrock, Vertex AI, Azure AI Foundry, and a relay whose providers entry declares
+    ``anthropic_signed_thinking`` for the model), ``minimax`` (its own signed blocks, returned unchanged
+    on every turn as its docs require) or ``third_party`` (an undeclared relay that cannot verify
+    Anthropic signatures: strip all). The converter, accounting and signature-rejection state share this."""
     return next((route for route, matches in _ROUTE_RULES if matches(base_url, model)), "third_party")
 
 

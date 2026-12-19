@@ -28,6 +28,18 @@ def plugin_skill_owners(manager, qualified: str) -> set[str]:
     return owners or {qualified.partition(":")[0]}
 
 
+def _model_offer_frontmatter(path: Path) -> dict[str, Any]:
+    """Only ``disable-model-invocation`` from *path*'s frontmatter: storing the rest would newly
+    apply platform/env gates to native plugin skills that registered without metadata."""
+    from agent.skill_utils import parse_frontmatter
+    key = "disable-model-invocation"
+    try:
+        parsed, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return {key: parsed[key]} if key in parsed else {}
+
+
 @_serialized_replacement
 def register_skill(
     self, name: str, path: Path, description: str = "",
@@ -58,6 +70,8 @@ def register_skill(
     if existing and (self.manifest.portable
                      or (existing.get("portable") and existing.get("plugin_key") != self.plugin_id)):
         raise ValueError(f"Plugin skill '{qualified}' is already registered by plugin '{existing.get('plugin_key')}'")
+    if frontmatter is None:  # native register_skill(name, path, description): the offer gate lives in SKILL.md
+        frontmatter = _model_offer_frontmatter(path)
     entry = {
         "path": path, "plugin": namespace, "plugin_key": self.plugin_id, "plugin_name": self.manifest.name,
         "portable": self.manifest.portable, "bare_name": name,

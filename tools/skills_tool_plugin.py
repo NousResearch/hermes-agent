@@ -150,7 +150,7 @@ def _serve_plugin_skill(
             "Plugin skill '%s:%s' contains patterns that may indicate prompt injection", namespace, bare)
     banner = ""
     with suppress(Exception):  # bundle-context banner: sibling skills of the same plugin
-        siblings = [s for s in get_plugin_manager().list_plugin_skills(namespace) if s != bare]
+        siblings = [s for s in _st._offered_plugin_skills(get_plugin_manager(), namespace) if s != bare]
         banner = f"[Bundle context: This skill is part of the '{namespace}' plugin." + (
             f"\nSibling skills: {', '.join(siblings)}.\nUse qualified form to invoke siblings "
             f"(e.g. {namespace}:{siblings[0]})." if siblings else "") + "]\n\n"

@@ -97,26 +97,36 @@ def test_hidden_external_skill_is_not_indexed(tmp_path, prompt_builder):
 
 
 def test_hidden_plugin_skill_is_not_indexed(tmp_path, prompt_builder, monkeypatch):
-    """Plugin skills reach ``<available_skills>`` through their own registry path, not the disk scan."""
+    """Plugin skills reach ``<available_skills>`` through their own registry path, not the disk scan.
+    A native plugin's ``register_skill(name, path, description)`` passes no frontmatter: the flag is
+    read from its SKILL.md."""
     pb = prompt_builder
     skills = tmp_path / "skills"
     skills.mkdir()
     from hermes_cli import plugins
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
-    class _Manager:
-        def list_plugin_skill_metadata(self):
-            return [{"name": f"acme:{n}", "description": f"Description for {n}.", "category": "plugin",
-                     "frontmatter": fm} for n, fm in (("visible", {}), ("helper", {"disable-model-invocation": True}))]
-
+    pm = PluginManager()
+    ctx = PluginContext(PluginManifest(name="acme", version="1.0.0", description="", source="user"), pm)
+    plugin_root = tmp_path / "acme-plugin"
+    for name, extra in (("visible", ""), ("helper", "disable-model-invocation: true\n")):
+        ctx.register_skill(name, _write_skill(plugin_root, name, extra) / "SKILL.md", f"Description for {name}.")
     monkeypatch.setattr(plugins, "discover_plugins", lambda *a, **k: None)
-    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: _Manager())
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: pm)
     index = pb._build_skills_system_prompt_inner(skills, [], None, None, None)
     assert "acme:visible" in index
     assert "acme:helper" not in index
     with patch("tools.skills_tool.SKILLS_DIR", skills):  # skills_list() filters plugin skills separately
         listed = {s["name"] for s in json.loads(skills_list())["skills"]}
+        missing = json.loads(skill_view("acme:missing"))
+        loaded = json.loads(skill_view("acme:helper"))
+        sibling_banner = json.loads(skill_view("acme:visible"))["content"].split("]", 1)[0]
+    assert "helper" not in sibling_banner
     assert "acme:visible" in listed
     assert "acme:helper" not in listed
+    assert missing["available_skills"] == ["acme:visible"]
+    assert "1 skill(s)" in missing["hint"]
+    assert loaded["success"] is True and "Step 1." in loaded["content"]
 
 
 def test_hidden_skill_still_owns_its_name(tmp_path, prompt_builder):

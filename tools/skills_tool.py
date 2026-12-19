@@ -544,6 +544,13 @@ def _legacy_portable_skill_name(pm, namespace, bare):
                  if entry.get("plugin_key") in keys and entry.get("bare_name") == bare), None)
 
 
+def _offered_plugin_skills(pm, namespace):
+    """Bare names of *namespace*'s skills the model may be offered (hint lists, sibling banners)."""
+    prefix = f"{namespace}:"
+    return sorted(entry["bare_name"] for qualified, entry in list(pm._plugin_skills.items())
+                  if qualified.startswith(prefix) and skill_model_invocable(entry.get("frontmatter") or {}))
+
+
 def _resolve_qualified_skill(name, file_path, task_id, preprocess):
     if (managed := resolve_gateway_skill_view(name, file_path)) is not None:
         return managed, None
@@ -595,7 +602,7 @@ def _resolve_plugin_skill(name, file_path, task_id, preprocess):
     if plugin_skill_md is not None:
         return _serve_plugin_skill(
             plugin_skill_md, namespace, bare, file_path=file_path, preprocess=preprocess, session_id=task_id), None
-    if available := pm.list_plugin_skills(namespace):  # plugin exists but this specific skill is missing
+    if available := _offered_plugin_skills(pm, namespace):  # plugin exists but this specific skill is missing
         return _fail(
             f"Skill '{bare}' not found in plugin '{namespace}'.",
             available_skills=[f"{namespace}:{s}" for s in available],

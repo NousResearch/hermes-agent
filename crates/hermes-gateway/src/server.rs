@@ -1555,6 +1555,22 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
     build_router_with_home(state, None)
 }
 
+/// Construct the gateway routes and mount the opt-in A2A adapter.
+///
+/// The A2A router is merged after the gateway router is fully constructed so
+/// gateway response-header layers cannot replace A2A's own
+/// `Cache-Control`, `WWW-Authenticate`, and `X-Content-Type-Options` headers.
+/// A2A authentication and request-body limits remain independent of the
+/// gateway bearer token; see [`crate::a2a::build_a2a_router`].
+pub fn build_router_with_a2a(
+    state: Arc<GatewayState>,
+    card: crate::a2a::A2AAgentCard,
+    auth: crate::a2a::A2AAuthConfig,
+    backend: Arc<dyn crate::a2a::A2AExecutionBackend>,
+) -> Router {
+    build_router(state).merge(crate::a2a::build_a2a_router(card, auth, backend))
+}
+
 /// Construct all gateway routes around shared state with an optional explicit
 /// `HERMES_HOME` root used by the dashboard `.managed` write guard.
 #[allow(clippy::needless_pass_by_value)]
@@ -7583,5 +7599,267 @@ mod hs16_35_tests {
         let lenient = lenient_session_create_runtime();
         let response = ws_session_create(&lenient, &json!({"source": "gui\r\ninjected"})).await;
         assert_eq!(response["result"]["platform"], json!("ws"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::header::{CACHE_CONTROL, WWW_AUTHENTICATE};
+    use hermes_agent::{AIAgent, AgentConfig};
+    use hermes_core::{HermesConfig, HermesHome};
+    use hermes_cron::MissedRunPolicy;
+    use tempfile::{TempDir, tempdir};
+    use tokio::task::JoinHandle;
+
+    use super::*;
+    use crate::a2a::{A2AAgentCard, A2AAuthConfig, A2AAuthScheme, A2AExecutionBackend, A2ASkill};
+
+    const A2A_TEST_TOKEN: &str = "a2a-router-mount-test-token";
+    const A2A_AGENT_NAME: &str = "Hermes A2A Mount Test";
+
+    #[derive(Default)]
+    struct A2ATestBackend {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl A2AExecutionBackend for A2ATestBackend {
+        async fn execute_task(&self, _task_id: &str, prompt: &str) -> HermesResult<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(format!("a2a:{prompt}"))
+        }
+    }
+
+    fn card() -> A2AAgentCard {
+        A2AAgentCard {
+            name: A2A_AGENT_NAME.to_owned(),
+            description: "A2A mount integration test agent".to_owned(),
+            url: "https://agent.example.invalid/a2a".to_owned(),
+            version: "1.0.0".to_owned(),
+            skills: vec![A2ASkill {
+                id: "chat".to_owned(),
+                name: "Chat".to_owned(),
+                description: "Execute prompts".to_owned(),
+            }],
+            authentication: A2AAuthScheme::bearer(),
+        }
+    }
+
+    fn auth() -> A2AAuthConfig {
+        A2AAuthConfig::new(A2A_TEST_TOKEN).unwrap()
+    }
+
+    struct GatewayFixture {
+        state: Arc<GatewayState>,
+        directory: TempDir,
+    }
+
+    fn gateway_fixture() -> GatewayFixture {
+        let directory = tempdir().unwrap();
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let agent = Arc::new(
+            AIAgent::new_scripted(
+                AgentConfig {
+                    config: HermesConfig::default(),
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home,
+                },
+                Arc::clone(&store),
+                vec!["gateway test response".to_owned()],
+            )
+            .unwrap(),
+        );
+        let cron =
+            Arc::new(CronScheduler::new(Arc::clone(&store), 1, MissedRunPolicy::RunOnce).unwrap());
+        let state = Arc::new(GatewayState {
+            agent,
+            store,
+            cron,
+            coordinator: Arc::new(crate::guard::SessionTurnCoordinator::new()),
+            controls: Arc::new(TurnControls::default()),
+            pairing: Arc::new(Mutex::new(
+                PairingGate::new(b"a2a-router-mount-pairing").unwrap(),
+            )),
+            bearer_token: None,
+            webhook_secret: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            msgraph_client_state: None,
+            approval_broker: None,
+            telegram_health: None,
+            web_dist_dir: None,
+            config: GatewayConfig::default(),
+        });
+        GatewayFixture { state, directory }
+    }
+
+    fn mounted_router(backend: Arc<A2ATestBackend>) -> (Router, TempDir) {
+        let GatewayFixture { state, directory } = gateway_fixture();
+        (
+            build_router_with_a2a(state, card(), auth(), backend),
+            directory,
+        )
+    }
+
+    fn tasks_send_request(id: &str, prompt: &str) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tasks/send",
+            "params": { "id": id, "prompt": prompt }
+        })
+    }
+
+    struct TestServer {
+        address: SocketAddr,
+        client: reqwest::Client,
+        task: JoinHandle<()>,
+    }
+
+    impl TestServer {
+        async fn new(router: Router) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            Self {
+                address,
+                client: reqwest::Client::new(),
+                task,
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.address)
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn default_router_does_not_mount_a2a_routes() {
+        let GatewayFixture {
+            state,
+            directory: _directory,
+        } = gateway_fixture();
+        let server = TestServer::new(build_router(state)).await;
+
+        let card_response = server
+            .client
+            .get(server.url("/.well-known/agent.json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(card_response.status(), StatusCode::NOT_FOUND);
+
+        let rpc_response = server
+            .client
+            .post(server.url("/a2a"))
+            .json(&tasks_send_request("unmounted", "hello"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rpc_response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn mounted_router_still_serves_health() {
+        let (router, _directory) = mounted_router(Arc::new(A2ATestBackend::default()));
+        let server = TestServer::new(router).await;
+
+        let response = server
+            .client
+            .get(server.url("/healthz"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.json::<Value>().await.unwrap()["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn mounted_router_serves_agent_card_with_a2a_headers() {
+        let (router, _directory) = mounted_router(Arc::new(A2ATestBackend::default()));
+        let server = TestServer::new(router).await;
+
+        let response = server
+            .client
+            .get(server.url("/.well-known/agent.json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("x-content-type-options"),
+            Some(&HeaderValue::from_static("nosniff"))
+        );
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+        let card: Value = response.json().await.unwrap();
+        assert_eq!(card["name"], A2A_AGENT_NAME);
+    }
+
+    #[tokio::test]
+    async fn mounted_router_rejects_unauthenticated_a2a_with_bearer_challenge() {
+        let (router, _directory) = mounted_router(Arc::new(A2ATestBackend::default()));
+        let server = TestServer::new(router).await;
+
+        let response = server
+            .client
+            .post(server.url("/a2a"))
+            .json(&tasks_send_request("unauthenticated", "hello"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers().get(WWW_AUTHENTICATE),
+            Some(&HeaderValue::from_static("Bearer"))
+        );
+        assert_eq!(
+            response.headers().get("x-content-type-options"),
+            Some(&HeaderValue::from_static("nosniff"))
+        );
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+    }
+
+    #[tokio::test]
+    async fn mounted_router_completes_authenticated_tasks_send() {
+        let backend = Arc::new(A2ATestBackend::default());
+        let (router, _directory) = mounted_router(Arc::clone(&backend));
+        let server = TestServer::new(router).await;
+
+        let response = server
+            .client
+            .post(server.url("/a2a"))
+            .bearer_auth(A2A_TEST_TOKEN)
+            .json(&tasks_send_request("task-1", "hello"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["result"]["id"], "task-1");
+        assert_eq!(body["result"]["state"], "completed");
+        assert_eq!(body["result"]["output"], "a2a:hello");
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
     }
 }

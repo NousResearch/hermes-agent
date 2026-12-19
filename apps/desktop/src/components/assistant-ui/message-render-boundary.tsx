@@ -25,7 +25,14 @@ const isTransientLookupError = (error: unknown): boolean =>
 // resetKey change (the pre-retry behavior). The race heals on the next
 // consistent store snapshot, so one retry almost always recovers; the cap
 // only bounds a pathological loop where the lookup stays out of bounds.
-const MAX_TRANSIENT_RETRIES = 5
+// Delays (ms) before each consecutive retry. A 0ms retry loop fires every
+// attempt in the same tick, before a store snapshot that lands tens of
+// milliseconds later can arrive — a keyed lookup miss that would have healed
+// then stayed blank for the rest of the turn. The first retry still runs
+// immediately (the common case), and the bounded tail keeps retrying for a
+// few seconds so a slow re-read still recovers.
+const TRANSIENT_RETRY_DELAYS_MS = [0, 50, 200, 600, 1500, 3000]
+const MAX_TRANSIENT_RETRIES = TRANSIENT_RETRY_DELAYS_MS.length
 
 function MessageRenderFallback({ error, onRetry }: { error: Error; onRetry: () => void }) {
   const { t } = useI18n()
@@ -110,15 +117,16 @@ export class MessageRenderBoundary extends Component<Props, { error: Error | nul
       return
     }
 
+    const delay = TRANSIENT_RETRY_DELAYS_MS[this.transientRetries] ?? 0
     this.transientRetries += 1
-    this.scheduleRetry()
+    this.scheduleRetry(delay)
   }
 
-  private scheduleRetry() {
+  private scheduleRetry(delayMs = 0) {
     this.retryTimer = window.setTimeout(() => {
       this.retryTimer = null
       this.setState({ error: null })
-    }, 0)
+    }, delayMs)
   }
 
   componentDidUpdate(prev: Props, prevState: { error: Error | null }) {

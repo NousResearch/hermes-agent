@@ -355,7 +355,10 @@ def _with_session_toolsets(selection, platform: str) -> list[str]:
     so the same subtraction is applied to the fold-in itself — otherwise ``disabled_toolsets:
     [project]`` is a no-op on desktop/TUI, the only surfaces where the client toolsets exist
     (#54433). ``desktop_ui`` is kept regardless: it is the client's own control surface, not a
-    model toolset."""
+    model toolset. A selection naming the ``browse`` preset is already the whole surface: folding
+    ``desktop_ui`` in would hand back terminal-pane and other non-browsing channels."""
+    if "browse" in selection:
+        return list(selection)
     fold_in = _gui_surface_toolsets(platform) - set(selection)
     disabled = set(_load_disabled_toolsets() or [])
     if disabled:

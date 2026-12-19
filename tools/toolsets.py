@@ -160,6 +160,14 @@ TOOLSETS = {
          "annotate_preview", "read_window_below", "focus_pane", "react_to_message",
          "gui_tour", "show_tip", "set_theme"],
     ),
+    # Constrained browsing preset: the in-app Browser through typed actions only. A session whose
+    # toolsets name it gets no client fold-in (agent_factory::_with_session_toolsets), and its workers
+    # inherit it through the delegation broker, which never grants a tool the parent lacks.
+    "browse": _ts(
+        "Constrained browsing: the in-app Browser through typed navigation, interaction and page-text "
+        "extraction only. No page scripts, files, shell or code execution (Desktop sessions only)",
+        ["desktop_preview", "drive_preview"],
+    ),
     "onboarding": _ts("First-run onboarding cards; folded in only for the onboarding chat (tui_gateway/methods_onboarding.py)",
                       ["setup_beat"], platforms=frozenset({"desktop"})),
     # ``platforms``: the session platforms this toolset exists for (TOOLSET_SESSION_PLATFORMS).

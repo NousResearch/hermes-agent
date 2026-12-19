@@ -51,7 +51,7 @@ class TestDesktopUiToolset:
     def test_no_platform_bundle_carries_it(self):
         """Messaging/CLI bundles must not pick these up by listing them."""
         for name, spec in TOOLSETS.items():
-            if name == "desktop_ui":
+            if name in {"desktop_ui", "browse"}:  # browse: the typed-browser subset as a Desktop preset
                 continue
             assert GUI_TOOLS.isdisjoint(set(spec.get("tools") or ())), name
 

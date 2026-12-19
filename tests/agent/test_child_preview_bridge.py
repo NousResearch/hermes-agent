@@ -84,3 +84,28 @@ def test_parallel_workers_take_turns_on_the_one_preview_pane():
         thread.join(10)
     assert overlap == []
     assert results == [{"ok": True}] * 3
+
+
+def test_browse_preset_chat_and_its_workers_get_only_the_typed_browser(monkeypatch):
+    """The explicit ``browse`` preset is the whole Desktop surface for its chat, and every worker it spawns
+    stays on it even when the model asks for shell, file, code or scripted-browser toolsets."""
+    from tools.toolsets import resolve_toolset
+    from tui_gateway.agent_factory import _with_session_toolsets
+
+    monkeypatch.setattr("tui_gateway.agent_factory._load_disabled_toolsets", lambda: None)
+    chat_toolsets = _with_session_toolsets(["browse", "delegation"], "desktop")
+    assert chat_toolsets == ["browse", "delegation"]  # no desktop_ui / project / catalog fold-in
+    assert "desktop_ui" in _with_session_toolsets(["web", "delegation"], "desktop")  # expert chat unchanged
+
+    parent = AIAgent(
+        model="probe-model", base_url="http://127.0.0.1:9/v1", api_key="sk-loopback-unused", provider="custom",
+        enabled_toolsets=chat_toolsets, quiet_mode=True, skip_context_files=True, skip_memory=True,
+        platform="desktop", drive_preview_callback=lambda p: "{}", read_preview_callback=lambda *a: "{}",
+    )
+    bridge = {"tool_search", "tool_describe", "tool_call"}  # tool deferral may front the typed tools
+    assert parent.valid_tool_names - bridge <= {"desktop_preview", "drive_preview", "delegate_task"}
+    worker = _build_child_agent(
+        task_index=0, goal="book a table", context=None, model=None, max_iterations=3, task_count=1,
+        toolsets=["terminal", "file", "code_execution", "browser", "desktop_ui", "browse"], parent_agent=parent)
+    assert worker.valid_tool_names - bridge <= {"desktop_preview", "drive_preview"}
+    assert {t for ts in worker.enabled_toolsets for t in resolve_toolset(ts)} == {"desktop_preview", "drive_preview"}

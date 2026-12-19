@@ -169,6 +169,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly promptHandlers = new Set<ServerRequestHandler>()
   // A stored ID can exist in several profile islands (for example after import).
   private readonly deliveredPrompts = new Map<string, { sessionId: string; profile: string }>()
+  // A local gateway serves all profiles. Explicit chat owners survive a redial;
+  // subscriptions and implicit launch-profile guesses belong to one socket only.
+  private readonly localOwners = new Map<string, Set<string>>()
   private readonly sessionProfiles = new Map<string, Set<string>>()
   private readonly profileAliases = new Map<string, string>()
   private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
@@ -384,6 +387,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const profiles = this.sessionProfiles.get(sid)
     profiles?.delete(previous)
     this.rememberSessionProfile(sid, profile)
+
+    if (params.profile !== undefined && this.dialTarget()?.mode === 'local') {
+      const owners = this.localOwners.get(sid) ?? new Set<string>()
+      owners.add(profile)
+      this.localOwners.set(sid, owners)
+    }
 
     // The implicit route of a named launch profile and its explicit name are
     // one owner. Store retry identities under that stable name across redials.
@@ -601,6 +610,50 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return undefined
   }
 
+  private localChatOwners(method: string, sid: unknown): Set<string> | undefined {
+    if (typeof sid !== 'string' || this.dialTarget()?.mode !== 'local') {
+      return undefined
+    }
+
+    return ATTACH_REQUIRED.has(method) || method === 'session.resume' || method === 'session.activate'
+      ? this.localOwners.get(sid)
+      : undefined
+  }
+
+  private routeUnpinnedSession(
+    method: string,
+    sid: unknown,
+    params: Record<string, unknown>
+  ): Record<string, unknown> {
+    const owners = this.localChatOwners(method, sid)
+    const attached = this.sessionProfiles.get(String(sid ?? ''))
+    const profiles = owners && attached ? new Set([...owners, ...attached]) : owners ?? attached
+
+    if (profiles?.size) {
+      if (profiles.size !== 1) {
+        throw new Error('Session ID belongs to several profiles; select its owner profile before continuing')
+      }
+
+      const profile = profiles.values().next().value!
+
+      if (profile !== 'default' || owners) {
+        params = { ...params, profile }
+      }
+    } else if (typeof sid === 'string') {
+      // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
+      // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
+      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      const target = this.dialTarget()
+      const scope = target?.sharedRemote ? target.profile?.trim() : ''
+
+      if (scope) {
+        params = { ...params, profile: scope }
+      }
+    }
+
+    return params
+  }
+
   private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
     if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
       const owner = this.replayProfiles.get(params.replay_epoch)
@@ -622,28 +675,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
       params = { ...params, profile: this.resolveSessionProfile(sid, params.profile) }
     }
 
-    const profiles = this.sessionProfiles.get(String(sid ?? ''))
-
-    if (params.profile === undefined && profiles?.size) {
-      if (profiles.size !== 1) {
-        throw new Error('Session ID belongs to several profiles; select its owner profile before continuing')
-      }
-
-      const profile = profiles.values().next().value!
-
-      if (profile !== 'default') {
-        params = { ...params, profile }
-      }
-    } else if (params.profile === undefined && typeof sid === 'string') {
-      // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
-      // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
-      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
-      const target = this.dialTarget()
-      const scope = target?.sharedRemote ? target.profile?.trim() : ''
-
-      if (scope) {
-        params = { ...params, profile: scope }
-      }
+    if (params.profile === undefined) {
+      params = this.routeUnpinnedSession(method, sid, params)
     }
 
     if (typeof sid === 'string' && ['session.resume', 'session.activate'].includes(method)) {

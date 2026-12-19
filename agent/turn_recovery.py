@@ -935,7 +935,7 @@ def _print_nonretryable_auth_guidance(
     if getattr(plugin_profile(str(provider or "")), "auth_type", "") == "external_process":
         return  # the CLI owns the login and the reply names its sign-in step: no "API key… hermes setup" hint
     if status_code == 401 and (remedy := discontinued_login_remedy(provider)):
-        _vlines(agent, f"   💡 {provider_label_for(provider)} rejected your saved sign-in (HTTP 401).", f"      {remedy}")
+        _vlines(agent, f"   💡 {provider_label_for(provider, base_url)} rejected your saved sign-in (HTTP 401).", f"      {remedy}")
         return
     if status_code == 401 and plugin_refresh_hook(str(provider or "")) is not None:
         # A plugin OAuth grant the pool could not refresh: the fix is a fresh sign-in, not a key.
@@ -1056,7 +1056,7 @@ def nonretryable_client_error_result(
     if classified.reason == FailoverReason.guardrail_blocked and (_matched := _guardrail_matched_patterns(api_error)):
         # The summary keeps only error.message; the pattern names are what the user allowlists.
         _nonretryable_summary = f"{_nonretryable_summary} (matched patterns: {_matched})"
-    _plabel = provider_label_for(provider)
+    _plabel = provider_label_for(provider, base_url)
     _label = _NONRETRYABLE_LABELS.get(classified.reason, f"{_plabel} rejected the request and retrying won't help")
     agent._emit_diagnostic_status(TerminalFailureText(f"❌ {_label}: {_nonretryable_summary}"))
     # The endpoint/status trace is developer detail: verbose only (the log has it always).
@@ -1298,7 +1298,7 @@ def max_retries_exhausted_result(
         # text carries the plain what-happened + next step itself.
         _reset_at = classified.error_context.get("reset_at")
         _final_response = exhausted_copy(
-            classified.reason.value, label=provider_label_for(provider), attempts=attempts, error=api_error,
+            classified.reason.value, label=provider_label_for(provider, base_url), attempts=attempts, error=api_error,
             summary=_final_summary, reset_seconds=_reset_at - time.time() if _reset_at else None,
         )
         if _welcome_hint:

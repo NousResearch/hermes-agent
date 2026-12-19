@@ -339,7 +339,7 @@ def retry_invalid_response(
         agent._persist_session(messages, conversation_history)
         # "model=<id>" is describe_invalid_response's OpenRouter fallback, not a provider name.
         _label = (
-            provider_label_for(agent.provider)
+            provider_label_for(agent.provider, agent.base_url)
             if provider_name in ("Unknown", "") or provider_name.startswith("model=")
             else provider_name
         )

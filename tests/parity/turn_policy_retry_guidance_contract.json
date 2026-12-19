@@ -1,0 +1,151 @@
+{
+  "upstream_sha": "a32374f7c1ece2fa0895527fe6bf1fefee31b9ba",
+  "family": "turn_policy_retry_guidance_contract",
+  "description": "Deterministic failed-turn message suffix selection and retry guidance contract.",
+  "cases": [
+    {
+      "name": "valid_anchor_ignores_earlier_retained_calls",
+      "messages": [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "", "tool_call_id": "earlier"},
+        {"role": "user", "content": "current"},
+        {"role": "assistant", "content": "pending"}
+      ],
+      "current_turn_user_idx": 2,
+      "storage_offset": 0,
+      "expected": {
+        "slice_len": 2,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
+    },
+    {
+      "name": "compaction_shifted_anchor_scopes_current_turn_activity",
+      "messages": [
+        {"role": "system", "content": "summary"},
+        {"role": "assistant", "content": "", "tool_call_id": "retained"},
+        {"role": "user", "content": "current"},
+        {"role": "assistant", "content": "", "tool_call_id": "current"}
+      ],
+      "current_turn_user_idx": 2,
+      "storage_offset": 0,
+      "expected": {
+        "slice_len": 2,
+        "notice": "This turn did not complete. Some actions may already have run; verify their effects before resending."
+      }
+    },
+    {
+      "name": "non_user_assistant_anchor_uses_storage_offset",
+      "messages": [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "", "tool_call_id": "earlier"},
+        {"role": "user", "content": "current"},
+        {"role": "assistant", "content": "pending"}
+      ],
+      "current_turn_user_idx": 1,
+      "storage_offset": 2,
+      "expected": {
+        "slice_len": 2,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
+    },
+    {
+      "name": "non_user_tool_anchor_uses_storage_offset",
+      "messages": [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "", "tool_call_id": "earlier"},
+        {"role": "tool", "content": "completed", "tool_call_id": "earlier"},
+        {"role": "user", "content": "current"},
+        {"role": "assistant", "content": "pending"}
+      ],
+      "current_turn_user_idx": 2,
+      "storage_offset": 3,
+      "expected": {
+        "slice_len": 2,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
+    },
+    {
+      "name": "out_of_range_anchor_uses_storage_offset",
+      "messages": [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "", "tool_call_id": "earlier"},
+        {"role": "user", "content": "current"},
+        {"role": "assistant", "content": "pending"}
+      ],
+      "current_turn_user_idx": 99,
+      "storage_offset": 2,
+      "expected": {
+        "slice_len": 2,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
+    },
+    {
+      "name": "missing_anchor_uses_storage_offset",
+      "messages": [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "", "tool_call_id": "earlier"},
+        {"role": "user", "content": "current"},
+        {"role": "assistant", "content": "pending"}
+      ],
+      "current_turn_user_idx": null,
+      "storage_offset": 2,
+      "expected": {
+        "slice_len": 2,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
+    },
+    {
+      "name": "stale_storage_offset_scans_backward_to_last_user",
+      "messages": [
+        {"role": "system", "content": "summary"},
+        {"role": "assistant", "content": "", "tool_call_id": "retained"},
+        {"role": "user", "content": "current"},
+        {"role": "assistant", "content": "", "tool_call_id": "current"},
+        {"role": "tool", "content": "completed", "tool_call_id": "current"}
+      ],
+      "current_turn_user_idx": null,
+      "storage_offset": 6,
+      "expected": {
+        "slice_len": 3,
+        "notice": "This turn did not complete. Some actions may already have run; verify their effects before resending."
+      }
+    },
+    {
+      "name": "stale_storage_offset_without_user_returns_empty",
+      "messages": [
+        {"role": "system", "content": "summary"},
+        {"role": "assistant", "content": "", "tool_call_id": "retained"},
+        {"role": "tool", "content": "completed", "tool_call_id": "retained"}
+      ],
+      "current_turn_user_idx": null,
+      "storage_offset": 4,
+      "expected": {
+        "slice_len": 0,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
+    },
+    {
+      "name": "tool_result_alone_toggles_guidance",
+      "messages": [
+        {"role": "user", "content": "current"},
+        {"role": "tool", "content": "completed", "tool_call_id": "current"}
+      ],
+      "current_turn_user_idx": 0,
+      "storage_offset": 0,
+      "expected": {
+        "slice_len": 2,
+        "notice": "This turn did not complete. Some actions may already have run; verify their effects before resending."
+      }
+    },
+    {
+      "name": "empty_transcript_returns_empty_scope_and_plain_notice",
+      "messages": [],
+      "current_turn_user_idx": 0,
+      "storage_offset": 1,
+      "expected": {
+        "slice_len": 0,
+        "notice": "The Hermes turn failed safely; please retry."
+      }
+    }
+  ]
+}

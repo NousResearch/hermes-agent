@@ -178,7 +178,7 @@ Only sign in or enter API keys in apps published by **Nous Research**. If you en
 ### Which phones, OS versions, and regions are supported?
 
 - **iPhone:** iOS 26.0 and newer
-- **Android:** Android 9 (API 28) and newer
+- **Android:** Hermes Mobile 1.0.0 requires Android 12L (API 32) or newer.
 - **Regions:** Available everywhere the Apple App Store and Google Play support, except restricted jurisdictions and Mainland China on iOS.
 
 If your phone runs an older OS version, use the web app at [portal.nousresearch.com](https://portal.nousresearch.com).

@@ -3936,7 +3936,17 @@ export const frOverrides = {
     openInBrowser: 'Ouvrir dans le navigateur',
     openInBrowserFailed: "Impossible d'ouvrir dans le navigateur",
     missingTitle: 'Artefact indisponible',
-    missingBody: 'Cet artefact ne figure plus dans le registre local.'
+    missingBody: 'Cet artefact ne figure plus dans le registre local.',
+    comment: 'Commenter',
+    commentTip: 'Marquer des zones sur cette version et envoyer les notes au chat',
+    commentHint: 'Faites glisser sur la page pour marquer une zone, ou cliquez sur un point',
+    commentPlaceholder: 'Que faut-il changer ?',
+    commentSave: 'Enregistrer le commentaire',
+    commentLabel: number => `Commentaire ${number}`,
+    commentOnVersion: version => `sur v${version}`,
+    removeComment: number => `Supprimer le commentaire ${number}`,
+    discardComments: 'Abandonner',
+    addCommentsToChat: count => (count === 1 ? 'Ajouter 1 commentaire au chat' : `Ajouter ${count} commentaires au chat`)
   },
   sidebar: {
     filter: {

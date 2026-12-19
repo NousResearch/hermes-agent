@@ -3929,7 +3929,17 @@ export const deOverrides = {
     openInBrowser: 'Im Browser öffnen',
     openInBrowserFailed: 'Konnte nicht im Browser geöffnet werden',
     missingTitle: 'Artifact nicht verfügbar',
-    missingBody: 'Dieses Artifact ist nicht mehr in der lokalen Registry.'
+    missingBody: 'Dieses Artifact ist nicht mehr in der lokalen Registry.',
+    comment: 'Kommentar',
+    commentTip: 'Stellen in dieser Version markieren und Notizen in den Chat senden',
+    commentHint: 'Über die Seite ziehen, um einen Bereich zu markieren, oder eine Stelle anklicken',
+    commentPlaceholder: 'Was soll sich ändern?',
+    commentSave: 'Kommentar speichern',
+    commentLabel: number => `Kommentar ${number}`,
+    commentOnVersion: version => `zu v${version}`,
+    removeComment: number => `Kommentar ${number} entfernen`,
+    discardComments: 'Verwerfen',
+    addCommentsToChat: count => (count === 1 ? '1 Kommentar zum Chat hinzufügen' : `${count} Kommentare zum Chat hinzufügen`)
   },
   sidebar: {
     filter: {

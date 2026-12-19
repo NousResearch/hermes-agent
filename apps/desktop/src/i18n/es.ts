@@ -3920,7 +3920,17 @@ export const esOverrides = {
     openInBrowser: 'Abrir en el navegador',
     openInBrowserFailed: 'No se pudo abrir en el navegador',
     missingTitle: 'Artefacto no disponible',
-    missingBody: 'Este artefacto ya no está en el registro local.'
+    missingBody: 'Este artefacto ya no está en el registro local.',
+    comment: 'Comentar',
+    commentTip: 'Marca zonas en esta versión y envía las notas al chat',
+    commentHint: 'Arrastra sobre la página para marcar un área o haz clic en un punto',
+    commentPlaceholder: '¿Qué debería cambiar?',
+    commentSave: 'Guardar comentario',
+    commentLabel: number => `Comentario ${number}`,
+    commentOnVersion: version => `en v${version}`,
+    removeComment: number => `Quitar comentario ${number}`,
+    discardComments: 'Descartar',
+    addCommentsToChat: count => (count === 1 ? 'Añadir 1 comentario al chat' : `Añadir ${count} comentarios al chat`)
   },
   sidebar: {
     filter: {

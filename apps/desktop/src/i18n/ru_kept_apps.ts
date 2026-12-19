@@ -44,5 +44,44 @@ export const ruKeptApps: KeptAppsCopy = {
   removeDescription: 'Удаляет приложение, его ревизии и сохранённые записи из папки этого агента.',
   listFailed: 'Не удалось загрузить сохранённые приложения',
   loadFailed: 'Не удалось открыть приложение',
-  saveFailed: 'Не удалось сохранить записи приложения'
+  saveFailed: 'Не удалось сохранить записи приложения',
+  actions: {
+    approve: 'Добавить кнопку',
+    approveTitle: 'Добавить кнопку в это приложение',
+    approveDescription:
+      'Кнопка находится рядом со страницей, а не внутри: страница не может её нажать, и каждое нажатие сначала спрашивает вас.',
+    labelField: 'Надпись кнопки',
+    targetField: 'Добавляет один пункт в',
+    approveConfirm: 'Одобрить',
+    runEffect: (target, app, agent) =>
+      `Добавляет один пункт в ${target} в ${app} от имени агента ${agent}. Больше ничего не меняется.`,
+    valueField: 'Пункт',
+    valueRequired: 'Введите пункт',
+    runConfirm: 'Предложить',
+    proposed: target => `Предложено в ${target}`,
+    snapshot: 'Снимок',
+    snapshotTitle: 'Офлайн-копия сохранённых записей',
+    snapshotDescription:
+      'Сохраняет один файл со всеми записями, которые сохранило это приложение, включая ваше последнее изменение. Скрипты не запускаются, поэтому представления, которые приложение строит во время работы, могут отсутствовать, а файл не может выполнять действия приложения от вашего имени.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · агент ${agent} · ${when} · сохранённых записей: ${entries}`,
+    snapshotSave: 'Сохранить файл',
+    snapshotUnsaved: 'Снимок не создан: не удалось сохранить ваше последнее изменение',
+    snapshotFailed: 'Не удалось создать снимок',
+    proposals: 'Предложенное',
+    proposalsTitle: 'Предложения и кнопки',
+    proposalsDescription:
+      'Что предложили одобренные кнопки этого приложения; хранится на этом компьютере. Страница не может читать или менять этот список.',
+    proposalsFailed: 'Не удалось прочитать предложения',
+    buttonsHeading: 'Одобренные кнопки',
+    noButtons: 'Одобренных кнопок нет.',
+    buttonLine: (label, target, when) => `${label} · добавляет в ${target} · одобрено ${when}`,
+    revoke: 'Отозвать',
+    revokeTitle: label => `Отозвать «${label}»?`,
+    revokeDescription: (label, target) =>
+      `«${label}» исчезнет, дальнейшие нажатия будут отклонены. Уже предложенное в ${target} останется.`,
+    itemsHeading: 'Предложено',
+    noProposals: 'Пока ничего не предложено.',
+    proposalLine: (value, target, agent, when) => `${value} · в ${target} · от агента ${agent} · ${when}`
+  }
 }

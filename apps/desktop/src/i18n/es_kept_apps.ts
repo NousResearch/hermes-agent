@@ -44,5 +44,44 @@ export const esKeptApps: KeptAppsCopy = {
   removeDescription: 'Borra la app, sus revisiones y sus entradas guardadas de la carpeta de este agente.',
   listFailed: 'No se pudieron cargar las apps guardadas',
   loadFailed: 'No se pudo abrir esta app',
-  saveFailed: 'No se pudieron guardar las entradas de esta app'
+  saveFailed: 'No se pudieron guardar las entradas de esta app',
+  actions: {
+    approve: 'Añadir botón',
+    approveTitle: 'Añadir un botón a esta app',
+    approveDescription:
+      'El botón está junto a la página, no dentro: la página no puede pulsarlo y cada pulsación te pregunta antes.',
+    labelField: 'Texto del botón',
+    targetField: 'Añade un elemento a',
+    approveConfirm: 'Aprobar',
+    runEffect: (target, app, agent) =>
+      `Añade un elemento a ${target} en ${app}, como agente ${agent}. Nada más cambia.`,
+    valueField: 'Elemento',
+    valueRequired: 'Escribe el elemento',
+    runConfirm: 'Proponer',
+    proposed: target => `Propuesto en ${target}`,
+    snapshot: 'Instantánea',
+    snapshotTitle: 'Copia sin conexión de las entradas guardadas',
+    snapshotDescription:
+      'Guarda un archivo con todas las entradas que esta app ha guardado, incluido tu último cambio. Los scripts no se ejecutan, así que pueden faltar vistas que la app genera al ejecutarse, y el archivo no puede ejecutar ninguna acción de la app en tu nombre.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · del agente ${agent} · ${when} · ${entries} entradas guardadas`,
+    snapshotSave: 'Guardar archivo',
+    snapshotUnsaved: 'No se tomó la instantánea: no se pudo guardar tu último cambio',
+    snapshotFailed: 'No se pudo tomar la instantánea',
+    proposals: 'Elementos propuestos',
+    proposalsTitle: 'Propuestas y botones',
+    proposalsDescription:
+      'Lo que propusieron los botones aprobados de esta app, guardado en este equipo. La página no puede leer ni cambiar esta lista.',
+    proposalsFailed: 'No se pudieron leer las propuestas',
+    buttonsHeading: 'Botones aprobados',
+    noButtons: 'No hay botones aprobados.',
+    buttonLine: (label, target, when) => `${label} · añade a ${target} · aprobado ${when}`,
+    revoke: 'Revocar',
+    revokeTitle: label => `¿Revocar «${label}»?`,
+    revokeDescription: (label, target) =>
+      `«${label}» desaparece y se rechazan las pulsaciones posteriores. Lo que ya propuso en ${target} se conserva.`,
+    itemsHeading: 'Propuesto',
+    noProposals: 'Aún no hay propuestas.',
+    proposalLine: (value, target, agent, when) => `${value} · en ${target} · como agente ${agent} · ${when}`
+  }
 }

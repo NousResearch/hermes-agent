@@ -42,5 +42,40 @@ export const zhKeptApps: KeptAppsCopy = {
   removeDescription: '从此智能体的文件夹中删除该应用、其修订和已保存的条目。',
   listFailed: '无法加载已保存的应用',
   loadFailed: '无法打开此应用',
-  saveFailed: '无法保存此应用的条目'
+  saveFailed: '无法保存此应用的条目',
+  actions: {
+    approve: '添加按钮',
+    approveTitle: '为此应用添加按钮',
+    approveDescription: '按钮位于页面旁边而非页面内:页面无法按下它,每次按下都会先征求你的确认。',
+    labelField: '按钮名称',
+    targetField: '添加一项到',
+    approveConfirm: '批准',
+    runEffect: (target, app, agent) => `以代理 ${agent} 的身份向 ${app} 的 ${target} 添加一项。其他内容不变。`,
+    valueField: '条目',
+    valueRequired: '请输入要添加的条目',
+    runConfirm: '提议',
+    proposed: target => `已提议到 ${target}`,
+    snapshot: '快照',
+    snapshotTitle: '已保存条目的离线副本',
+    snapshotDescription:
+      '将此应用已保存的所有条目(含你最近的更改)保存为一个文件。文件中的脚本不会运行,因此应用运行时生成的视图可能缺失;该文件也无法以你的身份执行应用的任何操作。',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · 来自代理 ${agent} · ${when} · ${entries} 条已保存条目`,
+    snapshotSave: '保存文件',
+    snapshotUnsaved: '未生成快照:你最近的更改未能保存',
+    snapshotFailed: '无法生成快照',
+    proposals: '已提议的条目',
+    proposalsTitle: '提议与按钮',
+    proposalsDescription: '此应用已批准按钮提议的内容，保存在这台电脑上。页面无法读取或更改此列表。',
+    proposalsFailed: '无法读取提议',
+    buttonsHeading: '已批准的按钮',
+    noButtons: '没有已批准的按钮。',
+    buttonLine: (label, target, when) => `${label} · 添加到 ${target} · 批准于 ${when}`,
+    revoke: '撤销',
+    revokeTitle: label => `撤销“${label}”？`,
+    revokeDescription: (label, target) => `“${label}”将消失，之后的点击会被拒绝。已在 ${target} 提议的条目会保留。`,
+    itemsHeading: '已提议',
+    noProposals: '尚无提议。',
+    proposalLine: (value, target, agent, when) => `${value} · 于 ${target} · 代理 ${agent} · ${when}`
+  }
 }

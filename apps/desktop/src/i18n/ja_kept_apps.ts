@@ -43,5 +43,43 @@ export const jaKeptApps: KeptAppsCopy = {
   removeDescription: 'このエージェントのフォルダーから、アプリとそのリビジョン、保存した入力を削除します。',
   listFailed: '保存したアプリを読み込めませんでした',
   loadFailed: 'このアプリを開けませんでした',
-  saveFailed: 'このアプリの入力を保存できませんでした'
+  saveFailed: 'このアプリの入力を保存できませんでした',
+  actions: {
+    approve: 'ボタンを追加',
+    approveTitle: 'このアプリにボタンを追加',
+    approveDescription: 'ボタンはページの外側に置かれます。ページからは押せず、押すたびに確認します。',
+    labelField: 'ボタン名',
+    targetField: '項目を追加する先',
+    approveConfirm: '承認',
+    runEffect: (target, app, agent) =>
+      `${app} の ${target} に項目を1件追加します(エージェント ${agent})。ほかは変わりません。`,
+    valueField: '項目',
+    valueRequired: '追加する項目を入力してください',
+    runConfirm: '提案',
+    proposed: target => `${target} に提案しました`,
+    snapshot: 'スナップショット',
+    snapshotTitle: '保存済みエントリーのオフラインコピー',
+    snapshotDescription:
+      'このアプリが保存したすべてのエントリーを、最新の変更も含めて 1 つのファイルに保存します。スクリプトは実行されないため、アプリの実行中に作られる表示は欠けることがあります。また、このファイルからあなたとしてアプリの操作を実行することはできません。',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · エージェント ${agent} · ${when} · 保存済み ${entries} 件`,
+    snapshotSave: 'ファイルを保存',
+    snapshotUnsaved: 'スナップショットを作成しませんでした: 最新の変更を保存できませんでした',
+    snapshotFailed: 'スナップショットを作成できませんでした',
+    proposals: '提案された項目',
+    proposalsTitle: '提案とボタン',
+    proposalsDescription:
+      'このアプリの承認済みボタンが提案した内容です。このコンピューターに保存され、ページからは読み取りも変更もできません。',
+    proposalsFailed: '提案を読み込めませんでした',
+    buttonsHeading: '承認済みボタン',
+    noButtons: '承認済みボタンはありません。',
+    buttonLine: (label, target, when) => `${label} · ${target} に追加 · ${when} に承認`,
+    revoke: '取り消す',
+    revokeTitle: label => `「${label}」を取り消しますか？`,
+    revokeDescription: (label, target) =>
+      `「${label}」は消え、以降の押下は拒否されます。${target} に提案済みの項目は残ります。`,
+    itemsHeading: '提案済み',
+    noProposals: 'まだ提案はありません。',
+    proposalLine: (value, target, agent, when) => `${value} · ${target} · エージェント ${agent} · ${when}`
+  }
 }

@@ -45,5 +45,44 @@ export const deKeptApps: KeptAppsCopy = {
   removeDescription: 'Löscht die App, ihre Revisionen und ihre gespeicherten Einträge aus dem Ordner dieses Agenten.',
   listFailed: 'Behaltene Apps konnten nicht geladen werden',
   loadFailed: 'Diese App konnte nicht geöffnet werden',
-  saveFailed: 'Die Einträge dieser App konnten nicht gespeichert werden'
+  saveFailed: 'Die Einträge dieser App konnten nicht gespeichert werden',
+  actions: {
+    approve: 'Schaltfläche hinzufügen',
+    approveTitle: 'Schaltfläche für diese App hinzufügen',
+    approveDescription:
+      'Die Schaltfläche liegt neben der Seite, nicht in ihr: Die Seite kann sie nicht drücken, und jeder Druck fragt zuerst nach.',
+    labelField: 'Beschriftung',
+    targetField: 'Fügt einen Eintrag hinzu zu',
+    approveConfirm: 'Genehmigen',
+    runEffect: (target, app, agent) =>
+      `Fügt ${target} in ${app} einen Eintrag hinzu, als Agent ${agent}. Sonst ändert sich nichts.`,
+    valueField: 'Eintrag',
+    valueRequired: 'Gib den Eintrag ein',
+    runConfirm: 'Vorschlagen',
+    proposed: target => `Vorgeschlagen für ${target}`,
+    snapshot: 'Momentaufnahme',
+    snapshotTitle: 'Offline-Kopie der gespeicherten Einträge',
+    snapshotDescription:
+      'Speichert eine Datei mit allen Einträgen, die diese App gespeichert hat, einschließlich deiner letzten Änderung. Skripte werden nicht ausgeführt, daher können Ansichten fehlen, die die App erst beim Ausführen aufbaut, und die Datei kann keine Aktionen der App in deinem Namen ausführen.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · von Agent ${agent} · ${when} · ${entries} gespeicherte Einträge`,
+    snapshotSave: 'Datei speichern',
+    snapshotUnsaved: 'Keine Momentaufnahme erstellt: Deine letzte Änderung konnte nicht gespeichert werden',
+    snapshotFailed: 'Die Momentaufnahme konnte nicht erstellt werden',
+    proposals: 'Vorgeschlagene Einträge',
+    proposalsTitle: 'Vorschläge und Schaltflächen',
+    proposalsDescription:
+      'Was die freigegebenen Schaltflächen dieser App vorgeschlagen haben, gespeichert auf diesem Computer. Die Seite kann diese Liste weder lesen noch ändern.',
+    proposalsFailed: 'Vorschläge konnten nicht gelesen werden',
+    buttonsHeading: 'Freigegebene Schaltflächen',
+    noButtons: 'Keine freigegebenen Schaltflächen.',
+    buttonLine: (label, target, when) => `${label} · fügt zu ${target} hinzu · freigegeben ${when}`,
+    revoke: 'Widerrufen',
+    revokeTitle: label => `„${label}“ widerrufen?`,
+    revokeDescription: (label, target) =>
+      `„${label}“ verschwindet, spätere Klicks werden abgelehnt. Bereits auf ${target} vorgeschlagene Einträge bleiben.`,
+    itemsHeading: 'Vorgeschlagen',
+    noProposals: 'Noch nichts vorgeschlagen.',
+    proposalLine: (value, target, agent, when) => `${value} · auf ${target} · als Agent ${agent} · ${when}`
+  }
 }

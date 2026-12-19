@@ -42,4 +42,41 @@ export interface KeptAppsCopy {
   listFailed: string
   loadFailed: string
   saveFailed: string
+  /** Host-rendered approved buttons and read-only snapshots of a kept app. */
+  actions: KeptAppActionsCopy
+}
+
+export interface KeptAppActionsCopy {
+  approve: string
+  approveTitle: string
+  approveDescription: string
+  labelField: string
+  targetField: string
+  approveConfirm: string
+  runEffect: (target: string, app: string, agent: string) => string
+  valueField: string
+  valueRequired: string
+  runConfirm: string
+  proposed: (target: string) => string
+  snapshot: string
+  snapshotTitle: string
+  snapshotDescription: string
+  snapshotPanel: (source: string, agent: string, when: string, entries: number) => string
+  snapshotSave: string
+  /** Toast title: the page's latest change did not save, so no snapshot was taken. */
+  snapshotUnsaved: string
+  snapshotFailed: string
+  proposals: string
+  proposalsTitle: string
+  proposalsDescription: string
+  proposalsFailed: string
+  buttonsHeading: string
+  noButtons: string
+  buttonLine: (label: string, target: string, when: string) => string
+  revoke: string
+  revokeTitle: (label: string) => string
+  revokeDescription: (label: string, target: string) => string
+  itemsHeading: string
+  noProposals: string
+  proposalLine: (value: string, target: string, agent: string, when: string) => string
 }

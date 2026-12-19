@@ -42,5 +42,43 @@ export const enKeptApps: KeptAppsCopy = {
   removeDescription: 'Deletes the app, its revisions and its saved entries from this agent’s folder.',
   listFailed: 'Could not list kept apps',
   loadFailed: 'Could not open this app',
-  saveFailed: 'Could not save this app’s entries'
+  saveFailed: 'Could not save this app’s entries',
+  actions: {
+    approve: 'Add button',
+    approveTitle: 'Add a button to this app',
+    approveDescription:
+      'The button sits beside the page, not in it: the page cannot press it, and each press asks you first.',
+    labelField: 'Button label',
+    targetField: 'Adds one item to',
+    approveConfirm: 'Approve',
+    runEffect: (target, app, agent) => `Adds one item to ${target} in ${app}, as agent ${agent}. Nothing else changes.`,
+    valueField: 'Item',
+    valueRequired: 'Write the item to add',
+    runConfirm: 'Propose',
+    proposed: target => `Proposed on ${target}`,
+    snapshot: 'Snapshot',
+    snapshotTitle: 'Offline copy of saved entries',
+    snapshotDescription:
+      'Saves one file with every entry this app has saved, your latest change included. Scripts do not run, so views the app builds while it runs may be missing, and the file cannot run any of the app’s actions as you.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · from agent ${agent} · ${when} · ${entries} saved ${entries === 1 ? 'entry' : 'entries'}`,
+    snapshotSave: 'Save file',
+    snapshotUnsaved: 'Snapshot not taken: your latest change could not be saved',
+    snapshotFailed: 'Could not take the snapshot',
+    proposals: 'Proposed items',
+    proposalsTitle: 'Proposed items and buttons',
+    proposalsDescription:
+      'What this app’s approved buttons proposed, kept on this computer. The page cannot read or change this list.',
+    proposalsFailed: 'Could not read proposed items',
+    buttonsHeading: 'Approved buttons',
+    noButtons: 'No approved buttons.',
+    buttonLine: (label, target, when) => `${label} · adds to ${target} · approved ${when}`,
+    revoke: 'Revoke',
+    revokeTitle: label => `Revoke “${label}”?`,
+    revokeDescription: (label, target) =>
+      `“${label}” disappears and later presses are refused. Items it already proposed on ${target} stay.`,
+    itemsHeading: 'Proposed',
+    noProposals: 'Nothing proposed yet.',
+    proposalLine: (value, target, agent, when) => `${value} · on ${target} · as agent ${agent} · ${when}`
+  }
 }

@@ -42,5 +42,43 @@ export const arKeptApps: KeptAppsCopy = {
   removeDescription: 'يحذف التطبيق ومراجعاته وإدخالاته المحفوظة من مجلد هذا الوكيل.',
   listFailed: 'تعذّر تحميل التطبيقات المحفوظة',
   loadFailed: 'تعذّر فتح هذا التطبيق',
-  saveFailed: 'تعذّر حفظ إدخالات هذا التطبيق'
+  saveFailed: 'تعذّر حفظ إدخالات هذا التطبيق',
+  actions: {
+    approve: 'إضافة زر',
+    approveTitle: 'إضافة زر إلى هذا التطبيق',
+    approveDescription: 'يقع الزر بجانب الصفحة لا داخلها: لا تستطيع الصفحة الضغط عليه، وكل ضغطة تسألك أولًا.',
+    labelField: 'نص الزر',
+    targetField: 'يضيف عنصرًا واحدًا إلى',
+    approveConfirm: 'موافقة',
+    runEffect: (target, app, agent) =>
+      `يضيف عنصرًا واحدًا إلى ${target} في ${app} باسم الوكيل ${agent}. لا يتغير شيء آخر.`,
+    valueField: 'العنصر',
+    valueRequired: 'اكتب العنصر المراد إضافته',
+    runConfirm: 'اقتراح',
+    proposed: target => `تم الاقتراح في ${target}`,
+    snapshot: 'لقطة',
+    snapshotTitle: 'نسخة دون اتصال من الإدخالات المحفوظة',
+    snapshotDescription:
+      'يحفظ ملفًا واحدًا بكل الإدخالات التي حفظها هذا التطبيق، بما فيها آخر تغيير أجريته. لا تعمل البرامج النصية في الملف، لذا قد تغيب العروض التي يبنيها التطبيق أثناء تشغيله، ولا يمكن للملف تنفيذ أي من إجراءات التطبيق باسمك.',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · من الوكيل ${agent} · ${when} · ${entries} إدخالات محفوظة`,
+    snapshotSave: 'حفظ الملف',
+    snapshotUnsaved: 'لم تُلتقط اللقطة: تعذّر حفظ آخر تغيير أجريته',
+    snapshotFailed: 'تعذّر التقاط اللقطة',
+    proposals: 'العناصر المقترحة',
+    proposalsTitle: 'المقترحات والأزرار',
+    proposalsDescription:
+      'ما اقترحته الأزرار المعتمدة لهذا التطبيق، محفوظ على هذا الحاسوب. لا تستطيع الصفحة قراءة هذه القائمة أو تغييرها.',
+    proposalsFailed: 'تعذّرت قراءة المقترحات',
+    buttonsHeading: 'الأزرار المعتمدة',
+    noButtons: 'لا توجد أزرار معتمدة.',
+    buttonLine: (label, target, when) => `${label} · يضيف إلى ${target} · اعتُمد ${when}`,
+    revoke: 'إلغاء',
+    revokeTitle: label => `إلغاء «${label}»؟`,
+    revokeDescription: (label, target) =>
+      `يختفي «${label}» وتُرفض الضغطات اللاحقة. تبقى العناصر التي اقترحها على ${target}.`,
+    itemsHeading: 'المقترح',
+    noProposals: 'لا مقترحات بعد.',
+    proposalLine: (value, target, agent, when) => `${value} · على ${target} · بصفة الوكيل ${agent} · ${when}`
+  }
 }

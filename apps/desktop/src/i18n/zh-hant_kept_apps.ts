@@ -42,5 +42,40 @@ export const zhHantKeptApps: KeptAppsCopy = {
   removeDescription: '從此代理程式的資料夾中刪除該應用程式、其修訂和已儲存的項目。',
   listFailed: '無法載入已儲存的應用程式',
   loadFailed: '無法開啟此應用程式',
-  saveFailed: '無法儲存此應用程式的項目'
+  saveFailed: '無法儲存此應用程式的項目',
+  actions: {
+    approve: '新增按鈕',
+    approveTitle: '為此應用程式新增按鈕',
+    approveDescription: '按鈕位於頁面旁邊而非頁面內:頁面無法按下它,每次按下都會先徵求你的確認。',
+    labelField: '按鈕名稱',
+    targetField: '新增一項到',
+    approveConfirm: '核准',
+    runEffect: (target, app, agent) => `以代理 ${agent} 的身分向 ${app} 的 ${target} 新增一項。其他內容不變。`,
+    valueField: '項目',
+    valueRequired: '請輸入要新增的項目',
+    runConfirm: '提議',
+    proposed: target => `已提議到 ${target}`,
+    snapshot: '快照',
+    snapshotTitle: '已儲存項目的離線副本',
+    snapshotDescription:
+      '將此應用程式已儲存的所有項目(含你最近的變更)儲存為一個檔案。檔案中的指令碼不會執行,因此應用程式執行時產生的檢視可能缺少;該檔案也無法以你的身分執行應用程式的任何操作。',
+    snapshotPanel: (source, agent, when, entries) =>
+      `${source} · 來自代理 ${agent} · ${when} · ${entries} 筆已儲存項目`,
+    snapshotSave: '儲存檔案',
+    snapshotUnsaved: '未建立快照:你最近的變更無法儲存',
+    snapshotFailed: '無法建立快照',
+    proposals: '已提議的項目',
+    proposalsTitle: '提議與按鈕',
+    proposalsDescription: '此應用程式已核准按鈕提議的內容，儲存在這台電腦上。頁面無法讀取或變更此清單。',
+    proposalsFailed: '無法讀取提議',
+    buttonsHeading: '已核准的按鈕',
+    noButtons: '沒有已核准的按鈕。',
+    buttonLine: (label, target, when) => `${label} · 加入 ${target} · 核准於 ${when}`,
+    revoke: '撤銷',
+    revokeTitle: label => `撤銷「${label}」？`,
+    revokeDescription: (label, target) => `「${label}」將消失，之後的點擊會被拒絕。已在 ${target} 提議的項目會保留。`,
+    itemsHeading: '已提議',
+    noProposals: '尚無提議。',
+    proposalLine: (value, target, agent, when) => `${value} · 於 ${target} · 代理 ${agent} · ${when}`
+  }
 }

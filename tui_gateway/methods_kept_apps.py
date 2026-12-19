@@ -63,5 +63,35 @@ def _apps_remove(params: dict, kept_apps) -> dict:
     return {"ok": True}
 
 
+@_apps_method("apps.action.approve")
+def _apps_action_approve(params: dict, kept_apps) -> dict:
+    return {"action": kept_apps.approve_action(
+        str(params.get("id") or ""), label=str(params.get("label") or ""),
+        target=str(params.get("target") or ""))}
+
+
+@_apps_method("apps.action.revoke")
+def _apps_action_revoke(params: dict, kept_apps) -> dict:
+    kept_apps.revoke_action(str(params.get("id") or ""), str(params.get("action") or ""))
+    return {"ok": True}
+
+
+@_apps_method("apps.action.run")
+def _apps_action_run(params: dict, kept_apps) -> dict:
+    return {"receipt": kept_apps.run_action(
+        str(params.get("id") or ""), str(params.get("action") or ""),
+        value=str(params.get("value") or ""), request_id=str(params.get("request_id") or ""))}
+
+
+@_apps_method("apps.proposals")
+def _apps_proposals(params: dict, kept_apps) -> dict:
+    return {"items": kept_apps.list_proposals(str(params.get("id") or ""))}
+
+
+@_apps_method("apps.snapshot")
+def _apps_snapshot(params: dict, kept_apps) -> dict:
+    return kept_apps.export_snapshot(str(params.get("id") or ""))
+
+
 def register(server) -> None:
     bind_module(globals(), server, skip=("_",))

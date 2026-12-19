@@ -48,7 +48,9 @@ def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> st
             return json.dumps({
                 "success": True, "status": "unchanged", "name": resolved,
                 "file": file_path or "SKILL.md", "dedup": True, "content_returned": False,
-                "message": _SKILL_VIEW_DEDUP_MESSAGE}, ensure_ascii=False)
+                **({"message": "Skill text unchanged; the source warning still applies.",
+                    "source_note": payload["source_note"]} if payload.get("source_note") else
+                   {"message": _SKILL_VIEW_DEDUP_MESSAGE})}, ensure_ascii=False)
         cache.pop(key, None)  # re-insert at the end: FIFO eviction keeps the recently served
         cache[key] = (digest, _approval_tool_call_id.get(), len(result))
         while len(cache) > _SKILL_VIEW_DEDUP_CAP:  # FIFO eviction

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from approval import clarify_gateway
 from gateway.config import PlatformConfig
 from gateway.platform_registry import platform_registry
 from gateway.platforms.msgraph_webhook import MSGraphWebhookAdapter
@@ -59,7 +60,7 @@ import os
 import weakref
 from hermes_sdk import Plugin
 from hermes_sdk.platform import (
-    ApprovalCard, ChatInfo, DirectMessage, GraphNotification, Inbound, Outbound, Platform, Receipt,
+    ApprovalCard, ChatInfo, ClarifyCard, DirectMessage, GraphNotification, Inbound, Media, Outbound, Platform, Receipt,
 )
 
 plugin, group = Plugin(), Plugin()
@@ -95,6 +96,10 @@ class Courier:
 
     async def send(self, message: Outbound) -> Receipt:
         card = message.payload
+        if isinstance(card, ClarifyCard):
+            return Receipt(True, message_id=f'{card.clarify_id}:{card.multi_select}:{card.choices[1]}')
+        if isinstance(card, Media):
+            return Receipt(True, message_id=f'{card.kind}:{card.source}')
         if isinstance(card, ApprovalCard):
             actions = ','.join(action for _, action, _ in card.actions)
             return Receipt(True, message_id=f'{os.getpid()}:card:{card.request_id}:{actions}')
@@ -213,6 +218,15 @@ def test_each_adapter_owns_a_card_transport_until_it_is_dropped(install, mode):
         first, second = adapters
         card = await second.send_exec_approval("room", "echo ok", "sk", allow_session=False, request_id="r1")
         assert card.success and card.message_id == f"{pid}:card:r1:once,deny"
+        image = await first.send_image("room", "https://example.invalid/letter.png")
+        assert image.message_id == "image_url:https://example.invalid/letter.png"
+        choices = ["one", "two"]
+        clarify_gateway.register("q", "sk", "Which?", choices, multi_select=True)
+        try:
+            reply = await second.send_clarify("room", "Which?", choices, "q", "sk")
+            assert reply.message_id == "q:True:two"
+        finally:
+            clarify_gateway.clear_session("sk")
         one, two = await first.send("room", "a"), await second.send("room", "b")
         assert _receipt(one)[1] != _receipt(two)[1]
         assert (await second.get_chat_info("live"))["name"] == "2"

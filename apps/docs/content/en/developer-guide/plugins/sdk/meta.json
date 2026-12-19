@@ -4,6 +4,11 @@
   "pages": [
     "plugin",
     "commands",
+    "services",
+    "models",
+    "context",
+    "memory",
+    "terminal",
     "hooks",
     "hook-types",
     "middleware",

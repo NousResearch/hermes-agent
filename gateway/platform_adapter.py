@@ -82,7 +82,6 @@ class ChatInfo:
 Dispatch = Callable[[Inbound], Awaitable[None]]
 
 
-@runtime_checkable
 class ReportFailure(Protocol):
     async def __call__(self, reason: str, *, retryable: bool) -> None: ...
 

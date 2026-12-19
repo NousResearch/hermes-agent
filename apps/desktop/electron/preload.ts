@@ -120,11 +120,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     close: () => ipcRenderer.invoke('hermes:pet-overlay:close'),
     setBounds: bounds => ipcRenderer.send('hermes:pet-overlay:set-bounds', bounds),
     setIgnoreMouse: ignore => ipcRenderer.send('hermes:pet-overlay:ignore-mouse', ignore),
-    // Flip the overlay focusable (and focus it) while the composer needs keys.
+    // Flip the overlay focusable (and focus it) while it needs keyboard input.
     setFocusable: focusable => ipcRenderer.send('hermes:pet-overlay:set-focusable', focusable),
+    // Surface the main app window (pet click action `app`) without navigating it.
+    focusApp: () => ipcRenderer.send('hermes:pet-overlay:focus-app'),
     // Main renderer → overlay (forwarded by main): push the latest pet state.
     pushState: payload => ipcRenderer.send('hermes:pet-overlay:state', payload),
-    // Overlay → main renderer (forwarded by main): pop back in / composer submit.
+    // Overlay → main renderer (forwarded by main): pop back in / click action.
     control: payload => ipcRenderer.send('hermes:pet-overlay:control', payload),
     // Overlay subscribes to state pushes.
     onState: callback => {
@@ -155,6 +157,15 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     },
     open: request => ipcRenderer.invoke('hermes:hud:open', request),
     close: () => ipcRenderer.invoke('hermes:hud:close'),
+    // Main asks a live HUD to show its recent-session list (pet click action `hud`).
+    onPick: callback => {
+      const listener = () => callback()
+      ipcRenderer.on('hermes:hud:pick', listener)
+
+      return () => ipcRenderer.removeListener('hermes:hud:pick', listener)
+    },
+    // One-shot on mount: was this HUD opened for picking a recent session?
+    consumePick: () => ipcRenderer.invoke('hermes:hud:consume-pick'),
     setIgnoreMouse: ignore => ipcRenderer.send('hermes:hud:ignore-mouse', ignore),
     beginMove: () => ipcRenderer.send('hermes:hud:begin-move'),
     endMove: () => ipcRenderer.send('hermes:hud:end-move'),

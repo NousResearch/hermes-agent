@@ -20,11 +20,19 @@ import {
   mergePetInfoMeta,
   type PetInfo,
   type PetInfoMeta,
+  petMetaExtras,
   petProfile,
+  samePetInfo,
   setPetInfo
 } from '@/store/pet'
 import { resetPetGallery, setPetScale } from '@/store/pet-gallery'
-import { $petOverlayActive, initPetOverlayBridge, popOutPet, restorePetOverlay } from '@/store/pet-overlay'
+import {
+  $petOverlayActive,
+  initPetOverlayBridge,
+  performPetClick,
+  popOutPet,
+  restorePetOverlay
+} from '@/store/pet-overlay'
 import { $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
@@ -40,6 +48,9 @@ import { type PetZoomAnchor, usePetZoomGesture } from './use-pet-zoom-gesture'
 function facing(leftX: number, petW: number): string {
   return leftX + petW / 2 < petViewport().width / 2 ? 'scaleX(-1)' : 'none'
 }
+
+// Below this much pointer travel, a press on the pet counts as a click, not a drag.
+const PET_CLICK_SLOP_PX = 3
 
 // Sprites already fetched for other profiles, so switching between chats of
 // different profiles swaps the mascot at once; the pull below still validates
@@ -100,7 +111,7 @@ export function FloatingPet() {
   // Live drag offset (pointer → element top-left). Drag updates the DOM
   // directly to avoid a React re-render (and canvas reflow) per pointermove —
   // state is only committed on release.
-  const dragRef = useRef<{ dx: number; dy: number; x: number; y: number } | null>(null)
+  const dragRef = useRef<{ dx: number; dy: number; moved: boolean; startX: number; startY: number; x: number; y: number } | null>(null)
 
   // Keep the *whole* pet on-screen at its current size and below the native
   // drag chrome, so growing it near an edge can't leave the window cropping it.
@@ -137,7 +148,7 @@ export function FloatingPet() {
             }
 
             if (!meta.enabled) {
-              setPetInfo({ enabled: false })
+              setPetInfo({ enabled: false, ...petMetaExtras(meta) })
 
               return
             }
@@ -177,15 +188,7 @@ export function FloatingPet() {
             next.spritesheetBase64 = current.spritesheetBase64
           }
 
-          if (
-            next.enabled &&
-            current.enabled &&
-            current.slug === next.slug &&
-            current.displayName === next.displayName &&
-            current.scale === next.scale &&
-            current.spritesheetRevision &&
-            current.spritesheetRevision === next.spritesheetRevision
-          ) {
+          if (samePetInfo(current, next)) {
             return
           }
 
@@ -364,7 +367,15 @@ export function FloatingPet() {
       return
     }
 
-    dragRef.current = { dx: pointerX - rect.left, dy: pointerY - rect.top, x: rect.left, y: rect.top }
+    dragRef.current = {
+      dx: pointerX - rect.left,
+      dy: pointerY - rect.top,
+      moved: false,
+      startX: pointerX,
+      startY: pointerY,
+      x: rect.left,
+      y: rect.top
+    }
     el.setPointerCapture(e.pointerId)
     el.style.cursor = 'grabbing'
   }, [])
@@ -379,6 +390,11 @@ export function FloatingPet() {
       }
 
       const scale = browserUiScale(el)
+      // Past a few pixels of travel this is a drag, not a click — the release
+      // must not also run the pet's click action.
+      if (Math.hypot(e.clientX / scale - drag.startX, e.clientY / scale - drag.startY) > PET_CLICK_SLOP_PX) {
+        drag.moved = true
+      }
       const next = clamp({ x: e.clientX / scale - drag.dx, y: e.clientY / scale - drag.dy })
       drag.x = next.x
       drag.y = next.y
@@ -403,6 +419,12 @@ export function FloatingPet() {
       const committed = { x: drag.x, y: drag.y }
       setPosition(committed)
       persistString(PET_POSITION_KEY, JSON.stringify(committed))
+
+      // A press that never moved (and wasn't a shift-click pop-out) is a click:
+      // run the configured click action (open the app window / the mini HUD).
+      if (!drag.moved) {
+        performPetClick()
+      }
     }
 
     const el = containerRef.current

@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { SearchField } from '@/components/ui/search-field'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Slider } from '@/components/ui/slider'
 import { Tip } from '@/components/ui/tooltip'
@@ -17,7 +18,7 @@ import { Download, Loader2, PawPrint, Pencil, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { cn } from '@/lib/utils'
-import { $petInfo, $petRoam, setPetRoam } from '@/store/pet'
+import { $petInfo, $petRoam, type PetClickAction, setPetRoam } from '@/store/pet'
 import {
   $petBusy,
   $petGallery,
@@ -34,8 +35,10 @@ import {
   rankedGalleryPets,
   removePet as removePetAction,
   renamePet as renamePetAction,
+  setPetClickAction,
   setPetEnabled,
-  setPetScale
+  setPetScale,
+  setPetTerminal
 } from '@/store/pet-gallery'
 import { $gatewayState } from '@/store/session'
 
@@ -286,6 +289,8 @@ export function PetSettings() {
           />
         )}
 
+        {enabled && <PetBehaviorSettings />}
+
         {enabled && (
           <ToggleRow checked={roam} description={copy.roamDesc} label={copy.roamTitle} onChange={setPetRoam} />
         )}
@@ -343,6 +348,55 @@ export function PetSettings() {
         </DialogContent>
       </Dialog>
     </div>
+  )
+}
+
+/**
+ * Click-behavior + terminal-surface rows for an enabled pet: what a click on the
+ * pet does (`display.pet.click_action`) and whether the CLI/TUI render it
+ * (`display.pet.terminal`). Reads the gallery/pet stores itself so the parent
+ * settings view stays a thin gallery shell.
+ */
+function PetBehaviorSettings() {
+  const { t } = useI18n()
+  const copy = t.settings.appearance.pet
+  const { requestGateway } = useGatewayRequest()
+  const gallery = useStore($petGallery)
+  const petInfo = useStore($petInfo)
+  const clickAction: PetClickAction = gallery?.clickAction ?? petInfo.clickAction ?? 'app'
+  const terminal = gallery?.terminal ?? petInfo.terminal ?? true
+
+  return (
+    <>
+      <ListRow
+        action={
+          <SegmentedControl
+            onChange={action => {
+              triggerHaptic('selection')
+              void setPetClickAction(requestGateway, action, copy.behaviorSaveFailed).then(
+                ok => ok && triggerHaptic('crisp')
+              )
+            }}
+            options={[
+              { id: 'app', label: copy.clickApp },
+              { id: 'hud', label: copy.clickHud }
+            ]}
+            value={clickAction}
+          />
+        }
+        description={copy.clickDesc}
+        title={copy.clickTitle}
+      />
+      <ToggleRow
+        checked={terminal}
+        description={copy.terminalDesc}
+        label={copy.terminalTitle}
+        onChange={on => {
+          triggerHaptic('selection')
+          void setPetTerminal(requestGateway, on, copy.behaviorSaveFailed).then(ok => ok && triggerHaptic('crisp'))
+        }}
+      />
+    </>
   )
 }
 

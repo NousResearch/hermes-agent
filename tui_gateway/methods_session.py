@@ -10,6 +10,8 @@ from .method_ctx import HandlerRegistry, bind_module
 from .resume import child_history as _resume_child_history
 from .resume import read_with_retry as _resume_read_with_retry
 from .resume import read_history as _resume_read_history
+# Aliased so bind_module publishes it onto server.py's globals (a same-name import stays private).
+from agent.pet.settings import pet_wire_extras as pet_extras
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -158,12 +160,10 @@ def _snapshot_sessions(rid):
 
 
 def _pet_display_cfg() -> dict:
-    """``display.pet`` config block, ``{}`` when config is unreadable."""
+    """Effective ``display.pet`` (shared root block + active profile override), ``{}`` when unreadable."""
     try:
-        from hermes_cli.config import load_config
-        cfg = load_config()
-        display = cfg.get("display", {}) if isinstance(cfg.get("display"), dict) else {}
-        return display.get("pet", {}) if isinstance(display.get("pet"), dict) else {}
+        from agent.pet.settings import pet_config
+        return pet_config()
     except Exception:
         return {}
 
@@ -1393,9 +1393,9 @@ _PET_OFF = {"enabled": False}
 def _(rid, params: dict) -> dict:
     """Active pet for sprite renderers: spritesheet (base64) + frame geometry + state-row taxonomy."""
     if (active := _active_pet()) is None:
-        return _ok(rid, {"enabled": False})
+        return _ok(rid, {"enabled": False, **pet_extras(_pet_display_cfg())})
     pet, scale = active
-    payload = {"enabled": True, **_pet_sprite_payload(pet, scale=scale)}
+    payload = {"enabled": True, **_pet_sprite_payload(pet, scale=scale), **pet_extras(_pet_display_cfg())}
     # Send-once for the multi-MB sheet: same revision → metadata only.
     if (known := str(params.get("knownRevision", "") or "")) and known == payload.get("spritesheetRevision"):
         # Send-once semantics for the multi-MB spritesheet (#54730): a caller that already holds the sheet
@@ -1410,10 +1410,10 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Cheap active-pet metadata used to avoid full payload refreshes."""
     if (active := _active_pet()) is None:
-        return _ok(rid, {"enabled": False})
+        return _ok(rid, {"enabled": False, **pet_extras()})
     pet, scale = active
     return _ok(rid, {"enabled": True, "slug": pet.slug, "displayName": pet.display_name, "scale": scale,
-                     "spritesheetRevision": _pet_sheet_revision(pet.spritesheet)})
+                     "spritesheetRevision": _pet_sheet_revision(pet.spritesheet), **pet_extras()})
 
 
 def _pet_kitty_cells(pet, pet_cfg: dict, state: str, scale: float, terminal: str) -> dict | None:
@@ -1441,7 +1441,7 @@ def _(rid, params: dict) -> dict:
     from agent.pet.render import PetRenderer
     pet_cfg = _pet_display_cfg()
     pet = None
-    if is_truthy_value(pet_cfg.get("enabled"), default=False):
+    if is_truthy_value(pet_cfg.get("enabled"), default=False) and is_truthy_value(pet_cfg.get("terminal"), default=True):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         pet = store.resolve_active_pet(str(pet_cfg.get("slug", "") or ""))
     if pet is None or not pet.exists:
         return _ok(rid, {"enabled": False})
@@ -1487,7 +1487,7 @@ def _(rid, params: dict) -> dict:
          "generated": pet.generated}
         for slug, pet in installed.items() if slug not in seen)
     return _ok(rid, {"enabled": is_truthy_value(pet_cfg.get("enabled"), default=False),
-                     "active": str(pet_cfg.get("slug", "") or ""), "pets": gallery})
+                     "active": str(pet_cfg.get("slug", "") or ""), "pets": gallery, **pet_extras(pet_cfg)})
 
 
 @_pet_method("pet.select", slug=True)

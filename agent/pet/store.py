@@ -1,9 +1,11 @@
 """On-disk pet store — install / list / resolve pets.
 
-Pets live under ``get_hermes_home()/pets/<slug>/`` (profile-scoped; NOT petdex's
-``~/.codex/pets``, which its CLI owns): ``pet.json`` ({id, displayName,
+Pets live under ``<shared-root>/pets/<slug>/`` — ONE store for every profile
+(the root Hermes home, see :func:`agent.pet.settings.shared_pet_home`; NOT
+petdex's ``~/.codex/pets``, which its CLI owns): ``pet.json`` ({id, displayName,
 description, spritesheetPath}) plus ``spritesheet.webp`` (or .png). The active
-pet comes from the caller-supplied ``display.pet.slug`` (no config loader here).
+pet comes from ``display.pet.slug`` (:func:`agent.pet.settings.pet_config` —
+shared by default, per-profile override allowed).
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, profile_layout_root
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +62,49 @@ def _ensure_dir(path: Path) -> Path:
     return path
 
 
+def shared_home() -> Path:
+    """Home that owns the shared pets directory (root home, not a profile home)."""
+    return profile_layout_root(get_hermes_home())
+
+
 def pets_dir() -> Path:
-    """Return the profile-scoped pets directory (created on demand)."""
-    return _ensure_dir(get_hermes_home() / "pets")
+    """Return the shared pets directory (created on demand) — one store for every profile."""
+    return _ensure_dir(shared_home() / "pets")
+
+
+def legacy_profile_pets_dirs() -> list[Path]:
+    """Per-profile pets directories from the profile-scoped era (``<root>/profiles/*/pets``)."""
+    root = shared_home()
+    try:
+        return sorted(p / "pets" for p in (root / "profiles").iterdir() if (p / "pets").is_dir())
+    except OSError:
+        return []
+
+
+def migrate_profile_pets() -> list[str]:
+    """Copy every pet found in a profile's legacy ``pets/`` dir into the shared store.
+
+    Pet directories that already exist in the shared store are left untouched (the
+    shared copy wins); a pet installed in several profiles is copied once. Returns
+    the slugs that were copied, sorted.
+    """
+    target = pets_dir()
+    copied: set[str] = set()
+    for legacy in legacy_profile_pets_dirs():
+        try:
+            children = sorted(legacy.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            slug = _safe_slug(child.name)
+            if not slug or not child.is_dir() or (target / slug).exists():
+                continue
+            if not _resolve_spritesheet(child, _read_pet_json(child)).is_file():
+                continue
+            with contextlib.suppress(OSError):
+                shutil.copytree(child, target / slug)
+                copied.add(slug)
+    return sorted(copied)
 
 
 def _thumb_path(slug: str) -> Path:

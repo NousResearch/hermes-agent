@@ -958,18 +958,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "status_bar": {
             "fields": [],
         },
-        # Petdex animated mascot (github.com/crafter-station/petdex): cosmetic sprite across
-        # CLI/TUI/desktop, managed with `hermes pets`. No effect on prompt caching.
+        # Petdex mascot (petdex.dev): cosmetic, managed by `hermes pets`; settings shared across profiles (root config.yaml + root pets/), a profile's display.pet block overrides keys locally.
         "pet": {
             "enabled": False,
-            "slug": "",   # active pet slug in get_hermes_home()/pets/; empty → first installed
-            # auto (detect kitty/iTerm2/sixel, else unicode half-blocks) | kitty | iterm | sixel |
-            # unicode | off
+            "slug": "",   # active pet slug in <root>/pets/ (shared); empty → first installed
+            # auto (detect kitty/iTerm2/sixel, else unicode half-blocks) | kitty | iterm | sixel | unicode | off
             "render_mode": "auto",
-            # Size scalar relative to native 192×208 frames, shared by desktop canvas and CLI/TUI
-            # column width. Half-block fallback clamps to a legibility floor.
+            # Size scalar vs native 192×208 frames (desktop canvas + CLI/TUI column width; half-blocks floor it).
             "scale": 0.33,
             "unicode_cols": 0,  # Hard override for terminal column width; 0 = derive from scale.
+            "terminal": True,  # render in CLI + TUI too; false hides it there, desktop unaffected
+            "click_action": "app",  # desktop click: app (Hermes Desktop window) | hud (mini HUD on last session)
         },
     },
     "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": ""},  # gateway/webapp_listener.py

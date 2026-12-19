@@ -8,7 +8,7 @@ import time
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from approval.gate import list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval
 
 
 def _stamps(created_at, deadline_at):
@@ -68,6 +68,11 @@ class PendingControls:
             prompt.update(_stamps(created_at, deadline_at))
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request')
+            # An answer on another surface (Discord/Slack button, typed /approve) resolves the
+            # gate entry without calling snapshot, so observe the settle to withdraw this card.
+            # observe, not register: the card's own timeout notice owns the single settle slot.
+            observe_gateway_settle(route, prompt_id,
+                                   lambda reason: self.snapshot(session_id, generation))
             return deepcopy(prompt)
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None, created_at=None, deadline_at=None):

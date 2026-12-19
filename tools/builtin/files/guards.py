@@ -603,6 +603,7 @@ def _stale_overwrite_blocker(
     task_id: str,
     *,
     current_version: file_state.Version | None | object = _UNSET,
+    target_id: str | None = None,
 ) -> str | None:
     """Reason write_file must NOT replace the existing file, else ``None``.
 
@@ -621,7 +622,12 @@ def _stale_overwrite_blocker(
     else:
         assert isinstance(current_version, str)
         resolved_version = file_state.Version(current_version)
-    verdict = file_state.get_ledger().decide(task_id, resolved, resolved_version, whole_file=True)
+    ledger = file_state.get_ledger()
+    verdict = (
+        ledger.decide(task_id, resolved, resolved_version, whole_file=True, target_id=target_id)
+        if target_id
+        else ledger.decide(task_id, resolved, resolved_version, whole_file=True)
+    )
     return verdict[1] if verdict is not None else None
 
 

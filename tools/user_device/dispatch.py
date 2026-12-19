@@ -18,6 +18,7 @@ from typing import Any, Callable
 from terminal_backends.lifecycle import cleanup_vm
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
+from tools.builtin.files.state import bind_target_id
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
@@ -180,6 +181,7 @@ def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call
     with (
         bind_machine_shell(env_task, chain, record_cwd),
         bind_process_owner(owner if task_id else None, machine_id=machine["id"]),
+        bind_target_id(f"ssh:{machine['id']}"),
     ):
         return call(args, {**kwargs, "task_id": env_task})
 

@@ -973,6 +973,18 @@ def _checkpointing(inner: Any, checkpoint: Any) -> Any:
     return _cb
 
 
+def _known_reads_for_target(task_id: Optional[str], target_id: str) -> list[str]:
+    if not task_id:
+        return []
+    return list(file_state.known_reads(task_id, target_id=target_id) if target_id else file_state.known_reads(task_id))
+
+
+def _writes_since_for_target(exclude_task_id: str, since_ts: float, paths: list[str], target_id: str) -> dict[str, list[str]]:
+    if target_id:
+        return file_state.writes_since(exclude_task_id, since_ts, paths, target_id=target_id)
+    return file_state.writes_since(exclude_task_id, since_ts, paths)
+
+
 @dataclass
 class _ChildRun:
     """State of one child run, shared by every phase of ``_run_single_child``.
@@ -990,6 +1002,8 @@ class _ChildRun:
     worktree_info: Optional[dict[str, str]] = None
     child_task_id: str = ""
     parent_task_id: Optional[str] = None
+    parent_target_id: str = ""
+    child_target_id: str = ""
     wall_start: float = 0.0
     parent_reads_snapshot: list = field(default_factory=list)
     deferred_future: Any = None
@@ -1066,7 +1080,9 @@ class _ChildRun:
             from agent.subagents.worktree import build_worktree_context_note
             self.goal = self.goal + build_worktree_context_note(self.worktree_info)
         self.wall_start = time.time()
-        self.parent_reads_snapshot = list(file_state.known_reads(self.parent_task_id)) if self.parent_task_id else []
+        self.parent_target_id = file_state.resolve_target_for_task(self.parent_task_id)[0] if self.parent_task_id else ""
+        self.child_target_id = file_state.resolve_target_for_task(self.child_task_id)[0] if self.child_task_id else ""
+        self.parent_reads_snapshot = _known_reads_for_target(self.parent_task_id, self.parent_target_id)
         with _quiet("Durable subagent record failed: %s"):
             from agent.subagents.resumable import checkpoint, record_start
             record_start(self)
@@ -1288,10 +1304,12 @@ class _ChildRun:
     def append_sibling_write_reminder(self, entry: dict[str, Any]) -> None:
         """Warn the parent when this child wrote files the parent had already read. Checks writes by ANY non-parent
         task_id (not just this child's) so nested orchestrator→worker chains are covered too."""
-        if not (self.parent_task_id and self.parent_reads_snapshot):
+        if not (self.parent_task_id and self.parent_reads_snapshot) or self.child_target_id != self.parent_target_id:
             return
         with _quiet("file_state sibling-write check failed", exc_info=True):
-            sibling_writes = file_state.writes_since(self.parent_task_id, self.wall_start, self.parent_reads_snapshot)
+            sibling_writes = _writes_since_for_target(
+                self.parent_task_id, self.wall_start, self.parent_reads_snapshot, self.parent_target_id,
+            )
             mod_paths = sorted({p for paths in sibling_writes.values() for p in paths}) if sibling_writes else []
             if not mod_paths:
                 return
@@ -1338,10 +1356,10 @@ class _ChildRun:
         summary = entry["summary"]
         _files_read: list = []
         with _quiet(None):
-            _files_read = list(file_state.known_reads(self.child_task_id))[:40]
+            _files_read = _known_reads_for_target(self.child_task_id, self.child_target_id)[:40]
         _files_written_map: dict = {}
         with _quiet(None):
-            _files_written_map = file_state.writes_since("", self.wall_start, [])  # all writes since wall_start
+            _files_written_map = _writes_since_for_target("", self.wall_start, [], self.child_target_id)
         complete_kwargs: dict[str, Any] = {
             "preview": summary[:160] if summary else entry.get("error", ""),
             "status": entry["status"],

@@ -248,7 +248,8 @@ def reset_file_dedup(task_id: str | None = None):
                 task_data["dedup_hits"].clear()
             task_data.setdefault("dedup_generation_reads", set()).clear()
 
-    file_state.get_ledger().drop_views_matching(_view_metadata_drifted, task_id=task_id)
+    # Only sweep host-target views: _view_metadata_drifted stats the controller host's filesystem.
+    file_state.get_ledger().drop_views_matching(_view_metadata_drifted, task_id=task_id, target_id="")
 
 
 def notify_other_tool_call(task_id: str = "default"):

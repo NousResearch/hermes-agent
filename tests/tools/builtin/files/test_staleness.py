@@ -229,7 +229,7 @@ def test_ledger_locks_are_per_path_and_scope_isolated():
 
         f2 = pool.submit(waiter)
         assert waiter_started.wait(5)
-        wait_until(lambda: ledger._path_lock_users.get(("s1", "/shared"), 0) == 2, timeout=5)
+        wait_until(lambda: ledger._path_lock_users.get(("s1", "", "/shared"), 0) == 2, timeout=5)
         assert order == []
         release.set()
         f1.result(timeout=5)

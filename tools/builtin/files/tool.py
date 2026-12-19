@@ -12,6 +12,7 @@ import errno
 import json
 import logging
 import os
+import posixpath
 import re
 import stat
 import threading
@@ -22,6 +23,7 @@ from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
+from tools.user_device.paths import shell_path
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
@@ -36,8 +38,8 @@ from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
-    _resolve_path_for_task)
+    _device_route, _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
+    _resolve_path_for_task, _terminal_env_type_for_task, _uses_container_paths)
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
@@ -135,6 +137,7 @@ def _current_version_for_ops(
     *,
     expected_sha256: str | None = None,
     snapshot: tuple | None = None,
+    target_id: str = "",
 ) -> file_state.Version | None:
     """Mint the target backend's current Version for *resolved*.
 
@@ -143,7 +146,7 @@ def _current_version_for_ops(
     """
     if not resolved:
         return None
-    if not _on_host(resolved) or not _file_ops_uses_host_paths(file_ops):
+    if target_id or not _on_host(resolved) or not _file_ops_uses_host_paths(file_ops):
         return file_state.UNKNOWN
     snap = snapshot or _file_version(resolved)
     if snap is None:
@@ -151,6 +154,98 @@ def _current_version_for_ops(
     if expected_sha256 is not None and snap[-1].hex() != expected_sha256:
         return None
     return file_state.version_from_snapshot(snap)
+
+
+def _remote_ledger_path(raw: str, *, windows: bool) -> str:
+    """Normalize a remote path string without host ``~``/cwd expansion; case-fold on Windows."""
+    text = str(raw)
+    if windows:
+        text = shell_path(text, windows=True)
+    if text.startswith("~"):
+        head, sep, tail = text.partition("/")
+        if sep and tail:
+            norm_tail = posixpath.normpath(tail)
+            text = head if norm_tail == "." else f"{head}/{norm_tail}"
+    elif text:
+        text = posixpath.normpath(text)
+    return text.casefold() if windows else text
+
+
+def _resolves_remotely(task_id: str) -> bool:
+    """Whether ``_resolve_path_for_task`` answers in the remote target's namespace, never this host's."""
+    return (_device_route(task_id) is not None or _uses_container_paths(task_id)
+            or _terminal_env_type_for_task(task_id) == "ssh")
+
+
+def _ledger_path_for(
+    raw: str, resolved: str | None, target_id: str, windows: bool, task_id: str = "default",
+) -> str | None:
+    """The one ledger key of a file: the remote-resolved path on a remote target, so tasks with different
+    working directories and relative, ``~`` or absolute spellings agree on it. A target whose paths did
+    not resolve remotely keys on *raw* under the task's recorded cwd, never on a path of this host."""
+    if not target_id:
+        return resolved
+    if resolved and _resolves_remotely(task_id):
+        return _remote_ledger_path(resolved, windows=windows)
+    text = shell_path(raw, windows=windows)
+    if text and not text.startswith(("/", "~")):
+        from tools.terminal_tool import tool_session_cwd  # health: allow PLC0415 -- terminal_tool imports the file tools
+        text = posixpath.join(shell_path(tool_session_cwd(task_id) or "", windows=windows), text)
+    return _remote_ledger_path(text, windows=windows) or resolved
+
+
+def _ledger_map_for(
+    path_to_resolved: dict[str, str | None], target_id: str, windows: bool, task_id: str,
+) -> dict[str, str | None]:
+    if not target_id:
+        return path_to_resolved
+    return {raw: _ledger_path_for(raw, resolved, target_id, windows, task_id)
+            for raw, resolved in path_to_resolved.items()}
+
+
+def _ledger_lock_ctx(key: str, target_id: str):
+    return file_state.lock_path(key, target_id=target_id) if target_id else file_state.lock_path(key)
+
+
+def _ledger_saw(task_id: str, key: str, version: file_state.Version, *, complete: bool, target_id: str = "") -> None:
+    ledger = file_state.get_ledger()
+    if target_id:
+        ledger.saw(task_id, key, version, complete=complete, target_id=target_id)
+    else:
+        ledger.saw(task_id, key, version, complete=complete)
+
+
+def _ledger_wrote(task_id: str, key: str, version: file_state.Version, *, target_id: str = "") -> None:
+    ledger = file_state.get_ledger()
+    if target_id:
+        ledger.wrote(task_id, key, version, target_id=target_id)
+    else:
+        ledger.wrote(task_id, key, version)
+
+
+def _ledger_note_blind_patch(task_id: str, key: str, version: file_state.Version, *, target_id: str = "") -> None:
+    ledger = file_state.get_ledger()
+    if target_id:
+        ledger.note_blind_patch(task_id, key, version, target_id=target_id)
+    else:
+        ledger.note_blind_patch(task_id, key, version)
+
+
+def _ledger_invalidate(task_id: str, key: str, *, target_id: str = "") -> None:
+    ledger = file_state.get_ledger()
+    if target_id:
+        ledger.invalidate(task_id, key, target_id=target_id)
+    else:
+        ledger.invalidate(task_id, key)
+
+
+def _ledger_known_sha256(
+    task_id: str, current_versions: dict[str, file_state.Version | None], *, target_id: str = "",
+) -> dict[str, str]:
+    ledger = file_state.get_ledger()
+    if target_id:
+        return ledger.known_sha256(task_id, current_versions, target_id=target_id)
+    return ledger.known_sha256(task_id, current_versions)
 
 
 def _file_ops_uses_host_paths(file_ops) -> bool:
@@ -565,12 +660,12 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         resolved_str = str(_resolved)
         _invalidate_dedup_for_path(resolved_str, task_id)
         # A sandbox path names no file of this host, so it gets UNKNOWN too, like the plain read.
-        if is_sqlite_database(resolved_str) or not _file_ops_uses_host_paths(file_ops):
-            version = file_state.UNKNOWN
-        else:
-            snap = _file_version(resolved_str)
-            version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
-        file_state.get_ledger().saw(task_id, resolved_str, version, complete=True)
+        _target_id, _is_windows = file_state.resolve_target_for_task(task_id, file_ops)
+        version = file_state.UNKNOWN if is_sqlite_database(resolved_str) else (
+            _current_version_for_ops(resolved_str, file_ops, target_id=_target_id) or file_state.UNKNOWN
+        )
+        ledger_key = _ledger_path_for(byte_path, resolved_str, _target_id, _is_windows, task_id) or resolved_str
+        _ledger_saw(task_id, ledger_key, version, complete=True, target_id=_target_id)
     return json.dumps(result_dict, ensure_ascii=False)
 
 
@@ -614,7 +709,10 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                             uses_host: bool = True, content: str | None = None) -> int:
     """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
     ledger = file_state.get_ledger()
-    snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
+    target_id, is_windows = file_state.resolve_target_for_task(task_id)
+    effective_host = uses_host and not target_id
+    ledger_key = _ledger_path_for(path, resolved_str, target_id, is_windows, task_id) or resolved_str
+    snap = (snapshot or _file_version(resolved_str)) if (effective_host and version_before is not None) else None
     stable = snap is not None and snap[:-1] == version_before == _file_metadata(resolved_str)
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
     complete = False
@@ -623,24 +721,24 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
             dedup[dedup_key] = version_before
-            complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
+            complete = ledger.has_complete_view(task_id, ledger_key, ledger_version)
             if not complete:
                 complete = not partial
                 if partial and end_line is not None:
                     complete, redacted = _note_read_coverage(
                         task_data, resolved_str, snap, offset, end_line, total_lines, redacted)
                 complete = complete and not redacted
-        elif not uses_host:
+        elif not effective_host:
             complete = not partial and not redacted
         if not stable or count >= 4:
             task_data["dedup"].pop(dedup_key, None)
             task_data["dedup_generation_reads"].discard(dedup_key)
         _cap_read_tracker_data(task_data)
 
-    if ledger_version != file_state.UNKNOWN or not uses_host:
-        ledger.saw(task_id, resolved_str, ledger_version, complete=complete)
+    if ledger_version != file_state.UNKNOWN or not effective_host:
+        _ledger_saw(task_id, ledger_key, ledger_version, complete=complete, target_id=target_id)
 
-    if complete and uses_host:
+    if complete and effective_host:
         try:
             from tools.skill_manager_guards import mark_background_review_skill_read
             mark_background_review_skill_read(Path(resolved_str))
@@ -874,26 +972,44 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
             or _check_approval_required_write(paths, task_id))
 
 
+def _ledger_staleness_warning(
+    task_id: str,
+    ledger_key: str,
+    current_versions: dict[str, file_state.Version | None] | None,
+    target_id: str,
+) -> str | None:
+    if current_versions is not None:
+        ledger = file_state.get_ledger()
+        verdict = (
+            ledger.decide(task_id, ledger_key, current_versions.get(ledger_key), whole_file=False, target_id=target_id)
+            if target_id
+            else ledger.decide(task_id, ledger_key, current_versions.get(ledger_key), whole_file=False)
+        )
+        return verdict[1] if verdict is not None else None
+    return (
+        file_state.check_stale(task_id, ledger_key, target_id=target_id)
+        if target_id
+        else file_state.check_stale(task_id, ledger_key)
+    )
+
+
 def _edit_warnings(
     paths: list[str],
     path_to_resolved: dict,
     task_id: str,
     *,
     current_versions: dict[str, file_state.Version | None] | None = None,
+    path_to_ledger: dict | None = None,
+    target_id: str = "",
 ) -> list[str]:
     """One pre-edit warning per path: ledger staleness (respecting kill switch) > workspace divergence."""
     warnings: list[str] = []
-    ledger = file_state.get_ledger()
     disabled = file_state.guard_disabled()
+    ledger_map = path_to_ledger if path_to_ledger is not None else path_to_resolved
     for p in paths:
         r = path_to_resolved.get(p)
-        w: str | None = None
-        if r and not disabled:
-            if current_versions is not None:
-                verdict = ledger.decide(task_id, r, current_versions.get(r), whole_file=False)
-                w = verdict[1] if verdict is not None else None
-            else:
-                w = file_state.check_stale(task_id, r)
+        lk = ledger_map.get(p) or r
+        w = _ledger_staleness_warning(task_id, lk, current_versions, target_id) if (lk and not disabled) else None
         if not w and r:
             w = _path_resolution_warning(p, Path(r), task_id)
         if w:
@@ -907,33 +1023,43 @@ def _record_patch_ledger_writes(
     writes,
     path_to_resolved: dict,
     file_ops,
+    *,
+    path_to_ledger: dict | None = None,
+    target_id: str = "",
 ) -> set[str]:
     """Record post-patch versions in the ledger, carrying full views when pre-patch bytes were vouched."""
-    ledger = file_state.get_ledger()
-    lookup = {raw: r for raw, r in path_to_resolved.items() if r}
-    lookup.update({r: r for r in lookup.values()})
-    known: dict[str, str | None] = dict(known_sha)
-    written: dict[str, str | None] = {}
-    for path, read_sha, written_sha in writes:
-        resolved = lookup.get(path)
-        if resolved is None:
+    ledger_map = path_to_ledger if path_to_ledger is not None else path_to_resolved
+    lookup: dict[str, tuple[str, str | None]] = {}
+    for raw, r in path_to_resolved.items():
+        lk = ledger_map.get(raw) or r
+        if not lk:
             continue
-        vouched = read_sha == "" or (read_sha is not None and read_sha == known.get(resolved))
-        known[resolved] = written_sha if vouched else None
-        written[resolved] = written_sha
+        lookup[raw] = (lk, r)
+        lookup[lk] = (lk, r)
+        if r:
+            lookup[r] = (lk, r)
+    known: dict[str, str | None] = dict(known_sha)
+    written: dict[str, tuple[str | None, str | None]] = {}
+    for path, read_sha, written_sha in writes:
+        entry = lookup.get(path)
+        if entry is None:
+            continue
+        lk, resolved = entry
+        vouched = read_sha == "" or (read_sha is not None and read_sha == known.get(lk))
+        known[lk] = written_sha if vouched else None
+        written[lk] = (written_sha, resolved)
     handled: set[str] = set()
-    for resolved, written_sha in written.items():
+    for lk, (written_sha, resolved) in written.items():
         if written_sha is None:
             continue
-        handled.add(resolved)
-        after_ver = _current_version_for_ops(resolved, file_ops, expected_sha256=written_sha)
+        handled.add(lk)
+        after_ver = _current_version_for_ops(resolved or lk, file_ops, expected_sha256=written_sha, target_id=target_id)
         if after_ver is None:
-            ledger.invalidate(task_id, resolved)
-            continue
-        if known[resolved] is not None:
-            ledger.wrote(task_id, resolved, after_ver)
+            _ledger_invalidate(task_id, lk, target_id=target_id)
+        elif known[lk] is not None:
+            _ledger_wrote(task_id, lk, after_ver, target_id=target_id)
         else:
-            ledger.note_blind_patch(task_id, resolved, after_ver)
+            _ledger_note_blind_patch(task_id, lk, after_ver, target_id=target_id)
     return handled
 
 
@@ -946,22 +1072,25 @@ def _note_edited(
     file_ops=None,
     expected_sha256_by_resolved: dict[str, str | None] | None = None,
     already_recorded: set[str] | None = None,
+    path_to_ledger: dict | None = None,
+    target_id: str = "",
 ) -> None:
     """Post-success bookkeeping: verification-stale marker, dedup invalidation, and ledger writes."""
     _mark_verification_stale(task_id, [path_to_resolved.get(p) or p for p in paths], session_id=session_id)
-    ledger = file_state.get_ledger()
     skip = already_recorded or set()
+    ledger_map = path_to_ledger if path_to_ledger is not None else path_to_resolved
     for p in paths:
         _invalidate_dedup_for_path(p, task_id)
         resolved = path_to_resolved.get(p)
-        if not resolved or resolved in skip:
+        lk = ledger_map.get(p) or resolved
+        if not lk or lk in skip:
             continue
-        expected_sha = (expected_sha256_by_resolved or {}).get(resolved)
-        after_ver = _current_version_for_ops(resolved, file_ops, expected_sha256=expected_sha)
+        expected_sha = (expected_sha256_by_resolved or {}).get(resolved) if resolved else None
+        after_ver = _current_version_for_ops(resolved or lk, file_ops, expected_sha256=expected_sha, target_id=target_id)
         if after_ver is not None:
-            ledger.wrote(task_id, resolved, after_ver)
+            _ledger_wrote(task_id, lk, after_ver, target_id=target_id)
         elif expected_sha is not None:
-            ledger.invalidate(task_id, resolved)
+            _ledger_invalidate(task_id, lk, target_id=target_id)
 
 
 # Whole-file rewrite hint: an overwrite of an existing file this large whose new content keeps at least
@@ -1035,20 +1164,27 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
         # Resolution failure falls back to the legacy unlocked path (the write
         # still proceeds; the per-task staleness check still runs).
         _resolved = _resolve_or_none(path, task_id)
+        _target_id, _is_windows = file_state.resolve_target_for_task(task_id)
+        _ledger_key = _ledger_path_for(path, _resolved, _target_id, _is_windows, task_id)
         path_to_resolved = {path: _resolved}
+        path_to_ledger = {path: _ledger_key}
         with ExitStack() as _lock:
-            if _resolved:
-                _lock.enter_context(file_state.lock_path(_resolved))
+            if _ledger_key:
+                _lock.enter_context(_ledger_lock_ctx(_ledger_key, _target_id))
             file_ops = _get_file_ops(task_id)
-            current_ver = _current_version_for_ops(_resolved, file_ops)
-            blocker = _stale_overwrite_blocker(path, _resolved, task_id, current_version=current_ver)
+            current_ver = _current_version_for_ops(_resolved, file_ops, target_id=_target_id)
+            blocker = _stale_overwrite_blocker(
+                path, _ledger_key, task_id, current_version=current_ver, target_id=_target_id or None,
+            )
             if blocker:
                 return json.dumps(_stale_write_refusal(path, blocker, _resolved), ensure_ascii=False)
             warnings = _edit_warnings(
                 [path],
                 path_to_resolved,
                 task_id,
-                current_versions={_resolved: current_ver} if _resolved else None,
+                current_versions={_ledger_key: current_ver} if _ledger_key else None,
+                path_to_ledger=path_to_ledger,
+                target_id=_target_id,
             )
             rewrite_hint = _whole_file_rewrite_hint(task_id, _resolved, content)
             result = file_ops.write_file(_resolved or path, content)
@@ -1061,8 +1197,8 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
                 result_dict["resolved_path"] = _resolved
             if result_dict.get("error"):
                 _invalidate_dedup_for_path(path, task_id)
-                if _resolved:
-                    file_state.get_ledger().invalidate(task_id, _resolved)
+                if _ledger_key:
+                    _ledger_invalidate(task_id, _ledger_key, target_id=_target_id)
             else:
                 if _resolved:
                     result_dict["files_modified"] = [_resolved]
@@ -1075,6 +1211,8 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
                     expected_sha256_by_resolved=(
                         {_resolved: getattr(result, "_content_sha256", None)} if _resolved else None
                     ),
+                    path_to_ledger=path_to_ledger,
+                    target_id=_target_id,
                 )
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
@@ -1114,6 +1252,20 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
+def _patch_current_versions(
+    path_to_resolved: dict[str, Optional[str]],
+    path_to_ledger: dict[str, Optional[str]],
+    file_ops,
+    target_id: str,
+) -> dict[str, file_state.Version | None]:
+    versions: dict[str, file_state.Version | None] = {}
+    for raw, resolved in path_to_resolved.items():
+        lk = path_to_ledger.get(raw) or resolved
+        if lk and lk not in versions:
+            versions[lk] = _current_version_for_ops(resolved or lk, file_ops, target_id=target_id)
+    return versions
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1149,18 +1301,23 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         # the same order). An unresolvable path is simply not locked.
         _path_to_resolved: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id) for _p in _paths_to_check}
         _path_to_entry: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id, entry=True) for _p in _entry_paths}
+        _target_id, _is_windows = file_state.resolve_target_for_task(task_id)
+        _path_to_ledger = _ledger_map_for(_path_to_resolved, _target_id, _is_windows, task_id)
+        _entry_to_ledger = _ledger_map_for(_path_to_entry, _target_id, _is_windows, task_id)
         with ExitStack() as _locks:
-            for _r in sorted({_r for _r in (*_path_to_resolved.values(), *_path_to_entry.values()) if _r}):
-                _locks.enter_context(file_state.lock_path(_r))
+            for _r in sorted({_r for _r in (*_path_to_ledger.values(), *_entry_to_ledger.values()) if _r}):
+                _locks.enter_context(_ledger_lock_ctx(_r, _target_id))
             file_ops = _get_file_ops(task_id)
-            _current_versions = {
-                _r: _current_version_for_ops(_r, file_ops)
-                for _r in {r for r in _path_to_resolved.values() if r}
-            }
+            _current_versions = _patch_current_versions(_path_to_resolved, _path_to_ledger, file_ops, _target_id)
             stale_warnings = _edit_warnings(
-                _paths_to_check, _path_to_resolved, task_id, current_versions=_current_versions
+                _paths_to_check,
+                _path_to_resolved,
+                task_id,
+                current_versions=_current_versions,
+                path_to_ledger=_path_to_ledger,
+                target_id=_target_id,
             )
-            _known = file_state.get_ledger().known_sha256(task_id, _current_versions)
+            _known = _ledger_known_sha256(task_id, _current_versions, target_id=_target_id)
 
             if shape is PatchShape.REPLACE:
                 if not path:
@@ -1185,7 +1342,13 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
                 if len(_resolved_modified) == 1:
                     result_dict["resolved_path"] = _resolved_modified[0]
                 _recorded = _record_patch_ledger_writes(
-                    task_id, _known, getattr(result, "_writes", ()), _path_to_resolved, file_ops
+                    task_id,
+                    _known,
+                    getattr(result, "_writes", ()),
+                    _path_to_resolved,
+                    file_ops,
+                    path_to_ledger=_path_to_ledger,
+                    target_id=_target_id,
                 )
                 _note_edited(
                     task_id,
@@ -1194,6 +1357,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
                     session_id,
                     file_ops=file_ops,
                     already_recorded=_recorded,
+                    path_to_ledger=_path_to_ledger,
+                    target_id=_target_id,
                 )
                 _reset_patch_failures(task_id, [_r for _r in _path_to_resolved.values() if _r])
         # old_string-not-found hint. Failure escalation is tracked for

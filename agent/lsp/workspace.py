@@ -128,6 +128,24 @@ def nearest_root(
     return None
 
 
+def is_shared_root(root: str) -> bool:
+    """Never give a server the whole home or the shared scratch tree, even via an alias.
+
+    Check outside the Git cache: a gateway can serve several homes. A checkout *inside*
+    scratch is fine; a stray .git in scratch itself would index every unrelated job.
+    """
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+
+    candidate = Path(os.path.realpath(root))
+    home = Path(os.path.realpath(Path.home()))
+    if candidate == home or candidate in home.parents:
+        return True
+    for base in {get_hermes_home(), get_default_hermes_root()}:
+        if any(candidate == Path(os.path.realpath(path)) for path in (base, base / "cache", base / "cache" / "scratch")):
+            return True
+    return False
+
+
 def resolve_workspace_for_file(file_path: str, *, cwd: Optional[str] = None) -> tuple[Optional[str], bool]:
     """Return ``(workspace_root, gated_in)`` for a file.  The cwd's worktree wins when the file is
     inside it; otherwise the file's own worktree is the fallback anchor (monorepos / unrelated
@@ -140,10 +158,10 @@ def resolve_workspace_for_file(file_path: str, *, cwd: Optional[str] = None) -> 
         # there is simply no cwd anchor — fall through to the file's own worktree.
         cwd_anchor = None
     cwd_root = find_git_worktree(cwd_anchor) if cwd_anchor else None
-    if cwd_root is not None and is_inside_workspace(file_path, cwd_root):
+    if cwd_root is not None and is_inside_workspace(file_path, cwd_root) and not is_shared_root(cwd_root):
         return cwd_root, True
     file_root = find_git_worktree(file_path)
-    if file_root is not None:
+    if file_root is not None and not is_shared_root(file_root):
         return file_root, True
     return None, False
 

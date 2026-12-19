@@ -2321,7 +2321,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
     # dormant and the in-process syntax check is the only tier.
     "lsp": {
-        "enabled": True,  # False disables the whole subsystem: no servers, no event loop, no cost.
+        "enabled": False,  # Opt in before starting language servers, even when already installed.
         # document = wait up to wait_timeout seconds for the current file's diagnostics; full = also
         # request workspace-wide diagnostics (slower).
         "wait_mode": "document",
@@ -2651,7 +2651,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 59,  # Config schema version - bump this when adding new required fields
+    "_config_version": 60,  # Config schema version - bump this when adding new required fields
 }
 
 

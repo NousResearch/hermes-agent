@@ -24,6 +24,23 @@ def _clear():
     clear_cache()
 
 
+def test_shared_scratch_is_not_a_project_but_its_checkouts_are(tmp_path, monkeypatch):
+    home = tmp_path / "profile"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    scratch = home / "cache" / "scratch"
+    (scratch / ".git").mkdir(parents=True)
+    task = scratch / "task"
+    task.mkdir()
+    target = task / "probe.py"
+    target.touch()
+    assert resolve_workspace_for_file(str(target), cwd=str(scratch)) == (None, False)
+    repo = task / "repo"
+    (repo / ".git").mkdir(parents=True)
+    source = repo / "main.py"
+    source.touch()
+    assert resolve_workspace_for_file(str(source), cwd=str(scratch)) == (str(repo), True)
+
+
 def test_find_git_worktree_finds_dotgit(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()

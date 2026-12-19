@@ -1,0 +1,25 @@
+name: shotbase
+title: Shotbase
+repo: https://github.com/Shotbase/shotbase-skills
+sha: 259817ffeb472d1b4c00f932be126925612c9b77
+description: >-
+  Capture Mac windows, annotate screenshots and edit recordings for review.
+  Requires a separately installed MCP-enabled Shotbase Mac app in Applications
+  (review build 35 or later with MCP support). The shell launcher runs the
+  installed app locally. Tools depend on the app version and can access windows,
+  projects and exports. Web Capture sends URLs to a rendering service.
+  Sharing uploads media using the signed-in Shotbase account and makes it
+  available to anyone with the link.
+maintainer: Shotbase
+tier: community
+category: tools
+docs_url: https://github.com/Shotbase/shotbase-skills#hermes-agent
+requires_hermes: ">=0.21.6"
+version: "0.1.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

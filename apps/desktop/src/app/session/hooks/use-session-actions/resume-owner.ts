@@ -172,7 +172,8 @@ export function takeWarmSessionCache(
   storedSessionId: string,
   runtimeIdByStoredSessionId: Map<string, string>,
   sessionStateByRuntimeId: Map<string, ClientSessionState>,
-  requestedOwner: SessionProfileRoute | undefined
+  requestedOwner: SessionProfileRoute | undefined,
+  hasPaintedTranscript: boolean
 ): { runtimeId: string; state: ClientSessionState } | null {
   const runtimeId = runtimeIdByStoredSessionId.get(storedSessionId)
   const state = runtimeId ? sessionStateByRuntimeId.get(runtimeId) : undefined
@@ -190,6 +191,12 @@ export function takeWarmSessionCache(
   }
 
   if (requestedOwner && !sessionOwnerMatchesRoute(state.owner ?? runtimeSessionOwner(runtimeId), requestedOwner)) {
+    return null
+  }
+
+  // A session.info heartbeat can create a metadata-only slice while detached.
+  // Check the cache before grafting pending rows makes it look populated.
+  if (hasPaintedTranscript && !state.messages.length) {
     return null
   }
 

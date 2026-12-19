@@ -1146,10 +1146,10 @@ export function useSessionActions({
 
       clearResumeLatches(storedSessionId)
 
-      // A warm cache entry is only trustworthy when it still BELONGS to the
-      // session and owner being resumed (#89696 / twin stored ids across owners).
-      const takeWarmCache = () =>
-        takeWarmSessionCache(storedSessionId, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current, capturedOwner)
+      const takeWarmCache = () => takeWarmSessionCache(
+        storedSessionId, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current,
+        capturedOwner, keepsPaintedTranscript && $messages.get().length > 0
+      )
 
       // The selection moved above, but a warm runtime is only (re)bound after
       // the awaits below. Until then the foreground may stay on a runtime only

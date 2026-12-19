@@ -1,6 +1,6 @@
 name: aipcs
 repo: https://github.com/randallcmark/aipcs-mcp
-sha: c624289c582856143da24af037a8e9c9e80b55b2
+sha: 047a4c370497b01ad1d8c38550ee5fc8689760d4
 subdir: integrations/hermes
 description: Record, revise, and recall structured project decisions with exact fields and revision history.
 maintainer: randallcmark

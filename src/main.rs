@@ -421,7 +421,7 @@ pub(crate) enum SkillsHubCommand {
         /// Restrict lookup to one upstream Skills Hub source.
         #[arg(long, value_enum)]
         source: Option<SkillHubSourceArgument>,
-        /// Replace an existing skill or reinstall a tracked skill.
+        /// Replace an existing skill or reinstall a tracked skill (never overrides a dangerous audit verdict).
         #[arg(long)]
         force: bool,
     },

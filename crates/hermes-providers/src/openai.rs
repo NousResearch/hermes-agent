@@ -448,6 +448,31 @@ struct PendingToolCall {
     arguments: String,
 }
 
+// Vertex/Google OpenAI-compatible thought deltas flag `content` with
+// `extra_content.google.thought: true` (or flat `extra_content.thought: true`).
+fn is_google_thought_delta(obj: &Value) -> bool {
+    let Some(extra) = obj.get("extra_content").and_then(Value::as_object) else {
+        return false;
+    };
+    if let Some(google) = extra.get("google").and_then(Value::as_object) {
+        return google.get("thought") == Some(&Value::Bool(true));
+    }
+    extra.get("thought") == Some(&Value::Bool(true))
+}
+
+fn route_google_thought(
+    obj: &Value,
+    content: String,
+    reasoning: Option<String>,
+) -> (String, Option<String>) {
+    if !content.is_empty() && is_google_thought_delta(obj) {
+        let mut combined = reasoning.unwrap_or_default();
+        combined.push_str(&content);
+        return (String::new(), Some(combined));
+    }
+    (content, reasoning)
+}
+
 fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, ProviderError> {
     let message = value
         .pointer("/choices/0/message")
@@ -459,6 +484,7 @@ fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, Pr
         .and_then(Value::as_str)
         .map(str::to_owned)
         .filter(|text| !text.is_empty());
+    let (content, reasoning) = route_google_thought(message, content, reasoning);
     let mut pending = BTreeMap::new();
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
         if calls.len() > MAX_PENDING_TOOL_CALLS {
@@ -616,13 +642,19 @@ async fn parse_stream(
                 stamp_finish_reason(&value, timing);
                 continue;
             };
-            if let Some(text) = delta.get("content").and_then(Value::as_str)
-                && !text.is_empty()
-            {
+            let reasoning_delta = delta
+                .get("reasoning_content")
+                .or_else(|| delta.get("reasoning"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|text| !text.is_empty());
+            let (content_delta, reasoning_delta) =
+                route_google_thought(delta, parse_content(delta.get("content")), reasoning_delta);
+            if !content_delta.is_empty() {
                 timing.first_output(FirstOutputKind::Text);
-                budget.charge(text.len())?;
-                content.push_str(text);
-                emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
+                budget.charge(content_delta.len())?;
+                content.push_str(&content_delta);
+                emit_chunk(stream_tx.as_ref(), timing, &content_delta, None, false).await;
             }
             if delta
                 .get("refusal")
@@ -631,13 +663,7 @@ async fn parse_stream(
             {
                 timing.refusal_finish("refusal");
             }
-            let reasoning_delta = delta
-                .get("reasoning_content")
-                .or_else(|| delta.get("reasoning"))
-                .and_then(Value::as_str);
-            if let Some(text) = reasoning_delta
-                && !text.is_empty()
-            {
+            if let Some(text) = reasoning_delta.as_deref().filter(|text| !text.is_empty()) {
                 timing.first_output(FirstOutputKind::Reasoning);
                 budget.charge(text.len())?;
                 reasoning.push_str(text);

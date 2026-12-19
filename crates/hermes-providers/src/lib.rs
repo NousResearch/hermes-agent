@@ -1008,6 +1008,194 @@ mod tests {
         assert_eq!(requests[0].body["stream_options"]["include_usage"], true);
     }
 
+    async fn openai_thought_stream(
+        delta: Value,
+        key: &str,
+    ) -> (ChatResponse, Vec<StreamChunk>, diagnostics::TurnTrace) {
+        let body = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices": [{"delta": delta}]})
+        );
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(&body)]).await;
+        let provider = openai(&server, &[key]);
+        let trace = diagnostics::TurnTrace::new("thought-delta-test");
+        let guard = diagnostics::TurnTraceGuard::from_trace(trace.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let response = diagnostics::scope_turn_trace(
+            trace.clone(),
+            provider.complete(&request(true), Some(tx)),
+        )
+        .await
+        .unwrap();
+        drop(guard);
+        let mut chunks = Vec::new();
+        while let Ok(chunk) = rx.try_recv() {
+            chunks.push(chunk);
+        }
+        (response, chunks, trace)
+    }
+
+    fn stream_text_and_reasoning(chunks: &[StreamChunk]) -> (String, String) {
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        for chunk in chunks {
+            match chunk {
+                StreamChunk::TextDelta(delta) => text.push_str(delta),
+                StreamChunk::ReasoningDelta(delta) => reasoning.push_str(delta),
+                _ => {}
+            }
+        }
+        (text, reasoning)
+    }
+
+    #[tokio::test]
+    async fn openai_stream_routes_nested_google_thought_content_to_reasoning() {
+        let delta = json!({
+            "content": "nested thought",
+            "extra_content": {"google": {"thought": true}}
+        });
+        let (response, chunks, trace) =
+            openai_thought_stream(delta, "sk-thought-nested-abcdefghijklmnop").await;
+
+        assert_eq!(response.message.content, "");
+        assert_eq!(
+            response.message.reasoning.as_deref(),
+            Some("nested thought")
+        );
+        let (text, reasoning) = stream_text_and_reasoning(&chunks);
+        assert_eq!(text, "");
+        assert_eq!(reasoning, "nested thought");
+        assert_eq!(
+            trace.recorded_first_output(),
+            Some(diagnostics::FirstOutputKind::Reasoning)
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_stream_routes_flat_google_thought_content_to_reasoning() {
+        let delta = json!({
+            "content": "flat thought",
+            "extra_content": {"thought": true}
+        });
+        let (response, chunks, trace) =
+            openai_thought_stream(delta, "sk-thought-flat-abcdefghijklmnop").await;
+
+        assert_eq!(response.message.content, "");
+        assert_eq!(response.message.reasoning.as_deref(), Some("flat thought"));
+        let (text, reasoning) = stream_text_and_reasoning(&chunks);
+        assert_eq!(text, "");
+        assert_eq!(reasoning, "flat thought");
+        assert_eq!(
+            trace.recorded_first_output(),
+            Some(diagnostics::FirstOutputKind::Reasoning)
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_stream_joins_reasoning_content_and_thought_content_in_order() {
+        for delta in [
+            json!({
+                "reasoning_content": "leading reasoning ",
+                "content": "follow-up thought",
+                "extra_content": {"google": {"thought": true}}
+            }),
+            json!({
+                "reasoning": "leading reasoning ",
+                "content": "follow-up thought",
+                "extra_content": {"google": {"thought": true}}
+            }),
+        ] {
+            let (response, chunks, trace) =
+                openai_thought_stream(delta, "sk-thought-join-abcdefghijklmnop").await;
+
+            assert_eq!(response.message.content, "");
+            assert_eq!(
+                response.message.reasoning.as_deref(),
+                Some("leading reasoning follow-up thought")
+            );
+            let (text, reasoning) = stream_text_and_reasoning(&chunks);
+            assert_eq!(text, "");
+            assert_eq!(reasoning, "leading reasoning follow-up thought");
+            assert_eq!(
+                trace.recorded_first_output(),
+                Some(diagnostics::FirstOutputKind::Reasoning)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_stream_keeps_visible_content_for_non_boolean_or_false_thought_markers() {
+        for delta in [
+            json!({
+                "content": "visible",
+                "extra_content": {"google": {"thought": "true"}}
+            }),
+            json!({
+                "content": "visible",
+                "extra_content": {"google": {"thought": false}}
+            }),
+            json!({
+                "content": "visible",
+                "extra_content": {"google": {"thought": 1}}
+            }),
+            json!({
+                "content": "visible",
+                "extra_content": {"thought": "true"}
+            }),
+            json!({
+                "content": "visible",
+                "extra_content": {"thought": false}
+            }),
+        ] {
+            let (response, chunks, trace) =
+                openai_thought_stream(delta, "sk-thought-negative-abcdefghijklmnop").await;
+
+            assert_eq!(response.message.content, "visible");
+            assert!(response.message.reasoning.is_none());
+            let (text, reasoning) = stream_text_and_reasoning(&chunks);
+            assert_eq!(text, "visible");
+            assert_eq!(reasoning, "");
+            assert_eq!(
+                trace.recorded_first_output(),
+                Some(diagnostics::FirstOutputKind::Text)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_json_routes_google_thought_content_to_reasoning() {
+        for (message, expected_reasoning) in [
+            (
+                json!({
+                    "content": "stream summary",
+                    "extra_content": {"google": {"thought": true}}
+                }),
+                "stream summary",
+            ),
+            (
+                json!({
+                    "reasoning_content": "prior ",
+                    "content": "stream summary",
+                    "extra_content": {"google": {"thought": true}}
+                }),
+                "prior stream summary",
+            ),
+        ] {
+            let response = json!({
+                "choices": [{"message": message, "finish_reason": "stop"}]
+            });
+            let server = spawn_server("/v1/chat/completions", vec![json_reply(response)]).await;
+            let provider = openai(&server, &["sk-thought-json-abcdefghijklmnop"]);
+            let result = provider.complete(&request(false), None).await.unwrap();
+
+            assert_eq!(result.message.content, "");
+            assert_eq!(
+                result.message.reasoning.as_deref(),
+                Some(expected_reasoning)
+            );
+        }
+    }
+
     #[tokio::test]
     async fn openai_sse_assembles_fragmented_tool_calls() {
         let body = concat!(

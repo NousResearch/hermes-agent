@@ -731,15 +731,17 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     if not changes:
         print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
         return 0
-    line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, args.head, changes, renames)
     try:
         ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
-        with _ty_analysis_python(args.ty_python) as ty_python:
+        # Overlap tokenization with ty, but never hold two full type graphs in memory.
+        with _ty_analysis_python(args.ty_python) as ty_python, ThreadPoolExecutor(max_workers=1) as pool:
+            context = pool.submit(_build_diff_context, repo, base_sha, args.head, changes, renames)
             head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
             base_ty = _local_base_ty(
                 repo, base_sha, ty_cmd, ty_python,
                 cacheable=args.ty_bin == "ty" and args.ty_python is None and not _has_external_ty_config(),
             )
+            line_map, base_sigs, head_sigs = context.result()
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
         return 2

@@ -1116,7 +1116,9 @@ from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
-from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
+from tools.terminal_tool_background import (
+    _YIELDED_NOTE, spawn_background_process, with_promoted_note, yield_to_background_handler,
+)
 from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
 
 
@@ -1358,14 +1360,6 @@ class _ExecPlan:
     auto_background_command: Optional[str] = None
 
 
-_PROMOTED_NOTE = (
-    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
-    "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
-    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
-    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
-)
-
-
 def _plan_execution(
     command: Any, *, task_id: Optional[str], timeout: Optional[int],
     background: bool, _host_local: bool,
@@ -1456,29 +1450,6 @@ def _plan_execution(
         backends=frozenset({env_type}) if _host_local else _task_backends(env_type, overrides),
         promoted_from_foreground_timeout=promoted, auto_background_command=auto_bg,
     )
-
-
-_PROMOTED_NOTE_WAIT_ONLY = (
-    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
-    "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
-    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
-    "repeating the wait while it runs, and never spin on action=\"poll\"."
-)
-
-
-def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
-    """Attach the foreground->background promotion note to a spawn result (unchanged on error). The
-    note only promises a notification when the spawn actually kept notify_on_complete (finite sessions
-    such as one-shot runners cannot route one back; the spawn already said so and cleared the flag)."""
-    try:
-        data = json.loads(result_json)
-    except (TypeError, ValueError):
-        return result_json
-    if not isinstance(data, dict) or data.get("error"):
-        return result_json
-    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
-    data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
-    return json.dumps(data, ensure_ascii=False)
 
 
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
@@ -1592,7 +1563,8 @@ def _run_foreground(
         return json.dumps({
             "output": result.get("output", ""), "exit_code": None, "error": None,
             "status": "yielded_to_background", "session_id": result["yielded_session_id"],
-            "pid": result.get("pid"), "notify_on_complete": True, "note": _YIELDED_NOTE,
+            "pid": result.get("pid"), "note": _YIELDED_NOTE,
+            **result.get("notification_receipt", {"notify_on_complete": False}),
             **({"cwd_fallback": note} if (note := _cwd_fallback_note(result.get("cwd_fallback"))) else {}),
         }, ensure_ascii=False)
     if metered:
@@ -1799,7 +1771,7 @@ def terminal_tool(
                     auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
                 )
                 if plan.promoted_from_foreground_timeout is not None:
-                    result = _with_promoted_note(result, plan.promoted_from_foreground_timeout)
+                    result = with_promoted_note(result, plan.promoted_from_foreground_timeout, FOREGROUND_MAX_TIMEOUT)
                 return _metered(None if _host_local else plan, result)
             return _metered(None if _host_local else plan, _run_foreground(
                 command, env, plan,

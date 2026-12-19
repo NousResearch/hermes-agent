@@ -63,6 +63,7 @@ gateway:
     current_label: "Reatha: `{model}` ar {provider}"
     current_tag: " (reatha)"
     more_models_suffix: " (+{count} eile)"
+    picker_unavailable: "Níl an roghnóir idirghníomhach samhlacha ar fáil ar an ardán seo. Athraigh an tsamhail le hordú:"
     usage_switch_model: "`/model <name>` — athraigh an tsamhail"
     usage_switch_provider: "`/model <name> --provider <slug>` — athraigh an soláthraí"
     usage_persist: "`/model <name> --global` — coinnigh"

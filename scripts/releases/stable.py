@@ -1403,7 +1403,7 @@ def gate(required: list[str], env: dict, run=output, *, read_log=None) -> None:
                          or (red and env.get("FAILURE_REPORT_DIR"))):
         recorded = waiver.read(env["GITHUB_REPOSITORY"], env["RELEASE_CLAIM_TAG"], env["RELEASE_COMMIT"], run)
         rows = waiver.latest_rows(env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], run)
-        jobs = {row["name"]: row.get("conclusion") for row in rows}
+        jobs = failure_report.conclusions(rows)
         needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]), jobs)
         if env.get("FAILURE_REPORT_DIR"):
             _failure_report(env, rows, jobs, recorded, read_log=read_log)

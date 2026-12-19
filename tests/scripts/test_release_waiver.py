@@ -31,13 +31,16 @@ def _waiver(**overrides) -> dict:
             **overrides}
 
 
-def _github(waivers: list[dict], *, commit: str = COMMIT, failed: tuple[str, ...] = (LEG,)):
-    """``gh api`` answering the git refs API for the claim's waiver tags, and the run's jobs."""
+def _github(waivers: list[dict], *, commit: str = COMMIT, failed: tuple[str, ...] = (LEG,),
+            steps: dict[str, list[dict]] | None = None):
+    """``gh api`` answering the git refs API for the claim's waiver tags, and the run's jobs
+    (``steps``: a job's step results, as the real listing carries them)."""
     def run(argv):
         assert argv[:2] == ["gh", "api"], argv
         if argv[2] == "--paginate" and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
             # A leg per OS passed beside them: auto-waive never empties a platform's update coverage.
-            return "".join(json.dumps({"name": name, "conclusion": "failure" if name in failed else "success"}) + "\n"
+            return "".join(json.dumps({"name": name, "conclusion": "failure" if name in failed else "success",
+                                       **({"steps": (steps or {})[name]} if name in (steps or {}) else {})}) + "\n"
                            for name in dict.fromkeys((*failed, *_source_legs(""))))
         if "/git/matching-refs/tags/waived-rc.1-v0.22.1-" in argv[2]:
             return json.dumps([{"ref": f"refs/tags/waived-rc.1-v0.22.1-{n}",
@@ -49,7 +52,7 @@ def _github(waivers: list[dict], *, commit: str = COMMIT, failed: tuple[str, ...
 
 
 def _gate(tmp_path, results: dict, waivers: list[dict] | None, *, commit: str = COMMIT,
-          failed: tuple[str, ...] = (LEG,)):
+          failed: tuple[str, ...] = (LEG,), steps: dict[str, list[dict]] | None = None):
     """The gate over REQUIRED; ``waivers`` None means the workflow names no claim."""
     needs = {name: {"result": results.get(name, "success")} for name in REQUIRED}
     env = {"RELEASE_NEEDS": json.dumps(needs), "LANES": json.dumps(lane_set.flags(lane_set.DEFAULT)),
@@ -60,7 +63,8 @@ def _gate(tmp_path, results: dict, waivers: list[dict] | None, *, commit: str = 
     def no_lookup(argv):
         raise AssertionError(f"the gate looked up waivers it had no reason to read: {argv}")
 
-    stable.gate(REQUIRED, env, run=no_lookup if waivers is None else _github(waivers, commit=commit, failed=failed))
+    stable.gate(REQUIRED, env, run=no_lookup if waivers is None else _github(waivers, commit=commit, failed=failed,
+                                                                             steps=steps))
 
 
 def test_a_red_test_leg_is_auto_waived_and_a_red_build_still_blocks(tmp_path):
@@ -89,6 +93,29 @@ def test_a_red_test_leg_is_auto_waived_and_a_red_build_still_blocks(tmp_path):
     # A waiver tag that is not on the claim's commit is refused, not trusted.
     with pytest.raises(ValueError, match="does not point at"):
         _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], commit="d" * 40)
+
+
+def _leg_steps(failed: str) -> list[dict]:
+    """A test leg's step results with ``failed`` as its red step: every step after it skipped."""
+    names = ["Set up job", "Checkout code", "Set up locked Python and test dependencies", "Run tests", "Complete job"]
+    at = names.index(failed)
+    return [{"name": name, "conclusion": "success" if index < at or name == "Complete job"
+             else "failure" if index == at else "skipped"} for index, name in enumerate(names)]
+
+
+@pytest.mark.parametrize("setup", ["Checkout code", "Set up locked Python and test dependencies"])
+def test_a_leg_whose_setup_step_failed_never_ran_its_tests_so_only_a_person_can_waive_it(tmp_path, setup):
+    summary = tmp_path / "summary.md"
+    # Setup failed and the test step was skipped: no test ran, so nothing auto-waives it.
+    with pytest.raises(ValueError, match="install-e2e=failure"):
+        _gate(tmp_path, {"install-e2e": "failure"}, [], steps={LEG: _leg_steps(setup)})
+    assert f"NOT auto-waived, a setup step failed, so these legs never ran their tests: {LEG}" in summary.read_text()
+    # The same leg whose test step ran and failed is an executed test red: auto-waived as before.
+    _gate(tmp_path, {"install-e2e": "failure"}, [], steps={LEG: _leg_steps("Run tests")})
+    assert "install-e2e: failure AUTO-WAIVED (1 failed test leg" in summary.read_text()
+    # A person who read the red may still waive the setup-failed leg by name.
+    _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], steps={LEG: _leg_steps(setup)})
+    assert "WAIVED install-e2e: failure waived" in summary.read_text()
 
 
 def _source_legs(result: str) -> dict[str, str]:

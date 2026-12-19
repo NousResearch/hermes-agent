@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Speech-to-text transcription used by the gateway for voice messages.
 
-Built-in providers: local (faster-whisper, default/free), local_command, groq, openai
-(also serves the managed ``nous`` selection), mistral, xai, elevenlabs, deepinfra; plus
+Built-in providers: local (faster-whisper, the free default), local_command, groq, openai
+(also serves the managed ``nous`` selection), mistral, xai, elevenlabs, deepinfra, gemini; plus
 user-declared command providers and plugin providers. ``transcribe_audio(path)`` returns
 ``{"success", "transcript", "error"?, "provider"?}``. This module owns provider resolution,
 the dispatcher and the cached local model + idle-unload state; backends live in
@@ -24,7 +24,7 @@ from typing import Optional, Dict, Any
 from tools.tool_backend_helpers import read_selection
 from utils import is_truthy_value
 from speech.transcription.settings import (
-    BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS, DEFAULT_ELEVENLABS_STT_MODEL,
+    BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS, DEFAULT_ELEVENLABS_STT_MODEL, DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_GROQ_STT_MODEL, DEFAULT_LOCAL_MODEL, DEFAULT_MISTRAL_STT_MODEL, DEFAULT_PROVIDER,
     DEFAULT_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV,
     normalize_xai_stt_model, _error_result, _get_stt_section, _ok_result)
@@ -34,14 +34,14 @@ from speech.transcription.audio import (
 from speech.transcription.chunking import exceeds_upload_limit, transcribe_oversized, upload_limit
 from speech.transcription.local import (
     _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
-    _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model,
+    _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model, mark_cuda_unusable,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
     build_local_transcribe_kwargs, lazy_install_failure)
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
-    _transcribe_elevenlabs, _transcribe_groq, _transcribe_mistral, _transcribe_openai,
-    _transcribe_xai, unset_openai_audio_route)
+    _transcribe_elevenlabs, _transcribe_gemini, _transcribe_groq, _transcribe_mistral, _transcribe_openai,
+    _transcribe_xai)
 from speech.transcription.command import (
     _apply_pre_transcription_hook, _dispatch_to_plugin_provider, _enforce_prompt_length_limit,
     _resolve_command_stt_provider_config, _transcribe_command_stt, _unregistered_stt_provider_error)
@@ -127,8 +127,17 @@ def _openai_audio_unavailable_reason() -> Optional[str]:
         return str(exc)
 
 
-def _has_openai_audio_backend() -> bool:
-    return _openai_audio_unavailable_reason() is None
+def _nous_stt_ready() -> bool:
+    """Passive: is this profile signed in to a Nous account entitled to managed speech-to-text?
+    The check every managed voice route shares (``nous_route_readiness``: no refresh, no request);
+    fails closed."""
+    # health: allow PLC0415 -- the gateway module pulls in auth; only resolution asks
+    from tools.managed_tool_gateway import nous_route_readiness
+    try:
+        return nous_route_readiness("openai-audio").ready
+    except Exception:  # an unreadable account is "not signed in": the free local default runs
+        logger.debug("Nous account unreadable for STT resolution", exc_info=True)
+        return False
 
 
 def _is_local_stt_provider(provider: str) -> bool:
@@ -143,13 +152,6 @@ def _has_key(env_var: str, provider: str, *, needs_openai: bool = False, needs_m
         sdk_ok = (not needs_openai or _HAS_OPENAI) and (not needs_mistral or _HAS_MISTRAL)
         return sdk_ok and bool(_resolve_provider_key(env_var, provider))
     return probe
-
-
-def _has_xai_stt_credentials_quietly() -> bool:
-    try:
-        return _has_xai_stt_credentials()
-    except Exception:
-        return False
 
 
 def _resolve_explicit_openai() -> str:
@@ -212,32 +214,20 @@ def _local_stt_unavailable() -> str:
     reason = lazy_install_failure()
     return f"Local Whisper couldn't be set up: {reason}" if reason else LOCAL_STT_NOT_INSTALLED
 
-# Cloud providers in AUTO-DETECT priority order:
-#   name -> (explicit-selection probe, auto-detect probe, explicit-selection reason, auto-detect log)
-# The probes differ only for openai (explicit has its own resolver in _EXPLICIT_RESOLVERS;
-# auto-detect also requires the SDK) and xai (auto-detect must never raise). DeepInfra is
-# LAST so a DEEPINFRA_API_KEY set for chat never displaces an xAI/ElevenLabs auto-selection.
-# Mistral only auto-selects when the SDK is present — no lazy-install during passive
-# auto-detection (explicit ``provider: mistral`` installs on first use).
+def _has_gemini_key() -> bool:
+    return bool(_resolve_provider_key("GEMINI_API_KEY", "gemini") or _resolve_provider_key("GOOGLE_API_KEY", "gemini"))
+
+# Cloud providers run only when EXPLICITLY picked (autodetect never bills an API key):
+#   name -> (selection probe, reason shown when the pick can't run). openai has its own resolver.
 _CLOUD_PROVIDER_SPECS = {
-    "groq": (_has_groq_key, _has_groq_key,
-             f"Groq speech-to-text needs GROQ_API_KEY. {_SETUP_HINT}",
-             "No local STT available, using Groq Whisper API"),
-    "openai": (None, lambda: _HAS_OPENAI and _has_openai_audio_backend(),
-               None,
-               "No local STT available, using OpenAI Whisper API"),
-    "mistral": (_has_mistral_key, _has_mistral_key,
-                f"Mistral speech-to-text needs MISTRAL_API_KEY (and the mistralai package). {_SETUP_HINT}",
-                "No local STT available, using Mistral Voxtral Transcribe API"),
-    "xai": (_has_xai_stt_credentials, _has_xai_stt_credentials_quietly,
-            f"xAI speech-to-text needs an xAI sign-in or XAI_API_KEY. {_SETUP_HINT}",
-            "No local STT available, using xAI Grok STT API"),
-    "elevenlabs": (_has_elevenlabs_key, _has_elevenlabs_key,
-                   f"ElevenLabs speech-to-text needs ELEVENLABS_API_KEY. {_SETUP_HINT}",
-                   "No local STT available, using ElevenLabs Scribe STT API"),
-    "deepinfra": (_has_deepinfra_key, _has_deepinfra_key,
-                  f"DeepInfra speech-to-text needs DEEPINFRA_API_KEY. {_SETUP_HINT}",
-                  "No local STT available, using DeepInfra Whisper API")}
+    "groq": (_has_groq_key, f"Groq speech-to-text needs GROQ_API_KEY. {_SETUP_HINT}"),
+    "openai": (None, None),
+    "mistral": (_has_mistral_key,
+                f"Mistral speech-to-text needs MISTRAL_API_KEY (and the mistralai package). {_SETUP_HINT}"),
+    "xai": (_has_xai_stt_credentials, f"xAI speech-to-text needs an xAI sign-in or XAI_API_KEY. {_SETUP_HINT}"),
+    "elevenlabs": (_has_elevenlabs_key, f"ElevenLabs speech-to-text needs ELEVENLABS_API_KEY. {_SETUP_HINT}"),
+    "deepinfra": (_has_deepinfra_key, f"DeepInfra speech-to-text needs DEEPINFRA_API_KEY. {_SETUP_HINT}"),
+    "gemini": (_has_gemini_key, f"Gemini speech-to-text needs GEMINI_API_KEY or GOOGLE_API_KEY. {_SETUP_HINT}")}
 
 # Explicit selections whose resolution is more than a probe + warning.
 _EXPLICIT_RESOLVERS = {
@@ -255,7 +245,7 @@ def _resolve_explicit_provider(provider: str) -> str:
     spec = _CLOUD_PROVIDER_SPECS.get(provider)
     if spec is None or spec[0] is None or spec[0]():
         return provider
-    logger.warning(spec[2])
+    logger.warning(spec[1])
     return "none"
 
 
@@ -276,21 +266,17 @@ def _explicit_stt_selection(stt_config: dict) -> Optional[str]:
 
 
 def _get_provider(stt_config: dict) -> str:
-    """Which STT provider to use: an explicit ``stt.provider`` is honoured (no silent cloud
-    fallback); otherwise auto-detect local > groq > openai > mistral > xai > elevenlabs > deepinfra."""
+    """Which STT provider to use: an explicit ``stt.provider`` is honoured (no silent fallback).
+    Unset is the free default: Nous managed STT when this profile is signed in to an entitled Nous
+    account, else local Whisper. An API key alone (Groq, OpenAI, ...) never selects its paid API."""
     if not is_stt_enabled(stt_config):
         return "none"
     explicit = _explicit_stt_selection(stt_config)
     if explicit is not None:
         return _resolve_explicit_provider(explicit)
-    backend = _detect_local_backend()
-    if backend:
-        return backend
-    for name, (_probe, available, _warning, message) in _CLOUD_PROVIDER_SPECS.items():
-        if available():
-            logger.info(message)
-            return name
-    return "none"
+    if _HAS_OPENAI and _nous_stt_ready():
+        return "openai"  # the managed route: _resolve_openai_audio_client_config's unset rung
+    return _detect_local_backend() or "none"
 
 
 def _local_stt_installable() -> bool:
@@ -324,9 +310,8 @@ def auto_stt_provider(stt_config: dict) -> Optional[str]:
     if not is_stt_enabled(stt_config):
         return "disabled"
     provider = _action_provider(stt_config)
-    if provider == "openai":
-        return unset_openai_audio_route(stt_config.get("openai") or {})
-    return provider
+    # Unset only resolves to openai through the managed gateway, so the picker row is Nous.
+    return "nous" if provider == "openai" else provider
 
 
 # ---- Provider: local (faster-whisper) -----------------------------------
@@ -455,8 +440,7 @@ def _transcribe_local(
             # cached model, reload on CPU and retry once, else every later message fails.
             if not _looks_like_cuda_lib_error(exc):
                 raise
-            logger.warning("faster-whisper CUDA runtime failed mid-transcribe (%s) — "
-                           "evicting cached model and retrying on CPU (int8).", exc)
+            mark_cuda_unusable(exc)
             model = _replace_cached_model_on_cpu(model_name)
             segments, info = model.transcribe(file_path, **transcribe_kwargs)
             segments = list(segments)
@@ -483,19 +467,21 @@ def _read_block_error(file_path: str) -> Optional[dict[str, Any]]:
 
 
 def _transcribe_prepared_audio(
-    file_path: str, model: Optional[str] = None, source: Optional[str] = None) -> dict[str, Any]:
+    file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
+    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
     """Transcribe a validated audio file with the configured STT provider. ``model`` overrides the
     config default; ``source`` is a caller-surface label (``"gateway"``, ``"voice_mode"``) forwarded
-    to the ``pre_transcription`` hook only."""
+    to the ``pre_transcription`` hook only. ``route`` is a ``(provider, stt config)`` pair the caller
+    already checked, used instead of resolving the profile's config again."""
     # Validate before provider resolution so invalid files can't trigger provider setup
     # or lazy installation; the remote-upload size cap applies to non-local only.
     error = _read_block_error(file_path) or _validate_audio_file(file_path, enforce_size_limit=False)
     if error:
         return error
-    stt_config = _load_stt_config()
+    provider, stt_config = route or (None, _load_stt_config())
     if not is_stt_enabled(stt_config):
         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
-    provider = _action_provider(stt_config)
+    provider = provider or _action_provider(stt_config)
     remote = not _is_local_stt_provider(provider)
     with ExitStack() as cleanup:
         # Never overwrite a neighboring WAV or leave converted voice notes behind.
@@ -536,7 +522,8 @@ _BUILTIN_MODEL_KEYS = {
     "mistral": ("mistral", "model", DEFAULT_MISTRAL_STT_MODEL, False),
     "xai": ("xai", "model", "", True),  # blank -> normalize_xai_stt_model resolves env/default
     "elevenlabs": ("elevenlabs", "model_id", DEFAULT_ELEVENLABS_STT_MODEL, False),
-    "deepinfra": ("deepinfra", "model", "", True)}
+    "deepinfra": ("deepinfra", "model", "", True),
+    "gemini": ("gemini", "model", DEFAULT_GEMINI_STT_MODEL, True)}
 
 
 def _builtin_model_name(provider: str, stt_config: dict[str, Any], model: Optional[str]) -> str:
@@ -611,22 +598,21 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
             return _error_result(reason)
     if explicit in ("local", "local_command"):
         return _error_result(_local_stt_unavailable(), provider="local")
-    reason = (_CLOUD_PROVIDER_SPECS.get(explicit or "") or (None, None, None))[2]
+    reason = (_CLOUD_PROVIDER_SPECS.get(explicit or "") or (None, None))[1]
     if reason:
         return _error_result(reason, provider=explicit)
     return _error_result(
-        "No STT provider available. Install faster-whisper for free local "
-        f"transcription, configure {LOCAL_STT_COMMAND_ENV} or install a local whisper CLI, "
-        "set GROQ_API_KEY for free Groq Whisper, set MISTRAL_API_KEY for Mistral "
-        "Voxtral Transcribe, configure xAI OAuth or set XAI_API_KEY for xAI Grok STT, "
-        "set ELEVENLABS_API_KEY for ElevenLabs Scribe, or set VOICE_TOOLS_OPENAI_KEY "
-        "or OPENAI_API_KEY for the OpenAI Whisper API.")
+        "No STT provider available: Local Whisper (faster-whisper) can't be installed here. "
+        f"Configure {LOCAL_STT_COMMAND_ENV} or a local whisper CLI, sign in to Nous Portal, or pick "
+        f"a cloud provider (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini). {_SETUP_HINT}")
 
 
 def transcribe_audio(
-    file_path: str, model: Optional[str] = None, source: Optional[str] = None) -> dict[str, Any]:
+    file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
+    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
     """Validate, preprocess supported inputs, and dispatch transcription. ``source`` is a caller-surface
-    label (``"gateway"``, ``"voice_mode"``) forwarded to the ``pre_transcription`` hook only."""
+    label (``"gateway"``, ``"voice_mode"``) forwarded to the ``pre_transcription`` hook only; ``route``
+    pins a checked ``(provider, stt config)`` pair (see :func:`_transcribe_prepared_audio`)."""
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("transcription", "Transcription"):
         return {"success": False, "transcript": "", "error": refusal}
@@ -645,7 +631,7 @@ def transcribe_audio(
         return prep_error or _error_result("Audio preprocessing did not produce a file for transcription.")
     try:
         return (_validate_audio_file(prepared_path, enforce_size_limit=False)
-                or _transcribe_prepared_audio(prepared_path, model, source))
+                or _transcribe_prepared_audio(prepared_path, model, source, route=route))
     finally:
         if cleanup_dir:
             shutil.rmtree(cleanup_dir, ignore_errors=True)

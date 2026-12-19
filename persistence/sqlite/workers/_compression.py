@@ -20,6 +20,7 @@ from session_rules.automation import GoalState, HeartbeatState, LoopState
 
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
+from ..conversation._store.sql_common import _PUBLISHED_CONTINUATION_SQL
 from ._context import worker_context
 
 _LOCK_ROW_SQL = "SELECT holder, expires_at FROM compression_locks WHERE session_id = ?"
@@ -417,8 +418,7 @@ def worker_retry_target(holder, params):
 def reopen_on_connection(holder, conn, session_id):
     if not _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (session_id,)).fetchone()):
         return False
-    from ..conversation._store.sessions import _NON_CONTINUATION_CHILD_FILTER_SQL
-    child = conn.execute('\n                SELECT 1\n                FROM sessions\n                WHERE parent_session_id = ?\n                ' + _NON_CONTINUATION_CHILD_FILTER_SQL.format(alias='') + '\n                LIMIT 1\n                ', (session_id,) * 4).fetchone()
+    child = conn.execute(_PUBLISHED_CONTINUATION_SQL, (session_id,)).fetchone()
     if child is not None:
         return False
     now = time.time()

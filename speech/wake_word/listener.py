@@ -197,7 +197,9 @@ def wake_surface_enabled(surface: str, cfg: Optional[dict[str, Any]] = None) -> 
 
 def _import_audio():
     import numpy as np
-    import sounddevice as sd
+    from tools.tts_tool import _import_sounddevice
+
+    sd = _import_sounddevice()  # a PortAudio init failure surfaces as OSError, like a missing library
     return sd, np
 
 

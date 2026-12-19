@@ -102,13 +102,19 @@ function useProjectActions({
           label: p.menuAddFolder,
           onSelect: () => openProjectAddFolder(target)
         },
-        {
-          disabled: isActive,
-          icon: 'target',
-          key: 'set-active',
-          label: p.menuSetActive,
-          onSelect: () => void setActiveProject(project.id)
-        }
+        isActive
+          ? {
+              icon: 'circle-slash',
+              key: 'clear-active',
+              label: p.menuClearActive,
+              onSelect: () => void setActiveProject(null)
+            }
+          : {
+              icon: 'target',
+              key: 'set-active',
+              label: p.menuSetActive,
+              onSelect: () => void setActiveProject(project.id)
+            }
       ]
 
   // The OS file manager needs the local filesystem; a remote backend's

@@ -42,6 +42,7 @@ export interface PresenceWebContents {
 // Method syntax (bivariant) so Electron's overloaded `on`/`once` satisfy these seams and tests can
 // pass tiny fakes.
 export interface PresenceWindow {
+  isDestroyed(): boolean
   webContents: PresenceWebContents
   once(event: 'closed', listener: () => void): unknown
 }
@@ -65,9 +66,20 @@ export interface AttachPresenceSourceOptions {
 }
 
 /** Send one IPC event to every live window. */
-export function sendToEveryWindow(windows: Iterable<{ webContents?: PresenceWebContents }>, channel: string, payload: unknown) {
-  for (const { webContents } of windows) {
-    if (webContents && !webContents.isDestroyed()) {
+export function sendToEveryWindow(
+  windows: Iterable<Pick<PresenceWindow, 'isDestroyed' | 'webContents'>>,
+  channel: string,
+  payload: unknown,
+  exclude?: PresenceWebContents
+) {
+  for (const window of windows) {
+    if (window.isDestroyed()) {
+      continue
+    }
+
+    const { webContents } = window
+
+    if (webContents && webContents !== exclude && !webContents.isDestroyed()) {
       webContents.send(channel, payload)
     }
   }

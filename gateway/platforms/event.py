@@ -139,6 +139,7 @@ class MessageEvent:
     # of ``internal``: these events still go through user authorization. Appended after
     # ``reply_expected`` for positional compat (see the field-order rule above).
     inherit_channel_pin: bool = False
+    _goal_round: Optional[str] = field(default=None, kw_only=True, repr=False, compare=False)
     # Identity of one edit of a message (Telegram: its ``update_id``). An edit re-sends its message's own
     # ``message_id`` with new text, so native admission keys it apart from the original send.
     # Appended for positional compat (see the field-order rule above).
@@ -147,6 +148,17 @@ class MessageEvent:
     # unknown). For adapters whose ``media_urls`` are random cache names (relay); the name is
     # display data only, never a path. Appended for positional compat.
     media_filenames: list[str] = field(default_factory=list)
+    # Realtime-voice supervisor consult flags (stamped by gateway/run_voice.py and
+    # gateway/run_turn_persistence.py, read by the adapter delivery path). Real fields, not ad-hoc
+    # attributes: a plugin ``pre_gateway_dispatch`` rewrite goes through ``dataclasses.replace``
+    # and must carry them.
+    # The turn is the voice model's restated task, not user words. Unless mirrored, its reply
+    # stays in the voice channel, so the bound text channel shows no typing indicator for it.
+    voice_consult: bool = False
+    voice_text_mirror: bool = False  # consult reply also posts to the bound text channel
+    # The voice model spoke the reply (its own summary): adapters neither read it aloud again
+    # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
+    voice_reply_consumed: bool = False
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -157,6 +169,8 @@ class MessageEvent:
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
     # (``session_ingress._adapter_turn``); process-local, None for any row without one.
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
+    # Distinguish restored native input from viewer and synthetic turns without a raw message.
+    _restored_native_input: bool = field(default=False, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
@@ -185,6 +199,8 @@ class MessageEvent:
     _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
+    # Adapter tick owner for completion if setup ends before session resolution.
+    _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
@@ -311,6 +327,24 @@ class MessageEvent:
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
+        self._absorb_voice_consult(other)
+
+    def _absorb_voice_consult(self, other: "MessageEvent") -> None:
+        """A realtime voice consult and a typed message share one turn: it keeps BOTH contracts.
+        It still completes the consult (``voice_consult``: the voice model speaks the summary) and
+        still posts its reply as text (``voice_text_mirror``), so the typed half's answer never
+        vanishes into voice-only delivery."""
+        if self.voice_consult != other.voice_consult:
+            self.voice_consult = self.voice_text_mirror = True
+        else:
+            self.voice_text_mirror = self.voice_text_mirror or other.voice_text_mirror
+
+    def forget_pending_stt(self) -> None:
+        """Drop the transcript the gateway derived from this event's voice notes (the event changed,
+        so it is rebuilt). The echo ledger is kept, or the notes echo twice."""
+        for attr in ("_gateway_pending_stt_text", "_gateway_pending_stt_transcripts"):
+            if hasattr(self, attr):
+                delattr(self, attr)
 
     def sender_id(self) -> Optional[str]:
         """Who sent this input: ``user_id``, else the source's (a shared observed-group source has

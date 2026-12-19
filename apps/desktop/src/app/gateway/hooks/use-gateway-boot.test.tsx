@@ -1196,8 +1196,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     let switchRefresh = 0
 
     const refreshSessions = vi.fn(async (shouldPublish?: () => boolean) => {
-      // Initial boot remains a compatible zero-argument caller.
-      if (!shouldPublish) {
+      // Boot passes its own attempt guard; only a Settings switch counts here.
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 
@@ -1287,7 +1287,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
 
     const refreshHermesConfig = async (_force = false, shouldPublish?: () => boolean) => {
-      if (!shouldPublish) {
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 

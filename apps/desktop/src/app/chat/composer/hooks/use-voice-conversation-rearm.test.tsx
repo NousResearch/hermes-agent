@@ -44,6 +44,8 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
+    // The interruption listener: each call arms one.
+    bargeMonitor: vi.fn(() => vi.fn()),
     continueStreamStart() {
       resolveStreamStart?.()
       resolveStreamStart = null
@@ -110,7 +112,7 @@ vi.mock('./use-mic-recorder', async () => ({
 }))
 
 vi.mock('@/lib/voice-barge-in', () => ({
-  monitorSpeechDuringPlayback: () => vi.fn()
+  monitorSpeechDuringPlayback: mocks.bargeMonitor
 }))
 
 vi.mock('@/lib/voice-playback', () => ({
@@ -250,6 +252,28 @@ describe('useVoiceConversation playback rearm', () => {
     await waitFor(() => expect(mocks.handle.start).toHaveBeenCalledTimes(2))
     // status flips to 'listening' only after start() resolves — poll for it.
     await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+  })
+
+  it('unmuting while the reply is still being spoken re-arms the interruption listener', async () => {
+    const hook = renderRearmConversation('reply-unmute', 'A long reply that is still playing')
+
+    await beginReply(hook)
+    await waitFor(() => expect(mocks.startSpeechStream).toHaveBeenCalled())
+    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    const armed = mocks.bargeMonitor.mock.calls.length
+
+    // The turn is no longer busy and its speech session is still playing (done stays pending).
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+
+    await waitFor(() => expect(mocks.bargeMonitor.mock.calls.length).toBe(armed + 1))
+    expect(hook.result.current.status).toBe('speaking')
   })
 
   it('honors Stop while streaming playback is still preparing', async () => {

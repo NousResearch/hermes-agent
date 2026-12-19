@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+from agent.prepared_compaction import PreparedCompaction, hand_over
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,9 @@ async def prepare_compress(authority, live, payload, prepared):
                 protect_first_n=options.get('protect_first_n', 3), protect_last_n=options.get('protect_last_n', 20),
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
-            compressed = compressor.compress(json.loads(json.dumps(head)), force=True,
+            _adopt_resident_prepared_summary(resident, compressor, snapshot['target'])
+            # ``here N`` (a kept tail) asks for its own summary; a plain /compress splices the prepared one.
+            compressed = compressor.compress(json.loads(json.dumps(head)), force=True, fresh_summary=bool(tail),
                                                focus_topic=request.focus_topic, memory_context=memory_context)
             if not any(m.get('_compressed_summary') for m in compressed):
                 return None, compressor
@@ -134,6 +137,17 @@ async def prepare_compress(authority, live, payload, prepared):
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
                 in_place=is_truthy_value(options.get('in_place'), default=True))
+
+
+def _adopt_resident_prepared_summary(resident, compressor, session_id):
+    """Give the one-off *compressor* what the session's resident agent prepared ahead
+    (``compression.prepare_ahead``): the resident is evicted once this compaction publishes, so its
+    summary feeds this compaction under the usual splice rules instead of being written a second time."""
+    live = getattr(resident, 'context_compressor', None)
+    if getattr(resident, 'session_id', None) != session_id or getattr(live, 'prepared_compaction', None) is None:
+        return
+    compressor._session_id, compressor.prepared_compaction = session_id, PreparedCompaction()
+    hand_over(resident, SimpleNamespace(context_compressor=compressor))
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):

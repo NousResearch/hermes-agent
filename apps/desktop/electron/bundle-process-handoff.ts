@@ -3,6 +3,7 @@
  * used by Stable bundled Desktop upgrade/migration handoffs (HACORE-860).
  */
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -133,14 +134,18 @@ export async function runBundledSourceMigrationCli(
 
 /**
  * Parse `/bin/ps -axo pid=,comm=` output (executable path only — never command-line arguments)
- * and return PIDs whose executable lives inside `destinationBundlePath/Contents/`.
+ * and return PIDs of the Desktop app itself at `destinationBundlePath`: its main executable under
+ * `Contents/MacOS/` and its Electron helpers under `Contents/Frameworks/`. Detached runtimes started
+ * from the bundled payload under `Contents/Resources/` (the background gateway's Python) are not the
+ * app: they outlive its GUI by design and are never asked to quit or signaled here.
  */
 export function filterMacBundlePidsFromPsComm(
   psOutput: string,
   destinationBundlePath: string,
   selfPid: number = process.pid
 ): number[] {
-  const bundleContentsPrefix = path.posix.join(path.posix.resolve(destinationBundlePath), 'Contents', '')
+  const bundleContents = path.posix.join(path.posix.resolve(destinationBundlePath), 'Contents')
+  const appPrefixes = ['MacOS', 'Frameworks'].map(dir => path.posix.join(bundleContents, dir, ''))
   const pids: number[] = []
 
   for (const line of psOutput.split('\n')) {
@@ -153,7 +158,7 @@ export function filterMacBundlePidsFromPsComm(
     const pid = Number(match[1])
     const comm = (match[2] ?? '').trim()
 
-    if (pid !== selfPid && comm.startsWith(bundleContentsPrefix)) {
+    if (pid !== selfPid && appPrefixes.some(prefix => comm.startsWith(prefix))) {
       pids.push(pid)
     }
   }
@@ -379,9 +384,149 @@ export function rewriteSystemdBundlePayloadPaths(
     .join('\n')
 }
 
+/** The private launcher `hermes gateway install` generates inside a Linux payload's checkout; never shipped. */
+const PRIVATE_LAUNCHER_REL = 'hermes-agent/.hermes/bin/hermes'
+const SYSTEMD_EXEC_LINE = /^\s*(?:ExecStart|ExecStartPre|ExecStartPost|ExecStop|ExecStopPost|ExecReload)=/
+/** The switch scripts/build/launchers.py's posix_launcher ships in `<payload>/bin/hermes`. */
+const SHIPPED_RUN_MODULE_SWITCH = /=[ \t]+(['"]?)--run-module\1[ \t]+\]/
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Point Exec lines naming `<payloadRoot>`'s generated private launcher at the payload's shipped
+ * `bin/hermes`, but only when that private launcher is absent (a fresh unpack never has it). Flags,
+ * arguments and the other lines stay byte-for-byte. Fails, leaving the caller to keep the unit, when
+ * the shipped launcher is missing or cannot run the unit's `--run-module` hooks.
+ */
+function retargetMissingPrivateLauncher(unitText: string, payloadRoot: string): { text: string } | { error: string } {
+  const root = payloadRoot.replace(/\/+$/, '')
+  const privateExe = `${root}/${PRIVATE_LAUNCHER_REL}`
+  const publicExe = `${root}/bin/hermes`
+  // Only the executable field: right after `Exec*=` and systemd's `-@:+!` prefixes, quoted or bare.
+  // Arguments (e.g. `ExecStartPre=/usr/bin/test ! -e "<private>"`) are never touched.
+  const exeField = new RegExp(
+    `^(\\s*(?:ExecStart|ExecStartPre|ExecStartPost|ExecStop|ExecStopPost|ExecReload)=[-@:+!]*)` +
+      `(?:"${escapeRegExp(escapeSystemdDoubleQuoted(privateExe))}"|${escapeRegExp(privateExe)}(?=\\s|$))`
+  )
+  const quotedPublic = `"${escapeSystemdDoubleQuoted(publicExe)}"`
+  let touched = false
+  let usesRunModule = false
+
+  const lines = unitText.split('\n').map(line => {
+    if (!SYSTEMD_EXEC_LINE.test(line)) {
+      return line
+    }
+
+    const out = line.replace(exeField, (match, prefix: string) =>
+      prefix + (match.slice(prefix.length).startsWith('"') ? quotedPublic : publicExe)
+    )
+
+    if (out !== line) {
+      touched = true
+      usesRunModule ||= /(?:^|[\s"])--run-module(?=["\s]|$)/.test(line)
+    }
+
+    return out
+  })
+
+  if (!touched || fs.existsSync(privateExe)) {
+    return { text: unitText }
+  }
+
+  try {
+    if (!fs.statSync(publicExe).isFile()) {
+      return { error: `${publicExe} is not a file` }
+    }
+
+    fs.accessSync(publicExe, fs.constants.X_OK)
+
+    if (usesRunModule && !SHIPPED_RUN_MODULE_SWITCH.test(fs.readFileSync(publicExe, 'utf8'))) {
+      return { error: `${publicExe} does not support --run-module` }
+    }
+  } catch (error) {
+    return { error: `shipped launcher unusable: ${String(error)}` }
+  }
+
+  return { text: lines.join('\n') }
+}
+
+type UnitRewrite = { unitPath: string; name: string; before: string; after: string }
+
+// Unlike an in-place save, a failed write must never expose a partial unit to systemd.
+async function replaceUnit(unitPath: string, expected: string, replacement: string): Promise<void> {
+  const { mode } = await fs.promises.stat(unitPath)
+  const temp = path.join(path.dirname(unitPath), `.hermes-unit-${randomUUID()}.tmp`)
+  const handle = await fs.promises.open(temp, 'wx', 0o600)
+
+  try {
+    try {
+      await fs.promises.writeFile(handle, replacement, 'utf8')
+      await handle.chmod(mode & 0o777)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+
+    // Check after staging: even a strict prefix can be a user's edit.
+    if ((await fs.promises.readFile(unitPath, 'utf8')) !== expected) {
+      throw new Error('unit changed; leaving it untouched')
+    }
+
+    await fs.promises.rename(temp, unitPath)
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+async function restoreUnitIfOurs(unit: UnitRewrite, log: (message: string) => void): Promise<void> {
+  try {
+    await replaceUnit(unit.unitPath, unit.after, unit.before)
+    log(`[install] restored systemd unit ${unit.name}; will retry next launch`)
+  } catch (error) {
+    log(`[install] could not restore systemd unit ${unit.name}: ${String(error)}`)
+  }
+}
+
+/** Restore the prior bytes so the next launch retries the rewrite and reload. */
+async function restoreUnreloadedUnits(written: UnitRewrite[], log: (message: string) => void): Promise<void> {
+  for (const unit of written) {
+    await restoreUnitIfOurs(unit, log)
+  }
+}
+
+async function reloadUserSystemd(reloadDaemon: (() => Promise<void>) | undefined, log: (m: string) => void) {
+  const reload =
+    reloadDaemon ?? (async () => void (await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5_000 })))
+  let lastError: unknown = null
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await reload()
+
+      return true
+    } catch (error) {
+      // systemctl may be unavailable in headless containers: the unit file is what loads next.
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        return true
+      }
+
+      lastError = error
+    }
+  }
+
+  log(`[install] systemctl --user daemon-reload failed after retry: ${String(lastError)}`)
+
+  return false
+}
+
 /**
  * Refresh a user systemd gateway service ONLY if it points at the superseded Stable
  * unpacked AppImage payload directory (never touching Canary or other channels).
+ * `repairOnly` skips the payload move and only retargets units already naming `newPayloadRoot`'s
+ * missing private launcher (an install an earlier upgrade left at 203/EXEC).
  */
 export async function refreshLinuxBundledGatewayService(
   newPayloadRoot: string,
@@ -389,6 +534,7 @@ export async function refreshLinuxBundledGatewayService(
     homeDir?: string
     env?: NodeJS.ProcessEnv
     previousPayloadDir?: string | null
+    repairOnly?: boolean
     reloadDaemon?: () => Promise<void>
     log: (message: string) => void
   }
@@ -414,8 +560,10 @@ export async function refreshLinuxBundledGatewayService(
     return false
   }
 
-  let updatedAny = false
   let failedAny = false
+  // Units this call rewrote: their prior bytes are restored if systemd never reloads them, so the
+  // next launch (upgrade or active repair) sees the same pending rewrite and reloads again.
+  const written: UnitRewrite[] = []
 
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.startsWith('hermes-gateway') || !entry.name.endsWith('.service')) {
@@ -428,7 +576,9 @@ export async function refreshLinuxBundledGatewayService(
       const text = await fs.promises.readFile(unitPath, 'utf8')
       let rewritten = text
 
-      if (opts.previousPayloadDir) {
+      if (opts.repairOnly) {
+        // Only the private-launcher retarget below.
+      } else if (opts.previousPayloadDir) {
         rewritten = rewriteSystemdBundlePayloadPaths(text, newPayloadRoot, opts.previousPayloadDir)
       } else {
         for (const candidateRoot of extractReferencedBundlePayloadRoots(text)) {
@@ -442,9 +592,19 @@ export async function refreshLinuxBundledGatewayService(
         }
       }
 
+      const retargeted = retargetMissingPrivateLauncher(rewritten, newPayloadRoot)
+
+      if ('error' in retargeted) {
+        failedAny = true
+        opts.log(`[install] left systemd unit ${entry.name} unchanged: ${retargeted.error}`)
+        continue
+      }
+
+      rewritten = retargeted.text
+
       if (rewritten !== text) {
-        await fs.promises.writeFile(unitPath, rewritten, 'utf8')
-        updatedAny = true
+        await replaceUnit(unitPath, text, rewritten)
+        written.push({ unitPath, name: entry.name, before: text, after: rewritten })
         opts.log(`[install] updated systemd unit ${entry.name} to ${newPayloadRoot}`)
       }
     } catch (error) {
@@ -453,17 +613,18 @@ export async function refreshLinuxBundledGatewayService(
     }
   }
 
-  if (updatedAny) {
-    try {
-      if (opts.reloadDaemon) {
-        await opts.reloadDaemon()
-      } else {
-        await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5_000 })
-      }
-    } catch {
-      // systemctl may be unavailable in headless containers.
-    }
+  if (written.length > 0 && !(await reloadUserSystemd(opts.reloadDaemon, opts.log))) {
+    failedAny = true
+    await restoreUnreloadedUnits(written, opts.log)
   }
 
   return !failedAny
+}
+
+/** Repair a gateway unit an earlier upgrade pointed at `payloadRoot`'s missing private launcher. */
+export function repairLinuxBundledGatewayService(
+  payloadRoot: string,
+  opts: Omit<Parameters<typeof refreshLinuxBundledGatewayService>[1], 'previousPayloadDir' | 'repairOnly'>
+): Promise<boolean> {
+  return refreshLinuxBundledGatewayService(payloadRoot, { ...opts, repairOnly: true })
 }

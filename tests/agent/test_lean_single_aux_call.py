@@ -18,6 +18,7 @@ import pytest
 from agent.context_compressor import (
     ContextCompressor,
     _LEAN_ANCHOR_HEADING,
+    _build_anchor_index,
     _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_HEADING,
 )
@@ -75,6 +76,13 @@ SUMMARY_BODY = (
     "## Completed Actions\n1. EDIT agent/foo.py — done [tool: patch]\n\n"
     f"{_LEAN_SESSION_LOG_HEADING}\n- Edited agent/foo.py; PR #12345; ran pytest.\n"
 )
+
+
+def test_file_anchors_skip_long_nonmatches_without_losing_paths():
+    # Repeated word boundaries used to make a failed search restart at every slash.
+    text = 'ab/' * 8192 + 'miss.txt 路径/a.py ../lib/b.ts 路径/a.py x/a.md/y.rs'
+    result = _build_anchor_index([{'role': 'assistant', 'content': text}])
+    assert 'files: 路径/a.py(x2), x/a.md/y.rs, lib/b.ts' in result
 
 
 class TestLeanSingleAuxiliaryCall:

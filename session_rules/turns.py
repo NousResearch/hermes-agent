@@ -1896,3 +1896,15 @@ def comparison_content(message: dict[str, Any]) -> Any:
 # Public spellings of the durable-row projections above.
 durable_content = _durable_content
 is_ephemeral_scaffolding = _is_ephemeral_scaffolding
+
+
+def is_interrupted_fragment(row) -> bool:
+    """A reply the agent cut short (``finish_reason`` interrupted or ``display_metadata.interrupted``)."""
+    metadata = row.get("display_metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = None
+    return row.get("finish_reason") == "interrupted" or (isinstance(metadata, dict) and metadata.get("interrupted") is True)
+

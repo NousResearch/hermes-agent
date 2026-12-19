@@ -599,7 +599,7 @@ const syncWorkspaceTitle = () => {
           : selected
             ? () => <PortalChatTabMark storedSessionId={selected} />
             : undefined
-        : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
+        : () => <SessionStatusDot botChatTab={botChatTab} session={stored} storedSessionId={selected} />,
       // The spoken twin of that mark: a screen reader hears working /
       // needs-input / unread from the tab itself, not just the sidebar row.
       tabDescription:

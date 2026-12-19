@@ -1,0 +1,17 @@
+name: static-site
+version: 1.0.0
+description: "Publish a preview into a static site folder you already serve (nginx, Caddy, a shared web root). Public links only: this host cannot restrict who opens them."
+author: NousResearch
+config_schema:
+  site_root:
+    type: str
+    default: ""
+    required: true
+    label: "Site folder"
+    description: "Absolute path of the folder your web server already serves. Each publication becomes one subfolder of it."
+  site_url:
+    type: str
+    default: ""
+    required: true
+    label: "Site address"
+    description: "The http(s) address at which that folder is served, for example https://pages.example.com/."

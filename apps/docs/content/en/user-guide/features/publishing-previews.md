@@ -6,8 +6,27 @@ description: Put an app Hermes built on the web for a chosen audience, release u
 # Publishing a preview
 
 When the Desktop preview shows an HTML app or page, the **Publish** button above it puts that app on
-the web through a publishing host plugin you have installed. Hermes ships no host of its own: with
-none installed, the dialog says so and the app stays a private preview on your computer.
+the web through a publishing host plugin you have enabled. With none enabled, the dialog says so
+and the app stays a private preview on your computer.
+
+## Publishing into a site folder you already serve
+
+Hermes includes one opt-in host, **Static site folder**, for a folder your own web server (nginx,
+Caddy, a shared web root) already serves. It starts no server and uploads nowhere else. Enable it
+and give it the folder and the address it is served at:
+
+```bash
+hermes plugins enable publish_host/static-site
+hermes plugins config publish_host/static-site   # site_root (absolute folder) and site_url (http/https)
+```
+
+A plain web folder cannot tell viewers apart, so this host offers **Anyone with the link** only, and
+its disclosure says so. Asking it for any other audience is refused before anything is copied.
+
+Each publication becomes one subfolder with a stable link. A release is copied and checked beside
+the live one, switched in a single step, then fetched from your site address; if the address does
+not serve the new copy the switch is undone and the previous release keeps serving. Withdraw removes
+the subfolder, and Hermes marks it withdrawn only once the address stops answering.
 
 ## Choosing who can open it
 

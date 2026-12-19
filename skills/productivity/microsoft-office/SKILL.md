@@ -150,6 +150,33 @@ image paths. Check `out_dir` and `unavailable` in the JSON result; add
 "$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf
 ```
 
+## Proposal Bundles
+
+For a client proposal (scope document, budget workbook, cover note), agree
+one estimate manifest with the user first and generate every file from it;
+never hand-type a total into one of the files.
+
+1. Write `manifest.json` with `write_file`: `proposal_id`, `client`,
+   `currency`, and `lines` of `id`, `scope`, `quantity`, `unit`, `rate`
+   (client-facing). Put cost rates, margins and private notes under an
+   `internal` key (per line or top level). The `--help` text has the schema.
+2. Show the user the lines and total, and only after they approve add
+   `"approved": {"by": ..., "on": ...}`; the builder refuses an unapproved
+   manifest.
+3. `"$PY" scripts/proposal_bundle.py build manifest.json out/` writes
+   `<id>-scope.docx`, `<id>-budget.xlsx` and `<id>-cover-note.md` (an unsent
+   draft; never send it yourself). Totals are computed once from
+   quantity x rate, so to revise a line edit the manifest and rebuild.
+4. The build only copies the client fields above, then scans its own output
+   for internal text and numbers, hidden sheets, comments and custom
+   properties in a staging folder; on a finding it exits 1 and writes
+   nothing to `out/`, so an earlier bundle there stays as it was. Run
+   `"$PY" scripts/proposal_bundle.py check manifest.json file...` on any file
+   edited by hand before it goes out.
+5. A manifest with `"local_only": true` needs
+   `--route-base-url "$(hermes config get model.base_url)"` pointing at this
+   machine or a private network; exit 3 means stop and tell the user.
+
 ## Pitfalls
 
 - **Never unzip-and-edit the XML.** These files are zip packages; raw text

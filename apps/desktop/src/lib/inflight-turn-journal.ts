@@ -988,6 +988,36 @@ function sameReplySnapshot(projection: ChatMessage, journalRow: ChatMessage): bo
   return saved.startsWith(current) || (saved.length > 0 && current.startsWith(saved))
 }
 
+// A still-open reasoning block grows in place. Compare corresponding blocks,
+// not all prefixes across the reply: a later block can repeat an earlier one.
+function mergeProgress(primary: ChatMessage, other: ChatMessage, prepend: boolean): ChatMessage {
+  const parts = [...primary.parts]
+  const blocks = parts.flatMap((part, index) => part.type === 'reasoning' ? [index] : [])
+  const extra: ChatMessagePart[] = []
+  let block = 0
+  for (const part of other.parts) {
+    if (part.type === 'reasoning') {
+      const index = blocks[block++]
+      const existing = parts[index]
+      if (existing?.type === 'reasoning' && existing.parentId === part.parentId) {
+        const current = normalizedText(existing.text)
+        const incoming = normalizedText(part.text)
+        if (current.startsWith(incoming)) {
+          continue
+        }
+        if (incoming.startsWith(current)) {
+          parts[index] = part
+          continue
+        }
+      }
+    }
+    if (missingProgress(primary, part)) {
+      extra.push(part)
+    }
+  }
+  return { ...primary, parts: prepend ? [...extra, ...parts] : [...parts, ...extra] }
+}
+
 interface TailSliceMergeInput {
   baseMessages: ChatMessage[]
   remainder: ChatMessage[]
@@ -1043,16 +1073,11 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   )
   let merged = projection
   if (lastJournalRow && compatible) {
-    merged = overlayProjectionRow(projection, lastJournalRow)
-    const liveProgress = projection.parts.filter(part => missingProgress(merged, part))
-    if (liveProgress.length) {
-      merged = { ...merged, parts: [...merged.parts, ...liveProgress] }
-    }
+    merged = mergeProgress(overlayProjectionRow(projection, lastJournalRow), projection, false)
   } else if (lastJournalRow && input.correctionTurn === 'active') {
     // Same turn, rewritten prose. Keep the live row's identity and text,
     // and restore only progress that hasn't already been folded into it.
-    const progress = lastJournalRow.parts.filter(part => missingProgress(projection, part))
-    merged = { ...projection, parts: [...progress, ...projection.parts] }
+    merged = mergeProgress(projection, lastJournalRow, true)
   } else if (lastJournalRow) {
     // No evidence these snapshots describe the same reply. Keep both,
     // with only the live projection receiving subsequent deltas.
@@ -1473,12 +1498,16 @@ export function mergeInFlightMessages(
       continue
     }
 
-    matchingUserIndex = findPromptIndex(baseMessages, tailUser, index > firstUserIndex ? turnStart : -1)
-
-    if (matchingUserIndex >= 0) {
+    const match = findPromptIndex(baseMessages, tailUser, index > firstUserIndex ? turnStart : -1)
+    if (match > matchingUserIndex) {
+      matchingUserIndex = match
       tailUserIndex = index
-
-      break
+      // For a confirmed run the last STORED correction anchors the live
+      // reply. A later journal A in A/B/A can match the earlier stored A;
+      // keep looking for B, then recover the unmatched suffix after it.
+      if (turnStart < 0 || !options.sameActiveTurn) {
+        break
+      }
     }
   }
 

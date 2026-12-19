@@ -638,7 +638,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return undefined
     }
 
-    if (!ATTACH_REQUIRED.has(method) && method !== 'session.resume' && method !== 'session.activate') {
+    if (!ATTACH_REQUIRED.has(method) && !PARENT_ATTACH_REQUIRED.has(method) &&
+        method !== 'session.resume' && method !== 'session.activate') {
       return undefined
     }
     const owners = new Set<string>()
@@ -697,7 +698,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // Prompt callbacks carry session identity, while sibling sessions share the
     // primary socket. Keep the route learned from their successful attachment.
-    const sid = params.session_id ?? params.parent_session_id
+    const sid = this.attachParent(method, params) ?? params.session_id ?? params.parent_session_id
 
     if (typeof sid === 'string' && params.profile !== undefined) {
       params = { ...params, profile: this.resolveSessionProfile(sid, params.profile) }

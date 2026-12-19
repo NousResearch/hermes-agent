@@ -164,10 +164,14 @@ test('a resolved segment keeps its confirmed owner across redial and a failed at
     await expect(client.request('session.resume', { session_id: 's', profile: 'default' })).rejects.toThrow('not_found')
     await client.request('prompt.submit', { session_id: 'segment', text: 'second' })
     await client.request('prompt.submit', { session_id: 's', text: 'third' })
+    client.close()
+    await client.connect(url)
+    await client.request('session.workspace.move', { session_key: 's', cwd: '/work' })
     expect(sent).toEqual([
       ['session.resume', owner, 'segment'], ['prompt.submit', owner, 's'],
       ['session.resume', 'default', 's'],
-      ['session.resume', owner, 'segment'], ['prompt.submit', owner, 's'], ['prompt.submit', owner, 's']
+      ['session.resume', owner, 'segment'], ['prompt.submit', owner, 's'], ['prompt.submit', owner, 's'],
+      ['session.resume', owner, 's'], ['session.mutate', owner, 's']
     ])
   } finally {
     client.close()

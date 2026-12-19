@@ -463,7 +463,7 @@ The `process_command_env_vars` and `process_args_env_var` names are executable a
 
 A CLI that caches its own prompts (it places its own `cache_control` markers, as Claude Code does) should declare `prompt_cache_spec` from its upstream's cache contract and report the reply's tier split in the usage it returns. Otherwise the prompt-cache clock cannot see the spec, gives the route no expiry estimate, and never offloads history for it on the clock. Declare it after construction (`profile.prompt_cache_spec = "anthropic_spec"`) when the plugin must also load on a Hermes that predates the field.
 
-The client your `create_client` returns receives `command` and `args` in `client_kwargs`. If it is already complete and async-safe, declare `HERMES_SKIP_TRANSPORT_WRAP = True` / `HERMES_SKIP_ASYNC_WRAP = True` as class attributes so the auxiliary client does not re-dispatch it through an HTTP wire adapter.
+The client your `create_client` returns receives `command` and `args` in `client_kwargs`. If it owns its native protocol and must not be reconstructed as an HTTP client, declare `HERMES_SKIP_TRANSPORT_WRAP = True` / `HERMES_SKIP_ASYNC_WRAP = True` as class attributes. In the auxiliary async path, a synchronous `chat.completions.create` is exposed through an async proxy at client conversion; the original client and synchronous callers remain unchanged.
 
 #### The public ACP client: `agent.acp_client.ACPClient`
 

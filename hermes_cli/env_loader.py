@@ -1438,8 +1438,12 @@ def _apply_external_secret_sources(home_path: Path) -> None:
 
     # A real fetch attempt happened (success OR error): mark the home so the 3-5 import-time calls per
     # startup don't re-fetch / re-print (error retries are opt-in via reset_secret_source_cache()).
-    # Marking AFTER the attempt keeps the earlier failure paths retryable.
-    _APPLIED_HOMES.add(home_key)
+    # The command helper answering ok with nothing that parses as a KEY=VALUE map is a misconfiguration
+    # the user can fix in-process: leave that home unmarked so the fix applies without a restart
+    # (#166299). Only the command source's case is exempt; an ok source whose warnings are failed reads
+    # (1Password, Bitwarden) still latches. Marking AFTER the attempt keeps the earlier failure paths retryable.
+    if report.applied_any or not any(_command_helper_returned_no_map(src) for src in report.sources):
+        _APPLIED_HOMES.add(home_key)
 
     if report.applied_any:
         _sanitize_loaded_credentials()  # vault values carry the same copy-paste corruption risk as .env
@@ -1466,7 +1470,22 @@ def _apply_external_secret_sources(home_path: Path) -> None:
             _SECRET_SOURCE_VALUES_BY_HOME[home_key] = values
         _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = _applied_over_dotenv(report, values)
     _publish_live_source_values(home_key, home_path, values, report.sources)
+    _print_secret_source_report(report, cfg, home_key)
 
+
+def _command_helper_returned_no_map(src) -> bool:
+    """The command source answered ok but its output parsed to no KEY=VALUE binding (#166299)."""
+    return (
+        src.name == "command"
+        and src.result.ok
+        and not src.result.secrets
+        and not src.applied
+        and any("not a KEY=VALUE map" in warning for warning in src.result.warnings)
+    )
+
+
+def _print_secret_source_report(report, cfg: dict, home_key: str) -> None:
+    """Status lines for one apply pass (stderr), including the per-source remediation hint."""
     for src in report.sources:
         if src.applied:
             print(f"  {src.label}: applied {len(src.applied)} "

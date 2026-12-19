@@ -208,3 +208,71 @@ def test_a_reset_during_a_pull_discards_that_pull_and_re_pulls(tmp_path, monkeyp
     assert hermes_home_key(home) in env_loader._APPLIED_HOMES
     assert env_loader.get_secret_source_values(home) == {"W2_KEY": "after"}
     assert env_loader.hydrate_profile_secret_sources(home) == {"W2_KEY": "after"}
+
+
+def test_helper_with_no_key_value_map_stays_retryable(tmp_path, monkeypatch):
+    """#166299: a ``secrets.command`` helper that answers ok with zero KEY=VALUE secrets is a
+    misconfiguration, not a completed apply — fixing it in-process must take effect on the next load."""
+    import os
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    secret_file = tmp_path / "secret.env"
+    secret_file.write_text("REPRO_TOKEN_166299 is not a KEY=VALUE map yet\n")
+    helper = tmp_path / "helper.sh"
+    helper.write_text(f"#!/bin/sh\ncat {secret_file}\n")
+    helper.chmod(0o755)
+    (home / "config.yaml").write_text(
+        "secrets:\n"
+        "  command:\n"
+        "    enabled: true\n"
+        f"    command: {helper}\n"
+    )
+    monkeypatch.delenv("REPRO_TOKEN_166299", raising=False)
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    env_loader._apply_external_secret_sources(home)
+    assert hermes_home_key(home) not in env_loader._APPLIED_HOMES
+    assert "REPRO_TOKEN_166299" not in os.environ
+
+    secret_file.write_text("REPRO_TOKEN_166299=abc123\n")
+    env_loader._apply_external_secret_sources(home)
+    assert hermes_home_key(home) in env_loader._APPLIED_HOMES
+    assert os.environ["REPRO_TOKEN_166299"] == "abc123"
+    monkeypatch.delenv("REPRO_TOKEN_166299", raising=False)
+
+
+def test_an_ok_source_with_failed_reads_still_latches_the_home(tmp_path, monkeypatch):
+    """#166299 narrows the retryable case to the command helper's empty map: an ok source whose
+    warnings are failed reads (1Password) still latches, so repeated loads do not re-run them."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "secrets:\n"
+        "  onepassword:\n"
+        "    enabled: true\n"
+        "    env:\n"
+        "      ANTHROPIC_API_KEY: 'op://Private/Anthropic/credential'\n"
+    )
+    import agent.secret_sources.onepassword as op_module
+
+    calls = {"n": 0}
+
+    def fake_fetch(**kwargs):
+        calls["n"] += 1
+        return {}, ["op read failed for op://Private/Anthropic/credential"]
+
+    monkeypatch.setattr(op_module, "find_op", lambda *_a, **_kw: Path("/fake/op"))
+    monkeypatch.setattr(op_module, "fetch_onepassword_secrets", fake_fetch)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    from agent.secret_sources import registry
+    registry._reset_registry_for_tests()
+
+    env_loader._apply_external_secret_sources(home)
+    env_loader._apply_external_secret_sources(home)
+
+    assert calls["n"] == 1
+    assert hermes_home_key(home) in env_loader._APPLIED_HOMES

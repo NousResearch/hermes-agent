@@ -6,6 +6,8 @@ export interface BackupTransferTranslations {
   transferCommand: string
   backupTitle: string
   backupHelp: string
+  /** Why backup and transfer are off on a machine whose settings live in remote configuration. */
+  unavailableHere: string
   backup: string
   backupRunning: string
   backupSaved: string
@@ -45,6 +47,8 @@ export interface BackupTransferTranslations {
   doneHelp: (agent: string) => string
   /** `bots`: the platforms the transfer switched off, already joined for the locale ("Telegram and Discord"). */
   botsOff: (bots: string, agent: string) => string
+  /** `count`: how many scheduled jobs the transfer brought over paused (at least 1). */
+  routinesPaused: (count: number, agent: string) => string
   /** The restore finished but the cloud agent's gateway did not start again. */
   gatewayDown: (agent: string) => string
   undo: string
@@ -54,6 +58,8 @@ export interface BackupTransferTranslations {
   undoneHelp: (agent: string) => string
   startAgain: string
   errorTitle: string
+  restoreUnknown: string
+  sourceChanged: string
   partialHelp: (agent: string) => string
   retry: string
 }

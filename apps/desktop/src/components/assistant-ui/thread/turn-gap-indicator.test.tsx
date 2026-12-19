@@ -109,6 +109,25 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     expect(timerText('9s').length).toBeGreaterThan(0)
   })
 
+  it('seats the live row as the tool card’s direct next sibling', async () => {
+    // The portal inset keys off `[data-tool-group]/[data-tool-row] +` at the
+    // message-content level. Parts renders its ranges as bare children (no
+    // wrapper) and AssistantStatusSlot sits after MESSAGE_PARTS, so the tool
+    // wrapper must be that row's previous sibling for the 1rem inset to reach
+    // it — a wrapper here would silently kill the selector.
+    const { container } = render(
+      <Harness messages={[userMessage('u1', 'read it'), assistant('a1', [toolCall('read_file', true)], true)]} />
+    )
+
+    await act(() => vi.advanceTimersByTime(9_000))
+
+    expect(
+      container.querySelector(
+        '[data-slot="aui_assistant-message-content"] > :is([data-tool-group], [data-tool-row]) + [data-slot="aui_turn-activity"]'
+      )
+    ).not.toBeNull()
+  })
+
   it('stays silent under a tool call still in flight — that row has its own timer', () => {
     const { container } = render(
       <Harness messages={[userMessage('u1', 'run it'), assistant('a1', [toolCall('terminal', false)], true)]} />

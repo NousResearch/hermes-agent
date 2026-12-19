@@ -11,27 +11,23 @@ import { describe, expect, it } from 'vitest'
 // flush. Measured on a real scroll before the fix: 195 UpdateLayoutTree events,
 // 4,646ms total, 189ms worst.
 const STYLES = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8')
+const REDESIGN = readFileSync(resolve(process.cwd(), 'src/components/assistant-ui/thread/redesign.css'), 'utf8')
 
-const block = STYLES.match(/@property\s+--sticky-prompt-clip\s*\{[^}]*\}/)?.[0] ?? ''
+const clipBlock = STYLES.match(/@property\s+--sticky-prompt-clip\s*\{[^}]*\}/)?.[0] ?? ''
+const edgeBlock = STYLES.match(/@property\s+--sticky-prompt-edge\s*\{[^}]*\}/)?.[0] ?? ''
 
-describe('--sticky-prompt-clip registration', () => {
-  it('is registered at all', () => {
-    expect(block).not.toBe('')
+describe('--sticky-prompt-clip and --sticky-prompt-edge registration', () => {
+  it('registers both as typed non-inherited numbers so writes stay local and Gecko cannot double-zoom a <length>', () => {
+    for (const block of [clipBlock, edgeBlock]) {
+      expect(block).not.toBe('')
+      expect(block).toMatch(/syntax:\s*'<number>'/)
+      expect(block).toMatch(/inherits:\s*false/)
+      expect(block).toMatch(/initial-value:\s*0\b/)
+    }
   })
 
-  it('declares a typed length syntax so the write is a cheap property update', () => {
-    expect(block).toMatch(/syntax:\s*'<length>'/)
-  })
-
-  it('is non-inherited, so a write cannot invalidate every descendant', () => {
-    expect(block).toMatch(/inherits:\s*false/)
-  })
-
-  it('carries an initial value, so an unset property still means "no clip"', () => {
-    expect(block).toMatch(/initial-value:\s*0px/)
-  })
-
-  it('is the property the clip rule consumes', () => {
-    expect(STYLES).toContain('clip-path: inset(var(--sticky-prompt-clip) 0 0)')
+  it('consumes both as calc(var(...) * 1px)', () => {
+    expect(STYLES).toContain('clip-path: inset(calc(var(--sticky-prompt-clip) * 1px) 0 0)')
+    expect(REDESIGN).toContain('top: calc(var(--sticky-prompt-edge) * 1px)')
   })
 })

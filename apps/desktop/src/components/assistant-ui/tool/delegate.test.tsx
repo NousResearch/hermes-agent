@@ -17,6 +17,7 @@ function view(): SessionView {
     kind: 'primary',
     $runtimeId: atom<string | null>(SESSION),
     $storedId: atom<string | null>(null),
+    $transcriptStoredId: atom<string | null>(null),
     $messages: atom<ChatMessage[]>([]),
     $busy: atom(false),
     $awaitingResponse: atom(false),
@@ -96,5 +97,59 @@ describe('delegate card fade', () => {
     // The card wrapper itself carries no mark — the fade is per surface, never
     // on a container (styles.css invariant).
     expect(container.querySelector('[data-delegate-card]')?.hasAttribute('data-conversation-scaffold')).toBe(false)
+  })
+
+  it('constrains the delegate card, row grid, and live ticker to a single column track', () => {
+    $activeSessionId.set(SESSION)
+    upsertSubagent(
+      SESSION,
+      {
+        goal: 'Inspect the delegate card',
+        status: 'running',
+        subagent_id: 'delegate-tool:call-1:0',
+        task_index: 0,
+        text: 'Running checks'
+      },
+      true,
+      'subagent.thinking'
+    )
+
+    const { container } = renderCard()
+    const card = container.querySelector('[data-delegate-card]')
+    const row = card?.firstElementChild
+    const ticker = container.querySelector('[data-tool-ticker]')
+
+    expect(card?.classList.contains('grid-cols-1')).toBe(true)
+    expect(row?.classList.contains('grid-cols-1')).toBe(true)
+    expect(ticker?.classList.contains('min-w-0')).toBe(true)
+  })
+})
+
+// HADESK-597: the sweeping highlight on the activity line competed with the
+// spinner beside the command that is actually running, and a second looping
+// spinner on the card made several rows compete for the eye at once.
+describe('delegate card animation budget', () => {
+  it('keeps the live activity line steady and holds the status glyph still', () => {
+    $activeSessionId.set(SESSION)
+    upsertSubagent(
+      SESSION,
+      {
+        goal: 'Inspect the delegate card',
+        status: 'running',
+        subagent_id: 'delegate-tool:call-1:0',
+        task_index: 0,
+        text: 'Running checks'
+      },
+      true,
+      'subagent.thinking'
+    )
+
+    const { container } = renderCard()
+
+    // The activity text reports progress by changing, not by sweeping.
+    expect(container.querySelector('.shimmer')).toBeNull()
+    expect(container.querySelector('[data-tool-ticker]')?.textContent).toBe('Running checks')
+    // No looping glyph: the running command owns the only spinner on screen.
+    expect(container.querySelector('.glyph-spinner')).toBeNull()
   })
 })

@@ -1,20 +1,21 @@
 name: compartment
+title: Compartment
 repo: https://github.com/MaxFreedomPollard/Compartment
-sha: b144fc34723911eace9f240ac1044b9280b74bf2
+sha: e7ccd85b8d5e53e49bcdbd1b7f93e7c3ddd22f43
 subdir: integrations/hermes/compartment
-description: Encrypted, fully offline memory provider. AEAD-encrypted local vault (vectors included),
-  bundled embedding model, exact hybrid search, no API key and no network at runtime. One vault shared
-  with Claude, Cursor and any other MCP client on the machine. Disclosure — installs the full compartment
-  engine (about 27 Python packages including onnxruntime, tokenizers, mcp and system-tray dependencies)
-  into the Hermes venv; the provider's system prompt instructs the model to store passwords and API keys
-  in the encrypted vault.
+description: Encrypted, fully offline memory and versioned document provider. AEAD-encrypted local vault (vectors and versioned documents included), bundled embedding model, exact hybrid search, live lock detection (compartment lock), additive /learn and skill_manage behavior, seven agent tools (compartment_search, compartment_store, compartment_forget, compartment_doc_put, compartment_doc_get, compartment_doc_search, compartment_doc_list), optional desktop GUI and menu bar/tray panel, no API key and no network at runtime. One vault shared with Claude, Cursor, Codex, AntiGravity, OpenClaw and any other MCP client on the machine. Disclosure — installs the full compartment engine (compartment>=4.17.0,<5, about 27 Python packages including onnxruntime, tokenizers, mcp and system-tray dependencies) into the Hermes venv; reads and writes the user's encrypted vault outside $HERMES_HOME (~/.compartment/memory.vault, legacy ~/.engram/memory.vault, or COMPARTMENT_VAULT) and checks ~/.compartment/session/ every 5 seconds to honor external compartment lock; may start the local compartment embed-daemon helper over local IPC so agents share one in-memory embedding model (zero outbound network calls, no telemetry); the provider's system prompt instructs the model to store passwords and API keys in the encrypted vault.
 maintainer: MaxFreedomPollard
 tier: community
 category: memory
-requires_hermes: '>=0.20.1'
-docs_url: https://github.com/MaxFreedomPollard/Compartment/blob/b144fc34723911eace9f240ac1044b9280b74bf2/integrations/hermes/README.md
-version: 4.10.0
-image: https://raw.githubusercontent.com/MaxFreedomPollard/Compartment/b144fc34723911eace9f240ac1044b9280b74bf2/docs/images/social-preview.png
+requires_hermes: ">=0.20.1"
+docs_url: https://github.com/MaxFreedomPollard/Compartment/blob/e7ccd85b8d5e53e49bcdbd1b7f93e7c3ddd22f43/integrations/hermes/compartment/README.md
+version: "4.17.0"
+image: https://raw.githubusercontent.com/MaxFreedomPollard/Compartment/e7ccd85b8d5e53e49bcdbd1b7f93e7c3ddd22f43/docs/images/social-preview.png
+screenshots:
+  - https://raw.githubusercontent.com/MaxFreedomPollard/Compartment/e7ccd85b8d5e53e49bcdbd1b7f93e7c3ddd22f43/docs/images/menubar-panel.png
+  - https://raw.githubusercontent.com/MaxFreedomPollard/Compartment/e7ccd85b8d5e53e49bcdbd1b7f93e7c3ddd22f43/docs/images/dashboard.png
+  - https://raw.githubusercontent.com/MaxFreedomPollard/Compartment/e7ccd85b8d5e53e49bcdbd1b7f93e7c3ddd22f43/docs/images/dashboard-tables.png
+readme: true
 platforms: []
 capabilities:
   provides_tools: []

@@ -17,7 +17,7 @@ import type { UsageLimit } from '@hermes/shared/plan-usage'
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
 import { STREAM_BATCH_MS } from '../config/timing.js'
 import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
-import { usageFromTick } from '../domain/usage.js'
+import { mergeUsage, usageFromTick } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
 import { billingDialogCopy, usageLimitDialog } from '../lib/billingDialog.js'
 import { type ImageAttachment, stageImagePath } from '../lib/imageAttachments.js'
@@ -48,6 +48,7 @@ import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlay
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
+import { notePromptSuggestionFrame } from './promptSuggestionStore.js'
 import { forgetServerRequest } from './serverRequestStore.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
@@ -71,7 +72,9 @@ import {
   stderrLooksLikeProblem,
   stderrProblemActivity
 } from './userMessages.js'
+import { writeActiveSessionFile } from './useSessionLifecycle.js'
 import { handleVoiceCapture } from './voicePartialStore.js'
+import { readReplyAloud } from './voiceReadAloud.js'
 import { isWakeUserDisabled } from './wakeState.js'
 
 const NO_PROVIDER_RE = /\bNo (?:LLM|inference) provider configured\b/i
@@ -108,7 +111,8 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
     return prev
   }
 
-  const merged: Usage = { ...prev, ...patch }
+  // A complete payload drops the plan gauge / cache end it no longer carries (`mergeUsage`).
+  const merged = mergeUsage(prev, patch) as Usage
 
   return usageChanged(prev, merged) ? merged : prev
 }
@@ -120,6 +124,19 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
 // review: …"). plugin.card: a plugin posted a card (ctx.post_card, no model
 // turn); the terminal shows its text.
 const SYSTEM_LINE_EVENTS: ReadonlySet<string> = new Set(['review.summary', 'plugin.card'])
+
+// The turn's warning line; a reply the store did not take also marks the session for the shell
+// epilogue (no resume command). Sticky: the next turn reloads history from the store, so a lost
+// reply never comes back.
+const noteCompletionWarning = (payload?: { unsaved?: null | string; warning?: null | string } | null) => {
+  if (payload?.warning) {
+    turnController.pushActivity(payload.warning, 'warn')
+  }
+
+  if (payload?.unsaved) {
+    writeActiveSessionFile(getUiState().storedSid, undefined, payload.unsaved)
+  }
+}
 
 const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
 
@@ -598,7 +615,13 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   const usage = usageFromTick(payload) // canonical: the owner's counters at the top level
 
   if (usage) {
-    patchUiState(state => ({ ...state, usage: { ...state.usage, ...usage } }))
+    patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, usage as Partial<Usage>) }))
+  }
+}
+
+function reportDeferredEffort(update: Record<string, unknown> | undefined, sys: (text: string) => void) {
+  if (update?.operation === 'reasoning' && update.status === 'refused') {
+    sys(`error: ${String(update.detail ?? update.reason ?? 'refused')}`)
   }
 }
 
@@ -612,6 +635,8 @@ function applyDeferredPickOutcome(
   sys: (text: string) => void
 ): void {
   if (update?.operation !== 'model' || !sid) {
+    reportDeferredEffort(update, sys)
+
     return
   }
 
@@ -641,7 +666,7 @@ function applyDeferredPickOutcome(
             sys(t('slashCmd.session.model.confirmStale'))
           }
         },
-        (error: unknown) => sys(`error: ${error instanceof Error ? error.message : String(error)}`)
+        (error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)
       )
     )
   }
@@ -705,7 +730,8 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
     info,
     status: state.status === t('session.status.startingAgent') ? 'ready' : state.status,
     storedSid,
-    usage: info.usage ? mergeUsageStable(state.usage, info.usage) : state.usage
+    // Only a frame that carries usage applies it: `info` also holds the previous snapshot's (stale) one.
+    usage: incoming.usage ? mergeUsageStable(state.usage, incoming.usage) : state.usage
   }))
 
   setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))
@@ -741,7 +767,7 @@ function confirmBillingWall(
       detail: copy.detail,
       onConfirm: () => {
         if (block.is_nous) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
         } else if (block.billing_url) {
           openExternalUrl(block.billing_url)
         } else {
@@ -768,7 +794,7 @@ function confirmUsageLimit(usageLimit: UsageLimit, ctx: GatewayEventHandlerConte
       detail: dialog.detail,
       onConfirm: () => {
         if (!dialog.switchValue) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
 
           return
         }
@@ -823,6 +849,14 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
   // display.bell_on_prompt — BEL whenever a blocking prompt modal opens
   // (same mechanism as bell_on_complete; works over SSH, triggers tmux bell-action).
+  const ringCompleteBell = () => {
+    if (bellOnComplete && stdout?.isTTY) {
+      stdout.write('\x07')
+    }
+  }
+
+  const onVoiceError = (e: unknown) => sys(t('session.input.voiceError', rpcErrorMessage(e)))
+
   const ringPromptBell = () => {
     if (bellOnPrompt && stdout?.isTTY) {
       stdout.write('\x07')
@@ -1132,7 +1166,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       .then(cfg => {
         if (!cfg?.config?.display?.tui_auto_resume_recent) {
           patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-          newSession()
+          void newSession()
           scheduleStartupPrompt()
 
           return
@@ -1150,13 +1184,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           }
 
           patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-          newSession()
+          void newSession()
           scheduleStartupPrompt()
         })
       })
       .catch(() => {
         patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-        newSession()
+        void newSession()
         scheduleStartupPrompt()
       })
   }
@@ -1184,9 +1218,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     })
   }
 
-  // Shared-control settles and the skills.changed catalog refetch need no per-event state.
-  const handledBeforeSwitch = (ev: AnyGatewayEvent) =>
-    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  // Shared-control settles and the skills.changed catalog refetch need no per-event state. The
+  // next-prompt suggestion track only watches the frames, so nothing here stops on it.
+  const handledBeforeSwitch = (ev: AnyGatewayEvent, sid: null | string) => {
+    notePromptSuggestionFrame(ev, sid)
+
+    return settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  }
 
   return (ev: AnyGatewayEvent) => {
     const sid = getUiState().sid
@@ -1202,7 +1240,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
-    if (handledBeforeSwitch(ev)) {
+    if (handledBeforeSwitch(ev, sid)) {
       return
     }
 
@@ -1836,9 +1874,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         // `/usage` on the shared gateway reads this admission's committed result.
         noteCanonicalCompletion(ev.session_id, (ev.payload as { admission_id?: unknown } | undefined)?.admission_id)
 
-        const { finalMessages, finalText, interruptedReply, wasInterrupted } = turnController.recordMessageComplete(
-          ev.payload ?? {}
-        )
+        const { finalMessages, finalText, interruptedReply, spokenText, wasInterrupted } =
+          turnController.recordMessageComplete(ev.payload ?? {})
 
         // Ctrl+C sealed the reply before the agent stopped streaming: take the
         // persisted partial so the screen shows what state.db (and the next
@@ -1883,19 +1920,17 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
           msgs.forEach(appendMessage)
 
+          readReplyAloud(gw, rpc, failed ? '' : spokenText, onVoiceError)
+
           // Pet beat: celebrate a finished plan, otherwise a clean-finish wave.
           flashPet(isTodoDone(getTurnState().todos) ? 'jump' : 'wave')
 
-          if (bellOnComplete && stdout?.isTTY) {
-            stdout.write('\x07')
-          }
+          ringCompleteBell()
         }
 
         setStatus('ready')
 
-        if (ev.payload?.warning) {
-          turnController.pushActivity(ev.payload.warning, 'warn')
-        }
+        noteCompletionWarning(ev.payload)
 
         if (ev.payload?.usage) {
           patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, ev.payload!.usage ?? undefined) }))

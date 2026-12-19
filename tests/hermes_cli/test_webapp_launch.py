@@ -26,10 +26,10 @@ def test_launch_ticket_is_spent_only_over_the_server_users_own_connection(monkey
     headers = {"Origin": "http://127.0.0.1", "X-Hermes-Window-Ticket": webapp.mint_launch_ticket(server.app.state)}
 
     own_uid = os.getuid()  # windows-footgun: ok — platforms("linux") test
-    monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: own_uid + 1)
+    monkeypatch.setattr(webapp, "loopback_peer_uid", lambda client, server: own_uid + 1)
     stolen = client.post("/webapp/window-session", headers=headers)
     assert stolen.status_code == 403 and "a" * 43 not in stolen.text
-    monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: own_uid)
+    monkeypatch.setattr(webapp, "loopback_peer_uid", lambda client, server: own_uid)
     granted = client.post("/webapp/window-session", headers=headers)
     assert granted.status_code == 200 and granted.json()["token"] == "a" * 43
 
@@ -248,7 +248,7 @@ def test_under_wsl_the_launch_link_is_printed_and_the_windows_browser_spends_it(
     from hermes_cli.web_routers import webapp
 
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: True)
-    monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: 0)  # WSL's localhost relay
+    monkeypatch.setattr(webapp, "loopback_peer_uid", lambda client, server: 0)  # WSL's localhost relay
     client, link = _launch_link(tmp_path, monkeypatch)
     assert link["private"] is True
     spent = _spend(client, link)
@@ -264,7 +264,7 @@ def test_native_linux_keeps_the_peer_check_on_the_launch_link(tmp_path, monkeypa
     from hermes_cli.web_routers import webapp
 
     monkeypatch.setattr("hermes_constants.is_wsl", lambda: False)
-    monkeypatch.setattr(webapp, "_loopback_peer_uid", lambda client, server: os.getuid() + 1)  # windows-footgun: ok — platforms("linux") test
+    monkeypatch.setattr(webapp, "loopback_peer_uid", lambda client, server: os.getuid() + 1)  # windows-footgun: ok — platforms("linux") test
     client, link = _launch_link(tmp_path, monkeypatch)
     assert link["private"] is False
     assert _spend(client, link).status_code == 403

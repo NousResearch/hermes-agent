@@ -61,7 +61,7 @@ def _rebuilt_request(tmp_path, live_turns):
     history = conversation(db, "s") + [{"role": "user", "content": "and the expiry date?"}]
     request, _ = build_api_messages(
         _Agent(), history, current_turn_user_idx=len(history) - 1,
-        ext_prefetch_cache="", plugin_user_context="", moa_config=None, active_system_prompt="")
+        ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
     return [m for m in request if m["role"] == "user"]
 
 
@@ -80,7 +80,7 @@ def test_replay_window_is_resolved_once_per_turn(tmp_path):
     def first_user_row():
         request, _ = build_api_messages(
             agent, history, current_turn_user_idx=len(history) - 1,
-            ext_prefetch_cache="", plugin_user_context="", moa_config=None, active_system_prompt="")
+            ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
         return next(m for m in request if m["role"] == "user")["content"]
 
     assert first_user_row() == live["content"]
@@ -173,7 +173,7 @@ def test_growing_session_drops_replayed_images_in_sticky_batches(tmp_path):
         history = conversation(db, "s") + [{"role": "user", "content": "and now?"}]
         request, _ = build_api_messages(
             _Agent(), history, current_turn_user_idx=len(history) - 1,
-            ext_prefetch_cache="", plugin_user_context="", moa_config=None, active_system_prompt="")
+            ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
         rows = [m["content"] for m in request if m["role"] == "user"][:-1]
         rewrites += any(old != new for old, new in zip(previous, rows))
         replayed = {i for i, row in enumerate(rows) if isinstance(row, list)}

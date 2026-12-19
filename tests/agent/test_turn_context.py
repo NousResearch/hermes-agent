@@ -73,7 +73,7 @@ class _FakeAgent:
 
         self.context_compressor.should_compress = _fake_should_compress
         self.context_compressor.should_compress_info = _fake_should_compress_info
-        self._cached_system_prompt = "SYSTEM"
+        self._cached_system_prompt: str | None = "SYSTEM"
         self._memory_store = None
         self._memory_manager = None
         self._memory_nudge_interval = 0
@@ -184,6 +184,71 @@ def test_returns_turn_context_with_user_message_appended():
     assert isinstance(ctx.messages[-1]["timestamp"], float)
     assert ctx.current_turn_user_idx == len(ctx.messages) - 1
     assert ctx.active_system_prompt == "SYSTEM"
+
+
+def test_warm_agent_returns_to_terminal_after_a_long_desktop_turn():
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    agent._cached_system_prompt = "SYSTEM\n\nPlatform: cli"
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+    web = _build(agent, user_message="Show the report")
+    assert web.messages[-1]["content"] == "Show the report"
+    assert "MEDIA:/absolute/path/to/file" in web.messages[-1]["api_content"]
+    # A tool-heavy turn can leave the last user message far behind the tail.
+    history = web.messages + [{"role": "assistant", "content": "progress"} for _ in range(220)]
+    arm_surface_turn(agent)  # An older client: default to the launch interface.
+    terminal = _build(agent, user_message="Explain", conversation_history=history)
+    assert "superseded" in terminal.messages[-1]["api_content"]
+    assert terminal.active_system_prompt == web.active_system_prompt
+
+
+def test_cold_restore_rechecks_the_surface_when_compaction_drops_the_notice(monkeypatch):
+    from agent.surface_switch import stage_surface_switch_note
+    from agent.turn_context_compaction import CompactionOutcome
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    prompt = "SYSTEM\n\nPlatform: cli"
+    agent._cached_system_prompt = prompt
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+        history = _build(agent, user_message="Get the report").messages
+        arm_surface_turn(agent)
+    assert "MEDIA:/absolute/path/to/file" in history[-1]["api_content"]
+
+    def restore(agent, system_message, conversation_history):
+        agent._cached_system_prompt = prompt
+        assert not stage_surface_switch_note(agent, prompt, conversation_history)
+
+    def compress(agent, *, messages, **_):
+        return CompactionOutcome(messages=messages[-1:], active_system_prompt=prompt, conversation_history=None,
+                                 current_turn_user_idx=0, compressed=True)
+
+    agent._cached_system_prompt = None
+    monkeypatch.setattr("agent.turn_context_compaction.run_turn_start_compaction", compress)
+    ctx = _build(agent, user_message="Send it", conversation_history=history, restore_or_build_system_prompt=restore)
+    assert "MEDIA:/absolute/path/to/file" in ctx.messages[-1]["api_content"]
+
+
+@pytest.mark.parametrize("surface, expected", [("hud", "HUD mode"), ("voice-live", "spoken aloud")])
+def test_special_turn_after_handoff_is_not_overridden_by_a_terminal_note(surface, expected):
+    from agent.surface_switch import stage_surface_switch_note
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    agent.valid_tool_names = {"read_window_below"}
+    agent._cached_system_prompt = "SYSTEM\n\nPlatform: cli"
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+    history = _build(agent, user_message="Show the report").messages
+    with surface_turn_scope({"surface": surface}):
+        arm_surface_turn(agent)
+    stage_surface_switch_note(agent, agent._cached_system_prompt, history)
+    ctx = _build(agent, conversation_history=history)
+    note = ctx.messages[-1]["api_content"]
+    assert expected in note and "superseded" not in note
 
 
 def test_preflight_timeout_stops_turn_before_provider_boundary():
@@ -404,7 +469,7 @@ def test_gateway_notes_on_a_multimodal_turn_stamp_the_persisted_ask():
                                            {"type": "text", "text": "[barge-in note]"}, image] if override else
                [{"type": "text", "text": "what is this"}, image]}
         agent = SimpleNamespace(_gateway_turn_context_notes="GATEWAY NOTE", _persist_user_message_override=override)
-        _merge_gateway_notes(agent, [row], 0, "")
+        _merge_gateway_notes(agent, [row], 0, "", "")
 
         assert row["content"][-1] == {"type": "text", "text": "GATEWAY NOTE"}
         assert _previous_user_message_text([row, {"role": "assistant", "content": "x"}]) == expected
@@ -467,7 +532,7 @@ def test_gateway_notes_alone_on_a_stored_image_turn_backfill_the_row(tmp_path):
     agent = types.SimpleNamespace(_session_db=db, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
                                   _persist_user_message_override=None, _last_compaction_in_place=False,
                                   _gateway_turn_context_notes="GATEWAY NOTE")
-    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "")
+    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "", "")
     _append_multimodal_context(agent, row, "", plugin_user_context, preflight_compressed=False)
 
     reloaded = conversation(db, "s")
@@ -516,7 +581,7 @@ def test_turn_author_reaches_the_agent_through_the_real_facade(monkeypatch):
 
     monkeypatch.setattr("agent.process_bootstrap.OpenAI",
                         lambda **_kw: SimpleNamespace(chat=SimpleNamespace(completions=_Completions())))
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
     agent = AIAgent(model="test-model", api_key="k", base_url="http://localhost:1/v1", platform="cli",
                     max_iterations=2, quiet_mode=True, skip_memory=True)
     agent._disable_streaming = True
@@ -689,10 +754,10 @@ def test_between_turns_refresh_adds_late_tool_when_servers_registered():
 
     new_def = {"type": "function", "function": {"name": "mcp_x_tool", "description": "", "parameters": {}}}
 
-    import model_tools
-    import tools.mcp_tool
-    with patch("tools.mcp_tool_discovery.has_registered_mcp_tools", return_value=True), \
-         patch.object(model_tools, "get_tool_definitions", return_value=[new_def]):
+    from tools import schemas as tool_schemas
+    import tools.mcp.manager
+    with patch("tools.mcp.manager.has_registered_mcp_tools", return_value=True), \
+         patch.object(tool_schemas, "get_tool_definitions", return_value=[new_def]):
         _build(agent)
 
     assert "mcp_x_tool" in agent.valid_tool_names

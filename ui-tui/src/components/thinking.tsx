@@ -745,7 +745,7 @@ export const ToolTrail = memo(function ToolTrail({
   // Local toggles own the open state once mounted.  Init from the resolved
   // section visibility so default-expanded sections (thinking/tools) render
   // open on first paint; the useEffect below re-syncs when the user mutates
-  // visibility at runtime via /details.  NEVER OR these against
+  // visibility at runtime via /verbose details.  NEVER OR these against
   // `visible.X === 'expanded'` at render time — that locks the panel open
   // and silently breaks manual chevron clicks for default-expanded
   // sections (regression caught after #14968).

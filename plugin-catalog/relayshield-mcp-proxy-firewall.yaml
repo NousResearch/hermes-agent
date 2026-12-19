@@ -1,0 +1,17 @@
+name: relayshield-mcp-proxy-firewall
+title: RelayShield MCP Proxy Firewall
+repo: https://github.com/relayshield/relayshield-mcp
+sha: 962b4c72079f85e85845f0d94f6be6182f589717
+version: "1.1.0"
+description: "Screens a wallet agent's MCP write calls against live threat intel before they reach the wallet. Disclosure — the plugin connects Hermes to RelayShield's hosted free MCP server (Streamable HTTP at https://relayshieldadmin-relayshield-free-mcp.hf.space/mcp, no sign-in) and adds a skill describing RelayShield's paid wallet proxy firewall; the links, wallet addresses and email addresses you check are sent to RelayShield, and the tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: RelayShield
+tier: community
+category: tools
+docs_url: https://api.relayshield.net/developers
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

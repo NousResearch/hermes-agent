@@ -41,7 +41,7 @@ async def test_connection_preserves_server_grant(tmp_path, binding):
 async def test_question_response_does_not_grant_execution_control(tmp_path):
     from gateway.session_contract import SessionActor, SessionRef
     from persistence.core.errors import AuthorityRefusal
-    from tools import clarify_gateway
+    from approval import clarify_gateway
 
     with open_persistence(profile_scope(home=tmp_path)) as db:
         seed_session(db, 's', 'test')

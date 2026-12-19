@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import urllib.parse
@@ -21,14 +22,14 @@ import pytest
 
 
 @pytest.mark.parametrize("release", [False, True])
-@pytest.mark.parametrize("job", ["tests", "osv-scanner", "repo-guards", "e2e-desktop"])
-@pytest.mark.parametrize("result,ordinary,excluded", [
-    ("success", True, True), ("skipped", False, True), ("failure", False, False),
-    ("cancelled", False, False), ("with-status", False, False),
-    ("action_required", False, False), ("unknown", False, False), (None, False, False),
+@pytest.mark.parametrize("job", ["tests", "osv-scanner", "repo-guards"])
+@pytest.mark.parametrize("result,ordinary", [
+    ("success", True), ("skipped", False), ("failure", False),
+    ("cancelled", False), ("with-status", False),
+    ("action_required", False), ("unknown", False), (None, False),
 ])
-def test_status_policy(job, result, ordinary, excluded, release):
-    expected = excluded if job == "e2e-desktop" else ordinary
+def test_status_policy(job, result, ordinary, release):
+    expected = ordinary
     if result == "skipped" and not release:
         expected = True
     verdict = evaluate_gate({job: {} if result is None else {"result": result}}, release=release)
@@ -41,6 +42,7 @@ def test_status_policy(job, result, ordinary, excluded, release):
     ("e2e", ("tests", "tests-os")),
     ("e2e_upgrade", ("tests", "tests-os")),
     ("desktop_updater", ("tests-os",)),
+    ("windows_arm64", ("tests-os",)),
     ("e2e_desktop_update", ("e2e-desktop-update",)),
     ("remote_backends", ("remote-backends",)),
     ("catalog", ("catalog-tests",)),
@@ -60,9 +62,7 @@ def test_selected_update_consumers_must_succeed(lane, jobs, result):
 
 
 def test_release_exclusion_policy():
-    # The PR-only checks are steps of repo-guards, which runs on every event: a release run
-    # where it skipped never ran them at all, so only the deferred Desktop E2E may skip.
-    assert required_results.EXCLUDED_JOBS == {"e2e-desktop"}
+    assert required_results.EXCLUDED_JOBS == frozenset()
 
 
 @pytest.mark.parametrize("needs", [{}, None])
@@ -75,7 +75,7 @@ def test_empty_needs_fails_closed(needs, release):
 
 
 @pytest.mark.parametrize("release,results,code,report", [
-    (True, {"detect": "success", "e2e-desktop": "skipped"}, 0, "All checks passed"),
+    (True, {"detect": "success", "tests": "success"}, 0, "All checks passed"),
     (True, {"tests": "skipped", "repo-guards": "skipped", "lint": "failure"},
      1, "::error::3 job(s) failed: lint, repo-guards, tests"),
     (False, {"tests": "failure"}, 1, "::error::1 job(s) failed: tests"),
@@ -326,3 +326,29 @@ def test_release_rejects_allow_superseded(monkeypatch, capsys):
         _run_main(monkeypatch, capsys, _CANCELLED_DETECT, ["--release", "--allow-superseded"],
                   lambda path: None)
     assert exc.value.code == 2
+
+
+def test_gate_scripts_run_from_the_gate_jobs_sparse_checkout(tmp_path):
+    """The gate job checks out only its sparse list; a script import outside it would turn the
+    required check red on every PR, and the report steps' failure would pass silently."""
+    yaml = pytest.importorskip("hermes_yaml")
+    root = SCRIPT.parents[2]
+    gate = yaml.safe_load((root / ".github/workflows/ci.yaml").read_text(encoding="utf-8"))["jobs"]["all-checks-pass"]
+    sparse = next(s["with"]["sparse-checkout"] for s in gate["steps"] if "sparse-checkout" in s.get("with", {}))
+    for rel in sparse.split():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        if (root / rel).is_dir():
+            shutil.copytree(root / rel, tmp_path / rel, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(root / rel, tmp_path / rel)
+    scripts = [s["run"] for s in gate["steps"] if "python3 scripts/" in s.get("run", "")]
+    assert any("required_results.py" in run for run in scripts) and any("timings_report.py" in run for run in scripts)
+    # -I -S: only the sparse tree, never the repo or an installed copy, as on the runner.
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"}
+    verdict = subprocess.run([sys.executable, "-I", "-S", "scripts/ci/required_results.py"], cwd=tmp_path, env=env,
+                             input=json.dumps({"tests": {"result": "success"}}), capture_output=True,
+                             text=True, timeout=60, check=False)
+    assert verdict.returncode == 0, verdict.stderr
+    report = subprocess.run([sys.executable, "-I", "-S", "scripts/ci/timings_report.py", "--help"], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert report.returncode == 0, report.stderr

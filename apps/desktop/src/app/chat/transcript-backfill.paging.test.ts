@@ -9,6 +9,7 @@ import {
   backfillOlderTranscriptPage,
   graftRefreshedTailOntoBackfill,
   mergeOlderTranscriptPage,
+  olderPageReader,
   transcriptBackfillAvailable
 } from './transcript-backfill'
 
@@ -355,6 +356,110 @@ describe('Show earlier paging walks', () => {
 
       expect(fetches()).toBe(1)
       expect(transcriptBackfillAvailable(SID)).toBe(true)
+    })
+  })
+
+  describe('Cursor-based older paging with live appends and retention rewind', () => {
+    const cursorPage = (ids: number[], beforeCursor?: string, offset = 0) => {
+      let end = ids.length
+
+      if (beforeCursor) {
+        const boundary = Number(beforeCursor.replace('before:', ''))
+        const idx = ids.indexOf(boundary)
+        end = idx >= 0 ? idx : ids.length
+      } else {
+        end = Math.max(0, ids.length - offset)
+      }
+
+      const start = Math.max(0, end - LIMIT)
+      const slice = ids.slice(start, end)
+      const hasMore = start > 0
+
+      return {
+        messages: slice.map(id => row(id, `r${id}`)),
+        pagination: {
+          limit: LIMIT,
+          offset: beforeCursor ? 0 : offset,
+          order: 'latest' as const,
+          returned: slice.length,
+          has_more: hasMore,
+          next_cursor: hasMore && slice.length > 0 ? `before:${slice[0]}` : null
+        }
+      }
+    }
+
+    it('walks to the first row with zero shift or extra fetches while heavy live turns append between clicks', async () => {
+      pagingBackend = pagingRange(1, 360)
+      vi.mocked(getOlderSessionMessages).mockImplementation(
+        async (_id, _scope, offset, _limit, beforeCursor) => cursorPage(pagingBackend, beforeCursor, offset) as never
+      )
+
+      const initial = cursorPage(pagingBackend)
+      recordTranscriptTail(SID, initial)
+      pagingStore = toChatMessages(initial.messages)
+
+      // Append 150 live rows between page 1 and page 2 (exceeding a full page size).
+      pagingBackend = [...pagingBackend, ...pagingRange(361, 510)]
+      await pagingShowEarlier()
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenLastCalledWith(SID, undefined, 120, undefined, 'before:241')
+      expect(pagingStore[0].rowId).toBe(121)
+
+      // Append another 150 live rows before the final oldest page.
+      pagingBackend = [...pagingBackend, ...pagingRange(511, 660)]
+      await pagingShowEarlier()
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenLastCalledWith(SID, undefined, 240, undefined, 'before:121')
+      expect(pagingStore.map(message => message.rowId)).toEqual(pagingRange(1, 360))
+      expect(transcriptBackfillAvailable(SID)).toBe(false)
+    })
+
+    it('re-anchors via offset once after rewindTranscriptTail and resumes cursor paging', async () => {
+      pagingBackend = pagingRange(1, 480)
+      vi.mocked(getOlderSessionMessages).mockImplementation(
+        async (_id, _scope, offset, _limit, beforeCursor) => cursorPage(pagingBackend, beforeCursor, offset) as never
+      )
+
+      const initial = cursorPage(pagingBackend)
+      recordTranscriptTail(SID, initial)
+      pagingStore = toChatMessages(initial.messages)
+
+      await pagingShowEarlier()
+      await pagingShowEarlier()
+      expect(pagingStore[0].rowId).toBe(121)
+
+      pagingStore = pagingStore.slice(120)
+      expect(rewindTranscriptTail(SID, 120)).toBe(true)
+
+      vi.mocked(getOlderSessionMessages).mockClear()
+      await pagingShowEarlier()
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenNthCalledWith(1, SID, undefined, 240)
+      expect(pagingStore[0].rowId).toBe(121)
+
+      await pagingShowEarlier()
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenNthCalledWith(2, SID, undefined, 360, undefined, 'before:121')
+      expect(pagingStore.map(message => message.rowId)).toEqual(pagingRange(1, 480))
+      expect(transcriptBackfillAvailable(SID)).toBe(false)
+    })
+
+    it('uses before_cursor in olderPageReader when the initial page advertises next_cursor', async () => {
+      pagingBackend = pagingRange(1, 300)
+      vi.mocked(getOlderSessionMessages).mockImplementation(
+        async (_id, _scope, offset, _limit, beforeCursor) => cursorPage(pagingBackend, beforeCursor, offset) as never
+      )
+
+      const latest = cursorPage(pagingBackend)
+      const readOlder = olderPageReader(SID, 'default', latest)
+
+      const first = await readOlder()
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenNthCalledWith(1, SID, 'default', 120, undefined, 'before:181')
+      expect(first.map(m => m.rowId)).toEqual(pagingRange(61, 180))
+
+      const second = await readOlder()
+      expect(vi.mocked(getOlderSessionMessages)).toHaveBeenNthCalledWith(2, SID, 'default', 240, undefined, 'before:61')
+      expect(second.map(m => m.rowId)).toEqual(pagingRange(1, 60))
+
+      expect(await readOlder()).toEqual([])
     })
   })
 })

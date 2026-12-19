@@ -7,6 +7,7 @@ advancement through multiple providers.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from agent.error_classifier import FailoverReason
 from run_agent import AIAgent
@@ -15,8 +16,8 @@ from run_agent import AIAgent
 def _make_agent(fallback_model=None):
     """Create a minimal AIAgent with optional fallback config."""
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -294,6 +295,57 @@ class TestFallbackChainAdvancement:
         assert agent.api_mode == "chat_completions"
         assert agent.client is not None
 
+    @pytest.mark.parametrize("provider", ["xai-oauth", "xai"])
+    def test_xai_oauth_fallback_sets_codex_responses(self, provider):
+        """An xai / xai-oauth fallback must leave agent.api_mode as codex_responses.
+
+        Regression for #54671 / #62881: both xAI providers serve the Responses
+        API (like openai-codex) and the primary path pins them there, so the
+        fallback wire must select ``codex_responses`` rather than defaulting to
+        chat_completions (grok-4.5 does not match the GPT-5 heuristic).
+        """
+        fbs = [{"provider": provider, "model": "grok-4.5"}]
+        agent = _make_agent(fallback_model=fbs)
+        with (
+            patch(
+                "agent.chat_completion_helpers._fallback_entry_unavailable_without_network",
+                return_value=None,
+            ),
+            patch(
+                "agent.auxiliary_client.resolve_provider_client",
+                return_value=(_mock_client(base_url="https://api.x.ai/v1"), "grok-4.5"),
+            ),
+        ):
+            assert agent._try_activate_fallback() is True
+            assert agent.provider == provider
+            assert agent.api_mode == "codex_responses"
+
+    @pytest.mark.parametrize(("provider", "shadow", "expected"), [
+        ("grok", None, "codex_responses"), ("x-ai", None, "codex_responses"),
+        ("grok-oauth", None, "codex_responses"), ("grok", "grok", "chat_completions"),
+        # The client resolver falls back to the canonical name, so providers.xai owns grok too.
+        ("grok", "xai", "chat_completions"),
+    ])
+    def test_xai_alias_fallback_selects_the_wire_of_the_provider_it_resolves_to(
+            self, provider, shadow, expected, tmp_path, monkeypatch):
+        """``grok`` / ``x-ai`` are xai to the router, so the fallback wire matches; a ``providers:``
+        entry under the alias or its canonical name owns the route instead and keeps host detection."""
+        import json
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        if shadow:
+            cfg = {"providers": {shadow: {"base_url": "https://relay.example/v1", "api_key": "k"}}}
+            (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+        agent = _make_agent(fallback_model=[{"provider": provider, "model": "grok-4.5"}])
+        with (
+            patch("agent.chat_completion_helpers._fallback_entry_unavailable_without_network", return_value=None),
+            patch("agent.auxiliary_client.resolve_provider_client",
+                  return_value=(_mock_client(base_url="https://relay.example/v1"), "grok-4.5")),
+        ):
+            assert agent._try_activate_fallback() is True
+        assert (agent.provider, agent.api_mode) == (provider, expected)
+
 
 # ── Pool-rotation vs fallback gating (#11314) ────────────────────────────
 
@@ -549,8 +601,8 @@ class TestMoaPresetFallback:
             return (aggregator_client, "grok-4.6") if provider == "moa" else (None, None)
 
         with (
-            patch("model_tools.get_tool_definitions", return_value=[]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
+            patch("tools.schemas.get_tool_definitions", return_value=[]),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
             patch("agent.auxiliary_client.resolve_provider_client", side_effect=_route),
         ):
             agent = AIAgent(model="anthropic/claude-sonnet-4.5", provider="openrouter",

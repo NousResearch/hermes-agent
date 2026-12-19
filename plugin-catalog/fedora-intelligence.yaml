@@ -1,0 +1,30 @@
+name: fedora-intelligence
+title: Fedora Intelligence
+repo: https://github.com/x0mh0x/fedora-intelligence
+sha: 537d5eab50cc25ec89a37ca7c5a223dfa0aa867a
+subdir: hermes-plugin
+description: "Read-only Fedora Linux system intelligence and diagnostics across six domains (hardware, power, storage, network, security, and system services) with seven conversational tools and a native Hermes Desktop dashboard. Disclosure — reads local system telemetry (hardware, power, storage, network, security, systemd services, permitted journal entries) from a separate unprivileged fi-daemon systemd user service over a local mode-0600 Unix socket; fi-daemon is installed and started by hand from the author's repository (git clone, pip install, a systemd user unit) outside this catalog pin; the telemetry its tools return enters the model context and so reaches your model provider; fi-daemon stores observation history in your user data directory; defaults to FI_JOURNAL_SCOPE=user_only, so the system journal, SELinux AVC counts, Snapper snapshots, Btrfs chunk allocation and other users' processes are permission-limited; makes no third-party network calls, stores no credentials and makes no changes to the host."
+maintainer: x0mh0x
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+docs_url: https://github.com/x0mh0x/fedora-intelligence/blob/537d5eab50cc25ec89a37ca7c5a223dfa0aa867a/docs/PROJECT-CLOSEOUT.md
+readme: true
+platforms: [linux]
+known_issues:
+  - "Requires Fedora Workstation with the separate unprivileged fi-daemon systemd user service installed and running; without fi-daemon, tools return daemon_offline and the dashboard shows an offline state."
+  - "Read-only by design: system journal, SELinux AVC counts (CAP_AUDIT_READ), Snapper snapshots, Btrfs chunk allocation, and other-UID process attribution are permission_limited under FI_JOURNAL_SCOPE=user_only."
+  - "Desktop dashboard renders inside Hermes Agent Desktop; on CLI/messaging platforms the seven conversational tools work in text as usual."
+capabilities:
+  provides_tools:
+    - fi_get_system_overview
+    - fi_get_domain_health
+    - fi_get_active_incidents
+    - fi_get_incident_detail
+    - fi_get_observations
+    - fi_get_collector_status
+    - fi_investigate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

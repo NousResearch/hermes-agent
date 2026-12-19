@@ -82,15 +82,19 @@ class _Turns:
 
 
 class _HeldRead:
-    """A read the busy path makes in a worker thread: it blocks until released
-    and says when it has been entered."""
+    """A read the busy path makes in a worker thread: once armed (M1's reply is being
+    delivered), it blocks until released and says when it has been entered. Unarmed reads
+    (M1's own turn preparing its profile scopes off the loop) pass straight through."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop):
         self._loop = loop
         self.entered = asyncio.Event()
         self._released = threading.Event()
+        self.armed = False
 
     def block(self):
+        if not self.armed:
+            return
         self._loop.call_soon_threadsafe(self.entered.set)
         self._released.wait(timeout=30)
 
@@ -185,6 +189,7 @@ async def _followup_accepted_while_turn_unwinds(adapter, key, held):
     adapter.hold_reply = "reply to M1"
     await adapter.handle_message(_event("M1"))
     await asyncio.wait_for(adapter.reply_held.wait(), timeout=5)
+    held.armed = True
     first_turn = adapter._session_tasks[key]
     assert key in adapter._active_sessions
 
@@ -295,6 +300,7 @@ async def test_reconnect_during_busy_admission_runs_accepted_followup_once(
         adapter.hold_reply = "reply to M1"
         await adapter.handle_message(_event("M1"))
         await asyncio.wait_for(adapter.reply_held.wait(), timeout=5)
+        held.armed = True
         first_turn = adapter._session_tasks[key]
         followup = asyncio.create_task(adapter.handle_message(_event("M2")))
         await asyncio.wait_for(held.entered.wait(), timeout=5)

@@ -4,9 +4,12 @@ commands, ``vault.*`` RPC handlers) get the designed error path instead of a raw
 traceback. Corruption arrives via partial-write survivors, manual edits of the
 envelope, or format drift."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 
-from agent.vault_store import VaultError, VaultStore
+from agent.vault_store import VaultError, VaultRevisionConflict, VaultStore
 
 
 def _corrupt(store: VaultStore, payload: bytes) -> None:
@@ -22,6 +25,26 @@ def _store(tmp_path) -> VaultStore:
         origin="https://example.com",
     )
     return store
+
+
+def test_only_one_concurrent_update_can_save_the_same_revision(tmp_path):
+    store = _store(tmp_path)
+    item = store.list_items()[0]
+    ready = Barrier(2, timeout=10)
+
+    def rename(label):
+        writer = VaultStore(tmp_path / "vault")
+        ready.wait()
+        try:
+            return writer.update_item(item.id, label=label, expected_revision=item.revision)
+        except VaultRevisionConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(rename, ("First", "Second")))
+
+    assert results.count(None) == 1
+    assert store.list_items() == [result for result in results if result is not None]
 
 
 @pytest.mark.parametrize(

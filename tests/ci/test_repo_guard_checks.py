@@ -232,6 +232,12 @@ def test_supply_chain_scan_passes_a_moved_file_whose_old_path_keeps_a_forwarding
     assert _scan_pr(repo, step, base, {"new/pkg/mod.py": module, "pkg/mod.py": FORWARD}) == "false"
 
 
+def test_supply_chain_scan_passes_a_move_into_a_folder_git_quotes(repo, step):
+    module, _ = _module_with_payload()
+    base = commit(repo, {"pkg/mod.py": module})
+    assert _scan_pr(repo, step, base, {"n\u00e9w/pkg/mod.py": module, "pkg/mod.py": FORWARD}) == "false"
+
+
 def test_supply_chain_scan_flags_a_payload_line_added_to_a_moved_or_new_file(repo, step):
     module, new_payload = _module_with_payload()
     base = commit(repo, {"pkg/mod.py": module})
@@ -252,7 +258,7 @@ def test_supply_chain_scan_flags_a_payload_line_copied_from_a_file_that_keeps_it
 def test_supply_chain_scan_flags_the_second_copy_of_a_moved_file(repo, step):
     module, _ = _module_with_payload()
     base = commit(repo, {"pkg/mod.py": module})
-    twice = {"new/a.py": module, "new/b.py": module, "pkg/mod.py": FORWARD}
+    twice = {"new/a/mod.py": module, "new/b/mod.py": module, "pkg/mod.py": FORWARD}
     assert _scan_pr(repo, step, base, twice) == "true"
 
 
@@ -262,6 +268,29 @@ def test_supply_chain_scan_flags_a_payload_line_taken_from_a_file_of_another_nam
     base = commit(repo, {"tests/fixture.py": module, "pkg/run.py": "x = 1\n"})
     taken = {"tests/fixture.py": module.removesuffix(payload), "pkg/run.py": "x = 1\n" + payload}
     assert _scan_pr(repo, step, base, taken) == "true"
+
+
+def test_supply_chain_scan_passes_git_rename_with_new_basename(repo, step):
+    module, new_payload = _module_with_payload()
+    base = commit(repo, {"pkg/file_ops.py": module})
+    git(repo, "checkout", "-q", "--detach", base)
+    git(repo, "mv", "pkg/file_ops.py", "pkg/ops.py")
+    git(repo, "commit", "-q", "-m", "rename with new basename")
+    head = git(repo, "rev-parse", "HEAD").strip()
+    step.output.unlink(missing_ok=True)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", _HERMES_PR_BASE_SHA=base,
+                    _HERMES_PR_HEAD_SHA=head).returncode == 0
+    assert step.outputs()["found"] == "false"
+
+    # Adding a brand-new payload line inside the renamed file still triggers.
+    (repo / "pkg/ops.py").write_text(module + new_payload, encoding="utf-8")
+    git(repo, "add", "pkg/ops.py")
+    git(repo, "commit", "-q", "-m", "add payload to renamed file")
+    head2 = git(repo, "rev-parse", "HEAD").strip()
+    step.output.unlink(missing_ok=True)
+    assert step.run(repo, "scan_supply_chain.py", "patterns", _HERMES_PR_BASE_SHA=base,
+                    _HERMES_PR_HEAD_SHA=head2).returncode == 0
+    assert step.outputs()["found"] == "true"
 
 
 def test_dependency_bounds_report_lists_only_floor_only_specs(repo, step):

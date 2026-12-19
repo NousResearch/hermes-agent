@@ -1,0 +1,105 @@
+"""Git inherited by an external process launched from a local kernel (#161495)."""
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from agent.session_client_env import client_env_scope
+from hermes_cli.boot_bootstrap import _git_binary
+from pm import install, paths, registry
+from pm.lock import Facts, Lockfile
+from pm.packages import Git
+from pm.store import current_target, tree_digest
+from tests.tools import _child_env_fixtures
+from tools.code_execution_env import _build_child_env
+
+child_env = _child_env_fixtures.child_env
+project_python = _child_env_fixtures.project_python
+
+
+@pytest.fixture
+def packaged_git(child_env, monkeypatch):
+    # A real store and copy on this host. The package path is data, not an OS override.
+    programs = child_env.resolve() / "Program Files"
+    store = programs / "WindowsApps/Hermes_1.0.0.0_x64__publisher/payload/tools"
+    writable = child_env / "writable"
+    monkeypatch.setattr(paths, "writable_store_root", lambda: writable)
+    monkeypatch.setattr(install, "lazy_installs_allowed", lambda: True)
+    package, target = Git(), current_target()
+    if os.name != "nt":
+        # PM normally leaves Git to the system on POSIX. Give this fixture a native probe.
+        package.gaps = {}
+        package.binary_rel = {target: "cmd/git"}
+    monkeypatch.setitem(registry._packages, "git", package)
+    lock, artifact = Lockfile(child_env / "lock.json"), "1" * 64
+    lock.set_pin("git", "test", {target: {"url": "https://test.invalid", "sha256": artifact}})
+    lock.save()
+    monkeypatch.setattr(paths, "lockfile_path", lambda: lock.path)
+    entry = store / package.store_entry("test", target)
+    binary = package.binary(entry, target)
+    assert binary is not None
+    binary.parent.mkdir(parents=True)
+    (entry / "usr/bin").mkdir(parents=True)
+    (store.parent / "manifest.json").write_text("{}", encoding="utf-8")
+    if os.name == "nt":
+        binary.write_bytes(b"fixture")
+        package.verify = lambda entry, target: ""
+    else:
+        binary.write_text('#!/bin/sh\nprintf "%s\\n" "$0"\n', encoding="utf-8")
+        binary.chmod(0o755)
+    Facts(store / "facts.json").record("git", "test", entry.name, package.env(entry, target), store,
+                                       target=target, artifacts=[artifact], digest=tree_digest(entry))
+    # Unwind these overrides before child_env restores the outer process environment.
+    with monkeypatch.context() as env:
+        env.setenv("ProgramFiles", str(programs))
+        env.setenv("HERMES_RUNTIME_DIR", str(store))
+        env.setenv("PATH", install.store_first_path(""))
+        yield entry, writable / entry.name
+
+
+@pytest.mark.platforms("posix")
+def test_external_python_inherits_runnable_git_without_system_git(project_python, packaged_git):
+    shipped, copied = packaged_git
+    parent_path = os.environ["PATH"]
+    assert _git_binary() == str(shipped / "cmd/git")
+    outside = 'import subprocess; print(subprocess.check_output(["git", "--version"], text=True).strip())'
+    ran = _child_env_fixtures.run_code(
+        'import json, subprocess\n'
+        f'print(json.dumps(subprocess.check_output([{str(project_python[0])!r}, "-I", "-c", {outside!r}], '
+        'text=True).strip()))', mode="strict",
+    )
+    assert Path(ran) == copied / "cmd/git"
+    assert tree_digest(copied) == tree_digest(shipped)
+    assert _git_binary() == str(shipped / "cmd/git")
+    assert os.environ["PATH"] == parent_path
+
+
+@pytest.mark.platforms("any")
+def test_only_inherited_msix_git_dirs_move_in_place(packaged_git, monkeypatch, tmp_path):
+    shipped, copied = packaged_git
+
+    def kernel_path(path):
+        with client_env_scope({"PATH": path}):
+            return _build_child_env(rpc_endpoint="unused", rpc_token="unused", tmpdir=str(tmp_path),
+                                    child_python=sys.executable)["PATH"]
+
+    client = str(tmp_path / "client" / "WindowsApps")
+    assert kernel_path(client) == client
+    assert not copied.exists()
+    path = os.pathsep.join([client, str(shipped / "usr/bin"), "", client, str(shipped / "cmd")])
+    with monkeypatch.context() as blocked:
+        blocked.setattr(install, "lazy_installs_allowed", lambda: False)
+        assert kernel_path(path) == path
+    assert not copied.exists()
+    with monkeypatch.context() as unpackaged:
+        unpackaged.setenv("ProgramFiles", str(tmp_path / "elsewhere"))
+        assert kernel_path(path) == path
+    assert not copied.exists()
+    extra = shipped / "unrecorded"
+    extra.write_bytes(b"changed after staging")
+    assert kernel_path(path) == path
+    assert not copied.exists()
+    extra.unlink()
+    assert kernel_path(path) == path.replace(str(shipped), str(copied))

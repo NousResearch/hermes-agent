@@ -31,10 +31,15 @@ from gateway.platforms.base import SendResult
 
 
 @pytest.fixture(autouse=True)
-def _pm_node(monkeypatch):
+def _pm_node(monkeypatch, tmp_path):
     """Stand-in for PM's Node/npm; the user's PATH copy is never picked up."""
     from plugins.platforms.whatsapp import adapter as whatsapp_adapter
+    npm = tmp_path / ("npm.cmd" if sys.platform == "win32" else "npm")
+    npm.write_text("", encoding="utf-8")
+    npm.chmod(0o755)
     monkeypatch.setattr(whatsapp_adapter, "find_node_executable", lambda name: f"/pm/{name}")
+    monkeypatch.setattr(whatsapp_adapter, "with_hermes_node_path", lambda env=None, **kwargs: dict(env or {}, PATH=str(tmp_path)))
+    monkeypatch.setattr("pm.npm_command", lambda env=None, **kwargs: (str(npm), dict(env or {}, PATH=str(tmp_path))))
 
 
 def _make_adapter():
@@ -52,6 +57,7 @@ def _make_adapter():
     adapter._bridge_log = None
     adapter._bridge_process = None
     adapter._reply_prefix = None
+    adapter._web_version_pin = None
     adapter._send_read_receipts = False
     adapter._dm_policy = adapter._group_policy = "pairing"
     adapter._allow_from = adapter._group_allow_from = set()
@@ -76,7 +82,7 @@ def _connect_patches(mock_proc, mock_fh):
         patch("plugins.platforms.whatsapp.adapter.check_whatsapp_requirements", return_value=True),
         patch.object(Path, "exists", return_value=True),
         patch.object(Path, "mkdir", return_value=None),
-        patch("subprocess.run", return_value=MagicMock(returncode=0)),
+        patch("plugins.platforms.whatsapp.adapter.WhatsAppAdapter._ensure_bridge_deps", return_value=True),
         patch("plugins.platforms.whatsapp.adapter.spawn_owned", return_value=mock_proc),
         patch("builtins.open", return_value=mock_fh),
         patch("plugins.platforms.whatsapp.adapter._load_or_create_bridge_token", return_value="t" * 43),
@@ -235,8 +241,9 @@ class TestConnectCleanup:
     """Verify failure paths release the scoped session lock."""
 
     @pytest.mark.asyncio
-    async def test_releases_lock_when_npm_install_fails(self):
+    async def test_releases_lock_when_npm_install_fails(self, tmp_path):
         adapter = _make_adapter()
+        adapter._bridge_script = str(tmp_path / "bridge.js")
 
         def _path_exists(path_obj):
             return not str(path_obj).endswith("node_modules")
@@ -594,6 +601,7 @@ class TestNoCredsPreflight:
         adapter.platform = Platform.WHATSAPP
         adapter.config = MagicMock()
         adapter._bridge_port = 19877
+        adapter._web_version_pin = None
         bridge = tmp_path / "bridge.js"
         bridge.write_text("// stub", encoding="utf-8")
         adapter._bridge_script = str(bridge)

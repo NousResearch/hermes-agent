@@ -1,8 +1,15 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { computed } from 'nanostores'
+import { useEffect, useMemo } from 'react'
 
 import { $restartPreviewServer } from '@/app/contrib/panes'
-import { $previewReloadRequest, $previewTabs, adoptPersistedBrowserTab } from '@/store/preview'
+import {
+  $previewReloadRequest,
+  $previewTabBuckets,
+  $previewTabs,
+  adoptPersistedBrowserTab,
+  previewTabForPane
+} from '@/store/preview'
 import { isBrowserWindow } from '@/store/windows'
 
 import { PreviewPane } from './preview-pane'
@@ -26,7 +33,8 @@ interface PreviewTilePaneProps {
  */
 export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
   const previewReloadRequest = useStore($previewReloadRequest)
-  const previewTabs = useStore($previewTabs)
+  const $paneTab = useMemo(() => computed([$previewTabs, $previewTabBuckets], () => previewTabForPane(tabId)), [tabId])
+  const paneTab = useStore($paneTab)
   const restartPreviewServer = useStore($restartPreviewServer)
 
   // A popped-out Browser is a fresh renderer: no session ever pushes a scope
@@ -34,27 +42,30 @@ export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
   // shared storage; the docked mirror never runs this (it is not a browser
   // window), so a closed tab stays closed there.
   useEffect(() => {
-    if (isBrowserWindow() && tabId && !previewTabs.some(tab => tab.id === tabId)) {
+    if (isBrowserWindow() && tabId && !paneTab) {
       adoptPersistedBrowserTab(tabId)
     }
-  }, [previewTabs, tabId])
-
-  const tab = previewTabs.find(candidate => candidate.id === tabId)
-  const target = tab?.target
+  }, [paneTab, tabId])
 
   // The tab closed while this pane was still mounted (the mirror disposes it a
   // tick later).
-  if (!target) {
+  if (!paneTab) {
     return null
   }
+
+  const { profile, tab } = paneTab
+  const { target } = tab
+  const browserProfile = target.kind === 'url' ? profile : undefined
 
   return (
     <PreviewPane
       embedded
+      key={browserProfile}
       onClose={onClose}
       onRestartServer={target.kind === 'url' ? (restartPreviewServer ?? undefined) : undefined}
+      ownerProfile={browserProfile}
       reloadRequest={previewReloadRequest}
-      sessionId={tab?.sessionId}
+      sessionId={tab.sessionId}
       tabId={tabId}
       target={target}
     />

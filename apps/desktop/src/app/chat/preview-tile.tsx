@@ -45,6 +45,7 @@ import {
   $dockedVisiblePreviewTabs,
   $poppedBrowserTabIds,
   $previewReveal,
+  $previewTabBuckets,
   $previewTabs,
   $visiblePreviewTabs,
   adoptPersistedBrowserTab,
@@ -57,6 +58,7 @@ import {
   newBrowserTab,
   popOutBrowserTab,
   preferredVisibleTabId,
+  previewTabForPane,
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
@@ -419,10 +421,11 @@ function keepsLiveBody(tabId: string): boolean {
   return target?.kind === 'url' || target?.previewKind === 'html'
 }
 
-/** A tab whose session left the screen keeps its live body when it is a page
- *  still open in this profile's rail (`targetFor` reads it) and not popped
- *  out (the pop-out window owns that guest). */
-const retainHiddenPreview = (tabId: string) => keepsLiveBody(tabId) && !$poppedBrowserTabIds.get().has(tabId)
+/** A Browser keeps its guest while its owning profile is off screen. HTML
+ *  file previews retain their existing in-profile lifetime. */
+const retainHiddenPreview = (tabId: string) =>
+  !$poppedBrowserTabIds.get().has(tabId) &&
+  (keepsLiveBody(tabId) || previewTabForPane(tabId)?.tab.target.kind === 'url')
 
 const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // Only the FOCUSED session's tabs (plus pins) are in the tree — switching
@@ -463,7 +466,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // panes docked (a preview is `placement: main` there), so the flag is
   // portal-only.
   collapsible: () => ($portalShell.get() ? true : undefined),
-  also: [$portalShell],
+  also: [$portalShell, $previewTabBuckets],
   title: previewTitle,
   tabLead: tabId => <PreviewTabLead tabId={tabId} />,
   tabTitle: tabId => (targetFor(tabId)?.kind === 'url' ? <BrowserTabLabel tabId={tabId} /> : undefined),

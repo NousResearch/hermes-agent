@@ -81,6 +81,32 @@ def test_user_overlay_overrides_bundled_and_is_partial(home):
     assert i18n.t(other, lang="de") == bundled_de[other]
 
 
+@pytest.mark.parametrize("surface", ["core", "desktop"])
+def test_overlay_read_finishing_after_refresh_does_not_cache_old_messages(home, monkeypatch, surface):
+    overlay = home / "locales" / ("de.yaml" if surface == "core" else "de.desktop.yaml")
+    overlay.write_text("title: Before\n", encoding="utf-8")
+    i18n.refresh_language_overlays()
+    parse = i18n_layers.parse_locale_file
+
+    def read_during_edit(path):
+        messages = parse(path)
+        if path == overlay:
+            # Refresh after reading the old file but before publishing its contents.
+            monkeypatch.setattr(i18n_layers, "parse_locale_file", parse)
+            overlay.write_text("title: After\n", encoding="utf-8")
+            i18n.refresh_language_overlays()
+        return messages
+
+    def title():
+        if surface == "core":
+            return i18n.t("title", lang="de")
+        return i18n.surface_catalog("de", surface)["title"]
+
+    monkeypatch.setattr(i18n_layers, "parse_locale_file", read_during_edit)
+    title()  # This in-flight lookup may still see the old file.
+    assert title() == "After"
+
+
 def test_overlay_only_language_is_supported_and_falls_back_to_english(home):
     (home / "locales" / "eo.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Esperanto titolo"}}),
                                               encoding="utf-8")

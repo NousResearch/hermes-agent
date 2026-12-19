@@ -135,6 +135,7 @@ _packs: list[PackEntry] = []
 _pack_cache: dict[tuple[str, str], dict[str, str]] = {}
 _overlay_cache: dict[tuple[str, str, str], dict[str, str]] = {}
 _overlay_files_cache: dict[str, frozenset[tuple[str, str]]] = {}
+_overlay_versions: dict[str, dict[Path, tuple[Any, ...]]] = {}
 
 
 def _reset_facade() -> None:
@@ -213,6 +214,33 @@ def overlay_dir(home: Path | str) -> Path:
     return Path(home) / "locales"
 
 
+def refresh_overlays(home: str) -> bool:
+    """Check one profile on renderer sync, never on the per-string translation path."""
+    from utils.files import file_cache_version
+
+    versions = {}
+    for _, _, path in scan_locale_dir(overlay_dir(home)):
+        try:
+            versions[path] = file_cache_version(path)
+        except OSError:
+            continue  # The file may have disappeared since the directory scan.
+    with _lock:
+        if _overlay_versions.get(home) == versions:
+            return False
+        _overlay_versions[home] = versions
+        _overlay_files_cache.pop(home, None)
+        for key in tuple(_overlay_cache):
+            if key[0] == home:
+                del _overlay_cache[key]
+        return True
+
+
+def overlay_version(home: str) -> object:
+    """A cache miss may finish after a refresh. Only publish into the same snapshot."""
+    with _lock:
+        return _overlay_versions.get(home)
+
+
 def overlay_layer(home: Path | str, lang: str, surface: str = CORE_SURFACE) -> dict[str, str]:
     """``<home>/locales/<lang>[.<surface>].yaml`` flattened; ``{}`` (logged) when missing or broken. Cached
     per home so a multiplexed process serving profile A then B then A never mixes overlays."""
@@ -221,6 +249,7 @@ def overlay_layer(home: Path | str, lang: str, surface: str = CORE_SURFACE) -> d
         cached = _overlay_cache.get(key)
         if cached is not None:
             return cached
+        version = _overlay_versions.get(key[0])
     name = f"{lang}.yaml" if surface == CORE_SURFACE else f"{lang}.{surface}.yaml"
     path = overlay_dir(home) / name
     flat: dict[str, str] = {}
@@ -231,7 +260,8 @@ def overlay_layer(home: Path | str, lang: str, surface: str = CORE_SURFACE) -> d
             logger.warning("Failed to load i18n overlay %s: %s", path, exc)
             flat = {}
     with _lock:
-        _overlay_cache[key] = flat
+        if _overlay_versions.get(key[0]) is version:
+            _overlay_cache[key] = flat
     return flat
 
 
@@ -242,9 +272,11 @@ def overlay_surfaces(home: Path | str) -> frozenset[tuple[str, str]]:
         cached = _overlay_files_cache.get(key)
         if cached is not None:
             return cached
+        version = _overlay_versions.get(key)
     found = frozenset((lang, surface) for lang, surface, _path in scan_locale_dir(overlay_dir(home)))
     with _lock:
-        _overlay_files_cache[key] = found
+        if _overlay_versions.get(key) is version:
+            _overlay_files_cache[key] = found
     return found
 
 
@@ -272,6 +304,7 @@ def clear_cache() -> None:
         _pack_cache.clear()
         _overlay_cache.clear()
         _overlay_files_cache.clear()
+        _overlay_versions.clear()
 
 
 def _reset_registry_for_tests() -> None:
@@ -300,11 +333,13 @@ __all__ = [
     "overlay_languages",
     "overlay_layer",
     "overlay_surfaces",
+    "overlay_version",
     "pack_info",
     "pack_languages",
     "pack_layer",
     "pack_surfaces",
     "parse_locale_file",
+    "refresh_overlays",
     "register_pack",
     "registered_packs",
     "scan_locale_dir",

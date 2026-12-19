@@ -47,13 +47,14 @@ def _(rid, params: dict) -> dict:
 @method("i18n.catalog")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
-    from agent.i18n import resolve_language_id, surface_catalog
+    from agent.i18n import refresh_language_overlays, resolve_language_id, surface_catalog
     from agent.i18n_layers import CORE_SURFACE, SURFACES
     surface = str(params.get("surface") or CORE_SURFACE)
     if surface not in SURFACES:
         return _err(rid, 4002, f"surface must be one of {', '.join(SURFACES)}")
     try:
         _load_language_packs()
+        refresh_language_overlays()
         lang = resolve_language_id(params.get("lang", "")) or "en"
         return _ok(rid, {"lang": lang, "surface": surface, "messages": surface_catalog(lang, surface)})
     except Exception as e:

@@ -2,6 +2,9 @@
 
 from types import SimpleNamespace
 
+import run_agent
+from agent import chat_completion_helpers as helpers
+
 from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
 
 
@@ -38,3 +41,49 @@ def test_same_name_fresh_id_splits_only_after_complete_arguments():
         ("terminal", '{"command": "ls"}'),
         ("read_file", "{}"),
     ]
+
+
+def test_chunk_with_held_back_text_and_initial_tool_call_keeps_tool_name(monkeypatch):
+    """#158731: a chunk carrying held-back text and the first tool_calls delta must not drop the tool name."""
+    agent = run_agent.AIAgent(
+        api_key="test-key", base_url="http://127.0.0.1:1/v1", model="gpt-4o", provider="custom",
+        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[], max_iterations=1,
+    )
+    call = helpers._StreamingCall(agent, {"model": "m", "messages": [{"role": "user", "content": "hi"}]}, None)
+
+    chunks = [
+        SimpleNamespace(
+            choices=[SimpleNamespace(
+                delta=SimpleNamespace(
+                    content="data:",
+                    tool_calls=[SimpleNamespace(
+                        index=0, id="call_1",
+                        function=SimpleNamespace(name="terminal", arguments='{"command": '),
+                    )],
+                ),
+                finish_reason=None,
+            )],
+            usage=None, model="m", id="resp_1",
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=[SimpleNamespace(
+                        index=0, id=None,
+                        function=SimpleNamespace(name=None, arguments='"ls"}'),
+                    )],
+                ),
+                finish_reason="tool_calls",
+            )],
+            usage=None, model="m", id="resp_1",
+        ),
+    ]
+
+    monkeypatch.setattr(call, "_open_chat_stream", lambda kwargs: iter(chunks))
+    response = call._call_chat_completions(0)
+    assert response is not None
+    tool_calls = response.choices[0].message.tool_calls
+    assert len(tool_calls) == 1
+    assert tool_calls[0].function.name == "terminal"
+    assert tool_calls[0].function.arguments == '{"command": "ls"}'

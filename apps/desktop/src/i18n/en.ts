@@ -38,6 +38,7 @@ import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
+import { enReviewInbox } from './en_review_inbox'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -4026,6 +4027,7 @@ export const en: Translations = {
       scopeLastTurn: 'Last turn',
       pinnedTo: title => `Pinned to ${title}`,
       pinnedToOtherChat: 'Pinned to another chat',
+      reviewInbox: enReviewInbox,
       readOnlyScope: 'Read-only view — stage, revert, and commit apply to Uncommitted',
       commit: 'Commit',
       commitAndPush: 'Commit & Push',

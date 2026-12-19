@@ -30,6 +30,7 @@ import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhReportExport } from './zh_report_export'
+import { zhReviewInbox } from './zh_review_inbox'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -3966,6 +3967,7 @@ export const zhOverrides = {
       scopeLastTurn: '上一轮',
       pinnedTo: title => `已固定到 ${title}`,
       pinnedToOtherChat: '已固定到另一个对话',
+      reviewInbox: zhReviewInbox,
       readOnlyScope: '只读视图 — 暂存、还原和提交操作仅适用于“未提交”',
       commit: '提交',
       commitAndPush: '提交并推送',

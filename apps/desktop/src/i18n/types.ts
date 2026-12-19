@@ -44,6 +44,7 @@ import type {
   PluginUpdateTranslations
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
+import type { ReviewInboxCopy } from './types_review_inbox'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -3479,6 +3480,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Review header line while the pane belongs to a chat other than the focused one. */
       pinnedTo: (title: string) => string
       pinnedToOtherChat: string
+      reviewInbox: ReviewInboxCopy
       readOnlyScope: string
       commit: string
       commitAndPush: string

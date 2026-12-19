@@ -29,6 +29,7 @@ import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
 import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaReportExport } from './ja_report_export'
+import { jaReviewInbox } from './ja_review_inbox'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
@@ -3115,6 +3116,7 @@ export const jaOverrides = {
       scopeLastTurn: '前のターン',
       pinnedTo: title => `${title} に固定`,
       pinnedToOtherChat: '別のチャットに固定',
+      reviewInbox: jaReviewInbox,
       readOnlyScope: '読み取り専用ビュー — ステージ・復元・コミットは「未コミット」のみ対象です',
       commit: 'コミット',
       commitAndPush: 'コミットしてプッシュ',

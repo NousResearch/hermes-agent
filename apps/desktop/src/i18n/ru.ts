@@ -28,6 +28,7 @@ import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
 import { ruReportExport } from './ru_report_export'
+import { ruReviewInbox } from './ru_review_inbox'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
@@ -3323,6 +3324,7 @@ export const ruOverrides = {
       scopeLastTurn: 'Последний ход',
       pinnedTo: title => `Закреплено за чатом «${title}»`,
       pinnedToOtherChat: 'Закреплено за другим чатом',
+      reviewInbox: ruReviewInbox,
       commit: 'Коммит',
       commitAndPush: 'Коммит и Push',
       commitPlaceholder: shortcut => `Сообщение (${shortcut} — коммит)`,

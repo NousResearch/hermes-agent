@@ -705,6 +705,9 @@ declare global {
           commitContext: (repoPath: string) => Promise<{ diff: string; recent: string }>
           push: (repoPath: string) => Promise<{ ok: boolean }>
           shipInfo: (repoPath: string) => Promise<HermesReviewShipInfo>
+          // Open PRs in this repo that are yours to act on, one row per PR with
+          // every reason it is yours. ghReady:false when gh can't answer.
+          inbox: (repoPath: string) => Promise<HermesReviewInbox>
           // The PR on each of the given branches — plus any known only by
           // number — for badging a list of sessions in one request instead of
           // one `pr view` per checkout.
@@ -2049,6 +2052,26 @@ export interface HermesBranchPullRequest {
   state: string
   title: string
   url: string
+}
+
+/** Why a pull request is in the Review inbox. */
+export type HermesReviewResponsibility = 'assigned' | 'authored' | 'personal' | 'team'
+
+export interface HermesReviewInboxItem {
+  author: string
+  draft: boolean
+  number: number
+  reasons: HermesReviewResponsibility[]
+  repo: string
+  title: string
+  updatedAt: string
+  url: string
+}
+
+export interface HermesReviewInbox {
+  ghReady: boolean
+  items: HermesReviewInboxItem[]
+  repo: null | string
 }
 
 export interface HermesRepoPullRequests {

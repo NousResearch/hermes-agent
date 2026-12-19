@@ -50,7 +50,10 @@ alone. Exit status is 0 for a completed
 admission, 1 for failed execution/connection, 2 for unsupported frontend options,
 3 for a pending control that requires interactive reattachment or a turn lost in a
 gateway crash (clear it with `hermes sessions discard <id> --yes`), and 130 for a
-keyboard detach. A pending control does not imply cancellation. `-z` no longer
+keyboard detach. A pending control does not imply cancellation. To stop a running
+turn from outside its session, `hermes sessions cancel <id> [--queued] --yes` sends
+`prompt.cancel` for the session's `started` admission (the owner interrupts that
+exact claim) and polls `prompt.receipt` until it reads `terminal`. `-z` no longer
 implicitly bypasses approval policy.
 
 ## Launch options

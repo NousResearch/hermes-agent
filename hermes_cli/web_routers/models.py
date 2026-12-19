@@ -19,7 +19,7 @@ from hermes_cli.web_server_config import (
 )
 from agent.process_transport import is_local_server
 from starlette.concurrency import run_in_threadpool
-from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
+from hermes_cli.web_models import FsssStickyConfig, ModelAssignment, MoaConfigPayload, MoaModelSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.config_worker_save import merge_partial_save
 from hermes_cli.web_routers._common import config_write_allowed_or_409, config_write_scope, http_failure
@@ -469,3 +469,71 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
                         reasoning_effort=reasoning_effort, prepared=prepared)
 
         return await asyncio.to_thread(_apply_assignment)
+
+
+# ── Fallback Server Sticky Session (FSSS) ─────────────────────────────────
+# ``agent.fsss`` owns the state machine (arming, expiry, the persisted window);
+# these routes are its webapp surface: read status, write the opt-in config
+# (``fallback.sticky_session.*``), or clear an armed window on demand.
+
+@router.get("/api/fallback/sticky")
+def get_fallback_sticky(profile: Optional[str] = None):
+    """FSSS state + effective config for the webapp card. Machine-global: the
+    persisted window lives in the profile home's ``fsss_state.json`` regardless of
+    which session asks; ``profile`` only scopes the config read."""
+    with http_failure("GET /api/fallback/sticky failed", 500, detail="Failed to read FSSS state"):
+        from agent import fsss
+
+        with _profile_scope(profile):
+            return fsss.status()
+
+
+@router.put("/api/fallback/sticky")
+def set_fallback_sticky(body: FsssStickyConfig, profile: Optional[str] = None):
+    """Persist FSSS config. Partial semantics: only fields present in the request
+    body are written (``model_fields_set``), so the card's toggle and its numeric
+    inputs can save independently without clobbering each other."""
+    with http_failure("PUT /api/fallback/sticky failed", 500, detail="Failed to save FSSS config"):
+        from hermes_cli import config as config_mod
+
+        updates: dict = {}
+        if "enabled" in body.model_fields_set and body.enabled is not None:
+            updates["enabled"] = bool(body.enabled)
+        if "trigger_failures" in body.model_fields_set and body.trigger_failures is not None:
+            updates["trigger_failures"] = int(body.trigger_failures)
+        if "duration_hours" in body.model_fields_set and body.duration_hours is not None:
+            updates["duration_hours"] = float(body.duration_hours)
+        if not updates:
+            raise HTTPException(status_code=422, detail="No FSSS fields to update")
+
+        with config_write_scope(body.profile or profile), config_mod._CONFIG_LOCK:
+            config_write_allowed_or_409("save FSSS config")
+            # Read the raw profile file: ``merge_partial_save`` deep-merges, so only
+            # the submitted sticky_session leaves are touched — siblings (e.g.
+            # min_switch_reset_seconds) and the rest of the section survive.
+            raw_cfg = require_readable_config_before_write()
+            section = raw_cfg.get("fallback") if isinstance(raw_cfg.get("fallback"), dict) else {}
+            sticky = dict(section.get("sticky_session") or {})
+            sticky.update(updates)
+            updated = merge_partial_save(raw_cfg, {"fallback": {"sticky_session": sticky}})
+            save_config(updated)
+        from agent import fsss
+
+        with _profile_scope(body.profile or profile):
+            return {"ok": True, **fsss.status()}
+
+
+@router.post("/api/fallback/sticky/deactivate")
+def deactivate_fallback_sticky(profile: Optional[str] = None):
+    """Clear an armed FSSS window and the failure streak now (config untouched —
+    the feature stays enabled for the next streak)."""
+    with http_failure("POST /api/fallback/sticky/deactivate failed", 500,
+                      detail="Failed to deactivate FSSS"):
+        from agent import fsss
+
+        with _profile_scope(profile):
+            status = fsss.status()
+            fsss.deactivate(reason="webapp")
+            return {"ok": True, "cleared_window": bool(status.get("active")),
+                    "cleared_streak": int(status.get("consecutive_failures") or 0),
+                    **fsss.status()}

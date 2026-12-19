@@ -343,6 +343,23 @@ model:
 #                             # (approval prompts, clarify) never count against it.
 
 # =============================================================================
+# Fallback Sticky Session (FSSS)
+# =============================================================================
+# When the primary provider fails repeatedly, keep serving from the fallback
+# chain for a set window instead of retrying the primary every turn. The
+# sticky window arms automatically once `trigger_failures` consecutive primary
+# availability failures accumulate, and stays armed for `duration_hours`
+# (clear it early with `hermes fallback sticky deactivate` or the Model
+# settings page). Inspect the state with `hermes fallback sticky`. Opt-in;
+# off by default.
+#
+# fallback:
+#   sticky_session:
+#     enabled: false          # opt in to sticky fallback sessions
+#     trigger_failures: 3     # consecutive primary failures that arm the window (min 1)
+#     duration_hours: 12.0    # hours the fallback stays primary once armed (min 0.1)
+
+# =============================================================================
 # OpenRouter Provider Routing (only applies when using OpenRouter)
 # =============================================================================
 # Control how requests are routed across providers on OpenRouter.

@@ -810,6 +810,35 @@ def _check_config_drift(should_fix: bool, f: Finding) -> None:
     _check_channel_record_hygiene()
 
 
+@doctor_check("FSSS status check skipped", "({e})")
+def _check_fsss_sticky_session(should_fix: bool, f: Finding) -> None:
+    """Informational FSSS (fallback sticky session) state — silent while the feature is off.
+
+    FSSS is opt-in and advisory: this check never adds issues, it only reports what an armed
+    window is doing, so ``hermes doctor`` answers "why am I on the fallback?" at a glance."""
+    try:
+        from agent import fsss
+
+        st = fsss.status()
+    except Exception:  # health: allow BLE001 -- advisory check; never fail doctor over FSSS
+        return
+    if not st.get("enabled"):
+        return
+    _section("Fallback Sticky Session (FSSS)")
+    trigger = st.get("trigger_failures")
+    check_info(f"opt-in enabled — arms after {trigger} consecutive primary availability failures; "
+               f"sticky window {float(st.get('duration_hours') or 0):g}h")
+    if st.get("active"):
+        route = st.get("sticky_route") or {}
+        desc = f"{route.get('model', '?')} via {route.get('provider', '?')}" if route else "the fallback"
+        check_ok(f"ARMED: {desc} is the sticky primary — "
+                 f"{fsss.format_remaining(st.get('remaining_seconds') or 0)} remaining "
+                 f"(streak {st.get('consecutive_failures', 0)}/{trigger})")
+    else:
+        check_info(f"idle — streak {st.get('consecutive_failures', 0)}/{trigger}; "
+                   f"state file {st.get('state_file', '?')}")
+
+
 @doctor_check("xAI retirement check skipped", "({e})")
 def _check_xai_retirement(should_fix: bool, f: Finding) -> None:
     from hermes_cli.config import load_config

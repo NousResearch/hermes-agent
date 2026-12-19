@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- FSSS failure-counting hook (+37 lines) on a module already over target; package offset deferred as its own refactor
 """API-call helpers extracted from :class:`AIAgent`: non-streaming and streaming
 request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
@@ -1969,6 +1970,10 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
     from agent.fallback_notice import announce_fallback_switch, fallback_trigger_text
+    # FSSS: was this activation triggered from the primary route (vs a chain walk from an
+    # already-active fallback)? Only a primary-route availability failure counts toward
+    # stickiness. Captured before the walk: bind_route_entry flips the flag on success.
+    fsss_from_primary = not getattr(agent, "_fallback_activated", False)
     if switch_deferred_by_reset(agent, reason, reset_at):
         return False
     cooldown_seconds = _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at)
@@ -2011,6 +2016,9 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
             from hermes_cli.observability.shared_metrics_events import record_fallback
             record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)
+            if fsss_from_primary:
+                _fsss_count_availability_failure(
+                    agent, fb, reason, old_model, old_provider, fb_model, fb_provider)
             # The stale-call streak measured the OLD provider; carrying it over would
             # short-circuit the fresh fallback before its first stream attempt.
             _reset_stale_streak(agent)
@@ -2023,6 +2031,36 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
                 unavailable.add(fb_key)
             logger.error("Failed to activate fallback %s: %s", fb_model, e)
             continue  # try next in chain
+
+
+def _fsss_count_availability_failure(agent, entry, reason, old_model, old_provider,
+                                     fb_model, fb_provider) -> None:
+    """FSSS: count one consecutive primary availability failure; announce when the sticky
+    window arms. Availability-class reasons only — auth/billing/policy refusals are
+    per-request verdicts, not outage signal. Advisory: never raises into the turn."""
+    try:
+        from agent import fsss
+
+        if not fsss.is_availability_reason(reason):
+            return
+        event = fsss.record_availability_failure(entry)
+        if not event.get("armed"):
+            return
+        from agent.fallback_notice import announce_fallback_switch
+
+        route = event.get("sticky_route") or {}
+        desc = f"{route.get('model') or fb_model} via {route.get('provider') or fb_provider}"
+        until = float(event.get("sticky_until") or 0)
+        hours = float(event.get("duration_hours") or 0)
+        expiry = time.strftime("%H:%M", time.localtime(until)) if until else "?"
+        announce_fallback_switch(
+            agent,
+            f"🔒 FSSS armed: {old_model} via {old_provider} was unreachable across "
+            f"{event.get('count')} consecutive attempts; {desc} is now the sticky primary "
+            f"for {hours:g}h (until ~{expiry}). Prompts skip the primary until the window "
+            f"expires, then routing reverts automatically.")
+    except Exception:
+        logger.debug("fsss failure counting failed", exc_info=True)
 
 
 # Keys outside the Chat Completions schema that strict gateways (Fireworks-backed OpenCode

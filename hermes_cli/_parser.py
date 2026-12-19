@@ -112,6 +112,8 @@ Examples:
     hermes fallback add           Add a fallback provider (same picker as `hermes model`)
     hermes fallback remove        Remove a fallback provider from the chain
     hermes fallback check [--live]  Check each fallback entry can be used (exit 1 if not)
+    hermes fallback sticky       FSSS: sticky-session state and controls
+                                 (status|on|off|set <hours>|deactivate)
     hermes config                 View configuration
     hermes config edit            Edit config in $EDITOR
     hermes config set model gpt-4 Set a config value

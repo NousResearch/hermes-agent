@@ -144,20 +144,23 @@ def _messaging_conversation(authority, session_id) -> bool:
     return source is not None and source.platform != Platform.LOCAL
 
 
-def declared_device(transport, device: Mapping[str, Any]) -> Optional[dict]:
-    """The declaration in force for *device*'s computer and saved connection: what *transport* declared,
-    else what a route of that computer and connection holds (a socket that reconnected has declared
-    nothing yet). ``None`` when nothing of that computer is in force here."""
-    device_id, connection_id = device.get("device_id"), device.get("connection_id", "")
-    own = getattr(transport, "user_device", None)
-    if isinstance(own, Mapping) and own.get("device_id") == device_id:
-        return dict(own)
+def withdraw_only(transport, device: Optional[Mapping[str, Any]]) -> None:
+    """A draining owner's view of ``client.capabilities {device}``: withdraw the matching EXISTING routes
+    and nothing else. Never declares, re-homes or installs a device (the socket keeps none), never
+    reactivates a route: the owner is about to exit, and the next one gets the full declaration."""
+    device_off = not device or device.get("mode") == "off"
+    device_id = device.get("device_id") if device else None
+    connection_id = device.get("connection_id", "") if device else None
     with _lock:
         for route in _routes.values():
-            descriptor = route.descriptor
-            if descriptor.get("device_id") == device_id and descriptor.get("connection_id", "") == connection_id:
-                return dict(descriptor)
-    return None
+            mine = route.transport is transport
+            same = device_id is not None and route.descriptor.get("device_id") == device_id
+            if device_off:
+                if mine or same:
+                    route.withdraw(device_off=True)
+            elif (same and route.descriptor.get("connection_id", "") == connection_id
+                  and not route.withdrawn and _is_off(device, route.authority)):
+                route.withdraw()  # an agent turned Off on this saved connection
 
 
 def _is_off(device: Mapping[str, Any], authority) -> bool:

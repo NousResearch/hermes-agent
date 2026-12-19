@@ -213,7 +213,9 @@ def _observed_compaction_attempt(agent: Any, guard: Any, request: dict[str, Any]
     # The reply is a Responses object: observers get its normalized usage, never its content.
     normalized = None if hooks is None else (None, None, agent._usage_summary_for_api_request_hook(final_response))
     if status != "completed":
-        finish_aux_call_hooks(hooks, error=RuntimeError(f"compaction response {status}"), normalized=normalized)
+        # ``status`` of a materialized reply is provider text: only the known terminal names reach the error.
+        shown = status if status in _TERMINAL_EVENTS.values() else "not completed"
+        finish_aux_call_hooks(hooks, error=RuntimeError(f"compaction response {shown}"), normalized=normalized)
         return None
     finish_aux_call_hooks(hooks, final_response, normalized=normalized)
     return final_response

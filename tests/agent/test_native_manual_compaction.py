@@ -644,3 +644,15 @@ def test_uncompleted_terminal_response_rejects_its_checkpoint_but_records_its_us
     assert "enc_partial_blob" not in repr(post)
     assert row is not None and row.api_call_count == 1
     assert {k: getattr(row.tokens, k) for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+
+
+def test_unrecognized_response_status_never_reaches_the_hook_error(observer):
+    """A materialized reply's ``status`` is provider text: the post hook's error names only known statuses."""
+    agent = _make_agent(responses_create=lambda **_kw: _terminal_object("queued\nINJECTED"))
+
+    assert try_native_manual_compaction(
+        agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None) is None
+
+    post = observer[1][1]
+    assert post["outcome"] == "failed" and post["error"].endswith("not completed")
+    assert "INJECTED" not in repr(post)

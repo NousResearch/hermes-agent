@@ -17,6 +17,8 @@ import {
   type LocalModelsActionScope,
   useLocalModelsActionScope
 } from './local-models-actions'
+import type { LocalModelJob } from './local-models-job-fit'
+import { CatalogJobFit, ImportedJobFit } from './local-models-job-fit-pill'
 import { ListRow, Pill } from './primitives'
 
 type SideloadedModel = LocalModelsStatus['models'][number]
@@ -169,9 +171,11 @@ export interface CatalogModelRowProps {
   model: LocalCatalogModel
   status: LocalModelsStatus
   jobs: readonly LocalRuntimeJob[]
+  /** The job the user is checking fit for; null shows no job verdict. */
+  fitJob?: LocalModelJob | null
 }
 
-export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): ReactElement {
+export function CatalogModelRow({ model, status, jobs, fitJob = null }: CatalogModelRowProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy, owner } = scope
   const dJob: LocalRuntimeJob | null = runningDownloadFor(jobs, model.id)
@@ -293,6 +297,8 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
             {!model.fits && <Pill>{copy.pillUpTo(model.native_context_label)}</Pill>}
 
             <CatalogEvidencePills model={model} />
+
+            <CatalogJobFit fitJob={fitJob} model={model} />
           </span>
 
           {isActive && !isLoaded && !isLoadingNow && status.server_running && (
@@ -325,9 +331,10 @@ export interface SideloadedModelRowProps {
   model: SideloadedModel
   status: LocalModelsStatus
   jobs: readonly LocalRuntimeJob[]
+  fitJob?: LocalModelJob | null
 }
 
-export function SideloadedModelRow({ model: m, status, jobs }: SideloadedModelRowProps): ReactElement {
+export function SideloadedModelRow({ model: m, status, jobs, fitJob = null }: SideloadedModelRowProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy } = scope
   const isActive = status.active_model_id === m.id
@@ -362,7 +369,13 @@ export function SideloadedModelRow({ model: m, status, jobs }: SideloadedModelRo
           <DeleteModelButton modelId={m.id} />
         </div>
       }
-      description={<span>{`${copy.addedByYou} · ${copy.notTestedByHermes}`}</span>}
+      description={
+        <>
+          <span>{`${copy.addedByYou} · ${copy.notTestedByHermes}`}</span>
+
+          <ImportedJobFit fitJob={fitJob} />
+        </>
+      }
       title={
         <span className="inline-flex items-center gap-2">
           <span className="truncate font-mono text-[0.8rem]">{m.id}</span>

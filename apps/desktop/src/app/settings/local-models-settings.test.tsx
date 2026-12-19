@@ -14,7 +14,7 @@ vi.mock('@/store/session', async (): Promise<object> => {
 })
 
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
@@ -372,6 +372,57 @@ describe('LocalModelsSettings', () => {
     fireEvent.pointerMove(screen.getByText('Text only'))
     fireEvent.pointerEnter(screen.getByText('Text only'))
     await waitFor(() => expect(screen.getAllByText(/can’t read screenshots or photos itself/).length).toBeGreaterThan(0))
+  })
+
+  it('checks each row against a chosen job before download: unsupported, untested and imported stay distinct', async () => {
+    // A fitting text-only build (it spills to RAM) stays downloadable for extraction, a screenshot job names the
+    // missing image step on that same row, ungraded jobs read "Untested" (never "Not supported"),
+    // and a file the user added is certified for nothing.
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      runtime_installed: true,
+      models: [{ id: 'my-import-Q4_K_M', size_bytes: 4 * 2 ** 30, size_label: '4.0 GB' }]
+    })
+    mocked.getLocalCatalog.mockResolvedValue({
+      models: [
+        { ...FITTING_MODEL, vision: true, quant_validated: true },
+        { ...SPILLED_MODEL, vision: false, quant_validated: false }
+      ]
+    })
+    await renderFullPane()
+    await screen.findByText('Qwen3.6 27B')
+
+    const rowOf = (name: string): HTMLElement => screen.getByText(name).closest('[data-slot="settings-row"]') as HTMLElement
+    const fit = (name: string): string | null => rowOf(name).querySelector('[data-slot="local-model-job-fit"]')?.textContent ?? null
+    const pick = (label: string): void => {
+      fireEvent.click(within(screen.getByRole('group', { name: 'Check fit for' })).getByRole('button', { name: label }))
+    }
+
+    expect(fit('Spilled Model')).toBeNull()
+
+    pick('Extraction')
+    expect(fit('Spilled Model')).toBe('Extraction: Supported')
+    // The build was run end to end (quant_validated), but no job was: the job verdict stays
+    // "Supported" and the build keeps its own separate testing badge.
+    expect(fit('Qwen3.6 27B')).toBe('Extraction: Supported')
+    expect(within(rowOf('Qwen3.6 27B')).getByText('Tested by Hermes')).toBeTruthy()
+
+    pick('Screenshots')
+    expect(fit('Spilled Model')).toBe('Screenshots: Not supported')
+    expect(fit('Qwen3.6 27B')).toBe('Screenshots: Supported')
+    // Unsupported is shown, never enforced: the download stays available for text jobs.
+    expect(within(rowOf('Spilled Model')).getByRole('button', { name: /download/i }).hasAttribute('disabled')).toBe(false)
+
+    pick('Tool calls')
+    expect(fit('Qwen3.6 27B')).toBe('Tool calls: Untested')
+    pick('Planning')
+    expect(fit('Spilled Model')).toBe('Planning: Untested')
+
+    pick('Screenshots')
+    expect(fit('my-import-Q4_K_M')).toBe('Screenshots: Untested')
+
+    pick('Any job')
+    expect(fit('Qwen3.6 27B')).toBeNull()
   })
 
   it('enables downloads only once the runtime is installed', async () => {

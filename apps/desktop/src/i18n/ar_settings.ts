@@ -23,7 +23,20 @@ export const arSettings = {
       pillTestedTip: 'شُغّل هذا الإصدار نفسه من البداية إلى النهاية على عتاد حقيقي قبل إدراجه',
       pillNotYetTested: 'لم يُختبر بعد',
       pillNotYetTestedTip: 'مناسب لحجم جهازك، لكن Hermes لم يشغّل هذا الإصدار من البداية إلى النهاية بعد',
-      notTestedByHermes: 'لم يختبره Hermes'
+      notTestedByHermes: 'لم يختبره Hermes',
+      jobFitLabel: 'تحقق من الملاءمة لـ',
+      jobAny: 'أي مهمة',
+      jobExtraction: 'الاستخراج',
+      jobScreenshots: 'لقطات الشاشة',
+      jobTools: 'استدعاءات الأدوات',
+      jobPlanning: 'التخطيط',
+      jobFitSupported: 'مدعوم',
+      jobFitSupportedTip: 'يملك هذا الإصدار ما تحتاجه المهمة. لم يختبر Hermes هذه المهمة عليه؛ وتظهر علامة اختبار الإصدار نفسه بشكل منفصل.',
+      jobFitUnsupported: 'غير مدعوم',
+      jobFitUnsupportedScreenshotsTip: 'لا يحتوي هذا الإصدار على محوّل صور، لذا لا يستطيع قراءة لقطة شاشة. يظل صالحًا لمهام النص؛ اختر نموذجًا يرى الصور لهذه المهمة.',
+      jobFitUntested: 'غير مُختبَر',
+      jobFitUntestedTip: 'لا دليل في أي اتجاه: Hermes لا يقيّم هذه المهمة بعد. هذا ليس «لا».',
+      jobFitImportedTip: 'أضفته أنت: لا يملك Hermes أدلة من الكتالوج عن هذا الملف، لذا فهو غير معتمد لأي مهمة.'
     },
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',

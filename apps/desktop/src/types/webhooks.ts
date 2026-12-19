@@ -18,7 +18,7 @@ export interface WebhookRoute {
   url: string
 }
 
-export type WebhookSignature = 'generic' | 'github' | 'gitlab' | 'linear'
+export type WebhookSignature = 'generic' | 'github' | 'gitlab' | 'linear' | 'sentry'
 
 export interface WebhooksResponse {
   base_url: string

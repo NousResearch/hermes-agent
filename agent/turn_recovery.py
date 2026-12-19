@@ -87,6 +87,13 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
             except Exception:
                 pass
     text = " ".join(parts).lower()
+    # DeepSeek: "The image is too large to process: its width and height must each be at most
+    # 4096 pixels." (8192 px normally; the cap drops to 4096 once the request carries 15+ images.)
+    # 8192 falls through this helper's 8000 ceiling on purpose: the caller's 8000 default fits it.
+    match = re.search(r"width and height must each be at most\s+(\d{3,5})\s*pixels?", text)
+    if match:
+        max_dimension = int(match.group(1))
+        return max_dimension if 512 <= max_dimension <= 8000 else None
     # OpenAI Codex Responses reports a tile-patch budget (ceil(w/32)×ceil(h/32))
     # instead of a pixel ceiling. A square image is the worst case for the budget,
     # so a per-side cap of isqrt(limit)*32 px keeps isqrt(limit)² ≤ limit — for the
@@ -108,6 +115,88 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
     except ValueError:
         return None
     return max_dimension if 512 <= max_dimension <= 8000 else None
+
+
+# Providers that report a dimension cap with format-flavored wording instead of naming the size:
+# OpenCode Zen/Go relays DeepSeek's 8192 px-per-side rejection as "You have uploaded an unsupported
+# image. Please make sure your image is valid and has one of the following formats: webp, png,
+# jpeg, and gif." The wording alone cannot tell "too big" from "bad bytes", so the shrink retry is
+# spent only when the request really carries an inline image over the cap — a genuine format error
+# on a legal-size image keeps its format verdict and takes the strip path instead. DeepSeek's
+# per-side cap is 8192 px, dropping to 4096 px once a request carries 15+ images
+# (api-docs.deepseek.com/guides/vision).
+_UNSUPPORTED_IMAGE_PATTERNS = ("you have uploaded an unsupported image",)
+_IMAGE_CAP_PER_SIDE = 8192
+_IMAGE_CAP_PER_SIDE_MANY = 4096
+_IMAGE_CAP_MANY_THRESHOLD = 15
+# Shrink targets: 8000 px fits the 8192 cap; with 15+ images 4000 px keeps a small margin under
+# 4096 (the value upstream PR #122465 picked too).
+_UNSUPPORTED_SHRINK_TARGET = 8000
+_UNSUPPORTED_SHRINK_TARGET_MANY = 4000
+
+
+def _image_part_urls(api_messages: Any) -> List[str]:
+    """URL ("" when the part has none) of every image part in the request, in order."""
+    urls: List[str] = []
+    for msg in api_messages or ():
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            ptype, url = part.get("type"), None
+            if ptype == "image":
+                source = part.get("source")
+                if isinstance(source, dict):
+                    if source.get("type") == "base64" and source.get("data"):
+                        url = f"data:{source.get('media_type') or 'image/jpeg'};base64,{source['data']}"
+                    elif source.get("type") == "url":
+                        url = source.get("url")
+            elif ptype in {"image_url", "input_image"}:
+                value = part.get("image_url")
+                url = value.get("url") if isinstance(value, dict) else value
+            else:
+                continue
+            urls.append(url if isinstance(url, str) else "")
+    return urls
+
+
+def _inline_image_sides(api_messages: Any) -> List[int]:
+    """Longest side (px) of every inline image part in the request, header-only (no full decode)."""
+    from agent.image_eviction_policy import image_max_side_from_data
+
+    return [side for side in (image_max_side_from_data(url) for url in _image_part_urls(api_messages)) if side]
+
+
+def _unsupported_image_shrink_target(api_error: Exception, api_messages: Any) -> Optional[int]:
+    """Max side (px) to shrink to when a format-worded rejection is really a per-side cap, else None.
+
+    Matches only when the error carries the unsupported-image wording AND the request holds an image
+    over DeepSeek's cap: 8192 px per side, or 4096 px once the request counts 15+ images. Text test
+    first, so calling this on every failure is cheap.
+    """
+    parts = []
+    for value in (api_error, getattr(api_error, "message", None), getattr(api_error, "body", None)):
+        if value:
+            try:
+                parts.append(str(value))
+            except Exception:
+                pass
+    text = " ".join(parts).lower()
+    if not any(p in text for p in _UNSUPPORTED_IMAGE_PATTERNS):
+        return None
+    many = len(_image_part_urls(api_messages)) >= _IMAGE_CAP_MANY_THRESHOLD
+    cap, target = (
+        (_IMAGE_CAP_PER_SIDE_MANY, _UNSUPPORTED_SHRINK_TARGET_MANY) if many
+        else (_IMAGE_CAP_PER_SIDE, _UNSUPPORTED_SHRINK_TARGET)
+    )
+    return target if any(side > cap for side in _inline_image_sides(api_messages)) else None
+
+
+def _is_oversized_unsupported_image(api_error: Exception, api_messages: Any) -> bool:
+    """True when the unsupported-image wording is a real per-side cap rejection."""
+    return _unsupported_image_shrink_target(api_error, api_messages) is not None
 
 
 def _try_refresh_nous_paid_entitlement_credentials(agent) -> bool:
@@ -740,11 +829,22 @@ def recover_after_classification(
     if recovered_with_pool:
         return True, recovered_with_pool
 
-    # Shrink oversized native image parts in-place and retry once.
-    if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
+    # Shrink oversized native image parts in-place and retry once. A relay may word the dimension
+    # cap as a format error (OpenCode Zen/Go: "You have uploaded an unsupported image ..."), which
+    # the classifier cannot tell from bad bytes; accept it here when the request itself carries an
+    # oversized inline image — otherwise the untouched payload falls through to the fallback
+    # provider and every later turn pays for the same rejection again. The relayed wording names
+    # no ceiling, so the target follows the request's own image count (8000 px, or 4000 px once it
+    # carries 15+ images where DeepSeek's per-side cap drops to 4096).
+    unsupported_target = _unsupported_image_shrink_target(api_error, api_messages)
+    if (
+        classified.reason == FailoverReason.image_too_large
+        or unsupported_target is not None
+    ) and not _retry.image_shrink_retry_attempted:
         _retry.image_shrink_retry_attempted = True
         from agent.conversation_compression_image_shrink import shrink_and_cache_image_parts
-        if shrink_and_cache_image_parts(agent, api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000):
+        shrink_target = _image_error_max_dimension(api_error) or unsupported_target or 8000
+        if shrink_and_cache_image_parts(agent, api_messages, max_dimension=shrink_target):
             _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
             return True, recovered_with_pool
         logger.info(

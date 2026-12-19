@@ -80,3 +80,14 @@ def test_aux_premature_close_wording_is_never_a_large_sessions_overflow(message,
                                  num_messages=250)
     assert (verdict.reason, verdict.should_compress) == (reason, reason is _R.context_overflow)
     assert verdict.error_context.get("transport") == "connection"
+
+
+def test_deepseek_image_dimension_rejection_routes_to_shrink():
+    """DeepSeek caps each side at 8192 px (4096 once a request carries 15+ images) and words it as
+    "The image is too large to process: its width and height must each be at most N pixels." That
+    must reach the shrink pass instead of falling through to format_error (a dead session)."""
+    error = _status_error(
+        ".messages[13].content[1]: The image is too large to process: its width and height must each "
+        "be at most 8192 pixels. (request_id: abc)", 400)
+    verdict = classify_api_error(error, provider="deepseek", model="deepseek-flash")
+    assert (verdict.reason, verdict.retryable) == (_R.image_too_large, True)

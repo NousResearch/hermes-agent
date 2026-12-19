@@ -207,6 +207,96 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
+def _repair_malformed_json_value(raw: str) -> Any:
+    """One bounded repair pass for a malformed ``calls`` JSON-string envelope.
+
+    Escapes control chars, strips trailing commas, closes unclosed structures in
+    stack order, trims trailing excess closers, and recovers a lost opening
+    ``[`` or trailing stray closers on ``Extra data`` without silently dropping
+    extra calls or arbitrary trailing data. Mirrors the message-history path
+    (:func:`agent.message_sanitization._repair_tool_call_arguments`) so the
+    deferral bridge repairs near-complete envelopes it used to reject (#119640).
+    Returns the parsed value, or ``None`` when unrepairable.
+    """
+    # health: allow PLC0415 -- error-path-only repair; avoids importing agent.message_sanitization on every tools.deferral import
+    from agent.message_sanitization import (
+        _escape_invalid_chars_in_json_strings,
+        _rebalance_json_closers,
+    )
+
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text or text == "None":
+        return None
+
+    def _try(value: str) -> Any:
+        try:
+            return json.loads(value, strict=False)
+        except (json.JSONDecodeError, ValueError):
+            return None
+
+    try:
+        return json.loads(text, strict=False)
+    except json.JSONDecodeError as error:
+        if error.msg.startswith("Extra data"):
+            if text.startswith("{") and text.endswith("]"):
+                # Lost opening `[` on a single- or multi-entry batch.
+                wrapped = _try(f"[{text}")
+                if wrapped is not None:
+                    return wrapped
+            # Trailing excess closing delimiters only; refuse arbitrary trailing
+            # data so a second call or unknown tail is never silently dropped.
+            if not text[error.pos:].strip("}] \t\r\n"):
+                kept = _try(text[: error.pos])
+                if kept is not None:
+                    return kept
+
+    fixed = re.sub(r",\s*([}\]])", r"\1", text)
+    fixed = _rebalance_json_closers(fixed) or fixed
+    parsed = _try(fixed)
+    for _ in range(50):
+        if parsed is not None or not (
+            (fixed.endswith("}") and fixed.count("}") > fixed.count("{"))
+            or (fixed.endswith("]") and fixed.count("]") > fixed.count("["))
+        ):
+            break
+        fixed = fixed[:-1]
+        parsed = _try(fixed)
+    if parsed is not None:
+        return parsed
+
+    escaped = _escape_invalid_chars_in_json_strings(fixed)
+    if escaped != fixed:
+        return _try(escaped)
+    return None
+
+
+def _json_error_context(raw: str, error: json.JSONDecodeError, bound: int = 72) -> str:
+    """Bounded redacted window around the failing offset (#155976): the caller
+    sees the fault instead of retrying blind, without echoing raw secrets.
+    ``""`` when there is nothing to show."""
+    text = raw if isinstance(raw, str) else ""
+    if not text:
+        return ""
+    half = bound // 2
+    # Redact a wider neighborhood before slicing so a token straddling the
+    # window edge still matches the redactor and never leaks a partial secret.
+    # health: allow PLC0415 -- lazy redactor on error path only, matching tools/mcp/transport.py
+    from agent.redact import redact_sensitive_text
+
+    pad = max(256, half)
+    pad_start = max(0, error.pos - pad)
+    pad_end = min(len(text), error.pos + pad)
+    window = text[pad_start:pad_end]
+    redacted = redact_sensitive_text(window, force=True)
+    rel_pos = error.pos - pad_start
+    if redacted != window:
+        rel_pos = min(len(redact_sensitive_text(window[:rel_pos], force=True)), len(redacted))
+    start = max(0, rel_pos - half)
+    end = min(len(redacted), rel_pos + half)
+    snippet = redacted[start:end].replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return f" Payload is {len(text)} chars; near offset {error.pos}: {snippet!r}"
+
+
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
@@ -229,7 +319,17 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         try:
             raw_calls = json.loads(raw_calls, strict=False)
         except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
+            # Repair before refusing, the way the message-history path already
+            # does (#119640): a near-complete envelope dispatches instead of
+            # burning a retry that fails identically.
+            repaired = _repair_malformed_json_value(raw_calls)
+            if repaired is None:
+                return [], (
+                    f"tool_call 'calls' is not valid JSON: {e}"
+                    f"{_json_error_context(raw_calls, e)}"
+                )
+            logger.warning("Repaired a malformed tool_call 'calls' envelope")
+            raw_calls = repaired
     if isinstance(raw_calls, dict):
         raw_calls = [raw_calls]
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -255,7 +355,13 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             try:
                 raw_args = json.loads(raw_args, strict=False)
             except json.JSONDecodeError as e:
-                return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+                # Fail closed, as #83937 pinned for this site: a repaired guess
+                # could dispatch a tool with arguments the model never sent. The
+                # context window (#155976) still replaces the bare offset.
+                return [], (
+                    f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+                    f"{_json_error_context(raw_args, e)}"
+                )
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})

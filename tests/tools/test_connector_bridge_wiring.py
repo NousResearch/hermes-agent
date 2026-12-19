@@ -153,6 +153,144 @@ def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
     assert entries == [{"name": "add_doc", "arguments": arguments}]
 
 
+def test_normalize_repairs_truncated_string_envelope():
+    """#119640: a string envelope cut at EOF (dropped closers) repairs instead of
+    refusing; the entry dispatches."""
+    raw = '[{"name": "add_doc", "arguments": {"title": "Notes"'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+
+def test_normalize_refuses_misplaced_separator_with_context():
+    """#119640's dropped-`}`-mid-envelope class is beyond closer-repairing: the
+    following `{` opens inside the wounded object, and guessing the intended
+    boundary could pair a name with another entry's arguments. The bridge
+    refuses it; #155976's window shows the fault instead of a bare offset."""
+    raw = '[{"arguments": {"title": "Notes"}, {"name": "add_doc"'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+
+
+def test_normalize_repairs_extra_data_lost_opening_bracket():
+    """A lost opening `[` surfaces as Extra data; single- and multi-entry
+    envelopes recover without dropping entries."""
+    raw = '{"name": "add_doc", "arguments": {"title": "Notes"}}]'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+    multi_raw = (
+        '{"name": "add_doc", "arguments": {"title": "One"}}, '
+        '{"name": "add_doc", "arguments": {"title": "Two"}}]'
+    )
+    entries, err = normalize_tool_call_entries({"calls": multi_raw})
+    assert err is None
+    assert entries == [
+        {"name": "add_doc", "arguments": {"title": "One"}},
+        {"name": "add_doc", "arguments": {"title": "Two"}},
+    ]
+
+
+def test_normalize_refuses_extra_data_trailing_garbage():
+    """Non-delimiter trailing text is not silently discarded."""
+    raw = '{"name": "add_doc", "arguments": {"title": "Notes"}} trailing garbage'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+
+
+def test_normalize_repairs_trailing_comma_envelope():
+    raw = '[{"name": "add_doc", "arguments": {"title": "Notes"}},]'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+
+def test_normalize_refuses_truncated_entry_arguments_with_context():
+    """Per-entry arguments stay fail-closed (#83937): a repaired guess could
+    dispatch with arguments the model never sent. The refusal carries the
+    #155976 window instead of a bare offset."""
+    raw = '{"todos": ['
+    entries, err = normalize_tool_call_entries({"calls": [{"name": "todo_list", "arguments": raw}]})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+
+
+def test_normalize_unrepairable_envelope_error_carries_context():
+    """#155976: the refusal names the payload length and a window around the
+    failing offset, so the next attempt can fix the fault instead of retrying
+    blind."""
+    entries, err = normalize_tool_call_entries({"calls": "nope"})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+
+
+def test_normalize_error_context_redacts_secrets():
+    """#155976: the fault window redacts credentials even when a token
+    straddles the slice edge."""
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
+    raw = f'[{{"arguments": {{"api_key": "{secret}", "pad": "0123456789"}}, {{"name": "add_doc"'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+    assert secret not in (err or "")
+    assert "abcdefghijklmnopqrstuvwxyz" not in (err or "")
+
+    # Same redaction contract on per-entry arguments refusal.
+    bad_args = f'{{"token": "{secret}", "broken": ['
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"name": "add_doc", "arguments": bad_args}]}
+    )
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+    assert secret not in (err or "")
+    assert "abcdefghijklmnopqrstuvwxyz" not in (err or "")
+
+
+def test_tool_call_registry_dispatch_repairs_truncated_envelope(monkeypatch):
+    """End-to-end through handle_function_call: a truncated stringified calls
+    envelope repairs and dispatches the deferred tool."""
+    from tools.calls import handle_function_call
+    from tools.registry import registry
+
+    dispatched: list[dict] = []
+    tool_name = "mcp__demo__add_doc"
+    schema = {
+        "name": tool_name,
+        "description": "Add a demo document.",
+        "parameters": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "required": ["title"],
+        },
+    }
+
+    def _handler(args, **kwargs):
+        dispatched.append(dict(args))
+        return json.dumps({"ok": True, "echo": args})
+
+    registry.register(name=tool_name, handler=_handler, schema=schema, toolset="mcp-demo")
+    try:
+        monkeypatch.setattr(
+            "tools.schemas.get_tool_definitions",
+            lambda *a, **k: [{"type": "function", "function": schema}],
+        )
+        raw = f'[{{"name": "{tool_name}", "arguments": {{"title": "Notes"'
+        result = json.loads(handle_function_call("tool_call", {"calls": raw}))
+        assert result == {"ok": True, "echo": {"title": "Notes"}}
+        assert dispatched == [{"title": "Notes"}]
+    finally:
+        registry.deregister(tool_name)
+
+
 @pytest.mark.parametrize(
     "bad,expected_fragment",
     [

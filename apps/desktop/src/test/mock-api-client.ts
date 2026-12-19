@@ -133,7 +133,8 @@ export class MockApiClient {
  */
 export function installMockApiClient(extraBridge: Partial<Window['hermesDesktop']> = {}) {
   const api = vi.fn(<T = unknown>(request: HermesApiRequest): Promise<T> => MockApiClient.dispatch<T>(request))
-  const current = typeof window !== 'undefined' ? (window as { hermesDesktop?: Record<string, unknown> }).hermesDesktop : undefined
+  const current =
+    typeof window !== 'undefined' ? (window as { hermesDesktop?: Record<string, unknown> }).hermesDesktop : undefined
 
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,

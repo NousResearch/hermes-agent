@@ -20,7 +20,6 @@ import { catalogCategories } from './catalog-query'
 /** Fewest cards a category needs for its own shelf; smaller ones share "More to explore". */
 const MIN_SHELF = 3
 
-
 /** A shelf ranks by its most-starred entry, so the strongest categories lead. */
 const topStars = (items: CatalogEntry[]) => items.reduce((top, entry) => Math.max(top, entry.stars ?? -1), -1)
 
@@ -104,7 +103,15 @@ const discoveryShelves = memoArgs(
   }
 )
 
-export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, card, onCategory, actions, narrowed, byCategory }: {
+export const CatalogDiscovery = memo(function CatalogDiscovery({
+  entries,
+  kind,
+  card,
+  onCategory,
+  actions,
+  narrowed,
+  byCategory
+}: {
   entries: CatalogEntry[]
   kind: CatalogKind
   card: (entry: CatalogEntry, index: number, variant: CatalogCardVariant, placement?: React.CSSProperties) => ReactNode
@@ -121,7 +128,13 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
   const [tierRows, setTierRows] = useState<Record<string, number>>({})
   const moreShelvesRef = useRef<HTMLDivElement>(null)
   const title = kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills
-  const { featured, tiers, sections } = discoveryShelves(entries, kind, Boolean(narrowed), Boolean(byCategory), currentWeek())
+  const { featured, tiers, sections } = discoveryShelves(
+    entries,
+    kind,
+    Boolean(narrowed),
+    Boolean(byCategory),
+    currentWeek()
+  )
   const tiered = tiers.map(({ tier, items }) => ({ tier, ...t.catalog.tiers[tier], items }))
 
   // A category too small to fill a row reads as a stray full-width strip; those
@@ -217,7 +230,9 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
                     {catalogLabel(label)}
                   </Button>
                 </h2>
-                <p>{kind === 'plugins' ? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}</p>
+                <p>
+                  {kind === 'plugins' ? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}
+                </p>
               </div>
               {items.length > packed.length && (
                 <Button onClick={() => onCategory(category)} size="inline" variant="text">

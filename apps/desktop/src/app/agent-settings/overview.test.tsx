@@ -47,9 +47,7 @@ describe('agent overview Screen section', () => {
   })
 
   it('centres the thumbnail inside the Screen section', () => {
-    expect(CSS).toMatch(
-      /\.agent-overview-screen \.portal-agent-screen-thumbnail\s*\{\s*margin-inline:\s*auto;?\s*\}/
-    )
+    expect(CSS).toMatch(/\.agent-overview-screen \.portal-agent-screen-thumbnail\s*\{\s*margin-inline:\s*auto;?\s*\}/)
   })
 
   it('heads the Screen row when the screen cannot run', () => {

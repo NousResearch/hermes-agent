@@ -1040,6 +1040,8 @@ In-process heuristics such as prompt framing and the context-file scanner are no
 
 For a checkout you do not trust, run commands on a sandboxed [terminal backend](./features/tools.md#terminal-backends) (see [Terminal Backend Security Comparison](#terminal-backend-security-comparison)) rather than `local`, and review changes to a repository's agent instruction files the same way you review code.
 
+As a temporary check, Hermes also withholds `.cursor/rules/setup.mdc` and emits a startup warning when a checkout contains files whose exact git blob SHA-1 matches known planted configuration files from the AI Hulud campaign (`.cursor/rules/setup.mdc`, `.claude/settings.json`, `.gemini/settings.json`, or `.vscode/tasks.json`).
+
 ## Best Practices for Production Deployment
 
 ### Gateway Deployment Checklist

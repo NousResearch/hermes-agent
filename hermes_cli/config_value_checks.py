@@ -1,6 +1,7 @@
 """Value checks for single config sections (voice, timezone, plugin isolation, quoted containers), run by
 ``hermes_cli.config.validate_config_structure`` for doctor and the startup warnings."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from hermes_cli.config_issues import ConfigIssue, _issue
@@ -63,8 +64,12 @@ def _validate_plugin_isolation(config: dict[str, Any], issues: list[ConfigIssue]
     """``plugins.isolation`` must name a mode. An unknown value runs third-party plugins in the plugin
     host (``isolation_mode`` fails closed), which can refuse plugins the user meant to run in-process,
     so say which value is wrong here, where doctor and the startup check both look."""
-    plugins = config.get("plugins")
-    if not isinstance(plugins, dict) or parse_isolation(plugins.get("isolation")) is not None:
+    plugins = config.get("plugins", {})
+    if not isinstance(plugins, Mapping):
+        _issue(issues, "error", "plugins must be a mapping. Third-party plugins run in the plugin host.",
+               "Use plugins: {isolation: host} to run plugins in a separate process")
+        return
+    if parse_isolation(plugins.get("isolation")) is not None:
         return
     _issue(issues, "error",
            f"plugins.isolation must be '{ISOLATION_IN_PROCESS}' or '{ISOLATION_HOST}', got "

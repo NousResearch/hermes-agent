@@ -1,0 +1,25 @@
+name: lode
+repo: https://github.com/lode-hq/lode-mcp
+sha: 771b425bedcb57fc6e336d42662a1b2c90ecfbfd
+description: >-
+  Source-linked facts on apps that integrate with Shopify, QuickBooks Online, Xero, Stripe,
+  HubSpot, Vercel, Supabase, GitHub and 8 more platforms: what syncs and in which direction,
+  prices, platform plans, regions and limits, each with its source and last-verified date.
+  Lode's hosted Streamable HTTP MCP server (https://trylode.io/mcp, no sign-in or key) plus the
+  lode-integration-check skill. Portable Agent Plugins v1 package (mcp.json + skills/), no
+  plugin code. Disclosure — hosted connector; Lode keeps structured request fields (no prompts,
+  code or error text), and https://trylode.io/mcp?log=0 turns that off; the feedback tools and
+  the skill's --share option send short structured reports only when the user agrees; the
+  skill's stack command reads package manifests and the variable names (never values) in
+  .env.example.
+maintainer: lode-hq
+tier: community
+category: tools
+docs_url: https://trylode.io/agents/
+version: "0.10.7"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

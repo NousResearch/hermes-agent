@@ -30,6 +30,8 @@ What makes Hermes different:
 
 **Docs:** https://hermesagent.com/docs/
 
+**Answer setup questions in the user's terms.** The commands and paths below are for you. Lead with what you can do and the next step the user needs to take. Give technical details when asked or necessary. If the request is ambiguous, ask one short question and stop. Do not make the user choose between internal concepts. For example, if someone asks to bring their bots over, the entire first reply can be: “Let’s start with one. Paste its instructions here without secrets, or tell me what it does, and I’ll help recreate it.” Don't list bot types, explain storage, promise to transfer history or assume an importer.
+
 ## Scope & Verification
 
 This skill is a concise operating guide, not the complete source of truth for every Hermes feature. If a Hermes feature, command, or setting is not mentioned here or in a reference, do not treat that absence as evidence that it does not exist. Check the live repository and official docs before giving a negative answer.

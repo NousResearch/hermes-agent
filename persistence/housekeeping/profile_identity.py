@@ -13,7 +13,7 @@ Both verbs are one write transaction:
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import Optional, Protocol, runtime_checkable
+from typing import Mapping, Optional, Protocol, runtime_checkable
 
 from ..core.errors import Conflict
 
@@ -86,6 +86,10 @@ class ProfileIdentityRepository(Protocol):
 
     def rekey_profile(self, old_name: str, new_name: str) -> ProfileRekeyCounts:
         """Rewrite ``old_name``'s identity to ``new_name`` in one write: owner tags (sessions, heartbeats, delivery obligations, topic tables), the ``agent:<old>:`` namespace on session keys (sessions, delivery obligations, topic bindings, routing entries with the payload's ``session_key``), and the ``profile`` field of session origins and routing payload origins. API binding and local creation receipts move too, each counted once when it changed: the top-level ``route`` and ``entry['session_key']`` leave the old namespace, ``entry['origin']['profile']`` names the new profile, and ``profile_id``, the ids and the lineage stay as stored; a receipt that does not decode as an object is left alone. Both receipt counts are present whenever the names are valid. Empty or equal stripped names return empty counts with no write. A collision raises ``ProfileIdentityCollision`` before anything is written. Idempotent: a repeated rename counts zero."""
+        ...
+
+    def rehome_paths(self, prefixes: Mapping[str, str]) -> int:
+        """Rewrite file paths the profile's saved messages name, after its home moved (a copy to another machine): every occurrence of each ``old`` prefix in message content becomes its ``new`` prefix, in one write. Literal, case-sensitive substring replacement; a pair whose prefixes are empty or equal is skipped. Returns the number of message rows changed. Idempotent once no ``old`` prefix remains."""
         ...
 
     def purge_profile(self, profile: str) -> ProfilePurgeCounts:

@@ -546,7 +546,7 @@ class GatewaySlashCommandsMixin(
         processes = chat_process_ids(  # before any yield: a later turn's stay
             {session_key, run_key}, (getattr(session_entry, "session_id", None),
                                      getattr(self._running_agents.get(run_key), "session_id", None)))
-        await self._hm_stop_owner_turn(session_key)  # also between turns, before the next claim (N53)
+        await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
 
         async def _stop(key: str, invalidation_reason: str) -> None:
             await self._interrupt_and_clear_session(
@@ -666,6 +666,37 @@ class GatewaySlashCommandsMixin(
             count = self._running_agent_count()
             return t("gateway.draining", count=count) if count else EphemeralReply(t("gateway.restart.in_progress"))
 
+        # A service manager restarts us; everything else needs a detached helper. Verify that a
+        # runnable copy of Hermes exists BEFORE any observable step: a Microsoft Store (MSIX)
+        # update deletes the versioned package folder (and its python.exe) while this gateway
+        # keeps serving. ACKing and stopping first would leave nothing to respawn it — fail
+        # closed here and keep the gateway up instead.
+        from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
+        via_service = is_gateway_supervisor_process() or is_container_restart_context()
+        if not via_service:
+            # Bound before the probe: if the probe's own import is what fails (the package was
+            # replaced on disk), the refusal below still has its message.
+            refusal = None
+            try:
+                from gateway.restart_launch import plan_detached_restart, restart_abort_message
+                from gateway.run import _resolve_hermes_bin
+                refusal = restart_abort_message
+                viable = plan_detached_restart(
+                    _resolve_hermes_bin(), windows=sys.platform == "win32")
+            except Exception:
+                logger.warning("Could not verify a detached restart command for /restart", exc_info=True)
+                viable = None
+            if viable is None:
+                logger.warning(
+                    "Aborted /restart: no live Hermes interpreter or launcher is reachable (the "
+                    "install was likely updated or moved while the gateway was running); the "
+                    "gateway keeps running")
+                if refusal is None:
+                    return ("⚠️ /restart was not started: this install could not verify a working "
+                            "copy of Hermes to relaunch itself with. The gateway is still up and "
+                            "serving.")
+                return refusal()
+
         async def _write_marker(name: str, build, label: str) -> None:
             try:
                 await asyncio.to_thread(atomic_json_write, _hermes_home / name, build(), indent=None)
@@ -708,10 +739,7 @@ class GatewaySlashCommandsMixin(
         ack = t("gateway.draining", count=active_agents) if active_agents else EphemeralReply(t("gateway.restart.restarting"))
         sent = not active_agents and await send_restart_ack(self, self._delivery_adapter_for(event.source), event, ack)
         # Under a service manager (systemd/launchd) or Docker/Podman, exit 75 so the supervisor /
-        # restart policy restarts us — detached setsid+bash fails there (systemd KillMode=mixed kills
-        # the cgroup; tini exits with the gateway). The explicit marker covers ``sudo env -i`` wrappers.
-        from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
-        via_service = is_gateway_supervisor_process() or is_container_restart_context()
+        # restart policy restarts us — the detached helper is not used there.
         self.request_restart(detached=not via_service, via_service=via_service)
         return None if sent else ack
 
@@ -1418,7 +1446,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_approve_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /approve — unblock waiting agent thread(s). They block inside approval/gate.py;
         signalling the event resumes them so the command executes inline (same flow as the CLI)."""
-        from approval.gate import resolve_gateway_approval
+        from approval.gate import approve_gateway_text_requests
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
         args = event.get_command_args().strip().lower().split()
         session_key, stale, request_ids = self._blocking_approval_or_stale(
@@ -1428,7 +1456,10 @@ class GatewaySlashCommandsMixin(
         choices = {_APPROVE_CHOICE_BY_ARG[a] for a in args if a in _APPROVE_CHOICE_BY_ARG}
         choice = "always" if "always" in choices else "session" if "session" in choices else "once"
         # Exactly the approvals the sender was checked against, never "the oldest" again.
-        count = sum(resolve_gateway_approval(session_key, choice, request_id=rid) for rid in request_ids)
+        count = approve_gateway_text_requests(session_key, choice, request_ids)
+        if count is None:
+            notice = t("gateway.exec_approval.text_prompt_deny_only")
+            return f"⛔ (0/{len(request_ids)}) — {notice}" if len(request_ids) > 1 else notice
         if not count:
             return t("gateway.approve.no_pending")
         confirmation_text = t(f"gateway.approve.{choice}_{'plural' if count > 1 else 'singular'}", count=count)

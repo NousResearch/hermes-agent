@@ -58,11 +58,12 @@
     calc(var(--portal-sidebar-head-bottom) - var(--portal-sidebar-actions-gap));
 }
 
-/* Desktop only: the sidebar becomes a sheet drawer below 640px, where the band above it already
-   carries the window controls and a drag region inside the sheet would be wrong. */
+/* Desktop widths (wide docked sidebar and medium >= 640px sheet): below 640px the compact top
+   band carries the window controls and the sidebar lives inside a mobile drawer. */
 @media (min-width: 640px) {
-  :root[data-shell='portal']:not([data-portal-sheet='sessions']) .portal-sidebar-head {
+  :root[data-shell='portal'] .portal-sidebar-head {
     -webkit-app-region: drag;
+    user-select: none;
   }
 }
 
@@ -2924,13 +2925,9 @@ button.portal-section-title:hover {
   color: var(--portal-status-pending);
 }
 
-/* Long hostnames have no spaces, so the value never shrank: it pushed past the
-   card edge and wrapped right-aligned at the hyphen. Let it shrink inside the
-   row and wrap anywhere, left-aligned, so the whole address stays readable. */
 .portal-device-address {
-  display: block;
+  flex-direction: row-reverse;
   min-width: 0;
-  overflow-wrap: anywhere;
   text-align: start;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);

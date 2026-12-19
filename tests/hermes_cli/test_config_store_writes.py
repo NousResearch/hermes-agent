@@ -33,6 +33,41 @@ def isolated_home(tmp_path, monkeypatch):
     ConfigStore.clear_all_caches()
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("writer", ["store", "raw"])
+@pytest.mark.parametrize("launch, marker, container", [
+    ("true", None, False), ("home-manager", None, False), ("", None, False),
+    ("", "nixos", False), ("home-manager", "nixos", False), ("", "home-manager", False),
+    ("true", None, True),
+])
+def test_cross_profile_config_modes(isolated_home, monkeypatch, writer, launch, marker, container):
+    import hermes_constants
+    from hermes_cli.config_backend import write_config_key
+
+    monkeypatch.setenv("HERMES_MANAGED", launch)
+    monkeypatch.setattr(cfg, "_container_or_chmod_skipped", lambda: container)
+    monkeypatch.setattr(hermes_constants, "_container_or_chmod_skipped", lambda: container)
+    if launch:
+        (isolated_home / ".managed").write_text(launch)
+    target = isolated_home / "profiles" / "shared"
+    target.mkdir(parents=True)
+    if marker:
+        (target / ".managed").write_text(marker)
+    path = target / "config.yaml"
+    path.write_text("model: test/model\n")
+    initial = 0o664 if writer == "raw" and marker != "nixos" else 0o660
+    path.chmod(initial)
+    expected = initial if marker or container else (0o600 if writer == "store" else 0o660)
+
+    for value in ("concise", "helpful"):
+        if writer == "store":
+            ConfigStore.for_home(target).set_key("display.personality", value)
+        else:
+            write_config_key(path, "display.personality", value)
+        assert yaml.safe_load(path.read_text())["display"]["personality"] == value
+        assert path.stat().st_mode & 0o777 == expected
+
+
 def test_patch_keys_single_atomic_write_preserves_comments_and_env_refs(isolated_home, monkeypatch):
     """Multi-key patch_keys writes once atomically, keeps comments and ${VAR} untouched, and evicts caches."""
     config_path = isolated_home / "config.yaml"

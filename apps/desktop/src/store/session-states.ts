@@ -21,6 +21,7 @@ import { atom, computed } from 'nanostores'
 
 import { ambientOwnerConnectionId, setSessionOwnerResolver } from '@/api/client'
 import { routeSessionId } from '@/app/routes'
+import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { ClientSessionState } from '@/app/types'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
@@ -91,7 +92,7 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
@@ -124,6 +125,7 @@ import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
 import { ackSessionWithOwnerHints, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
+import { $portalShell } from './shell-variant'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
@@ -144,6 +146,7 @@ export const $sessionStates = atom<Record<string, ClientSessionState>>({})
 // or secondary marker and record nothing, so single-source behavior is untouched.
 // ---------------------------------------------------------------------------
 
+export { frontMainIfSelected } from './session-focus'
 export { forgetProfileOnlyRuntimeOwners, runtimeSessionOwner, sessionEventScopeFor }
 
 export function recordSessionEventScope(event: { connectionId?: string; profile?: string; session_id?: string }): void {
@@ -2056,8 +2059,7 @@ export interface SessionTileDelegate {
   branchSessionAtMessage(storedId: string, runtimeId: string, messageId: string, row?: null | number): Promise<boolean>
   /** Delete a stored session (the sidebar's delete, incl. tile cleanup). */
   deleteSession(storedSessionId: string): Promise<void>
-  /** Run a slash command against a tile's session (app-level effects, e.g. branch/handoff, act on the main surface). */
-  executeSlash(rawCommand: string, sessionId: string, options?: { typed?: boolean }): Promise<void>
+  executeSlash(command: string, id: string, options?: SubmitTextOptions & { typed?: boolean }): Promise<boolean | void>
   /** Interrupt a tile's running turn. */
   interruptSession(runtimeId: string): Promise<void>
   switchSessionModel?(runtimeId: string, model: string, provider: string): Promise<boolean>
@@ -2176,8 +2178,18 @@ export function openSessionTile(
   ackSessionWithOwnerHints(storedSessionId, explicitScope ?? existing ?? rememberedBotScope)
 
   const aliases = lineageAliases(storedSessionId, $sessions.get())
+  const tileOfLineage = tiles.some(t => aliases.includes(t.storedSessionId))
 
   if (workspaceScope.workspaceMode === 'sessions' && aliases.includes($selectedStoredSessionId.get() ?? '')) {
+    return
+  }
+
+  // Portal puts the workspace chat and its tiles on ONE canvas, so a Bot Chat MAIN already
+  // shows must front its pane instead of opening beside it as a second copy (except an unscoped
+  // anchored workspace drop, where session-drag vacates main once the destination tile exists).
+  if (portalMainCopyIsOpen(aliases, tileOfLineage, { anchor, rememberedBot: Boolean(rememberedBotScope), storedSessionId })) {
+    frontMainIfSelected(storedSessionId)
+
     return
   }
 
@@ -2185,7 +2197,7 @@ export function openSessionTile(
 
   const workspaceOwnerKey = workspaceScope.workspaceMode === 'bots' ? workspaceScope.workspaceOwnerKey : undefined
 
-  if (!tiles.some(t => aliases.includes(t.storedSessionId))) {
+  if (!tileOfLineage) {
     saveTiles([
       ...tiles,
       {
@@ -2277,39 +2289,18 @@ export function focusOpenSession(
     return 'tile'
   }
 
-  // Already the main session: front the workspace tab and drop tile focus so
-  // the readouts + sidebar highlight come home (a no-op when main is focused).
-  // Bot scopes never claim main here — a Bot tab for the same stored id must
-  // stay mintable — they front through frontMainIfSelected at their own door.
-  if (workspaceScope.workspaceMode === 'sessions' && frontMainIfSelected(storedSessionId)) {
+  // Already the main session: front the workspace tab and drop tile focus so the readouts +
+  // sidebar highlight come home. Portal shares the workspace chat and its tiles on ONE canvas,
+  // so a Bot Chat MAIN shows is open too — fronting it stops a second copy from opening.
+  // Classic never claims main for Bot scopes: there a Bot tab must stay mintable.
+  if (
+    (workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) &&
+    frontMainIfSelected(storedSessionId)
+  ) {
     return 'main'
   }
 
   return null
-}
-
-/** Front the workspace pane when `storedSessionId` names the chat MAIN already
- *  holds (through any compression-lineage alias). False when main holds
- *  another chat or nothing — the caller then owns the open.
- *
- *  The door for a Bot Mode roster click whose owner lost its tile: closing the
- *  main tab promotes a neighbouring tile INTO the workspace pane (dropping its
- *  tile, close-tab.ts), so the canonical Bot Chat lives in main with no tile
- *  left. The route already points at that session, so navigating is a no-op,
- *  and focusOpenSession won't claim the 'main' hit for a Bot scope — a Bot tab
- *  for the same stored id must stay mintable. Without this front, a zone
- *  parked on another bot's tile left the row click looking dead (#125899). */
-export function frontMainIfSelected(storedSessionId: string): boolean {
-  const aliases = lineageAliases(storedSessionId, $sessions.get())
-
-  if (!aliases.includes($selectedStoredSessionId.get() ?? '')) {
-    return false
-  }
-
-  revealTreePane('workspace')
-  noteActiveTreeGroup(null)
-
-  return true
 }
 
 /** Front the tab a Bot Mode owner already has open and report its stored id:

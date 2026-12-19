@@ -6,8 +6,9 @@ profile- and chat-scoped; the only DB writes it relies on are the revision trigg
 - Idle watch ticks stay O(profiles) stat-only (handled by ``change_watcher._db_content_sig``).
 - Heartbeat-only writes hit ``session_projection_revision()`` and never reach this module.
 - Only when a profile's session projection actually moves (and outside the broadcast floor) do we
-  read its compact projection fingerprints via a tracked read-only SQLite connection (HX015), diff
-  against the last-broadcast snapshot for that profile, and assign a monotonic per-profile ``seq``.
+  read its compact projection fingerprints through a read-only store handle
+  (``SessionMaintenance.session_change_window``), diff against the last-broadcast snapshot for that
+  profile, and assign a monotonic per-profile ``seq``.
 - A store over 10,000 rows diffs its most recently active rows, and names writes to older rows from the
   trigger-written change journal (the rows each revision bump touched since the last broadcast).
 - Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), a journal that does not cover the
@@ -16,41 +17,21 @@ profile- and chat-scoped; the only DB writes it relies on are the revision trigg
 
 from __future__ import annotations
 
-import hashlib
-import sqlite3
 import threading
-from collections.abc import Collection, Iterable
-from contextlib import closing
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
-from hermes_cli.sqlite_safe_read import UntrackableConnectionError, connect_tracked
-from persistence.housekeeping.maintenance import (
-    SESSION_CHANGE_JOURNAL,
-    SESSION_PROJECTION_FIELDS,
-    SESSIONS_LIST_REVISION_KEY,
-    SESSIONS_LIST_REVISION_TRIGGERS,
-)
-from sqlite_support import read_only_db_uri
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.sqlite_safe_read import UntrackableConnectionError
+from persistence.core.errors import PersistenceError
+from persistence.housekeeping.maintenance import SessionChangeWindow, SessionFingerprint
 
 MAX_TRACKED_ROWS = 10_000
 MAX_DELTA_SESSION_IDS = 64
 
-_PLACEMENT_FIELDS = frozenset({
-    "archived", "cwd", "git_branch", "git_repo_root", "hidden", "parent_session_id", "project_id", "source",
-})
 _MTIME_FALLBACK_TAG = "mtime-fallback"
-
-
-@dataclass(frozen=True, slots=True)
-class RowFingerprint:
-    """Compact per-session digest used to detect changed rows and structural tree moves."""
-
-    content: bytes
-    placement: bytes
-    end_reason: str = ""
-    parent_session_id: str = ""
 
 
 @dataclass(slots=True)
@@ -64,7 +45,7 @@ class ProfileSessionSig:
     db_path: Path | None
     db_identity: tuple[int, int] | None
     sig: Any
-    fingerprints: dict[str, RowFingerprint] | None = field(default=None, compare=False)
+    fingerprints: Mapping[str, SessionFingerprint] | None = field(default=None, compare=False)
     # Read in the same snapshot as ``fingerprints``: the list revision they reflect (None when the store keeps
     # no change journal) and whether they are only the recent window of a larger store.
     revision: int | None = field(default=None, compare=False)
@@ -74,30 +55,12 @@ class ProfileSessionSig:
         self.fingerprints, self.revision, self.truncated = prev.fingerprints, prev.revision, prev.truncated
 
 
-def _digest_tuple(values: tuple[Any, ...]) -> bytes:
-    h = hashlib.blake2b(digest_size=12)
-    h.update(repr(values).encode("utf-8", "backslashreplace"))
-    return h.digest()
-
-
-class _SessionWindow(NamedTuple):
-    """Fingerprints of the most recently active rows, plus rows that left that window since the last read."""
-
-    rows: dict[str, RowFingerprint]
-    # Previously tracked or journaled rows outside ``rows`` that still exist; ``None`` when too many to recheck.
-    left: dict[str, RowFingerprint] | None
-    truncated: bool
-    revision: int | None = None
-    # Rows the journal says changed since the caller's revision; ``None`` when it cannot prove the whole span.
-    touched: frozenset[str] | None = None
-
-
 def read_session_fingerprints(
     db_path: Path | None,
     *,
     busy_timeout_s: float = 0.05,
     max_rows: int = MAX_TRACKED_ROWS,
-) -> dict[str, RowFingerprint] | None:
+) -> Mapping[str, SessionFingerprint] | None:
     """Fingerprints of the ``max_rows`` most recently active rows of ``db_path``'s ``sessions`` table.
 
     Returns ``{}`` when no DB file exists yet, or ``None`` when the DB is unreadable, lacks an
@@ -113,7 +76,7 @@ def seed_session_baseline(sig: ProfileSessionSig) -> None:
     window = None if sig.sig is None else _read_session_window(sig.db_path, ())
     sig.fingerprints = {} if sig.sig is None else None if window is None else window.rows
     sig.revision = None if window is None else window.revision
-    sig.truncated = window is not None and window.truncated
+    sig.truncated = window is not None and window.overflow
 
 
 def _read_session_window(
@@ -123,116 +86,22 @@ def _read_session_window(
     *,
     busy_timeout_s: float = 0.05,
     max_rows: int = MAX_TRACKED_ROWS,
-) -> _SessionWindow | None:
+) -> SessionChangeWindow | None:
     if db_path is None or not db_path.is_file():
-        return _SessionWindow({}, {}, False)
+        return SessionChangeWindow({}, {}, False)
+    from persistence_assembly import open_persistence_reader
+
     try:
-        uri = read_only_db_uri(db_path)
-        with closing(connect_tracked(uri, uri=True, timeout=busy_timeout_s, tracking_path=db_path)) as conn:
-            conn.execute("PRAGMA query_only = ON")
-            conn.execute(f"PRAGMA busy_timeout = {max(1, int(busy_timeout_s * 1000))}")
-            available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-            if "id" not in available:
-                return None
-            fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
-            if not fields:
-                return None
-            return _scan_window(conn, fields, available, tracked_ids, since_revision, max_rows)
-    except (sqlite3.Error, OSError, UntrackableConnectionError):
+        # A failed watch read is this module's own fallback, never the process's store diagnostic.
+        with open_persistence_reader(db_path, patience_s=busy_timeout_s, record_init_error=False) as store:
+            return store.maintenance.session_change_window(
+                max_rows=max_rows, named_ids=tracked_ids, since_revision=since_revision,
+                max_outside=MAX_DELTA_SESSION_IDS, busy_timeout_s=busy_timeout_s,
+            )
+    # ConfigBackendUnavailable is a SystemExit: the reader loads the profile's config, and a backend that
+    # cannot serve it must read as unknown here, not end the shared watcher thread.
+    except (PersistenceError, UntrackableConnectionError, OSError, ValueError, ConfigBackendUnavailable):  # unreadable, locked, foreign or unknown-provider store, or no config backend
         return None
-
-
-def _has_overflow_row(conn: sqlite3.Connection, max_rows: int) -> bool:
-    """Index-only existence probe at ``OFFSET max_rows``: does the table outgrow the window?"""
-    return conn.execute(
-        "SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max(0, max_rows),),
-    ).fetchone() is not None
-
-
-def _journal_revision(conn: sqlite3.Connection) -> int | None:
-    """The list revision, when the store keeps the change journal and every trigger that bumps and journals it."""
-    names = (SESSION_CHANGE_JOURNAL, *SESSIONS_LIST_REVISION_TRIGGERS)
-    found = conn.execute(
-        f"SELECT COUNT(*) FROM sqlite_schema WHERE name IN ({', '.join('?' * len(names))})", names,
-    ).fetchone()[0]
-    if found != len(names):  # an older build or an interrupted trigger replacement: bumps may go unjournaled
-        return None
-    row = conn.execute("SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?", (SESSIONS_LIST_REVISION_KEY,)).fetchone()
-    return 0 if row is None else int(row[0])
-
-
-def _journaled_ids(conn: sqlite3.Connection, since: int | None, revision: int | None) -> frozenset[str] | None:
-    """Rows touched in revisions ``(since, revision]``; None unless every bump in that span is still journaled."""
-    if since is None or revision is None or revision < since:
-        return None
-    rows = conn.execute(
-        f"SELECT session_id FROM {SESSION_CHANGE_JOURNAL} WHERE revision > ? AND revision <= ?", (since, revision),
-    ).fetchall()
-    return frozenset(row[0] for row in rows) if len(rows) == revision - since else None
-
-
-def _fingerprint_rows(rows: Iterable[tuple], fields: tuple[str, ...]) -> dict[str, RowFingerprint]:
-    id_idx = fields.index("id")
-    placement_indices = tuple(i for i, col in enumerate(fields) if col in _PLACEMENT_FIELDS)
-    msg_idx = fields.index("message_count") if "message_count" in fields else -1
-    end_idx = fields.index("end_reason") if "end_reason" in fields else -1
-    parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
-
-    result: dict[str, RowFingerprint] = {}
-    for row in rows:
-        sid = row[id_idx]
-        if not sid:
-            continue
-        placement_vals = tuple(row[i] for i in placement_indices)
-        if msg_idx >= 0:
-            placement_vals = (*placement_vals, bool((row[msg_idx] or 0) > 0))
-        result[str(sid)] = RowFingerprint(
-            content=_digest_tuple(row),
-            placement=_digest_tuple(placement_vals),
-            end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
-            parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
-        )
-    return result
-
-
-def _scan_window(
-    conn: sqlite3.Connection,
-    fields: tuple[str, ...],
-    available: set[str],
-    tracked_ids: Collection[str],
-    since_revision: int | None,
-    max_rows: int,
-) -> _SessionWindow | None:
-    started_txn = not conn.in_transaction
-    if started_txn:
-        conn.execute("BEGIN")
-    try:
-        columns = ", ".join(fields)
-        revision = _journal_revision(conn)
-        if not _has_overflow_row(conn, max_rows):
-            rows = _fingerprint_rows(conn.execute(f"SELECT {columns} FROM sessions"), fields)
-            return _SessionWindow(rows, {}, False, revision)
-        if not {"last_activity_at", "started_at"} <= available:
-            return None  # Legacy store without the activity index columns: no stable window to diff.
-        # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
-        rows = _fingerprint_rows(conn.execute(
-            f"SELECT {columns} FROM sessions "
-            "ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
-            (max_rows,),
-        ), fields)
-        # A row that left the window is usually just older than newer activity, not deleted; a journaled
-        # row outside it is a write the window cannot see.
-        touched = _journaled_ids(conn, since_revision, revision)
-        missing = sorted({sid for sid in (*tracked_ids, *(touched or ())) if sid not in rows})
-        if len(missing) > MAX_DELTA_SESSION_IDS:
-            return _SessionWindow(rows, None, True, revision, touched)
-        left = _fingerprint_rows(conn.execute(
-            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(missing))})", missing,
-        ), fields) if missing else {}
-        return _SessionWindow(rows, left, True, revision, touched)
-    finally:
-        if started_txn and conn.in_transaction:
-            conn.rollback()
 
 
 def _is_mtime_fallback(sig: Any) -> bool:
@@ -267,8 +136,8 @@ def _requires_full_refresh(before: ProfileSessionSig | None, after: ProfileSessi
 
 def _has_lineage_transition(
     changed_ids: list[str],
-    before_fps: dict[str, RowFingerprint],
-    after_fps: dict[str, RowFingerprint],
+    before_fps: Mapping[str, SessionFingerprint],
+    after_fps: Mapping[str, SessionFingerprint],
 ) -> bool:
     for sid in changed_ids:
         after_fp = after_fps[sid]
@@ -332,26 +201,26 @@ def diff_profile_sessions(
     if after is not None:
         after.fingerprints = None if window is None else window.rows
         after.revision = None if window is None else window.revision
-        after.truncated = window is not None and window.truncated
+        after.truncated = window is not None and window.overflow
 
     full_refresh = {"profile": profile, "full_refresh": True, "tree_changed": True}
     if (
         _requires_full_refresh(before, after)
         or window is None
-        or window.left is None
+        or window.outside is None
         or before is None
         or after is None
         # A window only sees what the journal names, so both sides need a trigger-kept revision; entering or
         # leaving the digest fallback (a missing trigger) cannot vouch for writes to older rows.
-        or (window.truncated and (
+        or (window.overflow and (
             window.touched is None or _revision_cookie(before.sig) is None or _revision_cookie(after.sig) is None
         ))
-        or window.truncated != before.truncated  # crossing the window size: the old baseline cannot vouch for it
+        or window.overflow != before.truncated  # crossing the window size: the old baseline cannot vouch for it
     ):
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
     assert before_fps is not None
-    current = {**window.left, **window.rows}
+    current = {**window.outside, **window.rows}
     changed_ids = sorted(sid for sid, fp in current.items() if before_fps.get(sid) != fp)
     deleted_ids = sorted({sid for sid in (*before_fps, *(window.touched or ())) if sid not in current})
 

@@ -33,9 +33,9 @@ from agent.auxiliary_client import (
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
-from agent.context_compressor_window import CompactionWindowMixin, summary_view
+from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, fallback_tool_action, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -1553,11 +1553,7 @@ def _sum_write_file(name, args, content, content_len, line_count):
 
 
 def _sum_search_files(name, args, content, content_len, line_count):
-    count = m.group(1) if (m := re.search(r'"total_count"\s*:\s*(\d+)', content)) else "?"
-    return (
-        f"[search_files] {args.get('target', 'content')} search for "
-        f"'{args.get('pattern', '?')}' in {args.get('path', '.')} -> {count} matches"
-    )
+    return search_stub(args, content)
 
 
 def _sum_browser(name, args, content, content_len, line_count):
@@ -4846,13 +4842,11 @@ Write only the summary body. Do not include any preamble or prefix."""
         spare_pending_images: bool, pruned_count: int = 0,
     ) -> list[dict[str, Any]]:
         """Post-assembly cleanup: orphan pairs, media, savings, markers, replay prune, mem trim."""
-        # Single-prompt cron shape: the only live instruction sits in the protected head, BEFORE the
-        # handoff, and SUMMARY_PREFIX reads that as "nothing to do" — restate it past the boundary
-        # (#100818). Sanitize FIRST: the trailing-in-flight exemption (#79278) walks back from the list
-        # end, and a replay user row there would strip a genuinely pending assistant(tool_calls).
+        # Sanitize before replay: a trailing user row would strip pending tool calls (#79278).
         compressed = self._sanitize_tool_pairs(compressed)
         spared = _pending_tool_round(compressed) if spare_pending_images else range(0)
-        compressed = self._reappend_inflight_user_task(compressed, self._find_inflight_user_task(messages))
+        inflight = self._task_for_restatement(messages, self._find_inflight_user_task(messages))
+        compressed = self._reappend_inflight_user_task(compressed, inflight)
         self.compression_count += 1
         # Replace historical image payloads with placeholders; multi-MB base64 blobs otherwise
         # exceed body limits.
@@ -5035,15 +5029,15 @@ Write only the summary body. Do not include any preamble or prefix."""
                                COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
                                **({"timestamp": summary_ts} if summary_ts is not None else {})})
             stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
-        # Default carrier is tail[0]: an exempt row absorbs the summary invisibly; the forced repair path needs a non-empty role=user row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0
-        for tail_idx, msg in enumerate(tail_messages):
-            # Tag carried-forward tail rows so archive_and_compact treats their originals as superseded duplicates (#86366).
+        # Never emit leading exempt tool rounds ahead of a merged user turn on a system-only head (#121880).
+        tail_offset = summary_tail_offset(compressed, merge_into_tail, force_user_leading, first_tail_visible_idx)
+        for tail_idx, msg in enumerate(tail_messages[tail_offset:], start=tail_offset):
             if isinstance(msg, dict):
-                msg[_COMPACTION_TAIL_MARKER] = True
+                msg[_COMPACTION_TAIL_MARKER] = True  # archive_and_compact treats originals as superseded (#86366)
             if merge_into_tail and tail_idx == merge_target_idx:
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
-                stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized])))
+                stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized, *tail_messages[:tail_offset]])))
             compressed.append(msg)
         return compressed
 

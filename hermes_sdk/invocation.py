@@ -1,8 +1,9 @@
 """Values supplied by Hermes, never by the model."""
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
-from .services import Services, SessionService
+from .services import Choice, Services, SessionService
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -32,6 +33,12 @@ class ToolCall(_Invocation):
 
     session_id: str
     task_id: str | None = None
+    _interrupted: Callable[[], bool] = field(default=bool, repr=False, kw_only=True)
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether the caller has requested this tool to stop."""
+        return self._interrupted()
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,3 +56,11 @@ class CommandContext(_Invocation):
     session_key: str
     platform: str
     source: str
+
+    def ask_choice(self, title: str, choices: Sequence[Choice]) -> str | None:
+        """Ask the person who typed the command to pick one choice and return its value.
+
+        Returns `None` when they cancel or this surface cannot ask; then reply with how to choose
+        by typing the command's arguments. Call it from a synchronous handler.
+        """
+        return self.session.ask(title, choices)

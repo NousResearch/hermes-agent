@@ -120,6 +120,9 @@ VALID_HOOKS: set[str] = {
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
     # normalized text/lifecycle and cannot transform the stream.
     "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
+    # on_steer_drained: the running turn appended pending /steer text as a user row (stage
+    # "before_request" or "after_tools"). Kwargs: session_id, turn_id, platform, text, stage. Observer.
+    "on_steer_drained",
     # pre_verify: once per turn when the agent edited code and is about to verify/finish. Return
     # {"action": "continue", "message"} (or Claude-Code Stop {"decision": "block", "reason"}) to keep
     # going; anything else finishes. Bounded by agent.max_verify_nudges.
@@ -1416,7 +1419,7 @@ def _resolve_block_from_details(
         approval_tokens = None
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
-                turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
+                turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         try:
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
         finally:

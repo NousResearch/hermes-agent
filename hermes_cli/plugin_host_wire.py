@@ -77,7 +77,8 @@ _REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 # imported when one arrives (this module imports nothing from hermes_cli). Each takes
 # ``(message, reason=...)``.
 _REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError"),
-                        "OAuthError": ("hermes_sdk.services", "OAuthError")}
+                        "OAuthError": ("hermes_sdk.services", "OAuthError"),
+                        "HttpError": ("hermes_sdk.services", "HttpError")}
 
 
 def error_payload(exc: BaseException) -> dict[str, Any]:
@@ -281,10 +282,12 @@ def declared_return(cls: type, name: str) -> Any:
         return None
 
 
-def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict) -> tuple[list, dict]:
+def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict,
+                      override: Optional[Callable[..., Any]] = None) -> tuple[list, dict]:
     """``args``/``kwargs`` for a call to the unbound method ``fn``, each rebuilt as its declared
     parameter type. Positional stays positional and keyword stays keyword: the plugin's override may
-    take ``**kwargs`` where the ABC names the parameter."""
+    take ``**kwargs`` where the ABC names the parameter. A keyword the ABC does not name (an optional
+    parameter the override adds) is rebuilt as the ``override``'s annotation declares."""
     if fn is None:
         return args, kwargs
     try:
@@ -298,7 +301,13 @@ def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict
     restored += list(args[len(restored):])
     by_name = {p.name for p in params
                if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
-    return restored, {k: restore(v, hints.get(k)) if k in by_name else v for k, v in kwargs.items()}
+    extra: dict[str, Any] = {}
+    if override is not None and set(kwargs) - by_name:
+        try:
+            extra = typing.get_type_hints(override)
+        except (NameError, TypeError, AttributeError):
+            pass
+    return restored, {k: restore(v, hints.get(k) if k in by_name else extra.get(k)) for k, v in kwargs.items()}
 
 
 def restore_callback_arguments(fn: Callable[..., Any], args: list, kwargs: dict) -> tuple[list, dict]:

@@ -1,7 +1,7 @@
 """Model calls, turns, tools and session lifecycle."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from .ids import (
     ApiRequestId,
@@ -14,6 +14,7 @@ from .ids import (
     ToolCallId,
     TurnId,
 )
+from .models import UsageCost
 from .projection import (
     Arguments,
     Event,
@@ -146,6 +147,18 @@ class InterimMessage(Stream):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class SteerDrained(Event):
+    """Steer text the running turn just took in as a user row, before its next model request
+    (``before_request``) or right after a tool batch (``after_tools``)."""
+
+    session_id: SessionId | None = None
+    turn_id: TurnId | None = None
+    platform: str | None = None
+    text: str
+    stage: Literal["before_request", "after_tools"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class VerifyStop(Event):
     session_id: SessionId | None = None
     platform: str | None = None
@@ -194,6 +207,8 @@ class ApiReceived(Attempt):
     response_model: str | None = None
     response_preview: Arguments | None = None
     usage: Arguments | None = None
+    cost: UsageCost | None = None
+    """Hermes' price for this request's usage; None without usage."""
     context_length: int | None = None
     assistant_message: Arguments
     assistant_content_chars: int
@@ -243,6 +258,8 @@ class AuxFinished(Aux):
     finish_reason: str | None = None
     response_model: str | None = None
     usage: Arguments | None = None
+    cost: UsageCost | None = None
+    """Hermes' price for this call's usage; None without usage."""
     response_preview: Arguments | None = None
     assistant_content_chars: int
     assistant_tool_call_count: int
@@ -287,11 +304,17 @@ class InterruptedCleanup(TurnEnded):
     pass
 
 
+CloseReason: TypeAlias = Literal["shutdown", "new_session", "expired", "closed"]
+"""Why a session closed: the host process is exiting, the user started a new session, the host
+reclaimed an idle session, or the session closed for any other reason (a viewer closed it,
+a transport dropped, a resume replaced it)."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionClosing(Event):
     session_id: SessionId | None = None
     platform: str = ""
-    reason: str | None = None
+    reason: CloseReason | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

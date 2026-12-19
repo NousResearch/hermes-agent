@@ -3,16 +3,19 @@
 import logging
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Protocol
 
 from .activation import Activation
 
 if TYPE_CHECKING:
+    from hermes_cli.plugins import PluginManager
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import Plugin
-    from hermes_sdk.providers import ContextEngine, MemoryProvider, ProviderProfile
+    from hermes_sdk.providers import ComputerUseProvider, ContextEngine, MemoryProvider, Provider, ProviderProfile
     from .activation import Registrar
+    from .services import ModelHost
 
 
 class _MemoryRegistry(Protocol):
@@ -72,43 +75,52 @@ def declared_capabilities(module: object) -> dict[str, list[str]] | None:
 
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,
-    read_secret: Callable[[str], str | None] | None = None,
+    read_secret: Callable[[str], str | None] | None = None, host: "ModelHost | None" = None,
 ) -> None:
-    """Replay a model package into its caller's existing staging or capture layer."""
+    """Replay a model package into its caller's existing staging or capture layer.
+
+    *host* answers the package's host facts; by default the profile scope of each calling thread does.
+    """
     declaration = _declaration(module)
     if declaration is None:
         return
-    from hermes_sdk.models import ModelProvider
+    from hermes_sdk.models import ExternalProcess, ModelProvider
     from hermes_sdk.providers import ProviderProfile
+    from providers.model import bind_process_env
 
     if (
         declaration.tools
         or declaration.subscriptions
         or declaration.wrappers
         or declaration.platforms
+        or declaration.endpoints
+        or declaration.blueprints
         or declaration.surfaces
         or declaration.extensions
         or declaration.initializer
         or declaration.memory_factory
+        or declaration.provider_factories
         or declaration.speech_factories
     ):
         raise ValueError("A model-provider package may declare only model profiles")
     profiles: list[object] = [*declaration.providers]
-    if declaration.model_factories:
-        from pathlib import Path
+    clients = any(isinstance(p, ModelProvider) and isinstance(p.transport, ExternalProcess)
+                  for p in profiles)
+    if declaration.model_factories or clients:
         from agent.secret_scope import get_secret
         from hermes_cli.plugins_state import PluginState
         from hermes_cli.version_info import get_version_info
         from hermes_sdk import ModelServices
-        from .services import ModelSecrets, model_manifest
+        from .services import ModelSecrets, ProfileModelHost, model_manifest
 
         if not isinstance(module, ModuleType) or not module.__file__:
             raise ValueError("Model providers require a package directory")
-        directory = Path(module.__file__).parent
-        manifest = model_manifest(directory)
+        manifest = model_manifest(Path(module.__file__).parent)
+        host = host or ProfileModelHost(manifest)
         state = PluginState(manifest.name)
         services = ModelServices(
             lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret), get_version_info().base_version,
+            _host=host,
         )
         profiles.extend(factory(services) for factory in declaration.model_factories)
     seen: set[str] = set()
@@ -119,20 +131,62 @@ def publish_profiles(
         if profile.name in seen:
             raise ValueError(f"Duplicate provider: {profile.name}")
         seen.add(profile.name)
+        if host is not None:
+            bind_process_env(profile, host.process_env)
         publish(profile)
 
 
-def declared_engine(module: object) -> "ContextEngine | None":
+def category_context(directory: Path, manager: "PluginManager") -> "PluginContext | None":
+    """Bind category factories to the selected package without running its general setup."""
+    from hermes_cli.plugins_context import PluginContext
+    from hermes_cli.plugins_manifest import parse_manifest_file
+    from .manifest import _manifest
+
+    try:
+        path = _manifest(directory)
+    except ValueError:
+        return None
+    manifest = parse_manifest_file(path, directory, "user", "")
+    return PluginContext(manifest, manager) if manifest is not None else None
+
+
+def _category_providers(module: object, declaration: "Plugin", ctx: "Registrar | None") -> "tuple[Provider, ...]":
+    if not declaration.provider_factories:
+        return declaration.providers
+    if ctx is None and isinstance(module, ModuleType) and module.__file__:
+        from hermes_cli.plugins import get_plugin_manager
+
+        ctx = category_context(Path(module.__file__).parent, get_plugin_manager())
+    if ctx is None:
+        raise ValueError("Provider factories require a plugin manifest")
+    from .services import bind_services
+
+    services = bind_services(ctx)
+    return (*declaration.providers, *(factory(services) for factory in declaration.provider_factories))
+
+
+def declared_engine(module: object, ctx: "Registrar | None" = None) -> "ContextEngine | None":
     """A category lookup needs only a fresh engine, never unrelated tools or profile setup."""
     declaration = _declaration(module)
     if declaration is None:
         return None
     from hermes_sdk.providers import ContextEngine
 
-    engines = [p for p in declaration.providers if isinstance(p, ContextEngine)]
+    engines = [p for p in _category_providers(module, declaration, ctx) if isinstance(p, ContextEngine)]
     if len(engines) != 1:
         raise ValueError("Expected one declared context engine")
     return engines[0].clone_for_agent()
+
+
+def declared_computer_use(module: object, ctx: "Registrar | None" = None) -> "ComputerUseProvider | None":
+    """The first computer-use provider a ``computer_use.backend`` package declares, without its other extensions."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    from hermes_sdk.providers import ComputerUseProvider
+
+    providers = _category_providers(module, declaration, ctx)
+    return next((p for p in providers if isinstance(p, ComputerUseProvider)), None)
 
 
 def memory_registration(module: object) -> Callable[[_MemoryRegistry], None] | None:

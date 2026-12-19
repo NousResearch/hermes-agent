@@ -17,7 +17,6 @@ import asyncio
 import contextvars
 import functools
 import importlib
-import importlib.machinery
 import importlib.metadata
 import importlib.util
 import inspect
@@ -35,9 +34,11 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
+    from hermes_cli.plugin_sdk.services import ModelHost
 
 from hermes_cli.middleware import SdkMiddleware
-from hermes_cli.plugin_sdk import declared_engine, legacy_entry, memory_registration, publish_profiles, registration
+from hermes_cli.plugin_sdk import (declared_computer_use, declared_engine, legacy_entry, memory_registration,
+                                   publish_profiles, registration)
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
@@ -210,6 +211,7 @@ class HostRuntime:
         self.profiles: dict[tuple[str, str], dict[str, Any]] = {}
         self._profile_lock = threading.Lock()
         self._profile_readers: dict[int, Callable[[str], str | None]] = {}
+        self._profile_facts: dict[int, dict[str, Callable[..., Any]]] = {}
         self.instance_modules: dict[str, Any] = {}
         self.stopped = threading.Event()
         self.loop = asyncio.new_event_loop()
@@ -419,11 +421,13 @@ class HostRuntime:
         self.loads[plugin_key] = params.get("load")
         base = _import_base(str(params["base"]))
         capture = str(params["capture"])
-        if capture == "register_context_engine" and (engine := declared_engine(module)) is not None:
-            return self._describe_object(plugin_key, engine)
         captured: list[Any] = []
         ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
                                 forward=bool(params.get("forward")))
+        if capture == "register_context_engine" and (engine := declared_engine(module, ctx)) is not None:
+            return self._describe_object(plugin_key, engine)
+        if capture == "register_computer_use_provider" and (driver := declared_computer_use(module, ctx)) is not None:
+            return self._describe_object(plugin_key, driver)
         if capture == "register_memory_provider" and (collect := memory_registration(module)) is not None:
             collect(ctx)
             return self._describe_object(plugin_key, captured[0])
@@ -455,22 +459,35 @@ class HostRuntime:
         if request is None:
             raise RuntimeError("Missing provider request")
         self._profile_readers[request] = self._host_callable_proxy({"__callable__": params["secret_reader"]})
+        self._profile_facts[request] = {str(name): self._host_callable_proxy({"__callable__": ref})
+                                        for name, ref in params["model_host"].items()}
         try:
             with self._profile_lock:
                 profiles = self.profiles.get(key)
                 if profiles is None:
-                    captured = capture_profiles(*key, read_secret=self._profile_secret)
+                    captured = capture_profiles(*key, read_secret=self._profile_secret,
+                                                host=_RelayedModelHost(self._profile_fact))
                     profiles = self.profiles[key] = {p.name: p for p in captured}
-            target = getattr(profiles[str(params["profile"])], str(params["attr"]))
+            from hermes_cli.plugin_host_profiles import wire_result
+            attr = str(params["attr"])
+            target = getattr(profiles[str(params["profile"])], attr)
             args, kwargs = self._decode_args(params)
-            return encode(self._run(target(*args, **kwargs)))
+            return encode(wire_result(attr, self._run(target(*args, **kwargs))))
         finally:
             self._profile_readers.pop(request, None)
+            self._profile_facts.pop(request, None)
 
     def _profile_secret(self, name: str) -> str | None:
         request = serving_request()
         read = self._profile_readers.get(request) if request is not None else None
         return read(name) if read is not None else None
+
+    def _profile_fact(self, name: str) -> Callable[..., Any]:
+        request = serving_request()
+        facts = self._profile_facts.get(request) if request is not None else None
+        if facts is None:
+            raise RuntimeError("Model services answer only inside a provider call")
+        return facts[name]
 
     def _asgi_app(self, params: dict[str, Any], *, strict: bool = False) -> Any:
         """Stage validated updates separately until a request carries the new revision.
@@ -574,7 +591,8 @@ class HostRuntime:
         args, kwargs = self._decode_args(params)
         base = _provider_base(obj)
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
-            args, kwargs = restore_arguments(declared_member(base, method), args, kwargs)
+            args, kwargs = restore_arguments(declared_member(base, method), args, kwargs,
+                                             declared_member(type(obj), method))
         value = self._run(getattr(obj, method)(*args, **kwargs))
         if method == "create_environment":
             from agent.terminal_env_provider import TerminalEnvironmentProvider
@@ -631,7 +649,9 @@ class HostRuntime:
         self.loads.pop(plugin_key, None)
         module_name = self.modules.pop(plugin_key, "")
         if module_name:
-            _evict_module_tree(module_name)
+            from hermes_cli.plugins_loader import release_package
+
+            release_package(module_name)
         return {"errors": errors}
 
     def op_shutdown(self, _params: dict[str, Any]) -> None:
@@ -701,27 +721,6 @@ async def _on_behalf_of(awaitable: Any, origin: Optional[int]) -> Any:
     return await awaitable
 
 
-def _evict_module_tree(module_name: str) -> None:
-    """Drop ``module_name`` and its ``module_name.*`` submodules from ``sys.modules``.
-
-    Plugin async code (the ``plugin-host-loop`` thread) and plugin-started threads import while this
-    runs, so the ``list()`` snapshot is load-bearing: iterating the live mapping raises ``RuntimeError:
-    dictionary changed size during iteration`` (the race ``plugins_loader._evict_modules`` was fixed for).
-    """
-    prefix = f"{module_name}."
-    for name in list(sys.modules):  # snapshot first — never iterate the live mapping
-        if name == module_name or name.startswith(prefix):
-            sys.modules.pop(name, None)
-
-
-class _ProfileLoader(importlib.machinery.SourceFileLoader):
-    """Two provider revisions can have identical pyc timestamps and sizes."""
-
-    def get_code(self, fullname: str) -> types.CodeType:
-        path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(path), path)
-
-
 def _import_plugin(params: dict[str, Any]) -> Any:
     """Import a directory plugin under the module name Hermes assigned, or resolve an entry point."""
     if params.get("entrypoint"):
@@ -729,34 +728,9 @@ def _import_plugin(params: dict[str, Any]) -> Any:
             if ep.name == params.get("name"):
                 return ep.load()
         raise ImportError(f"Entry point '{params.get('name')}' not found in group '{_ENTRY_POINTS_GROUP}'")
-    plugin_dir = Path(str(params["path"]))
-    init_file = plugin_dir / "__init__.py"
-    if not init_file.exists():
-        raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
-    module_name = str(params["module_name"])
-    parts = module_name.split(".")[:-1]
-    for i in range(1, len(parts) + 1):  # synthetic parent packages (hermes_plugins, _hermes_user_memory)
-        parent = ".".join(parts[:i])
-        if parent not in sys.modules:
-            ns_pkg = types.ModuleType(parent)
-            ns_pkg.__path__ = []  # type: ignore[attr-defined]
-            ns_pkg.__package__ = parent
-            sys.modules[parent] = ns_pkg
-    loader = _ProfileLoader(module_name, str(init_file)) if module_name.startswith("_hermes_user_provider_") else None
-    spec = importlib.util.spec_from_file_location(module_name, init_file, loader=loader,
-                                                  submodule_search_locations=[str(plugin_dir)])
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot create module spec for {init_file}")
-    module = importlib.util.module_from_spec(spec)
-    module.__package__ = module_name
-    module.__path__ = [str(plugin_dir)]  # type: ignore[attr-defined]
-    sys.modules[module_name] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        _evict_module_tree(module_name)
-        raise
-    return module
+    from hermes_cli.plugins_loader import load_package
+
+    return load_package(Path(str(params["path"])), str(params["module_name"]))
 
 
 def _take_protocol_streams():
@@ -772,7 +746,8 @@ def _take_protocol_streams():
     return reader, writer
 
 
-def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str], str | None] = lambda name: None) -> list[Any]:
+def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str], str | None] = lambda name: None,
+                     host: ModelHost | None = None) -> list[Any]:
     """Import a model-provider plugin and return the profiles it passes to ``register_provider``."""
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
@@ -782,10 +757,26 @@ def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str]
     providers_mod.register_provider = captured.append
     try:
         module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
-        publish_profiles(module, captured.append, read_secret=read_secret)
+        publish_profiles(module, captured.append, read_secret=read_secret, host=host)
     finally:
         providers_mod.register_provider = original  # type: ignore[assignment]
     return captured
+
+
+class _RelayedModelHost:
+    """A model package's host facts, answered by the Hermes process serving the current call."""
+
+    def __init__(self, fact: Callable[[str], Callable[..., Any]]) -> None:
+        self._fact = fact
+
+    def login_dir(self) -> Path:
+        return Path(self._fact("login_dir")())
+
+    def owner_setting(self, key: str) -> tuple[object, ...]:
+        return tuple(self._fact("owner_setting")(key))
+
+    def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
+        return {str(name): str(value) for name, value in self._fact("process_env")(keep).items()}
 
 
 def _host_unsupported_reason(profile: Any) -> str | None:

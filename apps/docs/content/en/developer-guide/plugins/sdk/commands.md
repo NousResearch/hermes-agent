@@ -51,9 +51,10 @@ makes `wait` return `True`. A second Ctrl-C ends the command with status
 class CliContext:
     plugin_id: str
     services: Services
+    ui: CliUI | None = field(default=None, kw_only=True)
 ```
 
-See [`Services`](./services.md#services).
+See [`Services`](./services.md#services), [`CliUI`](./commands.md#cli-ui).
 
 ### CliContext.echo [#cli-context-echo]
 
@@ -79,6 +80,53 @@ Text to print and the process status for the CLI action.
 
 ```python
 CliResult(text: str = '', status: int = 0)
+```
+
+## CliUI [#cli-ui]
+
+Terminal pickers bound to the command. A cancelled picker returns None.
+
+`from hermes_sdk import CliUI` or `from hermes_sdk.commands import CliUI`
+
+```python
+@dataclass(frozen=True, slots=True)
+class CliUI: ...
+```
+
+### CliUI.choose [#cli-ui-choose]
+
+```python
+CliUI.choose(title: str, choices: Sequence[Choice], *, selected: str = '') -> str | None
+```
+
+See [`Choice`](./services.md#choice).
+
+### CliUI.checklist [#cli-ui-checklist]
+
+```python
+CliUI.checklist(title: str, choices: Sequence[Choice], *, selected: Sequence[str] = ()) -> tuple[str, ...] | None
+```
+
+See [`Choice`](./services.md#choice).
+
+### CliUI.ask [#cli-ui-ask]
+
+```python
+CliUI.ask(prompt: str, *, default: str = '', secret: bool = False) -> str | None
+```
+
+### CliUI.confirm [#cli-ui-confirm]
+
+```python
+CliUI.confirm(prompt: str, *, default: bool = False) -> bool
+```
+
+### CliUI.prompt_model [#cli-ui-prompt-model]
+
+Pick one model from the supplied identifiers.
+
+```python
+CliUI.prompt_model(models: Sequence[str], *, current: str = '', title: str = 'Select model:') -> str | None
 ```
 
 ## CommandContext [#command-context]
@@ -111,6 +159,19 @@ CommandContext.session: SessionService
 ```
 
 See [`SessionService`](./services.md#session-service).
+
+### CommandContext.ask_choice [#command-context-ask-choice]
+
+Ask the person who typed the command to pick one choice and return its value.
+
+Returns `None` when they cancel or this surface cannot ask; then reply with how to choose
+by typing the command's arguments. Call it from a synchronous handler.
+
+```python
+CommandContext.ask_choice(title: str, choices: Sequence[Choice]) -> str | None
+```
+
+See [`Choice`](./services.md#choice).
 
 ## CliValue [#cli-value]
 

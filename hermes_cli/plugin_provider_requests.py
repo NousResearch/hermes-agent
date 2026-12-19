@@ -274,11 +274,20 @@ def credentialed_provider_request(
     message of a request error. A failed Nous refresh is reported by type or known code.
     Hermes's own resolver errors (not signed in, re-login required) are its own text.
     """
-    from hermes_cli.plugin_oauth import _plugin_oauth_spec
-
     plugin_dir = _calling_plugin_dir()
     if plugin_dir is None:
         raise PermissionError("credentialed_provider_request must be called from an installed plugin's code")
+    return plugin_provider_request(plugin_dir, provider, method, url, json=json, headers=headers, timeout=timeout)
+
+
+def plugin_provider_request(
+    plugin_dir: Path, provider: str, method: str, url: str, *, json: Any = None, content: Optional[bytes] = None,
+    headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
+) -> ProviderResponse:
+    """:func:`credentialed_provider_request` for the plugin installed at *plugin_dir*, which the caller
+    identified itself (the SDK binds it at activation)."""
+    from hermes_cli.plugin_oauth import _plugin_oauth_spec
+
     _refuse_unsafe_transport(provider, url)
     # The plugin's own oauth: entry first, so a core provider added later under the same id cannot take it over.
     signer = _plugin_oauth_spec(plugin_dir, provider)
@@ -295,7 +304,7 @@ def credentialed_provider_request(
             signer = _Signer(core_origins(), core_resolve)
         except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
             raise _detached(exc) from None
-    return _send_signed(provider, signer, method, url, json=json, headers=headers, timeout=timeout)
+    return _send_signed(provider, signer, method, url, json=json, content=content, headers=headers, timeout=timeout)
 
 
 @dataclass(frozen=True)
@@ -376,5 +385,5 @@ def _send_attempts(client: Any, provider: str, signer: _Signer, method: str, url
 
 __all__ = [
     "ProviderNotSignedIn", "ProviderResponse", "credentialed_provider_request", "declared_auth_providers",
-    "requires_auth_notice",
+    "plugin_provider_request", "requires_auth_notice",
 ]

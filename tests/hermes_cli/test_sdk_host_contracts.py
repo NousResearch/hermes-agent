@@ -13,6 +13,7 @@ from hermes_cli import plugins
 from hermes_cli.plugin_host import is_hosted_object
 from hermes_sdk import PolicyService, platform
 from hermes_sdk import providers as spi
+from plugins.computer_use import load_computer_use_provider
 from plugins.memory import load_memory_provider
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
@@ -49,6 +50,8 @@ def _registered(family):
         return get_source("sdktest")
     if family == "MemoryProvider":
         return load_memory_provider("sdktest")
+    if family == "ComputerUseProvider":
+        return load_computer_use_provider("sdktest")
     registry = import_module(f"agent.{_REGISTRIES[family]}_registry")
     return registry._registry.get_provider("sdktest")
 
@@ -79,7 +82,7 @@ class Example({family}):
     initialize = get_tool_schemas = generate = synthesize = transcribe = unused
     create_session = close_session = emergency_cleanup = create_environment = unused
     update_from_response = should_compress = compress = route_task = fetch = unused
-    autocomplete = expand = evaluate = has_page = unused
+    autocomplete = expand = evaluate = has_page = create_backend = unused
 
 {declaration}
 """

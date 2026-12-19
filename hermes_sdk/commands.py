@@ -1,18 +1,22 @@
 """Session commands, local CLI actions and packaged skills."""
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .invocation import CommandContext
-from .services import Services
+from .services import Choice, Services
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_idle_tasks import IdleTaskRun
 
 __all__ = [
     "CliArgument",
     "CliContext",
     "CliResult",
+    "CliUI",
     "CliValue",
     "CommandContext",
     "RpcContext",
@@ -119,6 +123,45 @@ def _never_interrupted(seconds: float | None) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class CliUI:
+    """Terminal pickers bound to the command. A cancelled picker returns None."""
+
+    _choose: Callable[[str, list[str], int], int | None]
+    _checklist: Callable[[str, list[str], list[int]], Sequence[int] | None]
+    _ask: Callable[[str, str, bool], str | None]
+    _confirm: Callable[[str, bool], bool]
+    _model: Callable[[list[str], str, str], str | None]
+
+    @staticmethod
+    def _labels(choices: Sequence[Choice]) -> list[str]:
+        return [f"{c.label}  {c.description}" if c.description else c.label for c in choices]
+
+    def choose(self, title: str, choices: Sequence[Choice], *, selected: str = "") -> str | None:
+        if not choices:
+            return None
+        index = next((i for i, c in enumerate(choices) if c.value == selected), 0)
+        answer = self._choose(title, self._labels(choices), index)
+        return None if answer is None else choices[answer].value
+
+    def checklist(self, title: str, choices: Sequence[Choice], *, selected: Sequence[str] = ()) -> tuple[str, ...] | None:
+        if not choices:
+            return ()
+        indices = [i for i, c in enumerate(choices) if c.value in selected]
+        answer = self._checklist(title, self._labels(choices), indices)
+        return None if answer is None else tuple(choices[i].value for i in answer)
+
+    def ask(self, prompt: str, *, default: str = "", secret: bool = False) -> str | None:
+        return self._ask(prompt, default, secret)
+
+    def confirm(self, prompt: str, *, default: bool = False) -> bool:
+        return self._confirm(prompt, default)
+
+    def prompt_model(self, models: Sequence[str], *, current: str = "", title: str = "Select model:") -> str | None:
+        """Pick one model from the supplied identifiers."""
+        return self._model(list(models), current, title)
+
+
+@dataclass(frozen=True, slots=True)
 class CliContext:
     """A CLI invocation has a profile but no active chat.
 
@@ -129,6 +172,7 @@ class CliContext:
 
     plugin_id: str
     services: Services
+    ui: CliUI | None = field(default=None, kw_only=True)
     _echo: Callable[[str], object] = field(default=_print_line, repr=False)
     _wait: Callable[[float | None], object] = field(
         default=_never_interrupted, repr=False
@@ -180,4 +224,28 @@ class Skill:
         return path
 
 
-Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc
+@dataclass(frozen=True, slots=True)
+class LocaleDir:
+    name: str
+    path: Path
+
+    def resolve(self, root: Path) -> Path:
+        path = (root / self.path).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_dir():
+            raise ValueError(f"Expected a locale directory inside the package: {self.path}")
+        return path
+
+
+IdleHandler = Callable[[Services, "IdleTaskRun"], str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class IdleTask:
+    name: str
+    callback: IdleHandler
+    interval_hours: float
+    min_idle_hours: float
+    first_run: Literal["defer", "immediate"]
+
+
+Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc | LocaleDir | IdleTask

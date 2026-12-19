@@ -1,14 +1,35 @@
 """Profile-scoped service implementations and conversion of host RPC results."""
 
+import asyncio
+import base64
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Protocol, TypeVar
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
+    from cron.execution_identity import CronExecution
+    from agent.plugin_llm import PluginLlmStructuredResult
     from hermes_cli.plugins_manifest import PluginManifest
     from hermes_sdk import NavigationDecision, OAuthResponse, OAuthStatus, Services
+    from hermes_sdk.services import (
+        Choice,
+        CronJob,
+        PostedMessage,
+        SessionHit,
+        SessionInfo,
+        SessionMessage,
+        SessionOrigin,
+        SessionService,
+        SessionUsage,
+    )
+    from hermes_sdk.services import HostSetting, HttpResponse, McpResult, SkillInfo
+    from hermes_sdk.services import Completion, Image
+    from hermes_sdk.models import AccountUsage, ModelRoute, ProviderRow
     from .activation import Registrar
+
+
+HOST_SETTINGS = ("display.language", "terminal.backend")
 
 
 class HostPolicy:
@@ -62,6 +83,57 @@ class HostPolicy:
 
         with _plugin_home_scope(self._home()):
             return get_write_denied_error(str(path))
+
+    def check_fetch(self, url: str) -> str | None:
+        from agent.redact import contains_secret_prefix
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from tools.website_policy import check_website_access
+        from utils.url_safety import is_safe_url, normalize_url_for_request
+
+        target = normalize_url_for_request(url)
+        if any(contains_secret_prefix(s) for s in (url, unquote(url), target, unquote(target))):
+            return (
+                "Blocked: URL contains what appears to be an API key or token. "
+                "Secrets must not be sent in URLs."
+            )
+        with _plugin_home_scope(self._home()):
+            denied = check_website_access(target)
+            if denied:
+                return denied["message"]
+            if not is_safe_url(target):
+                return "Blocked: URL is not public http(s), or resolves to a private or internal address"
+        return None
+
+    def host_setting(self, key: str) -> "HostSetting":
+        """One `HOST_SETTINGS` value of this profile's config, Hermes' default when unset."""
+        from hermes_cli.config_store import ConfigLayer, ConfigStore
+
+        if key not in HOST_SETTINGS:
+            raise ValueError(f"Plugins can read only these host settings: {', '.join(HOST_SETTINGS)}")
+        value: object = ConfigStore.for_home(self._home()).read(ConfigLayer.MERGED, readonly=True)
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, Mapping) else None
+        return value if isinstance(value, (str, int, float, bool)) else None
+
+    def skills(self) -> list[dict[str, object]]:
+        """Loadable skills in this profile's skill folders, each with whether the user enabled it."""
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from tools.skills_tool import _skill_catalog, find_all_skills
+
+        with _plugin_home_scope(self._home()):
+            enabled = {row["name"] for row in find_all_skills()}
+            rows = _skill_catalog(skip_disabled=True)
+        return [
+            {
+                "name": row["load_name"],
+                "description": row["description"],
+                "category": row["category"],
+                "enabled": row["load_name"] in enabled,
+                "path": str(row["path"]),
+            }
+            for row in rows
+            if row["load_name"]
+        ]
 
     def check_navigation(self, url: str) -> "NavigationDecision":
         from agent.redact import contains_secret_prefix
@@ -143,12 +215,100 @@ class ModelSecrets:
         return f"{display_hermes_home()}/.env"
 
 
+class ModelHost(Protocol):
+    """Facts a model package reads from the Hermes process serving its call."""
+
+    def login_dir(self) -> Path: ...
+
+    def owner_setting(self, key: str) -> tuple[object, ...]: ...
+
+    def process_env(self, keep: tuple[str, ...]) -> dict[str, str]: ...
+
+
+CLI_LOGIN_DIRS = "cli-logins"
+
+
+class ProfileModelHost:
+    """Answers for one model package from the profile scope bound to the calling thread."""
+
+    def __init__(self, manifest: "PluginManifest") -> None:
+        self._manifest = manifest
+
+    def login_dir(self) -> Path:
+        from hermes_constants import get_hermes_home
+
+        return get_hermes_home() / CLI_LOGIN_DIRS / self._manifest.name
+
+    def owner_setting(self, key: str) -> tuple[object, ...]:
+        return owner_setting(self._manifest.name, key)
+
+    def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
+        return process_env(keep, self._manifest)
+
+
+def owner_setting(package: str, key: str) -> tuple[object, ...]:
+    """*package*'s setting *key* in the launch profile's config, then the install root's, each once where set.
+
+    A served profile's own config never counts. An owner config that cannot be read raises PermissionError.
+    """
+    import copy
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+    from hermes_cli.plugins_state import _nested_plugin_value, _plugin_settings_entry
+    from hermes_constants import get_default_hermes_root, get_routing_process_hermes_home, hermes_home_key
+
+    homes = {hermes_home_key(home): home for home in (get_routing_process_hermes_home(), get_default_hermes_root())}
+    unset = object()
+    values: list[object] = []
+    for home in homes.values():
+        try:
+            config = ConfigStore.for_home(home).read(ConfigLayer.EFFECTIVE, on_error=OnReadError.RAISE, readonly=True)
+        except (Exception, SystemExit) as error:
+            raise PermissionError(f"Cannot read the install owner's config in {home}") from error
+        entry = _plugin_settings_entry(config, package) or {}
+        value = _nested_plugin_value(entry.get("settings"), tuple(key.split(".")), unset)
+        if value is not unset:
+            values.append(copy.deepcopy(value))
+    return tuple(values)
+
+
+def process_env(keep: Sequence[str], manifest: "PluginManifest | None") -> dict[str, str]:
+    """The serving profile's environment for a child process, scrubbed by Hermes' spawn policy.
+
+    Each name in *keep* carries the serving profile's own value. A name Hermes never passes to a child is
+    refused; each additional name needs a declaration in *manifest*.
+    """
+    from agent.secret_scope import get_secret
+    from hermes_cli.plugins_manifest import require_declared_env
+    from terminal_backends.local import _scrub_credentials, served_profile_child_env
+
+    names = tuple(dict.fromkeys(keep))
+    sealed = set(names) - _scrub_credentials(dict.fromkeys(names, ""), inherit_credentials=True).keys()
+    if sealed:
+        raise ValueError(f"Hermes never passes {', '.join(sorted(sealed))} to a child process")
+    for name in names:
+        if manifest is None:
+            raise ValueError(f"Declare {name} in requires_env or optional_env to keep it")
+        require_declared_env(manifest, name)
+    base = served_profile_child_env(inherit_credentials=False)
+    runtime = ("PATH", "HOME", "HERMES_HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "TERM",
+               "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA", "PATHEXT", "COMSPEC")
+    env = {key: base[key] for key in runtime if key in base}
+    for name in names:
+        value = get_secret(name)
+        if value is not None:
+            env[name] = value
+    return env
+
+
 class _Secrets:
     def __init__(self, ctx: "Registrar") -> None:
         self._ctx = ctx
 
     def get(self, name: str) -> str | None:
         return self._ctx.declared_secret(name)
+
+    def set(self, name: str, value: str) -> None:
+        self._ctx.set_declared_secret(name, value)
 
     def location(self) -> str:
         return self._ctx.secret_location()
@@ -165,6 +325,87 @@ class _Redaction:
         return self._ctx.policy.redact_registered(text)
 
 
+class _Mcp:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def call(
+        self, server: str, tool: str, args: Mapping[str, object] | None = None, *, timeout: float = 30.0
+    ) -> "McpResult":
+        from hermes_sdk.services import McpResult
+
+        answer = self._ctx.call_mcp(server, tool, dict(args or {}), timeout)
+        failure = answer.get("error")
+        return McpResult(
+            answer.get("ok") is True,
+            answer.get("result"),
+            None if failure is None else str(failure),
+            answer.get("structuredContent"),
+            answer.get("truncated") is True,
+        )
+
+
+class _HostSettings:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def get(self, key: str) -> "HostSetting":
+        return self._ctx.policy.host_setting(key)
+
+
+def _skills(ctx: "Registrar") -> "tuple[SkillInfo, ...]":
+    from hermes_sdk.services import SkillInfo
+
+    return tuple(
+        _rebuilt(SkillInfo, {**row, "path": Path(str(row["path"]))}) for row in ctx.policy.skills()
+    )
+
+
+class _Tools:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def call(self, name: str, args: Mapping[str, object]) -> object:
+        return self._ctx.call_tool(name, dict(args))
+
+
+def _picture(image: "Image") -> tuple[str, bytes]:
+    mime, data = image
+    if not isinstance(mime, str) or not isinstance(data, bytes):
+        raise TypeError("An image is a (mime type, bytes) pair")
+    return mime, data
+
+
+def _with_images(messages: Sequence[Mapping[str, object]], images: Sequence["Image"]) -> list[dict[str, object]]:
+    sent = [dict(m) for m in messages]
+    parts: list[object] = []
+    for image in images:
+        mime, data = _picture(image)
+        url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        parts.append({"type": "image_url", "image_url": {"url": url}})
+    if not parts:
+        return sent
+    for message in reversed(sent):
+        if message.get("role") == "user":
+            content = message.get("content")
+            text = [{"type": "text", "text": content}] if isinstance(content, str) else content
+            message["content"] = [*(text if isinstance(text, list) else ()), *parts]
+            return sent
+    sent.append({"role": "user", "content": parts})
+    return sent
+
+
+def _blocks(inputs: Sequence["str | Image"]) -> list[dict[str, object]]:
+    blocks: list[dict[str, object]] = []
+    for item in inputs:
+        if isinstance(item, str):
+            blocks.append({"type": "text", "text": item})
+        else:
+            mime, data = _picture(item)
+            blocks.append({"type": "image", "data": data, "mime_type": mime})
+    return blocks
+
+
 class _Llm:
     def __init__(self, ctx: "Registrar") -> None:
         self._ctx = ctx
@@ -173,6 +414,7 @@ class _Llm:
         self,
         messages: Sequence[Mapping[str, object]],
         *,
+        images: Sequence["Image"] = (),
         max_tokens: int | None = None,
         task: str | None = None,
         purpose: str | None = None,
@@ -180,13 +422,148 @@ class _Llm:
         timeout: float | None = None,
     ) -> str:
         return self._ctx.llm.complete(
-            [dict(m) for m in messages],
+            _with_images(messages, images),
             max_tokens=max_tokens,
             task=task,
             purpose=purpose,
             temperature=temperature,
             timeout=timeout,
         ).text
+
+    async def acomplete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence["Image"] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        result = await self._ctx.llm.acomplete(
+            _with_images(messages, images),
+            max_tokens=max_tokens,
+            task=task,
+            purpose=purpose,
+            temperature=temperature,
+            timeout=timeout,
+        )
+        return result.text
+
+    def structured(
+        self,
+        instructions: str,
+        inputs: Sequence["str | Image"],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> "Completion":
+        result = self._ctx.llm.complete_structured(**_structured_call(
+            instructions, inputs, schema, system,
+            max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+        ))
+        return self._completion(result)
+
+    async def astructured(
+        self,
+        instructions: str,
+        inputs: Sequence["str | Image"],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> "Completion":
+        result = await self._ctx.llm.acomplete_structured(**_structured_call(
+            instructions, inputs, schema, system,
+            max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+        ))
+        return await asyncio.to_thread(self._completion, result)
+
+    def _completion(self, result: "PluginLlmStructuredResult") -> "Completion":
+        from hermes_sdk.services import Completion
+
+        usage = result.usage
+        cached, written = usage.cache_read_tokens, usage.cache_write_tokens
+        buckets = {
+            "input_tokens": max(0, usage.input_tokens - cached - written),
+            "output_tokens": usage.output_tokens,
+            "cache_read_tokens": cached,
+            "cache_write_tokens": written,
+        }
+        return Completion(
+            result.text, result.model, result.parsed, result.provider, usage.input_tokens, usage.output_tokens,
+            self._ctx.models.usage_cost(result.provider, result.model, buckets),
+        )
+
+
+def _structured_call(
+    instructions: str,
+    inputs: Sequence["str | Image"],
+    schema: Mapping[str, object] | None,
+    system: str | None,
+    **options: object,
+) -> dict[str, object]:
+    return {
+        "instructions": instructions,
+        "input": _blocks(inputs),
+        "json_schema": None if schema is None else dict(schema),
+        "json_mode": schema is None,
+        "system_prompt": system,
+        **options,
+    }
+
+
+class _Models:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def providers(self) -> "tuple[ProviderRow, ...]":
+        from hermes_sdk.models import ProviderRow
+
+        return tuple(_rebuilt(ProviderRow, row) for row in self._ctx.models.providers())
+
+    def models(self, provider: str) -> tuple[str, ...]:
+        return tuple(str(model) for model in self._ctx.models.models(provider))
+
+    def efforts(self, provider: str, model: str) -> tuple[str, ...]:
+        return tuple(str(level) for level in self._ctx.models.efforts(provider, model))
+
+    def known(self, provider: str) -> bool:
+        return self._ctx.models.known(provider) is True
+
+    def route(self) -> "ModelRoute":
+        from hermes_sdk.models import ModelRoute
+
+        return _rebuilt(ModelRoute, self._ctx.models.route())
+
+    def account_usage(self, provider: str) -> "AccountUsage | None":
+        from hermes_sdk.models import AccountUsage, UsageWindow
+
+        value = self._ctx.models.account_usage(provider)
+        if value is None or isinstance(value, AccountUsage):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError(f"Expected AccountUsage, got {type(value).__name__}")
+        fields = {str(key): item for key, item in value.items()}
+        windows = fields.pop("windows", ())
+        details = fields.pop("details", ())
+        if not isinstance(windows, (list, tuple)) or not isinstance(details, (list, tuple)):
+            raise TypeError("Expected AccountUsage windows and details")
+        return _rebuilt(AccountUsage, {
+            **fields,
+            "windows": tuple(_rebuilt(UsageWindow, window) for window in windows),
+            "details": tuple(str(detail) for detail in details),
+        })
 
 
 _Value = TypeVar("_Value")
@@ -239,6 +616,165 @@ class _OAuth:
         return bool(self._ctx.oauth.sign_out(client))
 
 
+class _Sessions:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def list(self, *, limit: int = 20, offset: int = 0) -> "tuple[SessionInfo, ...]":
+        from hermes_sdk.services import SessionInfo
+
+        rows = self._ctx.sessions.list_sessions(limit, offset)
+        return tuple(_rebuilt(SessionInfo, row) for row in rows)
+
+    def transcript(
+        self, session_id: str, *, limit: int | None = None
+    ) -> "tuple[SessionMessage, ...]":
+        from hermes_sdk.services import SessionMessage
+
+        rows = self._ctx.sessions.transcript(session_id, limit)
+        return tuple(_rebuilt(SessionMessage, row) for row in rows)
+
+    def usage(self, session_id: str) -> "SessionUsage | None":
+        from hermes_sdk.services import SessionUsage
+
+        row = self._ctx.sessions.usage(session_id)
+        return None if row is None else _rebuilt(SessionUsage, row)
+
+    def search(self, query: str, *, limit: int = 20) -> "tuple[SessionHit, ...]":
+        from hermes_sdk.services import SessionHit
+
+        rows = self._ctx.sessions.search(query, limit)
+        return tuple(_rebuilt(SessionHit, row) for row in rows)
+
+    def delete(self, session_id: str) -> tuple[str, ...]:
+        return tuple(str(removed) for removed in self._ctx.sessions.delete(session_id))
+
+
+def bind_session(
+    ctx: "Registrar",
+    session_id: str,
+    cwd: Callable[[], str],
+    surface: Callable[[], str],
+    cron: "Callable[[], CronExecution | None]",
+) -> "SessionService":
+    """The session a call serves. Chat operations run on the host in the calling context."""
+    from hermes_sdk.services import PostedMessage, SessionOrigin, SessionService
+
+    def identity() -> "tuple[str, SessionOrigin | None]":
+        answer = ctx.sessions.identity()
+        origin = answer.get("origin")
+        return str(answer.get("key") or ""), None if origin is None else _rebuilt(SessionOrigin, origin)
+
+    def posted(answer: Mapping[str, object]) -> "PostedMessage":
+        message_id = answer.get("message_id")
+        error = answer.get("error")
+        return PostedMessage(
+            bool(answer.get("ok")),
+            None if message_id is None else str(message_id),
+            None if error is None else str(error),
+            lambda mid, text: posted(ctx.sessions.edit(mid, text, str(answer.get("receipt", "")))),
+        )
+
+    def post(text: str) -> "PostedMessage":
+        return posted(ctx.sessions.post(text))
+
+    def ask(question: str, choices: "Sequence[Choice]") -> str | None:
+        offered = [
+            {"value": c.value, "label": c.label, "description": c.description}
+            for c in choices
+        ]
+        answer = ctx.sessions.ask(question, offered)
+        return None if answer is None else str(answer)
+
+    def inject(text: str) -> bool:
+        return bool(ctx.sessions.inject(text))
+
+    return SessionService(session_id, cwd, surface, cron, identity, post, ask, inject)
+
+
+def _cron_job(row: Mapping[str, object]) -> "CronJob":
+    from hermes_sdk.services import CronJob
+
+    skills = row.get("skills")
+    return _rebuilt(CronJob, {**row, "skills": tuple(str(s) for s in skills) if isinstance(skills, (list, tuple)) else ()})
+
+
+class _Cron:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def list(self) -> "tuple[CronJob, ...]":
+        return tuple(_cron_job(row) for row in self._ctx.cron.list_jobs())
+
+    def create(
+        self,
+        schedule: str,
+        prompt: str,
+        *,
+        name: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] = (),
+        repeat: int | None = None,
+    ) -> "CronJob":
+        return _cron_job(self._ctx.cron.create(
+            schedule, prompt, name=name, deliver=deliver, skills=tuple(skills), repeat=repeat,
+        ))
+
+    def update(
+        self,
+        job_id: str,
+        *,
+        name: str | None = None,
+        schedule: str | None = None,
+        prompt: str | None = None,
+        deliver: str | None = None,
+        skills: Sequence[str] | None = None,
+        repeat: int | None = None,
+    ) -> "CronJob":
+        return _cron_job(self._ctx.cron.update(
+            job_id, name=name, schedule=schedule, prompt=prompt, deliver=deliver,
+            skills=None if skills is None else tuple(skills), repeat=repeat,
+        ))
+
+    def pause(self, job_id: str, *, reason: str | None = None) -> "CronJob":
+        return _cron_job(self._ctx.cron.pause(job_id, reason=reason))
+
+    def resume(self, job_id: str) -> "CronJob":
+        return _cron_job(self._ctx.cron.resume(job_id))
+
+    def remove(self, job_id: str) -> None:
+        self._ctx.cron.remove(job_id)
+
+
+class _Http:
+    def __init__(self, ctx: "Registrar") -> None:
+        self._ctx = ctx
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: object = None,
+        content: bytes | None = None,
+        auth: str | None = None,
+        timeout: float = 30.0,
+    ) -> "HttpResponse":
+        from hermes_sdk.services import HttpResponse
+
+        answer = self._ctx.http.request(
+            method,
+            url,
+            headers=None if headers is None else dict(headers),
+            json=json,
+            content=content,
+            auth=auth,
+            timeout=timeout,
+        )
+        return _rebuilt(HttpResponse, answer)
+
+
 def _rebuilt(cls: type[_Value], value: object) -> _Value:
     """*value* as *cls*: a host-mode answer arrives as a field mapping."""
     if isinstance(value, cls):
@@ -256,9 +792,19 @@ def _media_dir(kind: str) -> Path:
 
 def bind_services(ctx: "Registrar") -> "Services":
     from hermes_sdk import Services
+    from hermes_sdk.services import Profiles
+    from .backends import PluginBackends
+
+    def profiles() -> Profiles:
+        names, active = ctx.sdk_profiles()
+        return Profiles(tuple(names), active)
 
     return Services(
         _Settings(ctx), _Secrets(ctx), _Llm(ctx), _Redaction(ctx), ctx.policy,
-        _OAuth(ctx), lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
+        _OAuth(ctx), _Sessions(ctx), PluginBackends(ctx), _Http(ctx), _Models(ctx),
+        lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
         _media_dir, ctx.has_provider, ctx.inventory,
+        tools=_Tools(ctx), cron=_Cron(ctx), _profiles=profiles,
+        _process_role=ctx.process_role,
+        mcp=_Mcp(ctx), host_settings=_HostSettings(ctx), _skills=lambda: _skills(ctx),
     )

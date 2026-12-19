@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from agent.browser_provider import BrowserProvider
     from agent.context_engine import ContextEngine
     from agent.context_references import ContextCompletionItem, ContextReferenceProvider
-    from agent.delegation_provider import DelegationProvider, DelegationRouteError
+    from agent.delegation_provider import DelegationProvider, DelegationRouteError, RouteContext
     from agent.image_gen_provider import (
         DEFAULT_ASPECT_RATIO,
         ImageGenProvider,
@@ -46,6 +46,14 @@ if TYPE_CHECKING:
     from agent.web_search_provider import WebSearchProvider
     from providers.base import ProviderProfile
     from providers.model import ModelProvider
+    from tools.computer_use.backend import (
+        ActionResult,
+        CaptureResult,
+        ComputerUseBackend,
+        ComputerUseProvider,
+        InputTarget,
+        UIElement,
+    )
 
     Provider = (
         BrowserProvider
@@ -62,13 +70,18 @@ if TYPE_CHECKING:
         | DelegationProvider
         | WebSearchProvider
         | SecretSource
+        | ComputerUseProvider
     )
 
 __all__ = [
     "DEFAULT_ASPECT_RATIO",
+    "ActionResult",
     "BrowserBackend",
     "BrowserPageBackend",
     "BrowserProvider",
+    "CaptureResult",
+    "ComputerUseBackend",
+    "ComputerUseProvider",
     "ContextCompletionItem",
     "ContextEngine",
     "ContextReferenceProvider",
@@ -77,15 +90,18 @@ __all__ = [
     "ErrorKind",
     "FetchResult",
     "ImageGenProvider",
+    "InputTarget",
     "MemoryProvider",
     "ModelProvider",
     "PageValue",
     "ProviderProfile",
+    "RouteContext",
     "SecretSource",
     "TTSProvider",
     "TerminalEnvironmentProvider",
     "TranscriptionProvider",
     "TranscriptionStreamSession",
+    "UIElement",
     "VideoGenProvider",
     "WebSearchProvider",
     "error_response",
@@ -105,15 +121,21 @@ __all__ = [
 def _exports() -> dict[str, tuple[str, str]]:
     return {
         **{name: (module, name) for module, name in _families()},
+        "ActionResult": ("tools.computer_use.backend", "ActionResult"),
         "BrowserBackend": ("agent.browser_page_backend", "BrowserBackend"),
+        "CaptureResult": ("tools.computer_use.backend", "CaptureResult"),
+        "ComputerUseBackend": ("tools.computer_use.backend", "ComputerUseBackend"),
         "ContextCompletionItem": ("agent.context_references", "ContextCompletionItem"),
         "DEFAULT_ASPECT_RATIO": ("agent.image_gen_provider", "DEFAULT_ASPECT_RATIO"),
         "DelegationRouteError": ("agent.delegation_provider", "DelegationRouteError"),
+        "RouteContext": ("agent.delegation_provider", "RouteContext"),
         "ErrorKind": ("agent.secret_sources.base", "ErrorKind"),
         "FetchResult": ("agent.secret_sources.base", "FetchResult"),
         "MemoryProvider": ("agent.memory_provider", "MemoryProvider"),
         "PageValue": ("agent.browser_page_backend", "PageValue"),
         "TranscriptionStreamSession": ("agent.transcription_provider", "TranscriptionStreamSession"),
+        "InputTarget": ("tools.computer_use.backend", "InputTarget"),
+        "UIElement": ("tools.computer_use.backend", "UIElement"),
         "error_response": ("agent.image_gen_provider", "error_response"),
         "image_result": ("agent.image_gen_provider", "success_response"),
         "is_page_value": ("agent.browser_page_backend", "is_page_value"),
@@ -144,6 +166,7 @@ def _families() -> tuple[tuple[str, str], ...]:
         ("agent.delegation_provider", "DelegationProvider"),
         ("agent.web_search_provider", "WebSearchProvider"),
         ("agent.secret_sources.base", "SecretSource"),
+        ("tools.computer_use.backend", "ComputerUseProvider"),
     )
 
 
@@ -161,8 +184,8 @@ def __dir__() -> list[str]:
     return sorted({*globals(), *__all__})
 
 
-def identity(provider: "Provider") -> tuple[type, str]:
-    """Resolve each extension to exactly one registrar without importing unrelated provider families."""
+def _matches(provider: object) -> list[type]:
+    """Resolve provider families without importing unrelated registries."""
     matches: list[type] = []
     for module_name, attr_name in _families():
         mod = sys.modules.get(module_name)
@@ -171,6 +194,16 @@ def identity(provider: "Provider") -> tuple[type, str]:
         family = getattr(mod, attr_name, None)
         if isinstance(family, type) and isinstance(provider, family):
             matches.append(family)
+    return matches
+
+
+def is_provider(value: object) -> bool:
+    return bool(_matches(value))
+
+
+def identity(provider: object) -> tuple[type, str]:
+    """Resolve each extension to exactly one registrar."""
+    matches = _matches(provider)
     if len(matches) != 1:
         raise TypeError(
             "Expected one provider instance. Use plugin.memory(factory) for memory."

@@ -10,9 +10,10 @@ import importlib
 import json
 import logging
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
 from hermes_cli import middleware
@@ -292,12 +293,12 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
 
 
 @contextmanager
-def _approval_observability(ids: CallIds):
-    """Bind the approval observability context (turn/tool_call/session ids) for the block."""
+def _approval_observability(ids: CallIds, function_name: str = ""):
+    """Bind the approval observability context (tool name, turn/tool_call/session ids) for the block."""
     try:
         from approval.context import reset_current_observability_context, set_current_observability_context
         tokens = set_current_observability_context(turn_id=ids.turn_id or "", tool_call_id=ids.tool_call_id or "",
-                                                   session_id=ids.session_id or "")
+                                                   session_id=ids.session_id or "", tool_name=function_name)
     except Exception:
         yield
         return
@@ -319,6 +320,64 @@ def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict
         return registry.dispatch(function_name, args, _before_handler=lambda: record(ids), **kwargs)
     finally:
         tool_context.before_tool_handler.reset(token)
+
+
+@dataclass
+class _ToolGrant:
+    name: str
+    ids: CallIds
+    enabled: list[str] | None
+    toolsets: list[str] | None
+    disabled: list[str] | None
+    parent: "_ToolGrant | None"
+    whitelist: set[str] | None
+    active: bool = True
+
+    def permits(self, name: str) -> bool:
+        if not self.active or name == self.name:
+            return False
+        if self.whitelist is not None and name not in self.whitelist:
+            return False
+        if self.parent is not None and not self.parent.permits(name):
+            return False
+        if self.enabled is None and self.toolsets is None:
+            return False
+        if self.enabled is not None and name not in _execute_code_tool_names(self.enabled, self.toolsets, self.disabled):
+            return False
+        if self.toolsets is not None or self.disabled:
+            return name in _select_tool_names(self.toolsets, self.disabled, quiet_mode=True)
+        return True
+
+
+_grant: ContextVar[_ToolGrant | None] = ContextVar("nested_tool_grant", default=None)
+
+
+@contextmanager
+def _bound_grant(grant: _ToolGrant) -> Generator[None, None, None]:
+    token = _grant.set(grant)
+    try:
+        yield
+    finally:
+        grant.active = False
+        _grant.reset(token)
+
+
+def call_nested_tool(name: str, args: dict[str, object], scope: str) -> object:
+    """Only registered tools in this live call's selection can be called by a plugin."""
+    grant = _grant.get()
+    if (grant is None or scope != registry.current_scope_key() or not grant.permits(name)
+            or not registry.get_definitions({name}, quiet=True)):
+        return {"error": f"Tool {name!r} is not available to this call"}
+    result = handle_function_call(
+        name, args, **grant.ids.hook_kwargs(), enabled_tools=grant.enabled,
+        enabled_toolsets=grant.toolsets, disabled_toolsets=grant.disabled,
+    )
+    if isinstance(result, str):
+        try:
+            return json.loads(result)
+        except json.JSONDecodeError:
+            return result
+    return result
 
 
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
@@ -366,7 +425,10 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
                                lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
 
-    with _approval_observability(ids):
+    whitelist = tool_context._get_tool_whitelist()
+    grant = _ToolGrant(function_name, ids, enabled_tools, enabled_toolsets, disabled_toolsets,
+                       _grant.get(), whitelist[0] if whitelist else None)
+    with _approval_observability(ids, function_name), _bound_grant(grant):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
         return middleware.run_checked_tool_execution(

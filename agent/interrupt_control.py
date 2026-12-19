@@ -6,7 +6,7 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import contextlib
 import logging
 import threading
-from typing import Any, NamedTuple, Optional
+from typing import Any, Literal, NamedTuple, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
 from tools.context import request_yield as _request_yield
@@ -195,6 +195,22 @@ def _steer_fates(agent) -> dict:
     """``{ticket: consumed}`` for steers outside the steer buffer. False while a redirect is pending
     or dropped unread, True once a drain took it. ``withdraw_steer`` reads each one once."""
     return vars(agent).setdefault("_steer_ticket_fates", {})
+
+
+def notify_steer_drained(agent: Any, steer_text: str, stage: Literal["before_request", "after_tools"]) -> None:
+    """Tell ``on_steer_drained`` observers which steer text the turn just appended as a user row.
+    Observers only: the row is already in place and a failing plugin never affects it."""
+    try:
+        from hermes_cli import lifecycle
+        if not lifecycle.has_hook("on_steer_drained"):
+            return
+        lifecycle.invoke_hook(
+            "on_steer_drained", session_id=agent.session_id or "",
+            turn_id=agent._current_turn_id or "", platform=agent.platform or "",
+            text=steer_text, stage=stage,
+        )
+    except Exception:
+        logger.debug("on_steer_drained dispatch failed", exc_info=True)
 
 
 def requeue_drained_steer(agent, steer_text: str) -> None:

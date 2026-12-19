@@ -291,7 +291,73 @@ class TestEmailConnectClassification:
         assert ok is False
         assert adapter.fatal_error_code == "email_auth_error"
         assert adapter.fatal_error_retryable is (code < 500)
-        assert email_adapter.EmailAdapter._smtp_auth_streak[adapter._address] == limit - (code < 500)
+        if code < 500:
+            assert email_adapter.EmailAdapter._smtp_auth_streak[adapter._address] == limit - 1
+            assert "temporary 4xx" in (adapter.fatal_error_message or "")
+        else:
+            # Terminal demotion clears the exhausted streak so a later /platforms resume gets a fresh budget.
+            assert adapter._address not in email_adapter.EmailAdapter._smtp_auth_streak
+
+    @pytest.mark.asyncio
+    async def test_smtp_quit_failure_does_not_mask_auth_error_or_prevent_streak_reset(self, monkeypatch):
+        """A broken SMTP QUIT must neither mask an SMTPAuthenticationError from login() nor block
+        clearing _smtp_auth_streak after a successful login()."""
+        import smtplib
+
+        adapter = self._make_adapter(monkeypatch)
+        from plugins.platforms.email import adapter as email_adapter
+
+        monkeypatch.setattr(email_adapter.EmailAdapter, "_smtp_auth_streak", {}, raising=False)
+        imap = MagicMock()
+        imap.uid.return_value = ("OK", [b""])
+        monkeypatch.setattr(email_adapter.imaplib, "IMAP4_SSL", lambda *a, **k: imap)
+
+        bad_smtp = MagicMock()
+        bad_smtp.login.side_effect = smtplib.SMTPAuthenticationError(535, b"auth failed")
+        bad_smtp.quit.side_effect = OSError("broken pipe on QUIT")
+        monkeypatch.setattr(adapter, "_connect_smtp", lambda: bad_smtp)
+        assert await adapter.connect() is False
+        assert adapter.fatal_error_code == "email_auth_error"
+        assert email_adapter.EmailAdapter._smtp_auth_streak[adapter._address] == 1
+
+        ok_smtp = MagicMock()
+        ok_smtp.quit.side_effect = OSError("broken pipe on QUIT")
+        monkeypatch.setattr(adapter, "_connect_smtp", lambda: ok_smtp)
+        assert await adapter.connect() is True
+        assert adapter._address not in email_adapter.EmailAdapter._smtp_auth_streak
+        await adapter.disconnect()
+
+    def test_whatsapp_preflight_node_timeout_is_retryable_while_missing_node_is_terminal(self, monkeypatch, tmp_path):
+        """A TimeoutExpired from `node --version` in WhatsAppAdapter._preflight() stays retryable,
+        while a genuinely missing Node.js binary remains non-retryable (#166243)."""
+        import subprocess
+        from plugins.platforms.whatsapp import adapter as wa
+
+        bridge = tmp_path / "bridge.js"
+        bridge.write_text("// bridge")
+        session_dir = tmp_path / "session"
+        session_dir.mkdir()
+        (session_dir / "creds.json").write_text("{}")
+
+        ad = wa.WhatsAppAdapter(PlatformConfig(enabled=True, extra={"session_path": str(session_dir)}))
+        ad._bridge_script = str(bridge)
+
+        # Transient timeout on `node --version` -> retryable=True
+        monkeypatch.setattr(wa, "find_node_executable", lambda _name: "/usr/bin/node")
+        monkeypatch.setattr(
+            wa.subprocess, "run",
+            lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd=["node", "--version"], timeout=5)),
+        )
+        assert ad._preflight() is False
+        assert ad.fatal_error_code == "whatsapp_node_probe_timeout"
+        assert ad.fatal_error_retryable is True
+
+        # Missing node binary (with lazy installs disabled) -> retryable=False
+        monkeypatch.setattr(wa, "find_node_executable", lambda _name: None)
+        monkeypatch.setattr("pm.lazy_installs_allowed", lambda: False)
+        assert ad._preflight() is False
+        assert ad.fatal_error_code == "whatsapp_node_missing"
+        assert ad.fatal_error_retryable is False
 
     @pytest.mark.asyncio
     async def test_smtp_transient_failure_stays_retryable(self, monkeypatch):

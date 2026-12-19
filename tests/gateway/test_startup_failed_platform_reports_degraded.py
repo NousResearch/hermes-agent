@@ -373,4 +373,37 @@ async def test_a_requirement_unmet_on_one_reconnect_attempt_keeps_the_platform_q
         await runner._reconnect_failed_platform(platform, time.monotonic() + 3600)
         assert runner.adapters[platform] is healthy and platform not in runner._failed_platforms
     finally:
+        await runner.stop()
+        platform_registry.unregister(platform.value)
+
+
+@pytest.mark.asyncio
+async def test_paused_platform_during_slow_probe_is_not_revived_or_overwritten(monkeypatch, tmp_path):
+    """If a platform is paused while _create_adapter_off_loop_probed awaits, reconnect must neither
+    revive it nor overwrite its paused slot with retrying backoff."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    platform_registry.register(PlatformEntry(
+        name="pausechat", label="Pause Chat", adapter_factory=lambda cfg: _HealthyAdapter(),
+        check_fn=lambda: False, source="plugin"))
+    platform = Platform("pausechat")
+    runner = GatewayRunner(GatewayConfig(
+        platforms={platform: PlatformConfig(enabled=True, token="***")}, sessions_dir=tmp_path / "sessions"))
+    try:
+        info = runner._startup_retry_entry(platform, None, runner.config.platforms[platform])
+        runner._failed_platforms[platform] = info
+
+        async def _probe_and_pause(p, cfg, deps_verdicts=None):
+            info["paused"] = True
+            info["next_retry"] = float("inf")
+            return None, False
+
+        monkeypatch.setattr(runner, "_create_adapter_off_loop_probed", _probe_and_pause)
+        await runner._reconnect_failed_platform(platform, time.monotonic() + 3600)
+        assert info["paused"] is True
+        assert info["next_retry"] == float("inf")
+        assert platform not in runner.adapters
+    finally:
+        await runner.stop()
         platform_registry.unregister(platform.value)

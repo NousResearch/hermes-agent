@@ -284,7 +284,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
 |---------|--------|-------------|
 | Layout pane | `PANES_AREA` (`'panes'`) | `title` + `render` + `data: { placement, dock?, width?, height? }` |
 | Full page | `ROUTES_AREA` | `data: { path }` + `render` |
-| Sidebar nav | `SIDEBAR_NAV_AREA` | `data: { path, label, codicon }` |
+| Sidebar nav | `SIDEBAR_NAV_AREA` | `data: { path, label, codicon, alert?, count? }` |
 | Status bar | `STATUSBAR_AREAS.left` / `.right` | `render` (or `data` as `StatusbarItem`) |
 | Title bar | `TITLEBAR_AREAS.left` / `.center` / `.right` | `data` as `TitlebarTool`, or a mount-scoped `<Contribute>` |
 | Page header | `WORKSPACE_PAGE_HEADER_AREA` | `<WorkspacePageHeaderControl>` inside your page (inline in a split tile) |
@@ -363,6 +363,20 @@ ctx.registerMany([
 
 `codicon` is a [VS Code codicon](https://microsoft.github.io/vscode-codicons/dist/codicon.html)
 id. Navigate to a route from anywhere with `host.navigate('/my-page')`.
+
+Two optional fields let the modern rail row signal that its page needs the user:
+
+- `alert?: string` is the accessible description of what needs attention
+  (`'3 tasks need you'`), used as the row's tooltip and `aria-description`.
+  Without a positive `count`, its presence paints the same alert dot the Routines
+  row uses.
+- `count?: number` is an unread/new count. A positive count paints the rail's news
+  dot and numeric count, replacing the alert dot the same way the Inbox row's
+  unread count does; zero paints nothing.
+
+Both values are plain values read from `data`. To change them, re-register the
+same contribution id with new `data` (for example `ctx.register` again); the rail
+updates from the registry without a reload.
 
 ### Status bar and title bar
 

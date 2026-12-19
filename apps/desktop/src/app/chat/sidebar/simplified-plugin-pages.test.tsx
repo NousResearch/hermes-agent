@@ -265,3 +265,96 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
     dispose()
   }
 })
+
+it('signals a contributed destination alert or count the way Routines and Inbox do', () => {
+  const dispose = registry.registerMany([
+    {
+      area: SIDEBAR_NAV_AREA,
+      id: 'p:tasks',
+      source: 'plugin:p',
+      data: { alert: '3 tasks need you', label: 'Tasks', path: '/tasks' }
+    },
+    {
+      area: SIDEBAR_NAV_AREA,
+      id: 'p:reports',
+      source: 'plugin:p',
+      data: { count: 4, label: 'Reports', path: '/reports' }
+    },
+    { area: SIDEBAR_NAV_AREA, id: 'p:quiet', source: 'plugin:p', data: { label: 'Quiet', path: '/quiet' } },
+    {
+      area: SIDEBAR_NAV_AREA,
+      id: 'p:empty',
+      source: 'plugin:p',
+      data: { count: 0, label: 'Empty', path: '/empty' }
+    }
+  ])
+
+  try {
+    render(
+      <MemoryRouter>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav onNavigate={vi.fn()} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+
+    const tasks = screen.getByRole('button', { name: 'Tasks' })
+    const alertDot = tasks.querySelector('[data-slot="rail-alert"]')
+    expect(alertDot).toBeTruthy()
+    expect(alertDot?.getAttribute('data-tone')).toBeNull()
+    expect(tasks.getAttribute('aria-description')).toBe('3 tasks need you')
+
+    const reports = screen.getByRole('button', { name: 'Reports' })
+    expect(reports.querySelector('[data-slot="rail-alert"]')?.getAttribute('data-tone')).toBe('news')
+    expect(within(reports).getByText('4')).toBeTruthy()
+    expect(reports.hasAttribute('aria-description')).toBe(false)
+
+    for (const name of ['Quiet', 'Empty']) {
+      const row = screen.getByRole('button', { name })
+      expect(row.querySelector('[data-slot="rail-alert"]')).toBeNull()
+      expect(row.querySelector('.portal-nav-row-count')).toBeNull()
+      expect(row.hasAttribute('aria-description')).toBe(false)
+    }
+  } finally {
+    cleanup()
+    dispose()
+  }
+})
+
+it('updates a contributed destination when its contribution re-registers', () => {
+  const dispose = registry.register({
+    area: SIDEBAR_NAV_AREA,
+    id: 'p:tasks',
+    source: 'plugin:p',
+    data: { count: 2, label: 'Tasks', path: '/tasks' }
+  })
+
+  try {
+    render(
+      <MemoryRouter>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav onNavigate={vi.fn()} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+    expect(within(screen.getByRole('button', { name: 'Tasks' })).getByText('2')).toBeTruthy()
+
+    act(() => {
+      registry.register({
+        area: SIDEBAR_NAV_AREA,
+        id: 'p:tasks',
+        source: 'plugin:p',
+        data: { alert: '3 tasks need you', label: 'Tasks', path: '/tasks' }
+      })
+    })
+
+    const tasks = screen.getByRole('button', { name: 'Tasks' })
+    expect(within(tasks).queryByText('2')).toBeNull()
+    expect(tasks.querySelector('.portal-nav-row-count')).toBeNull()
+    expect(tasks.querySelector('[data-slot="rail-alert"]')?.getAttribute('data-tone')).toBeNull()
+    expect(tasks.getAttribute('aria-description')).toBe('3 tasks need you')
+  } finally {
+    cleanup()
+    dispose()
+  }
+})

@@ -139,6 +139,9 @@ export interface SidebarNavItem extends Tiered {
   action?: 'new-session'
   /** Keybind action id — when set, the tooltip shows the keybind hint. */
   keybindActionId?: string
+  /** Rail alert text and unread/new count, from core or a contributed row. */
+  alert?: string
+  count?: number
 }
 
 export interface PersistedDisplayTranscriptProvenance {

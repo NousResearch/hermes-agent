@@ -67,7 +67,6 @@ def _collect_fleet_snapshot(restart, rows_expected: bool) -> list:
         return collect_fleet_versions(pre_restart_pids=pre_pids, self_restart_pending=pending)
     _fleet_deadline = _time.monotonic() + _FLEET_PROBE_SETTLE_TIMEOUT_SECONDS
     while True:
-        _time.sleep(2.0)
         snapshot = collect_fleet_versions(pre_restart_pids=pre_pids, self_restart_pending=pending)
         unstamped = [row for row in snapshot if _fleet_row_identity_pending(row, pre_pids)]
         if snapshot and not unstamped and not any(row.get("state") == "down" for row in snapshot):
@@ -77,6 +76,7 @@ def _collect_fleet_snapshot(restart, rows_expected: bool) -> list:
             for row in unstamped:
                 row["identity_pending"] = True
             return snapshot
+        _time.sleep(0.5)
 
 
 def _without_idle_on_demand(plan, restart):

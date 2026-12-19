@@ -20,11 +20,17 @@ logger = logging.getLogger("hermes_cli.main")
 _BYTECODE_FINGERPRINT_FILE = ".bytecode-fingerprint"
 
 
+def _bytecode_fingerprint(root: Path) -> str:
+    from hermes_cli.main import _read_git_revision_fingerprint
+    revision = _read_git_revision_fingerprint(root)
+    return f"{sys.implementation.cache_tag}:{revision}" if revision else ""
+
+
 def _record_bytecode_fingerprint() -> None:
     """Persist the current checkout fingerprint after a bytecode sweep. Never raises."""
-    from hermes_cli.main import PROJECT_ROOT, _read_git_revision_fingerprint
+    from hermes_cli.main import PROJECT_ROOT
     try:
-        fingerprint = _read_git_revision_fingerprint(PROJECT_ROOT)
+        fingerprint = _bytecode_fingerprint(PROJECT_ROOT)
         if not fingerprint:
             return
         stamp_path = PROJECT_ROOT / _BYTECODE_FINGERPRINT_FILE
@@ -102,9 +108,9 @@ def _sweep_stale_bytecode_if_checkout_changed() -> None:
     ``__pycache__`` retains bytecode from the previous revision, and a later process trusts the stale
     ``.pyc`` instead of the fresh source.
     """
-    from hermes_cli.main import PROJECT_ROOT, _clear_bytecode_cache, _read_git_revision_fingerprint
+    from hermes_cli.main import PROJECT_ROOT, _clear_bytecode_cache
     try:
-        fingerprint = _read_git_revision_fingerprint(PROJECT_ROOT)
+        fingerprint = _bytecode_fingerprint(PROJECT_ROOT)
         if not fingerprint:
             return  # non-git install — the ZIP update path clears explicitly
         recorded = _recorded_bytecode_fingerprint(PROJECT_ROOT)

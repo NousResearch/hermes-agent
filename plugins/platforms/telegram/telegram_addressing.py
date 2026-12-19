@@ -104,9 +104,34 @@ def foreign_command_target(message: Any, bot_username: str) -> Optional[str]:
     return None
 
 
-def clean_bot_trigger_text(text: Optional[str], bot_username: str) -> Optional[str]:
-    """Drop our ``@handle`` from trigger text. A leading ``/cmd@ourbot`` keeps one space before its
-    arguments (``/reasoning@Bot medium`` -> ``/reasoning medium``), never gluing them to the command."""
+def _clean_prose_mentions(text: str, handle: str, display_name: str) -> str:
+    """Drop our handle where it addresses us, keep it where it is part of the sentence.
+
+    A handle with words on both sides (``Shazam rate-limits, but @bot copes``) is the subject or
+    object: dropping it changes what the member said, so it becomes the bot's display name, or
+    stays as the handle when the name is unknown (the group identity line names it as ours).
+    Everything else goes as before: a leading or trailing address (``@bot, do this``, ``thanks
+    @bot``, ``😀 @bot 2``) and a handle glued to a token (``/new@bot/log.txt``). Words are counted
+    with our own handles removed, so ``@bot @bot hi`` is still one leading address."""
+    own = re.compile(rf"(?i)@{handle}\b")
+    word = re.compile(r"\w")
+    name = display_name.strip()
+
+    def keep_or_drop(match: re.Match[str]) -> str:
+        before, after = text[:match.start()], text[match.end("handle"):]
+        glued = bool(before) and not before[-1].isspace()
+        if not glued and word.search(own.sub("", before)) and word.search(own.sub("", after)):
+            return (name or match.group("handle")) + match.group("sep")
+        return ""
+
+    return re.sub(rf"(?i)(?P<handle>@{handle}\b)(?P<sep>[,:\-]*\s*)", keep_or_drop, text).strip()
+
+
+def clean_bot_trigger_text(text: Optional[str], bot_username: str, display_name: str = "") -> Optional[str]:
+    """Drop our ``@handle`` where it addresses us. A leading ``/cmd@ourbot`` keeps one space before its
+    arguments (``/reasoning@Bot medium`` -> ``/reasoning medium``), never gluing them to the command.
+    In prose a handle that is part of the sentence is kept as ``display_name``
+    (see ``_clean_prose_mentions``)."""
     if not text or not bot_username:
         return text
     handle = re.escape(bot_username)
@@ -123,5 +148,5 @@ def clean_bot_trigger_text(text: Optional[str], bot_username: str) -> Optional[s
     if command:
         rest = re.sub(rf"(?i)@{handle}\b[,:\-]*\s*", "", text[command.end():]).strip()
         return f"{command.group(1)} {rest}" if rest else command.group(1)
-    cleaned = re.sub(rf"(?i)@{handle}\b[,:\-]*\s*", "", text).strip()
+    cleaned = _clean_prose_mentions(text, handle, display_name)
     return cleaned or text

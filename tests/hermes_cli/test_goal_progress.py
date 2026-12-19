@@ -5,17 +5,17 @@ from hermes_cli.goals.progress import reconcile, progress_prompt
 def test_evidence_survives_restart_and_reopens_on_contradiction():
     state = GoalState(goal="File PRs and record demos")
     published = "All PRs published. " + "Verified. " * 50
-    reply = published + "Two recordings left."
+    reply = published + "\nTwo recordings left."
     reconcile(state, reply, {"criteria": ["File PRs", "record demos"],
-                             "updates": [[1, "done", published], [2, "open", "Two recordings left."]]})
+                             "updates": [[1, "done", 1], [2, "open", 2]]})
     state = GoalState.from_json(state.to_json())
     assert state.display_subgoals() == ["✓ File PRs", "○ record demos"]
     assert "All PRs published." in progress_prompt(state)
-    reconcile(state, "Demos attached.", {"updates": [[2, "done", "Demos attached."]]})
+    reconcile(state, "Demos attached.", {"updates": [[2, "done", 1]]})
     assert state.display_subgoals() == ["✓ File PRs", "✓ record demos"]
     reconcile(state, "No change.", {"updates": [[1, "open", "fabricated"]]})
     assert state.display_subgoals()[0] == "✓ File PRs"
-    reconcile(state, "A PR was withdrawn.", {"updates": [[1, "open", "A PR was withdrawn."]]})
+    reconcile(state, "A PR was withdrawn.", {"updates": [[1, "open", 1]]})
     assert "All PRs published." not in progress_prompt(state)
     assert state.display_subgoals()[0] == "○ File PRs"
 

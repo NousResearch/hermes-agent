@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
-from hermes_cli.goals.progress import PROGRESS_RULES, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS
 
@@ -141,7 +141,7 @@ CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE = (
     "gate itself is wrong or cannot pass, say so clearly and stop."
 )
 
-JUDGE_SYSTEM_PROMPT = (
+_JUDGE_POLICY = (
     "You are a strict judge evaluating whether an autonomous agent has "
     "achieved a user's stated goal. You receive the goal text and the agent's "
     "most recent response. Decide one of six verdicts.\n\n"
@@ -171,6 +171,9 @@ JUDGE_SYSTEM_PROMPT = (
     "builds or background jobs: the agent checks on those itself.\n\n"
     "CONTINUE — not done, and there is a concrete next step the agent can "
     "take right now. This is the default when in doubt.\n\n"
+)
+
+JUDGE_SYSTEM_PROMPT = _JUDGE_POLICY + (
     "Reply ONLY with a single JSON object on one line. Shapes:\n"
     '{"verdict": "done", "reason": "<one sentence>"}\n'
     '{"verdict": "blocked", "reason": "<one sentence>"}\n'
@@ -988,6 +991,8 @@ def judge_goal(
         response=report_excerpt(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
         current_time=safe_strftime(datetime.now(tz=UTC).astimezone(), "%Y-%m-%d %H:%M:%S %Z"),
     )
+    if progress_state is not None:
+        common["response"] = numbered_report(common["response"])
     if contract is not None and not contract.is_empty():
         contract_block = contract.render_block()
         if clean_subgoals:
@@ -1002,7 +1007,7 @@ def judge_goal(
     try:
         system = JUDGE_SYSTEM_PROMPT
         if progress_state is not None:
-            system += PROGRESS_RULES
+            system = _JUDGE_POLICY + PROGRESS_RULES
             prompt += progress_prompt(progress_state)
         raw = _call_goal_judge_llm(call_llm, system, prompt, timeout)
     except AuxiliaryClientUnavailable as exc:
@@ -1016,7 +1021,8 @@ def judge_goal(
 
     verdict, reason, parse_failed, wait_directive = _parse_judge_response(raw)
     if progress_state is not None and not parse_failed:
-        reconcile(progress_state, last_response, _extract_json_object(raw) or {})
+        reconcile(progress_state, report_excerpt(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
+                  _extract_json_object(raw) or {})
     logger.info("goal judge: verdict=%s reason=%s%s", verdict, _truncate(reason, 120),
                 f" wait={wait_directive}" if wait_directive else "")
     return verdict, reason, parse_failed, wait_directive, False
@@ -1732,7 +1738,10 @@ class GoalManager:
         else:
             return _decision("paused", False, None, "needs_user", blocker, "")
         snapshot = _identity(state)
-        verdict, reason, *_ = judge_goal(f"{criterion}: {blocker}\n(Goal: {state.goal})", evidence)
+        verdict, reason, *_ = judge_goal(
+            f"Evaluate ONLY this prerequisite: {criterion}: {blocker}\n"
+            "Return done if the prerequisite alone is satisfied, even if the underlying work is unfinished. "
+            "Otherwise return needs_user. Do not assess the whole project.", evidence)
         current = load_goal(self.session_id)
         if current is None or _identity(current) != snapshot:
             self._state, self.superseded = current, True

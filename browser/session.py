@@ -20,6 +20,7 @@ State lives here; sibling modules (``browser_session_*``) late-import this modul
 from __future__ import annotations
 
 import atexit
+import json
 import logging
 import threading
 import uuid
@@ -146,21 +147,35 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
             return {"success": False, "error": str(e), "code": "human_has_control"}
 
     result = fn()
-    if _bs_lease.get().epoch != admitted_browser.epoch:
+    post_browser = _bs_lease.get()
+    if post_browser.holder == _bs_lease.HUMAN or post_browser.epoch != admitted_browser.epoch:
         return {
             "success": False,
             "code": "human_has_control",
             "error": "A human took control of the browser while this browser command ran; its result was "
                      "discarded. Wait for them to hand back, then retry.",
         }
-    if admitted_desktop is not None and bd_lease is not None and bd_lease.get().epoch != admitted_desktop.epoch:
-        return {
-            "success": False,
-            "code": "human_has_control",
-            "error": "A human took over the bot's screen while this browser command ran; its result was "
-                     "discarded. Tell the user what you need; retry once they hand back.",
-        }
+    if admitted_desktop is not None and bd_lease is not None:
+        post_desktop = bd_lease.get()
+        if post_desktop.holder == bd_lease.HUMAN or post_desktop.epoch != admitted_desktop.epoch:
+            return {
+                "success": False,
+                "code": "human_has_control",
+                "error": "A human took over the bot's screen while this browser command ran; its result was "
+                         "discarded. Tell the user what you need; retry once they hand back.",
+            }
     return result
+
+
+def run_fenced_raw(task_id: Optional[str], fn: Callable[[], str]) -> str:
+    """Run JSON-string-returning *fn* under ``run_fenced`` for *task_id*'s tracked session.
+
+    When *task_id* has no tracked ``browser_exec`` session (e.g. a remote ``/browser connect``
+    endpoint), falls back to ``{}`` so ``browser.screen_lease`` still fences the profile without
+    falsely tagging the session as a local Bot Desktop browser.
+    """
+    res = run_fenced(session_for_task(task_id) or {}, lambda: {"raw": fn()})
+    return res["raw"] if "raw" in res else json.dumps(res, ensure_ascii=False)
 
 
 def ensure_screen_for_headed_chromium() -> None:

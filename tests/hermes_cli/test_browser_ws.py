@@ -10,7 +10,7 @@ import urllib.parse
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from websockets.sync.server import serve

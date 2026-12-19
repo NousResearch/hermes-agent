@@ -634,11 +634,17 @@ def _broadcast_global_event(
     stdio TUI's JSON-RPC channel, else dropped (nobody is listening; stdout is a log sink)."""
     with _live_transports_lock:
         had_any = bool(_live_transports)
-        targets = [
-            transport
-            for transport in _live_transports
-            if transport not in skip and (allow is None or allow(transport))
-        ]
+        snapshot = [transport for transport in _live_transports if transport not in skip]
+    if allow is None:
+        targets = snapshot
+    else:
+        targets = []
+        for transport in snapshot:
+            try:
+                if allow(transport):
+                    targets.append(transport)
+            except Exception:  # health: allow BLE001 -- filter failure fails closed for that transport
+                logger.debug("broadcast allow filter failed for transport", exc_info=True)
     if not targets and not skip and not had_any:
         if _stdio_is_rpc_channel:
             _emit(event, "", payload)

@@ -755,6 +755,8 @@ def _stop_idle_named_daemons() -> None:
         # down: a SystemExit subclass) keeps its daemons for the next sweep, and the others still run.
         try:
             with _session_owner_scope(None, home=home or None):
+                if bs.human_holds_shared_browser({"features": {"local": True}}):
+                    continue
                 if home not in timeouts:
                     timeouts[home] = bs._get_session_inactivity_timeout()
                 if idle_s > timeouts[home]:

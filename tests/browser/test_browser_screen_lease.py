@@ -651,3 +651,104 @@ def test_idle_cdp_sweeper_preserves_session_with_active_viewport_override(tmp_pa
         with screen_input._pool_lock:
             screen_input._sessions.pop(key, None)
             screen_input._epoch_overrides.pop((home_key, 1), None)
+
+
+def test_remote_cdp_and_dialog_not_fenced_by_bot_desktop_lease_without_local_session(tmp_path):
+    """Regression guard: when no local browser_exec session is tracked, browser_cdp and
+    browser_dialog must not invent features.local=True and trip the Bot Desktop fence."""
+    import json
+
+    from bots.desktop import lease as desktop_lease
+    from tools.browser_cdp_tool import browser_cdp
+    from tools.browser_dialog_tool import browser_dialog
+
+    tok = set_hermes_home_override(tmp_path)
+    try:
+        desktop_lease.acquire("desktop-holder", profile_key=str(tmp_path))
+        cdp_res = json.loads(browser_cdp("", task_id="remote-only-task"))
+        dlg_res = json.loads(browser_dialog("accept", task_id="remote-only-task"))
+        assert cdp_res.get("code") != "human_has_control"
+        assert dlg_res.get("code") != "human_has_control"
+    finally:
+        desktop_lease.release("desktop-holder", profile_key=str(tmp_path))
+        reset_hermes_home_override(tok)
+
+
+def test_run_fenced_discards_result_when_lease_corrupts_mid_flight(tmp_path):
+    """Corrupting control-lease.json mid-flight keeps epoch=0 on _corrupt_lease; run_fenced
+    must still fail closed by checking holder == HUMAN as well as epoch change."""
+    from browser.session import run_fenced
+
+    tok = set_hermes_home_override(tmp_path)
+    try:
+        def _corrupting_action():
+            p = screen_lease._path(None)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("{corrupt", encoding="utf-8")
+            return {"success": True, "payload": "should-be-discarded"}
+
+        res = run_fenced({}, _corrupting_action)
+        assert res["success"] is False
+        assert res["code"] == "human_has_control"
+    finally:
+        screen_lease.release()
+        reset_hermes_home_override(tok)
+
+
+def test_stop_idle_named_daemons_skips_while_browser_viewer_active(tmp_path, monkeypatch):
+    """Main's _stop_idle_named_daemons janitor must not reap a profile's named harness daemon
+    while a browser-screen viewer is attached."""
+    from browser import screen as browser_screen, session_lifecycle
+    from hermes_constants import hermes_home_key
+    from tools import browser_use_cli
+
+    tok = set_hermes_home_override(tmp_path)
+    home_key = hermes_home_key(tmp_path)
+    expired_calls: list[tuple] = []
+    monkeypatch.setattr(
+        browser_use_cli,
+        "idle_named_daemon_candidates",
+        lambda keep=frozenset(): [(("named-1",), home_key, 9999.0)],
+    )
+    monkeypatch.setattr(
+        browser_use_cli,
+        "expire_idle_daemon",
+        lambda daemon, timeout: expired_calls.append((daemon, timeout)),
+    )
+    stream_tok = browser_screen.register_viewer(home_key)
+    try:
+        session_lifecycle._stop_idle_named_daemons()
+        assert expired_calls == []
+    finally:
+        browser_screen.unregister_viewer(home_key, stream_tok)
+        reset_hermes_home_override(tok)
+
+
+def test_disk_chromium_endpoints_ignores_foreign_home_key(tmp_path):
+    """A launcher record copied from another profile (e.g. --clone-all) must never be discovered
+    as belonging to the cloned profile."""
+    import json
+    import os
+
+    from browser import launcher, screen as browser_screen
+    from hermes_constants import hermes_home_key
+
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    udd = alpha / "udd"
+    udd.mkdir(parents=True)
+    (udd / "DevToolsActivePort").write_text("12345\n/devtools/browser/abc\n", encoding="utf-8")
+
+    records = launcher._records_dir(str(beta))
+    records.mkdir(parents=True, exist_ok=True)
+    os.chmod(records, 0o700)
+    (records / "rec.json").write_text(
+        json.dumps({
+            "home_key": hermes_home_key(alpha),
+            "pid": os.getpid(),
+            "owner_pid": os.getpid(),
+            "user_data_dir": str(udd),
+        }),
+        encoding="utf-8",
+    )
+    assert browser_screen._disk_chromium_endpoints(str(beta)) == []

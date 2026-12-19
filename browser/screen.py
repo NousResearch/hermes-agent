@@ -281,22 +281,20 @@ def _is_resizable(info: dict[str, Any]) -> bool:
 
 def _read_devtools_ws_url(user_data_dir: str) -> Optional[str]:
     """Read ``DevToolsActivePort`` for a live Chromium record on disk (cross-process fallback)."""
-    try:
-        lines = (Path(user_data_dir) / "DevToolsActivePort").read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
+    from browser import launcher
+
+    found = launcher._read_devtools_file(user_data_dir)
+    if found is None:
         return None
-    if len(lines) < 2:
-        return None
-    port_raw, ws_path = lines[0].strip(), lines[1].strip()
-    if not port_raw.isdigit() or not ws_path.startswith("/"):
-        return None
-    return f"ws://127.0.0.1:{int(port_raw)}{ws_path}"
+    port, ws_path = found
+    return f"ws://127.0.0.1:{port}{ws_path}"
 
 
 def _disk_chromium_endpoints(home_key: str) -> list[str]:
     """Live throwaway Chromium endpoints recorded on disk for *home_key* (e.g. from a CLI or worker)."""
     from browser import launcher
 
+    expected_home = hermes_home_key(home_key)
     records_dir = launcher._records_dir(home_key)
     if not launcher._is_private_dir(records_dir):
         return []
@@ -307,6 +305,9 @@ def _disk_chromium_endpoints(home_key: str) -> list[str]:
         except (OSError, ValueError):
             continue
         if not isinstance(data, dict) or not launcher._owner_alive(data):
+            continue
+        record_home = data.get("home_key")
+        if isinstance(record_home, str) and record_home and hermes_home_key(record_home) != expected_home:
             continue
         pid = data.get("pid")
         if isinstance(pid, int) and not launcher._pid_alive(pid):
@@ -790,8 +791,12 @@ async def stream_target(
             else:
                 await on_frame(payload, cap_epoch)
 
-    connect_kwargs = {"max_size": 32 * 1024 * 1024, **loopback_connect_kwargs(cdp_url)}
-    async with websockets.connect(cdp_url, open_timeout=8.0, **connect_kwargs) as ws:
+    async with websockets.connect(
+        cdp_url,
+        open_timeout=8.0,
+        max_size=32 * 1024 * 1024,
+        **loopback_connect_kwargs(cdp_url),
+    ) as ws:
         reader_task = asyncio.create_task(_reader(), name="browser-screen-cdp-reader")
         sender_task: Optional[asyncio.Task] = None
         wait_tasks: set[asyncio.Task] = set()

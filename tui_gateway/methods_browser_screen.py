@@ -34,6 +34,7 @@ _profile_scoped = _registry.profile_scoped
 
 _BROWSER_SCREEN_ERR = 5350
 _browser_lease_listener_installed = threading.Event()
+_browser_lease_listener_lock = threading.Lock()
 _cleanup_pool = concurrent.futures.ThreadPoolExecutor(
     max_workers=2,
     thread_name_prefix="browser-screen-cleanup",
@@ -41,11 +42,40 @@ _cleanup_pool = concurrent.futures.ThreadPoolExecutor(
 
 # viewer ids minted per transport connection, plus exact (home_key, viewer_id) leases acquired by
 # that transport so a WebSocket disconnect releases only what it actually acquired off-loop.
+# Unweakrefable transports (e.g. slotted StdioTransport/TeeTransport) are keyed by id(conn) so
+# connections remain isolated and release cleanly on disconnect.
 _browser_minted_viewer_ids: weakref.WeakKeyDictionary[object, set[str]] = weakref.WeakKeyDictionary()
-_browser_unweakable_minted_ids: set[str] = set()
+_browser_fallback_minted_ids: dict[int, set[str]] = {}
 _browser_transport_leases: weakref.WeakKeyDictionary[object, set[tuple[str, str]]] = weakref.WeakKeyDictionary()
-_browser_unweakable_leases: set[tuple[str, str]] = set()
+_browser_fallback_leases: dict[int, set[tuple[str, str]]] = {}
+_browser_closed_transports: weakref.WeakSet[object] = weakref.WeakSet()
+_browser_closed_fallback_ids: set[int] = set()
 _browser_ids_lock = threading.Lock()
+
+# Cache resolved (home_key, target_id) -> BrowserEndpoint so rapid browser.input / browser.action
+# calls reuse the pooled CDP session without re-scanning all endpoints on every keystroke.
+_ENDPOINT_CACHE_MAX = 128
+_observed_endpoints: dict[tuple[str, str], Any] = {}
+_observed_endpoints_lock = threading.Lock()
+
+
+def _cache_endpoint(home_key: str, target_id: str, endpoint: Any) -> None:
+    key = (home_key, target_id)
+    with _observed_endpoints_lock:
+        _observed_endpoints.pop(key, None)
+        while len(_observed_endpoints) >= _ENDPOINT_CACHE_MAX:
+            del _observed_endpoints[next(iter(_observed_endpoints))]
+        _observed_endpoints[key] = endpoint
+
+
+def _cached_endpoint(home_key: str, target_id: str) -> Any:
+    with _observed_endpoints_lock:
+        return _observed_endpoints.get((home_key, target_id))
+
+
+def _evict_endpoint(home_key: str, target_id: str) -> None:
+    with _observed_endpoints_lock:
+        _observed_endpoints.pop((home_key, target_id), None)
 
 
 def _transport_scoped_profile_key(transport) -> str | None:
@@ -61,7 +91,7 @@ def _transport_scoped_profile_key(transport) -> str | None:
     if scoped_home:
         return hermes_home_key(scoped_home)
     auth = getattr(transport, "auth_identity", None)
-    if isinstance(auth, dict) and auth.get("profile_scope") == "profile":
+    if isinstance(auth, dict) and auth.get("profile_scope") not in (None, "", "host", "all"):
         authority = (getattr(ws, "scope", None) or {}).get("hermes.session_authority") if ws is not None else None
         auth_profile = getattr(authority, "profile_id", None) if authority is not None else None
         if isinstance(auth_profile, (str, Path)) and str(auth_profile).strip():
@@ -83,18 +113,21 @@ def _install_browser_lease_listener() -> None:
     """Once per process: broadcast browser lease transitions only to transports authorized for that profile."""
     if _browser_lease_listener_installed.is_set():
         return
-    from browser import screen_lease as _bs_lease
+    with _browser_lease_listener_lock:
+        if _browser_lease_listener_installed.is_set():
+            return
+        from browser import screen_lease as _bs_lease
 
-    def _on_change(profile_key: str, lease) -> None:
-        def _allowed(transport) -> bool:
-            pinned = _transport_scoped_profile_key(transport)
-            return pinned is None or pinned == profile_key
+        def _on_change(profile_key: str, lease) -> None:
+            def _allowed(transport) -> bool:
+                pinned = _transport_scoped_profile_key(transport)
+                return pinned is None or pinned == profile_key
 
-        payload = {"profile_key": profile_key, "lease": _bs_lease.public_view(lease)}
-        _broadcast_global_event("browser.lease", payload, allow=_allowed)
+            payload = {"profile_key": profile_key, "lease": _bs_lease.public_view(lease)}
+            _broadcast_global_event("browser.lease", payload, allow=_allowed)
 
-    _bs_lease.on_change(_on_change)
-    _browser_lease_listener_installed.set()
+        _bs_lease.on_change(_on_change)
+        _browser_lease_listener_installed.set()
 
 
 def _browser_minted_for_connection(transport=None) -> set[str]:
@@ -103,7 +136,7 @@ def _browser_minted_for_connection(transport=None) -> set[str]:
         try:
             return _browser_minted_viewer_ids.setdefault(conn, set())
         except TypeError:
-            return _browser_unweakable_minted_ids
+            return _browser_fallback_minted_ids.setdefault(id(conn), set())
 
 
 def _browser_leases_for_connection(transport=None) -> set[tuple[str, str]]:
@@ -112,7 +145,16 @@ def _browser_leases_for_connection(transport=None) -> set[tuple[str, str]]:
         try:
             return _browser_transport_leases.setdefault(conn, set())
         except TypeError:
-            return _browser_unweakable_leases
+            return _browser_fallback_leases.setdefault(id(conn), set())
+
+
+def _is_transport_closed_locked(conn: object) -> bool:
+    if conn is None:
+        return False
+    try:
+        return conn in _browser_closed_transports
+    except TypeError:
+        return id(conn) in _browser_closed_fallback_ids
 
 
 def _mint_browser_viewer_id(requested: str) -> str:
@@ -159,7 +201,7 @@ def _release_pairs_worker(pairs: list[tuple[str, str]]) -> None:
         try:
             _bs_lease.release(vid, profile_key=home_key)
         except Exception as exc:  # health: allow BLE001 -- disconnect cleanup must finish every profile
-            logger.debug("browser screen lease release on disconnect failed: %s", _safe_err_text(exc))
+            logger.warning("browser screen lease release on disconnect failed: %s", _safe_err_text(exc))
 
 
 def release_browser_screen_for_transport(transport) -> None:
@@ -168,10 +210,14 @@ def release_browser_screen_for_transport(transport) -> None:
         return
     with _browser_ids_lock:
         try:
+            _browser_closed_transports.add(transport)
             _browser_minted_viewer_ids.pop(transport, None)
             pairs = list(_browser_transport_leases.pop(transport, ()))
         except TypeError:
-            return
+            tid = id(transport)
+            _browser_closed_fallback_ids.add(tid)
+            _browser_fallback_minted_ids.pop(tid, None)
+            pairs = list(_browser_fallback_leases.pop(tid, ()))
     if not pairs:
         return
     # Epoch-end listeners clear any viewport overrides off-loop as well; run release in a worker
@@ -287,6 +333,7 @@ def _(rid, params: dict) -> dict:
         if admitted is not None:
             extra["admitted_with"] = admitted
         ticket = mint_ticket(user_id=f"browser:{viewer_id}", provider="browser-screen", extra=extra)
+        _cache_endpoint(home_key, target_id, endpoint)
         _bs_screen.note_observer_interest(home_key, ttl_s=30.0)
         _bs_screen.touch_profile_browser_activity(home_key)
         lease = _bs_lease.get()
@@ -346,9 +393,17 @@ def _(rid, params: dict) -> dict:
     reason = str(params.get("reason") or "")
     _bs_screen.touch_profile_browser_activity(home_key)
     lease = _bs_lease.acquire(viewer_id, target_id=target_id, reason=reason)
-    leases = _browser_leases_for_connection()
+    conn = current_transport()
+    leases = _browser_leases_for_connection(conn)
+    already_closed = False
     with _browser_ids_lock:
-        leases.add((home_key, viewer_id))
+        if _is_transport_closed_locked(conn):
+            already_closed = True
+        else:
+            leases.add((home_key, viewer_id))
+    if already_closed:
+        _bs_lease.release(viewer_id, profile_key=home_key, epoch=lease.epoch)
+        return _err(rid, _BROWSER_SCREEN_ERR, "connection closed during control acquire", data={"code": "not_holder"})
     return _ok(
         rid,
         {
@@ -418,9 +473,15 @@ def _require_holder(rid, params: dict, *, touch_activity: bool = True):
     if admitted_epoch is None:
         return None, _not_holder_err(rid)
     target_id = str(params.get("target_id") or "").strip()
-    resolved = _bs_screen.resolve_target(target_id) if target_id else None
-    if resolved is None:
+    if not target_id:
         return None, _err(rid, _BROWSER_SCREEN_ERR, f"tab not found: {target_id}", data={"code": "tab_not_found"})
+    endpoint = _cached_endpoint(home_key, target_id)
+    if endpoint is None:
+        resolved = _bs_screen.resolve_target(target_id)
+        if resolved is None:
+            return None, _err(rid, _BROWSER_SCREEN_ERR, f"tab not found: {target_id}", data={"code": "tab_not_found"})
+        endpoint, _ = resolved
+        _cache_endpoint(home_key, target_id, endpoint)
     # Revalidate ownership AFTER target resolution (which talks over CDP) and verify touch() return.
     if touch_activity:
         checked = _bs_lease.touch(viewer_id, profile_key=home_key, epoch=admitted_epoch)
@@ -428,7 +489,6 @@ def _require_holder(rid, params: dict, *, touch_activity: bool = True):
         checked = _bs_lease.get(profile_key=home_key)
     if checked.holder != _bs_lease.HUMAN or checked.viewer_id != viewer_id or checked.epoch != admitted_epoch:
         return None, _not_holder_err(rid)
-    endpoint, _ = resolved
     return (home_key, viewer_id, admitted_epoch, target_id, endpoint), None
 
 
@@ -437,6 +497,8 @@ def _require_holder(rid, params: dict, *, touch_activity: bool = True):
 def _(rid, params: dict) -> dict:
     from browser import screen as _bs_screen, screen_input as _bs_input, screen_lease as _bs_lease
 
+    home_key = ""
+    target_id = ""
     try:
         ctx, err = _require_holder(rid, params, touch_activity=True)
         if err is not None:
@@ -464,6 +526,8 @@ def _(rid, params: dict) -> dict:
     except ValueError as exc:
         return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
     except Exception as exc:  # health: allow BLE001 -- CDP transport failure reported as RPC error
+        if home_key and target_id:
+            _evict_endpoint(home_key, target_id)
         logger.debug("browser.input failed: %s", _safe_err_text(exc))
         return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
 
@@ -473,6 +537,8 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     from browser import screen as _bs_screen, screen_input as _bs_input, screen_lease as _bs_lease
 
+    home_key = ""
+    target_id = ""
     try:
         action = str(params.get("action") or "").strip()
         touch_activity = action != "focused_field"
@@ -504,6 +570,8 @@ def _(rid, params: dict) -> dict:
     except ValueError as exc:
         return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
     except Exception as exc:  # health: allow BLE001 -- CDP transport failure reported as RPC error
+        if home_key and target_id:
+            _evict_endpoint(home_key, target_id)
         logger.debug("browser.action failed: %s", _safe_err_text(exc))
         return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
 

@@ -498,3 +498,71 @@ def test_lease_broadcast_respects_native_auth_identity_profile_scope(tmp_path, m
         server.unregister_live_transport(t_a)
         server.unregister_live_transport(t_b)
         server.unregister_live_transport(t_all)
+
+
+def test_unweakable_transport_isolation_disconnect_race_and_endpoint_cache(tmp_path, monkeypatch):
+    """Verify: (1) slotted unweakrefable transports stay isolated and release leases on disconnect,
+    (2) disconnect racing browser.control.acquire releases the lease immediately, and
+    (3) browser.input reuses the endpoint cached by browser.observe without re-running resolve_target."""
+    from tests.waiting import wait_until
+    from tui_gateway import methods_browser_screen, server
+
+    class _SlottedPeer:
+        __slots__ = ("name",)
+
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    tok = set_hermes_home_override(tmp_path)
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
+    try:
+        # 1. Unweakrefable transports do not share viewer_ids and release leases on disconnect.
+        p1, p2 = _SlottedPeer("one"), _SlottedPeer("two")
+        vid1 = _rpc(server, p1, "browser.control.acquire", {"target_id": "T1"})["result"]["viewer_id"]
+        assert screen_lease.get().holder == screen_lease.HUMAN
+        foreign_err = _rpc(server, p2, "browser.control.release", {"viewer_id": vid1})
+        assert foreign_err["error"]["data"]["code"] == "viewer_mismatch"
+        methods_browser_screen.release_browser_screen_for_transport(p1)
+        wait_until(lambda: screen_lease.get().holder == screen_lease.AGENT)
+        assert screen_lease.get().holder == screen_lease.AGENT
+
+        # 2. Disconnect racing acquire releases the lease instead of leaking for 300s.
+        racer = _Peer()
+        real_acquire = screen_lease.acquire
+
+        def _acquire_with_midflight_disconnect(*args, **kwargs):
+            lease = real_acquire(*args, **kwargs)
+            methods_browser_screen.release_browser_screen_for_transport(racer)
+            return lease
+
+        monkeypatch.setattr(screen_lease, "acquire", _acquire_with_midflight_disconnect)
+        res = _rpc(server, racer, "browser.control.acquire", {"target_id": "T1"})
+        assert "error" in res
+        assert screen_lease.get().holder == screen_lease.AGENT
+        monkeypatch.setattr(screen_lease, "acquire", real_acquire)
+
+        # 3. browser.input reuses the endpoint cached by browser.observe (no repeated resolve_target).
+        resolve_calls = {"n": 0}
+        ep = _ep("ws://127.0.0.1:9222/browser")
+
+        def _counting_resolve(tid, home_key=None):
+            resolve_calls["n"] += 1
+            return ep, {"target_id": tid, "url": "https://a.test/", "title": "A", "resizable": True, "backend": "local"}
+
+        monkeypatch.setattr(browser_screen, "resolve_target", _counting_resolve)
+        monkeypatch.setattr("browser.screen_input.dispatch_input", lambda *a, **k: {"sent": 1})
+        peer = _Peer()
+        obs = _rpc(server, peer, "browser.observe", {"target_id": "T-cache"})["result"]
+        assert resolve_calls["n"] == 1
+        _rpc(server, peer, "browser.control.acquire", {"viewer_id": obs["viewer_id"], "target_id": "T-cache"})
+        inp = _rpc(
+            server,
+            peer,
+            "browser.input",
+            {"viewer_id": obs["viewer_id"], "target_id": "T-cache", "events": [{"kind": "text", "text": "a"}]},
+        )
+        assert inp["result"]["sent"] == 1
+        assert resolve_calls["n"] == 1
+        screen_lease.release(obs["viewer_id"])
+    finally:
+        reset_hermes_home_override(tok)

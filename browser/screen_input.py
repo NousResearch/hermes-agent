@@ -372,8 +372,10 @@ def _sweep_idle_sessions() -> None:
     global _sweeper_timer
     now = time.monotonic()
     stale: list[_TargetCDPSession] = []
+    override_homes: set[str] = set()
     with _pool_lock:
         _sweeper_timer = None
+        override_homes = {home_key for (home_key, _ep) in _epoch_overrides}
         for key in [
             k
             for k, s in _sessions.items()
@@ -384,22 +386,33 @@ def _sweep_idle_sessions() -> None:
             _schedule_sweeper_locked()
     for old in stale:
         old.close()
+    if override_homes:
+        from browser import screen_lease as _bs_lease
+
+        for home_key in override_homes:
+            _bs_lease.get(home_key)
+
+
+_epoch_hook_lock = threading.Lock()
 
 
 def _ensure_epoch_cleanup_hook() -> None:
     if _epoch_hook_installed.is_set():
         return
-    from browser import screen_lease as _bs_lease
-
-    def _on_epoch_end(home_key: str, ended_epoch: int) -> None:
-        with _pool_lock:
-            has_any = any(h == home_key and ep <= ended_epoch for (h, ep) in _epoch_overrides)
-        if not has_any:
+    with _epoch_hook_lock:
+        if _epoch_hook_installed.is_set():
             return
-        _override_cleanup_pool.submit(clear_epoch_overrides, home_key, ended_epoch)
+        from browser import screen_lease as _bs_lease
 
-    _bs_lease.on_epoch_end(_on_epoch_end)
-    _epoch_hook_installed.set()
+        def _on_epoch_end(home_key: str, ended_epoch: int) -> None:
+            with _pool_lock:
+                has_any = any(h == home_key and ep <= ended_epoch for (h, ep) in _epoch_overrides)
+            if not has_any:
+                return
+            _override_cleanup_pool.submit(clear_epoch_overrides, home_key, ended_epoch)
+
+        _bs_lease.on_epoch_end(_on_epoch_end)
+        _epoch_hook_installed.set()
 
 
 def _get_session(cdp_url: str, target_id: str) -> _TargetCDPSession:

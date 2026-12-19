@@ -19,7 +19,7 @@ const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
 import type { StatusResponse } from "./api-status";
-import type { ProfileCreateResponse } from "./api-profiles";
+import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
 import type {
   AgentPluginUpdateResponse,
   AgentPluginsUpdateAllResponse,
@@ -80,22 +80,7 @@ import type {
 } from "./api-files";
 import { dashboardServingProfile } from "./profile-bootstrap";
 import { PROFILE_SCOPED_PREFIXES, sameOriginRequestUrl as resolveSameOrigin } from "./api-request-scope";
-
-// The dashboard can be served either at the root of its host (e.g.
-// https://kanban.tilos.com/) or under a URL prefix when reverse-proxied
-// (e.g. https://mission-control.tilos.com/hermes/). The Python backend
-// injects ``window.__HERMES_BASE_PATH__`` into index.html based on the
-// incoming ``X-Forwarded-Prefix`` header so the SPA can address its own
-// ``/api/...`` and ``/dashboard-plugins/...`` URLs correctly without a
-// rebuild. Empty string means "served at root".
-function readBasePath(): string {
-  if (typeof window === "undefined") return "";
-  const raw = window.__HERMES_BASE_PATH__ ?? "";
-  if (!raw) return "";
-  // Normalise: ensure leading slash, strip trailing slash.
-  const withLead = raw.startsWith("/") ? raw : `/${raw}`;
-  return withLead.replace(/\/+$/, "");
-}
+import { readBasePath } from "./launch-session";
 
 export const HERMES_BASE_PATH = readBasePath();
 const BASE = HERMES_BASE_PATH;
@@ -108,8 +93,8 @@ import {
 import { apiErrorFromNetworkFailure, apiErrorFromResponse } from "@/lib/api-error";
 import type { AutomationBlueprint } from "@/lib/automation-blueprints";
 
-// Ephemeral session token for protected endpoints.
-// Injected into index.html by the server — never fetched via API.
+// Session token for protected endpoints: this tab's launch-link credential
+// (``launch-session.ts``), never part of a served page or fetched via API.
 declare global {
   interface Window {
     __HERMES_SESSION_TOKEN__?: string;
@@ -255,8 +240,8 @@ export async function fetchJSON<T = unknown>(
     }
     // Outside gated mode the session token rotates on every server restart,
     // so a tab kept open across one holds a stale token and every fetch
-    // returns 401. The HTML is served ``no-store``: reload once to pick up
-    // the fresh token. Gated mode is handled above and never reloads here.
+    // returns 401. Reload once: the refused credential is dropped and the page
+    // asks for a new launch link. Gated mode is handled above and never reloads here.
     if (!window.__HERMES_AUTH_REQUIRED__ && !options?.allowUnauthorized) {
       if (attemptDashboardTokenReloadOnce()) {
         return new Promise<T>(() => {});
@@ -726,7 +711,7 @@ export const api = {
 
   // Profiles
   getProfiles: () =>
-    fetchJSON<{ profiles: ProfileInfo[] }>("/api/profiles"),
+    fetchJSON<ProfilesResponse>("/api/profiles"),
   getActiveProfile: () =>
     fetchJSON<ActiveProfileInfo>("/api/profiles/active"),
   setActiveProfile: (name: string) =>
@@ -1386,13 +1371,12 @@ export const api = {
   runDump: () => fetchJSON<ActionResponse>("/api/ops/dump", { method: "POST" }),
   runConfigMigrate: () =>
     fetchJSON<ActionResponse>("/api/ops/config-migrate", { method: "POST" }),
-  runDebugShare: (opts?: { redact?: boolean; lines?: number }) =>
+  runDebugShare: (opts?: { lines?: number }) =>
     fetchJSON<DebugShareResponse>("/api/ops/debug-share", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        consent: true, // sent only after the confirm dialog; the backend refuses its absence
-        redact: opts?.redact ?? true,
+        nous_consent: true, // sent only after the Nous-private confirm dialog; refused if absent
         lines: opts?.lines ?? 200,
       }),
     }),
@@ -1479,14 +1463,15 @@ export interface ActionResponse {
   update_command?: string;
 }
 
+// `hermes debug share --nous`: the bundle went privately to Nous storage; support finds it by
+// the staff-only view URL or, failing that, the reference id.
 export interface DebugShareResponse {
   ok: boolean;
-  // label -> paste URL, e.g. { Report: "https://paste.rs/abc", "agent.log": "..." }
-  urls: Record<string, string>;
-  // "label: error" strings for optional full-log uploads that failed.
-  failures: string[];
+  destination: "nous";
+  view_url: string | null;
+  upload_id: string | null;
+  expires_at: string | null;
   redacted: boolean;
-  auto_delete_seconds: number;
 }
 
 export interface SessionStoreStats {

@@ -9,6 +9,8 @@ vi.mock('./goals', async importOriginal => ({
   refreshSessionGoal: refreshLegacyGoal
 }))
 
+import { goalDisplayState } from '@/app/chat/composer/status-stack/goal-display-state'
+
 import { $gateway } from './gateway'
 import { resetBackgroundPollingGuard } from './runtime-gone'
 import {
@@ -108,6 +110,26 @@ describe('session-control store', () => {
     expect(parsed!.goal!.contract).not.toBe(FULL_SNAPSHOT.goal!.contract)
     expect(parsed!.loop!.mode).toBe('interval')
     expect(parsed!.goal!.wait_barrier).toEqual({ reason: 'waiting for deploy', type: 'until', until_at: 1_700_000_200 })
+  })
+
+  it('parses a goal paused waiting on the user, as the backend sends it, into the waiting-on-you badge', () => {
+    // `tui_gateway/methods_session_control.py::_safe_goal_snapshot`: a needs-user pause goes out as a
+    // block (older parsers reject unknown verdicts); its state rides in paused_reason.
+    const { wait_barrier: _barrier, ...goal } = FULL_SNAPSHOT.goal!
+
+    const parsed = parseSessionControlSnapshot({
+      ...FULL_SNAPSHOT,
+      goal: {
+        ...goal,
+        last_reason: 'sign in over VNC',
+        last_verdict: 'blocked',
+        paused_reason: 'waiting on you: sign in over VNC',
+        status: 'paused'
+      }
+    })
+
+    expect(parsed?.goal).toBeTruthy()
+    expect(goalDisplayState(parsed!.goal!)).toBe('needsYou')
   })
 
   it.each([

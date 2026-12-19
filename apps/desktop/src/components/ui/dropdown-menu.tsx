@@ -10,7 +10,8 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
-import { layoutRect, layoutViewport } from '@/lib/browser-zoom'
+import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
+import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
 
 // Shared class tokens for edge-to-edge menus (use with `p-0` content): rows go
@@ -310,6 +311,19 @@ function useComposedElementRef(
   )
 }
 
+function hasRunningTransformTransition(element: HTMLElement): boolean {
+  if (typeof element.getAnimations !== 'function') {
+    return false
+  }
+
+  return element.getAnimations().some(
+    animation =>
+      animation.playState === 'running' &&
+      'transitionProperty' in animation &&
+      (animation as CSSTransition).transitionProperty === 'transform'
+  )
+}
+
 function useViewportHorizontalClamp(
   node: HTMLDivElement | null,
   collisionPadding: CollisionPadding,
@@ -335,6 +349,7 @@ function useViewportHorizontalClamp(
     let appliedLeft: string | null = null
     let clampedWidth = false
     let lastAvailable = -1
+    let pendingFrame = 0
 
     const restoreLeft = () => {
       if (clampedShift && node.style.left === appliedLeft) {
@@ -347,7 +362,10 @@ function useViewportHorizontalClamp(
 
     const update = () => {
       // Before Floating UI positions the popper, Radix parks the wrapper at `translate(0, -200%)`.
-      if (wrapper.style.transform.includes('-200%')) {
+      // Under prefers-reduced-motion (`transition-duration: 0.01ms !important` on `*`), the first
+      // mutation from `-200%` to the real coordinates starts a 0.01ms CSS transition whose initial
+      // getBoundingClientRect() is still at x=0, y=-200%; wait for transitionend / the next frame.
+      if (wrapper.style.transform.includes('-200%') || hasRunningTransformTransition(wrapper)) {
         return
       }
 
@@ -399,19 +417,41 @@ function useViewportHorizontalClamp(
       }
     }
 
+    const scheduleUpdate = () => {
+      update()
+
+      if (!pendingFrame) {
+        pendingFrame = win.requestAnimationFrame(() => {
+          pendingFrame = 0
+          update()
+        })
+      }
+    }
+
     update()
 
-    const mo = new MutationObserver(update)
+    const mo = new MutationObserver(scheduleUpdate)
     mo.observe(wrapper, { attributeFilter: ['style'], attributes: true })
 
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
     ro?.observe(node)
+    wrapper.addEventListener('transitionend', update)
+    wrapper.addEventListener('transitioncancel', update)
     win.addEventListener('resize', update)
+    const unsubscribeZoom = onBrowserZoomSettled(update)
 
     return () => {
+      if (pendingFrame) {
+        win.cancelAnimationFrame(pendingFrame)
+        pendingFrame = 0
+      }
+
       mo.disconnect()
       ro?.disconnect()
+      wrapper.removeEventListener('transitionend', update)
+      wrapper.removeEventListener('transitioncancel', update)
       win.removeEventListener('resize', update)
+      unsubscribeZoom()
       restoreLeft()
 
       if (clampedWidth) {
@@ -445,6 +485,7 @@ function DropdownMenuContent({
   const [hoverSubmenus] = React.useState(createHoverSubmenus)
   const [contentNode, setContentNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setContentNode)
+  const padding = useWindowChromeCollisionPadding(collisionPadding, contentNode)
 
   React.useEffect(() => hoverSubmenus.dispose, [hoverSubmenus])
   useViewportHorizontalClamp(contentNode, collisionPadding, avoidCollisions !== false, style?.left)
@@ -462,8 +503,9 @@ function DropdownMenuContent({
               className
             )}
             // Keep the menu inside the viewport: Radix flips/shifts away from edges
-            // (avoidCollisions defaults on); the padding stops it kissing the edge.
-            collisionPadding={collisionPadding}
+            // (avoidCollisions defaults on); the padding stops it kissing the edge,
+            // and its top stays below the window controls (macOS traffic lights).
+            collisionPadding={padding}
             data-slot="dropdown-menu-content"
             onFocusOutside={event => {
               if (isModelPickerPortal(event.target)) {
@@ -755,6 +797,7 @@ function DropdownMenuSubContent({
   const container = React.useContext(MenuPortalContainerContext)
   const [subNode, setSubNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setSubNode)
+  const padding = useWindowChromeCollisionPadding(collisionPadding, subNode)
 
   useViewportHorizontalClamp(subNode, collisionPadding, avoidCollisions !== false, style?.left)
 
@@ -786,8 +829,8 @@ function DropdownMenuSubContent({
         )}
         // Flip to the other side / shift vertically when near a viewport edge
         // (e.g. the status bar menu opening from the bottom-right corner) so
-        // the submenu never gets clipped.
-        collisionPadding={collisionPadding}
+        // the submenu never gets clipped, nor slides under the window controls.
+        collisionPadding={padding}
         data-slot="dropdown-menu-sub-content"
         onPointerMove={event => {
           // The pointer made it into the submenu: cancel a pending hover close.

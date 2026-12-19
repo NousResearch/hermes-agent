@@ -119,7 +119,7 @@ def test_tickets_minted_before_the_session_token_changed_open_nothing(webapp, mo
     assert webapp.shells == []
 
 
-@pytest.mark.parametrize("surface", ["dashboard", "serve"])
+@pytest.mark.parametrize("surface", ["dashboard"])
 def test_other_surfaces_do_not_mint_terminal_tickets(webapp, monkeypatch, surface):
     server, client = webapp.server, webapp.client
     monkeypatch.setattr(server.app.state, "ui_surface", surface)
@@ -231,14 +231,16 @@ def test_voice_tickets_minted_before_the_session_token_changed_open_nothing(weba
 
 def test_socket_tickets_are_minted_only_for_the_webapps_sockets_on_the_webapp(webapp, monkeypatch):
     """One route mints every socket ticket; it knows only the Webapp's four sockets, and the
-    standalone dashboard and ``hermes serve`` mint none."""
+    standalone dashboard and ``hermes serve`` mint none of them but ``serve``'s host terminal
+    (``test_serve_host_terminal``)."""
     server, client = webapp.server, webapp.client
     for socket in ("display", "events", "speak", ""):
         response = client.post("/api/webapp/socket-ticket", params={"socket": socket}, headers=_SESSION)
         assert response.status_code == 400, socket
     for surface in ("dashboard", "serve"):
         monkeypatch.setattr(server.app.state, "ui_surface", surface)
-        for socket in ("gateway", "host-terminal", "speak-stream", "transcribe-stream"):
+        sockets = ("gateway", "speak-stream", "transcribe-stream") + (("host-terminal",) if surface == "dashboard" else ())
+        for socket in sockets:
             response = client.post("/api/webapp/socket-ticket", params={"socket": socket}, headers=_SESSION)
             assert response.status_code == 404, (surface, socket)
 
@@ -334,7 +336,6 @@ def test_a_batch_mints_n_tickets_of_one_socket_with_count(webapp):
     ({"sockets": ["gateway"] * 65}, 429),
     ({"sockets": "gateway"}, 400),
     ({"sockets": ["gateway"], "count": 2}, 400),
-    ({}, 400),
     ([], 400),
 ])
 def test_a_batch_a_client_cannot_read_is_refused(webapp, body, status):
@@ -518,6 +519,10 @@ def test_a_batch_is_still_authenticated_before_anything_is_minted(webapp):
     assert webapp.client.post("/api/webapp/socket-ticket", json={"sockets": ["gateway"]}).status_code == 401
 
 
-def test_a_bodyless_post_keeps_the_single_ticket_answer(webapp):
-    body = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"}, headers=_SESSION).json()
-    assert set(body) == {"ticket", "ttl_seconds"}
+@pytest.mark.parametrize("content", [None, b"{}", b" { }\n"])
+def test_a_bodyless_post_keeps_the_single_ticket_answer(webapp, content):
+    """A pre-batch client may post ``{}`` where others post nothing; both get the single ticket."""
+    response = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                  headers=_SESSION, content=content)
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {"ticket", "ttl_seconds"}

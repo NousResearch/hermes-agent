@@ -17,7 +17,9 @@
  * throw on every launch, which surfaced as "signed out after restart" (#73271).
  */
 
+import { NativeAuthChangedError } from './native-access-token'
 import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
+import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 /** One encrypted blob as written per gateway base URL. */
 export interface StoredTokenSecret {
@@ -44,6 +46,8 @@ export interface NativeTokenStoreIo {
   readStoreText: () => string
   /** Persist the store-file text (main.ts writes mode 0600 under userData). */
   writeStoreText: (text: string) => void
+  /** Throws on conflict or unverifiable ownership. False means verified but not persisted. */
+  commitRefresh?: (url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) => boolean
   rememberLog?: (message: string) => void
 }
 
@@ -56,12 +60,20 @@ export interface NativeTokenStoreIo {
  * JSON.stringify drops on the way back out — the write would look like it
  * succeeded and the tokens would be gone on the next launch.
  */
-function readStore(io: NativeTokenStoreIo): Record<string, any> {
+function readStore(io: NativeTokenStoreIo, strict = false): Record<string, any> {
   try {
     const parsed = JSON.parse(io.readStoreText())
 
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed
+    }
+
+    throw new Error('Invalid native token store')
+  } catch (error) {
+    if (strict) {
+      throw error
+    }
+
     return {}
   }
 }
@@ -95,8 +107,15 @@ function redactGatewayUrl(baseUrl: string): string {
  * Write (or, with `tokens === null`, drop) one gateway's token set, merging
  * into whatever other gateways are already stored.
  */
-export function persistNativeTokenSet(baseUrl: string, tokens: NativeTokenSet | null, io: NativeTokenStoreIo): void {
-  const store = readStore(io)
+export function persistNativeTokenSet(
+  baseUrl: string,
+  tokens: NativeTokenSet | null,
+  io: NativeTokenStoreIo,
+  onWriteFailure?: (previous: NativeTokenSet | null) => void
+): void {
+  // Never mistake an unreadable shared store for a confirmed empty baseline.
+  const store = readStore(io, !!onWriteFailure)
+  const previous = store[baseUrl]
 
   if (tokens) {
     // Encrypt the whole set as one blob so the refresh token never lands in
@@ -121,9 +140,14 @@ export function persistNativeTokenSet(baseUrl: string, tokens: NativeTokenSet | 
   try {
     io.writeStoreText(JSON.stringify(store))
   } catch (error) {
+    if (error instanceof NativeAuthChangedError) {
+      throw error
+    }
+
     const detail = error instanceof Error ? error.message : String(error)
 
     io.rememberLog?.(`[native-oauth] failed to persist tokens: ${detail}`)
+    onWriteFailure?.(previous ? parseStoredTokenSet(JSON.parse(io.decrypt(previous))) : null)
   }
 }
 
@@ -184,8 +208,40 @@ export function listNativeTokenStoreUrls(io: NativeTokenStoreIo): string[] {
  */
 export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl: (url: string) => string) {
   const memory = new Map<string, NativeTokenSet>()
+  // A rotation can survive a failed replacement in memory. Keep its disk
+  // predecessor tied to that exact set, even if a watcher evicts the URL.
+  const predecessors = new WeakMap<NativeTokenSet, NativeTokenSet | null>()
+  const commit = io.commitRefresh
+
+  function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+    const baseline = expected && predecessors.has(expected) ? predecessors.get(expected)! : expected
+    let persisted: boolean
+
+    try {
+      persisted = commit!(url, baseline, next)
+    } catch (error) {
+      if (error instanceof NativeAuthChangedError) {
+        memory.delete(url)
+      }
+
+      throw error
+    }
+
+    memory.delete(url)
+
+    if (next && next.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
+      if (persisted) {
+        predecessors.delete(next)
+      } else {
+        predecessors.set(next, baseline)
+      }
+
+      memory.set(url, next)
+    }
+  }
 
   return {
+    commitRefresh: commit ? commitRefresh : undefined,
     load(rawUrl: string): NativeTokenSet | null {
       const baseUrl = normalizeBaseUrl(rawUrl)
       const cached = memory.get(baseUrl)
@@ -196,7 +252,8 @@ export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl:
 
       const tokens = loadNativeTokenSet(baseUrl, io)
 
-      if (tokens) {
+      // Machine passes have no rotating refresh token. Recheck the shared registry on every use.
+      if (tokens && tokens.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
         memory.set(baseUrl, tokens)
       }
 
@@ -205,10 +262,18 @@ export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl:
     store(rawUrl: string, tokens: NativeTokenSet): void {
       const baseUrl = normalizeBaseUrl(rawUrl)
 
+      if (tokens.provider === CLOUD_AGENT_TOKEN_PROVIDER) {
+        persistNativeTokenSet(baseUrl, tokens, io)
+        memory.delete(baseUrl)
+
+        return
+      }
+
       memory.set(baseUrl, tokens)
+      predecessors.delete(tokens)
 
       try {
-        persistNativeTokenSet(baseUrl, tokens, io)
+        persistNativeTokenSet(baseUrl, tokens, io, commit ? previous => predecessors.set(tokens, previous) : undefined)
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error)
 

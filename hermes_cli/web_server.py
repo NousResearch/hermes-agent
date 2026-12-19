@@ -69,6 +69,7 @@ _log = logging.getLogger(__name__)
 
 from hermes_cli.web_server_lifecycle import (
     _dashboard_forwarded_allow_ips,
+    _announce_launch_link,
     _eager_reconcile_own_session_db,
     _maybe_open_browser,
     _port_bind_conflict,
@@ -228,8 +229,8 @@ from hermes_cli.memory_oauth import router as _memory_oauth_router
 app.include_router(_memory_oauth_router)
 
 # Session token for sensitive endpoints. Resolution lives in the
-# web_server_session_token sibling; it dies with the process and is injected
-# into the SPA HTML so only the web UI can use it.
+# web_server_session_token sibling; it dies with the process unless provisioned. No page carries
+# it: a browser receives it through a one-use launch link (``web_routers.webapp``).
 _SESSION_TOKEN = resolve_session_token()
 _SESSION_HEADER_NAME = "X-Hermes-Session-Token"
 _SSH_OWNER_NONCE: Optional[str] = None
@@ -310,11 +311,13 @@ def _has_valid_session_token(request: Request) -> bool:
     ``Authorization`` (Caddy ``basic_auth``); the legacy Bearer path stays for
     older dashboard bundles.
     """
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    state = request.app.state
     session_header = request.headers.get(_SESSION_HEADER_NAME, "")
-    if session_header and hmac.compare_digest(session_header.encode(), _SESSION_TOKEN.encode()):
+    if session_header and matches_loopback_session_token(session_header, _SESSION_TOKEN, state):
         return True
     auth = request.headers.get("authorization", "")
-    return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
+    return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], _SESSION_TOKEN, state)
 
 
 # Routes that may also authenticate via ``?token=`` for Electron's remote
@@ -330,8 +333,8 @@ def _has_valid_query_token(request: Request, path: str) -> bool:
         return True
     if path not in _QUERY_TOKEN_API_PATHS:
         return False
-    token = request.query_params.get("token", "")
-    return bool(token) and hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode())
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    return matches_loopback_session_token(request.query_params.get("token", ""), _SESSION_TOKEN, request.app.state)
 
 
 def _require_token(request: Request) -> None:
@@ -794,6 +797,7 @@ def _get_dashboard_plugins(force_rescan: bool = False) -> list:
 # templated siblings (e.g. /api/sessions/bulk-delete before /api/sessions/{id}).
 from hermes_cli.web_routers import (
     files as _files_routes,
+    report_export as _report_export_routes,
     git as _git_routes,
     linear as _linear_routes,
     local_models as _local_models_routes,
@@ -834,9 +838,10 @@ from hermes_cli.web_routers import (
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
 import hermes_cli.web_routers.uploads as _upload_routes
 from fastapi import Depends as _Depends
-from hermes_cli.web_server_surface import route_on as _route_on
+from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
 app.include_router(_files_routes.router)
+app.include_router(_report_export_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
 app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
 app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
@@ -1063,6 +1068,7 @@ def _configure_auth_gate(
     if app.state.auth_required:
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
         if not list_providers():
             gaps = _sign_in_plugin_load_gaps()
             message = _no_auth_provider_message(host)
@@ -1072,7 +1078,7 @@ def _configure_auth_gate(
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,
-            ", ".join(p.name for p in list_providers()),
+            ", ".join(entry.name for entry in list_provider_entries()),
         )
         from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
         if multi_account := multi_account_providers():
@@ -1376,7 +1382,10 @@ def _on_server_started(
         print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
     from hermes_cli.subcommands.dashboard import print_deprecation_notice  # after the sentinel: it stays line 1
     print_deprecation_notice(headless=headless, isolated=isolated)
-    _maybe_open_browser(host, actual_port, open_browser, initial_profile)
+    if not headless and private_launch(app.state):
+        _announce_launch_link(app.state, host, actual_port, open_browser, initial_profile)
+    else:
+        _maybe_open_browser(host, actual_port, open_browser, initial_profile)
 
     if start_mcp_discovery_after_bind:
         # Desktop `serve`: the ~350ms `mcp` SDK import holds the GIL while the
@@ -1545,6 +1554,8 @@ def _start_server_runtime(
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
+    if headless:  # the JSON-RPC/WS backend: none of the browser surface's handoff routes
+        app.state.ui_surface = "serve"
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())

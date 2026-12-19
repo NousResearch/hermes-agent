@@ -74,6 +74,15 @@ class UserDeviceDescriptor(Params):
     #: cua-driver is installed on this computer, so ``computer_use`` can drive its apps.
     computer_use: bool = False
     app_version: Annotated[str, Field(max_length=64)] = ""
+    #: The agents (profile names) on this backend whose setting the user turned Off in their agent
+    #: settings: their sessions take this declaration as Off (never offered the device, withdrawn if they
+    #: had it). Sent only to a backend whose answer said ``device_bridge_profiles``.
+    off_profiles: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=512)] = []
+    #: The app's saved connection this declaration came over (its registry id, ``local`` for none). Two
+    #: saved connections to one backend share ``device_id`` but each keeps its own per-agent settings, so a
+    #: per-agent Off or On reaches only the sessions that connection serves, on whichever of its sockets.
+    #: Sent only to a backend whose answer said ``device_bridge_connections``.
+    connection_id: Annotated[str, Field(max_length=128)] = ""
 
 
 class UserDeviceOff(Params):
@@ -137,6 +146,12 @@ class ClientCapabilitiesResult(Result):
     project_sessions_paging: bool = False
     #: This backend accepts ``device`` (the user's computer) and sends the ``device.*`` requests.
     device_bridge: bool = False
+    #: This backend reads a device declaration's ``off_profiles``: the setting is per agent. An older one
+    #: refuses the unknown key, so a client sends it only when this is true.
+    device_bridge_profiles: bool = False
+    #: This backend reads a device declaration's ``connection_id`` (per-agent settings are per saved
+    #: connection). One that only says ``device_bridge_profiles`` refuses the key, so it is sent only on this.
+    device_bridge_connections: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

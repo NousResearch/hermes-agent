@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 import asyncio
 import dataclasses
 import inspect
@@ -120,6 +120,8 @@ class GatewayTurnPersistenceMixin:
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
             response = ""
         _intentional_silence = self._is_intentional_silence(agent_result, response)
+        if source.platform == Platform.LOCAL and type(agent_result.get('silenced')) is bool:
+            _intentional_silence = agent_result['silenced']
         # A queued (/queue) chain's TERMINAL turn owns the silence verdict, not the event that
         # opened the chain: an internal follow-up, or a message not addressed to the bot, may go
         # silent; any other human one must not.
@@ -177,6 +179,12 @@ class GatewayTurnPersistenceMixin:
 
         # Normalize empty responses: surface errors, partial failures, and work-without-text.
         # Fix for #18765.
+        if source.platform == Platform.LOCAL:
+            from gateway.reply_delivery import local_silence_verdict
+            local_silent = local_silence_verdict(agent_result, _silence_kind, _silence_reply_expected, candidate=_intentional_silence)
+            if _intentional_silence and not local_silent:
+                response = ''  # a failed marker-only turn needs the ordinary failure explanation
+            _intentional_silence = local_silent
         if not _intentional_silence:
             response = strip_trailing_silence_marker(response)
             # A bot peer gets the model's own words only: the runtime's retry hints and "not
@@ -205,6 +213,23 @@ class GatewayTurnPersistenceMixin:
                     "moved from %s to %s before compression finished",
                     session_key or "?", _run_start_session_id, session_entry.session_id,
                 )
+        if source.platform == Platform.LOCAL:
+            # Settlement/replay must retain the terminal turn's delivery verdict, not
+            # rediscover silence from the raw marker (or refill a transformed empty reply).
+            from gateway.session_results import execution_result
+            from gateway.reply_delivery import settle_local_reply_for_runner
+            await settle_local_reply_for_runner(self, agent_result, _intentional_silence)
+            captured = execution_result.get()
+            if captured is not None and isinstance(captured.get("result"), dict):
+                receipt = captured["result"]
+                receipt['silenced'] = bool(_intentional_silence)
+                if _intentional_silence:
+                    receipt.update(final_response='', pre_transform_response=None)
+                elif cast("GatewayRunner", self)._silence_allowed_for_source(
+                    _silence_source, _silence_kind, _silence_reply_expected, agent_result,
+                ):
+                    # Only eligible receipts drop a closing marker; keep their transform origin.
+                    receipt['final_response'] = strip_trailing_silence_marker(receipt.get('final_response'))
         return response, _intentional_silence, agent_messages
 
     # reasoning_style → (header catalog key, per-line quote prefix for blank / non-blank lines)
@@ -805,11 +830,33 @@ class GatewayTurnPersistenceMixin:
             response = ""
 
         adapter = self._delivery_adapter_for(source)
+        # Realtime supervisor consult: hand the result back to the voice model (it speaks its
+        # own summary) instead of TTS-ing the reply.
+        _rt_consumed = False
+        _rt_controller = self._voice_realtime_controller_for_event(event)  # ty: ignore[missing-attribute]
+        if _rt_controller is not None:
+            try:
+                # A steer interrupts the running consult turn; when the steered follow-up is
+                # drained in-band, ``agent_result`` is the follow-up's (not interrupted) while
+                # ``event.text`` is still the original task — the controller matches both.
+                _rt_consumed = _rt_controller.on_turn_complete(
+                    event.text, response, interrupted=bool(agent_result.get("interrupted")))
+            except Exception:
+                logger.warning("realtime consult completion failed", exc_info=True)
+        if _rt_consumed:
+            # The voice model spoke its own summary. The adapter's auto-TTS would read the full
+            # reply OVER it (classic playback can't be interrupted by voice), and the text posts
+            # to the bound channel only when mirrored.
+            event.voice_reply_consumed = True
+            if self._voice_discord_text_mirror(_rt_controller):  # ty: ignore[missing-attribute]
+                event.voice_text_mirror = True
+            logger.info("[%s] consult reply handed to the realtime voice model (%d chars, text mirror %s)",
+                        source.platform.value, len(response or ""), event.voice_text_mirror)
         # Auto voice reply (TTS audio before the text) unless streaming TTS already delivered audio.
         _streaming_tts_done = adapter is not None and bool(
             getattr(adapter, "_streaming_tts_turn_completed", lambda *_a, **_k: False)(session_key, run_generation)
         )
-        if not _streaming_tts_done and self._should_send_voice_reply(
+        if not _rt_consumed and not _streaming_tts_done and self._should_send_voice_reply(
             event, response, agent_messages, already_sent=bool(agent_result.get("already_sent")),
         ):
             await self._send_voice_reply(event, response)

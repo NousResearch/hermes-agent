@@ -256,8 +256,9 @@ export const frRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Canal de mise à jour de la machine',
         heldBody: (v: string) =>
-          `Cette version est plus récente que la version stable ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version stable.`
+          `Cette version est plus récente que la version ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version.`
       }
     },
     connections: {
@@ -430,7 +431,7 @@ export const frRedesign: RedesignOverlay = {
       fileReadMaxChars: 'Nombre maximal de caractères que l’agent peut lire dans une demande de fichier.',
       'approvals.mode': 'Comment l’agent gère les commandes nécessitant une approbation explicite.',
       'voice.voiceChatMode':
-        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
+        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1.1) écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
       'voice.gptLive.instructions':
         'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). L’agent conserve ses propres instructions système.',
       'display.personality': 'Style par défaut de l’assistant pour les nouvelles discussions.',
@@ -693,6 +694,8 @@ export const frRedesign: RedesignOverlay = {
       grouping: 'Machine et agent',
       aliasHint: 'Seul le nom d’affichage change ; les noms de la machine et de l’agent restent inchangés.'
     },
+    hidePinnedDetails: 'Masquer l’agent et la machine',
+    showPinnedDetails: 'Afficher l’agent et la machine',
     profileRail: 'Barre des agents',
     nav: {
       cron: 'Routines',
@@ -742,6 +745,9 @@ export const frRedesign: RedesignOverlay = {
     placeholderReconnecting: 'Reconnexion à l’agent…',
     voiceEngineChained: 'Reconnaissance vocale + voix de l’agent',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à l’agent)',
+    voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à l’agent)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (duplex intégral, délègue à l’agent)',
     commandDescs: {
       '/export': 'Exporter un agent (configuration, skills, thème) dans une archive partageable',
       '/import': 'Importer une archive d’agent partagée comme nouvel agent',
@@ -846,7 +852,11 @@ export const frRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'La machine sur laquelle ce terminal tournait a été supprimée ; le terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
-      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.'
+      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
+    terminalGatewayTooOldBody:
+      'Le Hermes de cette machine est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody:
+      'Desktop n’a pas pu charger ses machines enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.'
   },
   preview: {
     saveScopeChanged: 'Revenez à la connexion et à l’agent d’origine pour enregistrer ce brouillon.',

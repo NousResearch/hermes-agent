@@ -88,6 +88,19 @@ def _private_directory(path: Path) -> bool:
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077  # windows-footgun: ok — POSIX only
 
 
+def _nothing_listens_at(path: Path) -> bool:
+    """A dead socket refuses connect() (or is ENOENT when hidden); a live listener accepts it."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        try:
+            probe.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return True
+        except OSError:
+            return False
+    return False
+
+
 def _squat_proof_fallback(bind_path: Path) -> Path:
     """Same ``hermes-gw-<hash>/control.sock`` leaf (what clients authenticate through the private
     pointer), under a fresh ``mkdtemp`` root no other user can predict or pre-create."""
@@ -317,9 +330,20 @@ class GatewayControlServer:
             # Our inode-checked cleanup tolerates a mount refusing unlink on close.
             # Before 3.13 asyncio leaves socket cleanup to its caller already.
             cleanup_options = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
-            self._server = await asyncio.start_unix_server(
-                self._handle_connection, path=str(bind_path), **cleanup_options
-            )
+            try:
+                self._server = await asyncio.start_unix_server(
+                    self._handle_connection, path=str(bind_path), **cleanup_options
+                )
+            except OSError as exc:
+                # A Docker Desktop bind mount can hide a stale socket from stat() yet still refuse
+                # bind() (#167097); unlink still works. Replace it only if nothing accepts a connect().
+                if exc.errno != errno.EADDRINUSE or not _nothing_listens_at(bind_path):
+                    raise
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(bind_path)
+                self._server = await asyncio.start_unix_server(
+                    self._handle_connection, path=str(bind_path), **cleanup_options
+                )
         finally:
             os.umask(old_umask)
         with contextlib.suppress(OSError):
@@ -698,8 +722,8 @@ def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
                            timeout: float = 30.0) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
     and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
-    "adapters_rewired", ...}`` or None when no gateway answers / it predates the verb — callers then
-    fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
+    "adapters_rewired", "platforms_restarted", ...}`` or None when no gateway answers / it predates the
+    verb — callers then fall back to the restart hint. Tools and prompt sections of the reloaded plugin still apply next
     session; only handlers go live."""
     params = {"home": str(profile_home or home)}
     return query_gateway_control(home, "reload-plugins", params=params, timeout=timeout)

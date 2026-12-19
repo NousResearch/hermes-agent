@@ -164,6 +164,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 await self._sync_hooks_on_consent_change()
                 # Every gateway: the launch profile's own platforms follow its config/.env too.
                 await self._reconcile_primary_platforms_if_changed()
+                await self._reconcile_cron_scheduler()
                 # A standalone gateway never runs a profile reconcile from the watcher, unless it is the
                 # single-profile boot that starts multiplexing in place for a newly created profile.
                 if self._multiplex_on() or await self._multiplex_for_added_profile():
@@ -172,6 +173,15 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 raise
             except (Exception, ConfigBackendUnavailable):  # a config outage is a SystemExit by design
                 logger.warning("Served-profile reconcile failed; retrying next cycle", exc_info=True)
+
+    async def _reconcile_cron_scheduler(self) -> None:
+        """A second profile on the host moves an external cron provider to the built-in ticker even
+        when this gateway does not multiplex; see ``fall_back_to_builtin_cron``. Best-effort: a
+        failed listing is retried on the next rescan and never blocks the profile reconcile."""
+        from gateway.run_bootstrap import fall_back_to_builtin_cron
+        with _log_suppressed(logging.WARNING, "cron scheduler fallback check failed; retrying next rescan",
+                             exc_info=True):
+            await fall_back_to_builtin_cron(self)
 
     async def _sync_hooks_on_consent_change(self) -> None:
         """Re-sync the shell hooks of each home (launch + served) whose consent allowlist or config
@@ -219,6 +229,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         Returns ``{"added", "removed", "rescanned", "parked", "served_profiles"}``."""
         from gateway.run import MultiplexConfigError
         result: dict[str, Any] = {"added": [], "removed": [], "rescanned": [], "parked": [], "reason": reason}
+        await self._reconcile_cron_scheduler()
         if not self._multiplex_on() and not await self._multiplex_for_added_profile():
             return {**result, "multiplex": False, "served_profiles": self.served_profile_names()}
         if not self._running or self._served_profile_homes is None:
@@ -577,9 +588,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                     await self._bounded_adapter_teardown(adapter, platform, profile=name)
                     self._release_secondary_claims(name, platform, adapter)  # its bot is free once it is down
             finally:
-                # The profile's holds go, but an adapter still tearing down elsewhere (a fatal teardown) keeps its
-                # own while its bot is up, moved out of the (profile, platform) slot a re-serve takes: it blocks
-                # only OTHER profiles, and that teardown's own finally releases it however it ends.
+                # The profile's holds go, but an adapter it did not pop (a fatal teardown, an initial connect) keeps
+                # its own while its bot is up, moved out of the (profile, platform) slot a re-serve takes: it blocks
+                # only OTHER profiles, and its owner's own finally releases it however it ends.
                 held = getattr(self, "_secondary_held_claims", None) or {}
                 for key in [key for key in held if key[0] == name]:
                     owner, claims = held.pop(key)
@@ -786,6 +797,52 @@ def _identity_verb_error(exc: Exception) -> str:
     return f"{name}: {exc}"
 
 
+def _refresh_live_local_policies(runner, profile_dir: Path, profile_store) -> None:
+    """Refresh any cached LocalSessionAdapter policies for *profile_dir* after a live
+    ``migrate-profile-identity`` rekey, serialized behind each session's ``mutation_lock`` on
+    the gateway event loop so a concurrent settings edit is never overwritten."""
+    registry = getattr(runner, "session_authorities", None)
+    authority = registry.for_home(profile_dir) if registry is not None else None
+    if authority is None:
+        return
+    from gateway.config import Platform
+    from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_policy import restore_policy
+    from persistence.core.errors import AuthorityRefusal
+    adapter = local_adapter_map(authority).get(Platform.LOCAL)
+    policies = getattr(adapter, "policies", None)
+    if not policies:
+        return
+
+    def _apply_one(chat_id: str) -> None:
+        if chat_id not in policies:
+            return
+        try:
+            receipt = profile_store.bindings.receipt(chat_id)
+        except (AuthorityRefusal, KeyError):
+            return
+        policies[chat_id] = restore_policy(receipt.policy)
+
+    loop = getattr(runner, "_loop", None)
+    if loop is not None and loop.is_running():
+        sessions = getattr(authority, "sessions", None) or {}
+
+        async def _apply_locked() -> None:
+            for chat_id in list(policies):
+                lock = getattr(sessions.get(chat_id), "mutation_lock", None)
+                if lock is not None:
+                    async with lock:
+                        _apply_one(chat_id)
+                else:
+                    _apply_one(chat_id)
+
+        asyncio.run_coroutine_threadsafe(_apply_locked(), loop).result(timeout=5.0)
+        return
+
+    for chat_id in list(policies):
+        _apply_one(chat_id)
+
+
 def migrate_profile_identity_verb(runner):
     """Build the ``migrate-profile-identity`` control-verb handler for ``hermes profile rename``
     (#111926). The live multiplexer owns the routing index in memory and writes it back
@@ -812,6 +869,7 @@ def migrate_profile_identity_verb(runner):
                 profile_store = open_persistence(scope)
                 acquired.append(profile_store)
                 db_counts["profile"] = profile_store.profile_identity.rekey_profile(old, new).as_dict()
+                _refresh_live_local_policies(runner, scope.profile_dir, profile_store)
             rekeyed = store.rekey_profile_routing(old, new)
             return {"ok": True, "rekeyed": rekeyed, "db": db_counts}
         except Exception as exc:

@@ -1,5 +1,6 @@
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
+import { rendererOsFamily } from '@/lib/platform'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 
 import type { LongFrameBucket } from './desktop-metrics'
@@ -9,6 +10,40 @@ const DAY_MS = 24 * 60 * 60_000
 const RETENTION_MS = 7 * DAY_MS
 const BUCKETS: readonly LongFrameBucket[] = ['50ms_to_100ms', '100ms_to_250ms', '250ms_to_1s', '1s_to_5s', 'gte_5s']
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10)
+
+/** The opening of `tui_gateway/contracts/registry.py::validate_params`' admission refusal for this field. */
+const DESKTOP_OS_ADMISSION_REFUSAL = 'invalid params for shared_metrics.desktop_long_frames: desktop_os:'
+
+/** One finished day's histogram plus the OS this window runs on. A backend predating `desktop_os`
+ *  (native Desktop on an older SSH/URL/Cloud runtime) refuses the whole call at admission (code 4000,
+ *  handler never ran), so the day goes again without it, but only while `stillCurrent()` holds: a
+ *  withdrawal while the refused call was pending purged this report, and it must never be resent.
+ *  Delete once no supported backend predates the field. */
+async function sendLongFrames(requester: SharedMetricsRequester, report: FrameReport, stillCurrent: () => boolean) {
+  const params = {
+    day: report.day,
+    frames: BUCKETS.filter(bucket => (report.frames[bucket] ?? 0) > 0)
+      .map(bucket => ({ bucket, count: report.frames[bucket]! })),
+    visible_ms: report.visibleMs
+  }
+
+  const desktopOs = rendererOsFamily()
+  const send = (body: Record<string, unknown>) => requester<{ recorded?: boolean }>('shared_metrics.desktop_long_frames', body)
+
+  if (!desktopOs) {
+    return send(params)
+  }
+
+  try {
+    return await send({ ...params, desktop_os: desktopOs })
+  } catch (error) {
+    if (error instanceof JsonRpcGatewayError && error.code === 4000 && error.message.startsWith(DESKTOP_OS_ADMISSION_REFUSAL)) {
+      return stillCurrent() ? send(params) : undefined
+    }
+
+    throw error
+  }
+}
 
 interface FrameDay {
   frames: Partial<Record<LongFrameBucket, number>>
@@ -953,12 +988,7 @@ export class DesktopFrameMetrics {
 
         if (report.visibleMs > 0 || Object.values(report.frames).some(count => (count ?? 0) > 0)) {
           try {
-            const result = await requester<{ recorded?: boolean }>('shared_metrics.desktop_long_frames', {
-              day: report.day,
-              frames: BUCKETS.filter(bucket => (report.frames[bucket] ?? 0) > 0)
-                .map(bucket => ({ bucket, count: report.frames[bucket]! })),
-              visible_ms: report.visibleMs
-            })
+            const result = await sendLongFrames(requester, report, () => this.settlement() !== null && current())
 
             if (result?.recorded !== true) {
               return

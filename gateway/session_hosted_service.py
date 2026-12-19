@@ -1,7 +1,7 @@
 """Authority-bound hosted service; no legacy session server is constructed."""
 import asyncio
 import hashlib
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from pathlib import Path
 
 from gateway.session_contract import SessionActor
@@ -10,7 +10,7 @@ from gateway.session_hosted_controls import HostedControls
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
-from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity
+from persistence.gateway.hosted_rooms import HostedOwnerClaim, HostedTaskIdentity, RoomNotFoundError
 from tui_gateway.hosted_room_service import HostedRoomService
 
 # What the Stop of an attempt asks its admitting home after the profile moved: never create, submit or approve.
@@ -42,6 +42,14 @@ def attempt_retired(task, generation):
 def retired_attempt_conflict():
     return AuthorityRefusal('admission_conflict', field='task',
                             detail='the room task no longer runs this attempt')
+
+
+def stale_hosted_task(detail='the room no longer holds this attempt'):
+    """The attempt a queued hosted admission names cannot run any more, on durable evidence only: its
+    task row is gone from the source, or its room was disbanded. Not a security verdict -- a changed payload
+    or a revoked binding stays ``permission_denied``; this one says nothing can ever execute it, so the
+    drain may settle the row and move the member's queue on."""
+    return AuthorityRefusal('stale_hosted_task', field='task', detail=detail)
 
 
 def probe_native_room_owner(store, *, room_id) -> bool:
@@ -85,8 +93,14 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             raise AuthorityRefusal('invalid_params')
         room_id, member, profile = (selector[k] for k in ('room_id', 'member_id', 'profile'))
         owner = self._owner(room_id)
-        self._owned_authority(room_id)
-        room = self._room(room_id)
+        try:
+            self._owned_authority(room_id)
+            room = self._room(room_id)
+        except RoomNotFoundError:
+            if operation != 'execute':
+                raise
+            # A disbanded room is tombstoned for good: a queued turn it dispatched can never run.
+            raise stale_hosted_task('the room was disbanded') from None
         if not any(m['member_id'] == member and m['profile'] == profile
                    and m.get('target', {}).get('kind', 'local') == 'local' for m in room['members']):
             raise AuthorityRefusal('permission_denied')
@@ -104,17 +118,28 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             # The exact attempt is over (deferred, finished, or retried as a newer generation): its
             # queued input can never run. Say so with the committed input, so the target still
             # hard-denies a changed row or owner before letting the member's queue move on.
-            from gateway.hosted_room_driver import get_task
-            with suppress(KeyError, TypeError, ValueError):
-                stored = get_task(self.store, HostedTaskIdentity(**params.get('task')), placement=self.placement)
-                if (stored['identity'].room_id == room_id
-                        and stored['payload'].get('target_member_id', stored['payload']['target_profile']) == member
-                        and stored['payload']['target_profile'] == profile
-                        and attempt_retired(stored, params.get('execution_generation'))):
-                    from gateway.session_hosted_transport import source_attachment_digests
-                    manifest = stored['payload'].get('attachments', [])
-                    return {**result, 'retired': True, 'prompt': stored['payload']['prompt'], 'attachments': manifest,
-                            'attachment_digests': source_attachment_digests(self, member, room_id, manifest)}
+            try:
+                identity = HostedTaskIdentity(**params.get('task'))
+            except (TypeError, ValueError):
+                identity = None
+            same_id = [] if identity is None or identity.room_id != room_id else [
+                t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
+                if t['identity'].task_id == identity.task_id]
+            if identity is not None and identity.room_id == room_id and not same_id:
+                # The source does not hold the attempt at all (its terminal row was pruned). The store
+                # answers that as a TaskConflictError, the same class as a task id rebound to another
+                # turn, so it is read from the room's list instead; a rebound id stays a hard denial.
+                raise stale_hosted_task()
+            stored = next((t for t in same_id if t['identity'] == identity), None)
+            if (stored is not None
+                    and stored['identity'].room_id == room_id
+                    and stored['payload'].get('target_member_id', stored['payload']['target_profile']) == member
+                    and stored['payload']['target_profile'] == profile
+                    and attempt_retired(stored, params.get('execution_generation'))):
+                from gateway.session_hosted_transport import source_attachment_digests
+                manifest = stored['payload'].get('attachments', [])
+                return {**result, 'retired': True, 'prompt': stored['payload']['prompt'], 'attachments': manifest,
+                        'attachment_digests': source_attachment_digests(self, member, room_id, manifest)}
         if operation in {'submit', 'execute', 'attachment'}:
             matches = [t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
                        if asdict(t['identity']) == params.get('task')
@@ -276,11 +301,24 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             owner = self._owner(identity.room_id)
             if not same_owner(owner, row['principal_id']):
                 raise ValueError('foreign owner')
-            room = self._room(identity.room_id)
-            task = next(t for t in list_tasks(self.store, placement=self.placement, room_id=identity.room_id)
-                        if t['identity'] == identity)
-            rpc = self._resolve_member_transport(HostedRoomBinding(identity.room_id,
-                room['authority_gateway_id'], room['authority_epoch']), task)
+            try:
+                room = self._room(identity.room_id)
+            except RoomNotFoundError:  # disbanded (tombstoned for good): nothing can run this turn
+                raise stale_hosted_task('the room was disbanded') from None
+            same_id = [t for t in list_tasks(self.store, placement=self.placement, room_id=identity.room_id)
+                       if t['identity'].task_id == identity.task_id]
+            if not same_id:
+                # The room no longer holds the attempt (a pruned terminal task): nothing can run it.
+                raise stale_hosted_task()
+            task = next(t for t in same_id if t['identity'] == identity)  # a rebound id stays a hard denial
+            # A member home missing from the roster is NOT proof the attempt is dead: a profile being
+            # retired or handed off is briefly unserved, and its queued turn must survive that
+            # (permission_denied pauses the FIFO; only durable evidence above settles it).
+            try:
+                rpc = self._resolve_member_transport(HostedRoomBinding(identity.room_id,
+                    room['authority_gateway_id'], room['authority_epoch']), task)
+            except AuthorityRefusal as exc:
+                raise AuthorityRefusal('permission_denied') from exc
             if (getattr(rpc, 'ref', None) != ref
                     or row['payload'] != committed_submission_payload(rpc, task['payload']['prompt'], task['payload'].get('attachments'))):
                 raise ValueError('changed hosted binding')
@@ -288,6 +326,8 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             # A retired attempt still needs a seated, served member: only the attempt check is skipped.
             if rpc.authorizer('execute', None if retired else identity, None if retired else generation) is not True:
                 raise ValueError('changed hosted binding')
+        except AuthorityRefusal:
+            raise
         except (ValueError, TypeError, KeyError, StopIteration) as exc:
             raise AuthorityRefusal('permission_denied') from exc
         if retired:
@@ -295,7 +335,9 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
         return task
 
     def approve(self, *, session_id, request_id, choice):
-        rpc = next((r for r in self.member_rpcs.values() if r.ref.session_id == session_id), None)
+        # A cross-profile owner transport has no ref until create/resume/resolve_exact; skip it.
+        rpc = next((r for r in self.member_rpcs.values()
+                    if getattr(getattr(r, 'ref', None), 'session_id', None) == session_id), None)
         if rpc is None:
             raise AuthorityRefusal('permission_denied')
         return rpc.approve(session_id=session_id, request_id=request_id, choice=choice)

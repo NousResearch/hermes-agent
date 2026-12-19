@@ -24,12 +24,14 @@ interface PortalComposerHostProps {
   composing: boolean
   conversation: {
     levelStore: ReadableAtom<number>
+    micLevelStore: ReadableAtom<number>
     muted: boolean
     end: () => Promise<void> | void
     start: () => Promise<void> | void
     stopTurn: () => void
     toggleMute: () => void
     status: ConversationStatus
+    wordsStore: ReadableAtom<string>
   }
   conversationActive: boolean
   dictate: () => void
@@ -76,12 +78,14 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       conversation={{
         active: props.conversationActive,
         levelStore: props.conversation.levelStore,
+        micLevelStore: props.conversation.micLevelStore,
         muted: props.conversation.muted,
         onEnd: props.onEndConversation,
         onStart: props.onStartConversation,
         onStopTurn: props.conversation.stopTurn,
         onToggleMute: props.conversation.toggleMute,
-        status: props.conversation.status
+        status: props.conversation.status,
+        wordsStore: props.conversation.wordsStore
       }}
       dictation={{
         activity: props.voiceActivityState,

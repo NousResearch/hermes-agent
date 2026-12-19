@@ -1,5 +1,6 @@
 import { isGatewayReauthRequired, resolveGatewayWsUrl } from '@hermes/shared'
 
+import type { GatewayDialTarget } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
@@ -86,6 +87,10 @@ export interface Secondary {
   /** Consecutive automatic dials that stalled (slot wait / dial timeout)
    *  rather than failing fast; see SECONDARY_STALLED_DIAL_BUDGET. */
   stalledDials: number
+  /** Consecutive stall parkings since the last open; paces the keeper's slow retry. */
+  stallParks: number
+  /** When the keeper may retry a stall-parked scope; null when not stall-parked. */
+  stallRetryAt: null | number
   reconnecting: boolean
   /** A material connection edit is waiting for live owners to drain. */
   pendingConnectionRedial: boolean
@@ -249,3 +254,8 @@ export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>):
     dismissNotification(prompt)
   }
 }
+
+/** What a secondary declares for: its descriptor under the connection id its requests are tagged with (a legacy
+ *  profile route's descriptor may name a registry connection the app does not judge them as). */
+export const secondaryDialTarget = (entry: Pick<Secondary, 'connection' | 'connectionId'>): GatewayDialTarget | null =>
+  entry.connection && { ...entry.connection, connectionId: entry.connectionId ?? undefined }

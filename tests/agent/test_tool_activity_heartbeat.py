@@ -96,12 +96,37 @@ def _make_agent(monkeypatch):
     return stub
 
 
-def _slow_execute(delay: float = 0.25):
+def _slow_execute(delay: float):
     def _execute(next_args):
         time.sleep(delay)
         return json.dumps({"ok": True})
 
     return _execute
+
+
+class _HeartbeatProbe:
+    """Records ``_touch_activity`` labels; ``run_until_heartbeats`` is a tool body that stays
+    in flight until the heartbeat has stamped ``count`` times, so the test never bets on how
+    many intervals a fixed sleep spans on a preempted runner."""
+
+    def __init__(self, count: int = 2):
+        self.labels: list = []
+        self.in_flight_heartbeats = 0
+        self._count = count
+        self._seen = threading.Event()
+
+    def touch(self, desc):
+        self.labels.append(desc)
+        if self.heartbeats() >= self._count:
+            self._seen.set()
+
+    def heartbeats(self) -> int:
+        return sum(d.startswith("tool running:") for d in self.labels)
+
+    def run_until_heartbeats(self, result: str) -> str:
+        assert self._seen.wait(10), f"heartbeat never stamped mid-call: {self.labels}"
+        self.in_flight_heartbeats = self.heartbeats()
+        return result
 
 
 def test_heartbeat_touches_periodically_and_stops():
@@ -151,8 +176,8 @@ def test_slow_tool_call_refreshes_activity_during_execution(monkeypatch):
     agent._tool_guardrails = MagicMock(
         before_call=lambda name, args: MagicMock(allows_execution=True)
     )
-    touches: list = []
-    agent._touch_activity = lambda desc: touches.append(time.time())
+    probe = _HeartbeatProbe()
+    agent._touch_activity = probe.touch
 
     result = te._run_agent_tool_execution_middleware(
         agent,
@@ -160,16 +185,14 @@ def test_slow_tool_call_refreshes_activity_during_execution(monkeypatch):
         function_args={"command": "true"},
         effective_task_id="task",
         tool_call_id="tc1",
-        execute=_slow_execute(delay=0.25),
+        execute=lambda next_args: probe.run_until_heartbeats(json.dumps({"ok": True})),
         display_index=1,
     )
 
     assert json.loads(result.result) == {"ok": True}
-
-    # Start stamp + at least one heartbeat mid-call (0.25s run, 0.05s cadence).
-    assert len(touches) >= 3, f"expected mid-call heartbeats, got {len(touches)}"
-    spread = touches[-1] - touches[0]
-    assert spread >= 0.15, f"touches not spread across the call: {spread:.3f}s"
+    # The stamps landed while the call was still in flight, labelled for the running tool.
+    assert probe.in_flight_heartbeats >= 2, probe.labels
+    assert "tool running: terminal" in probe.labels
 
 
 def test_fast_tool_call_does_not_leave_stray_heartbeat(monkeypatch):
@@ -243,8 +266,8 @@ def test_concurrent_tool_call_heartbeat(monkeypatch):
     agent._tool_guardrails = MagicMock(
         before_call=lambda name, args: MagicMock(allows_execution=True)
     )
-    touches: list = []
-    agent._touch_activity = lambda desc: touches.append(time.time())
+    probe = _HeartbeatProbe()
+    agent._touch_activity = probe.touch
 
     agent._execute_tool_calls_concurrent = (
         __import__("run_agent").AIAgent._execute_tool_calls_concurrent.__get__(agent)
@@ -261,8 +284,7 @@ def test_concurrent_tool_call_heartbeat(monkeypatch):
             self.tool_calls = tool_calls
 
     def _invoke(name, *a, **kw):
-        time.sleep(0.25)
-        return json.dumps({"ok": name})
+        return probe.run_until_heartbeats(json.dumps({"ok": name}))
 
     agent._invoke_tool = MagicMock(side_effect=_invoke)
 
@@ -270,7 +292,8 @@ def test_concurrent_tool_call_heartbeat(monkeypatch):
     messages: list = []
     agent._execute_tool_calls_concurrent(msg, messages, "task")
 
-    assert len(touches) >= 3, f"expected mid-call heartbeats, got {len(touches)}"
+    assert probe.in_flight_heartbeats >= 2, probe.labels
+    assert "tool running: tool_a" in probe.labels
 
 
 def test_heartbeat_exits_once_worker_tid_is_interrupted():

@@ -313,8 +313,9 @@ test('Portal Webapp backend update wait flow: pre-flight, waiting, open chat, tr
       await expect(page.getByText('Update didn’t finish')).toHaveCount(0)
 
       // 7) Restart update from About -> pre-flight warning also protects Settings -> About; start then confirm Force stop.
-      await expect(page.getByRole('button', { name: 'Update now' })).toBeVisible({ timeout: 30_000 })
-      await page.getByRole('button', { name: 'Update now' }).click()
+      // The host's row on About carries its own Update.
+      await expect(page.getByRole('button', { exact: true, name: 'Update' })).toBeVisible({ timeout: 30_000 })
+      await page.getByRole('button', { exact: true, name: 'Update' }).click()
       await expect(dialog.getByTestId('backend-update-preflight')).toBeVisible({ timeout: 30_000 })
       await dialog.getByRole('button', { name: 'Update when idle' }).click()
       await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 30_000 })
@@ -386,6 +387,20 @@ test('Portal Webapp backend update waiting pill stays visible when /api/status r
           status: upstream.status()
         })
       })
+      // The pill's last fallback is the gateway's own running version from /api/health
+      // (the bridge's backendVersion). A tagless checkout reports `git.<sha>` there, a
+      // tagged one `X.Y.Z+N`; pin it so each step below chooses which source is known.
+      let healthVersion = '0.23.6+12'
+      await page.route('**/api/health*', async route => {
+        const upstream = await route.fetch()
+        const body = (await upstream.json()) as Record<string, unknown>
+
+        await route.fulfill({
+          body: JSON.stringify({ ...body, displayVersion: healthVersion, version: healthVersion }),
+          contentType: 'application/json',
+          status: upstream.status()
+        })
+      })
       await installBackendUpdateRoutes(page, state)
 
       await page.goto(webappLaunchLink(sandbox))
@@ -407,7 +422,8 @@ test('Portal Webapp backend update waiting pill stays visible when /api/status r
       await dialog.getByRole('button', { name: 'Continue in background' }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15_000 })
 
-      // 1) Falls back to /api/hermes/update/check current_version while /api/status says "unknown".
+      // 1) Falls back to /api/hermes/update/check current_version while /api/status says "unknown"
+      //    (ahead of the /api/health version, which is known too).
       const waitingPill = page.getByRole('button', { name: /backend .*waiting · 1/i })
       await expect(waitingPill).toBeVisible({ timeout: 15_000 })
       await expect(waitingPill).toContainText('backend v0.23.6+10 · waiting · 1')
@@ -417,8 +433,22 @@ test('Portal Webapp backend update waiting pill stays visible when /api/status r
       await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15_000 })
 
       // 2) Reload rejoin when BOTH /api/status and /api/hermes/update/check report "unknown":
-      //    pill stays visible without a version string and still reopens the waiting dialog.
+      //    the pill falls back to the gateway's running version from /api/health.
       state.checkVersion = 'unknown'
+      await page.reload()
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+
+      await expect(waitingPill).toBeVisible({ timeout: 30_000 })
+      await expect(waitingPill).toContainText('backend v0.23.6+12 · waiting · 1')
+      await waitingPill.click()
+      await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 15_000 })
+      await dialog.getByRole('button', { name: 'Continue in background' }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15_000 })
+
+      // 3) Reload rejoin when every source (/api/status, update check, /api/health) reports
+      //    "unknown": pill stays visible without a version string and still reopens the dialog.
+      healthVersion = 'unknown'
       await page.reload()
       await expect(composer(page)).toBeVisible({ timeout: 120_000 })
       await expect(page.getByRole('dialog')).toHaveCount(0)

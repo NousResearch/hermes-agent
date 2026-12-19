@@ -44,3 +44,32 @@ export function bumpBotOpenGeneration() {
 
   return ++botOpenGeneration
 }
+
+/** A Webapp session pop-out pinned to a relayed saved gateway (`?win=secondary&connectionId=<id>`).
+ *  It reaches only that gateway through the hub's /api/relay/<id>; work that sweeps every
+ *  gateway (the bot relay, the group-chat mirror) stays with the opener tab. Native Electron
+ *  secondary windows are not this window. */
+export function isRelayedBrowserSecondaryWindow(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false
+  }
+
+  const globals = window as Window & {
+    __HERMES_AUTH_REQUIRED__?: boolean
+    __HERMES_UI_SURFACE__?: string
+    hermesDesktop?: unknown
+  }
+
+  const isBrowserHost =
+    document.documentElement?.dataset?.hermesDesktopHost === 'browser' ||
+    (!globals.hermesDesktop && (globals.__HERMES_AUTH_REQUIRED__ === true || globals.__HERMES_UI_SURFACE__ === 'webapp'))
+
+  if (!isBrowserHost) {
+    return false
+  }
+
+  const params = new URLSearchParams(window.location.search)
+  const connectionId = params.get('connectionId')?.trim()
+
+  return params.get('win') === 'secondary' && Boolean(connectionId && connectionId !== 'local')
+}

@@ -250,9 +250,9 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
     staging = P._HomeLayer()
     token = P._REGISTRATION_TARGET.set(staging)
     try:
-        # In-process code (including a hosted plugin's in-process profiles) reads the frozen copy; the plugin
-        # host keeps the installed path, the stable key of its extraction cache.
-        P._import_user_module(plugin_dir, source, module_name, code_dir=_snapshot(plugin_dir, module_name))
+        # In-process code reads the frozen copy, made only on that path; the plugin host keeps the installed
+        # path, the stable key of its extraction cache.
+        P._import_user_module(plugin_dir, source, module_name, code_dir=lambda: _snapshot(plugin_dir, module_name))
     except OSError as exc:  # the frozen copy could not be made: keep serving the previous version
         logger.warning("Could not stage provider plugin %s: %s", plugin_dir.name, exc)
         staging.errors[plugin_dir.name] = f"{type(exc).__name__}: {exc}"
@@ -262,7 +262,11 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
         if module_name in sys.modules:
             _completed[module_name] = (sys.modules[module_name], staging)
         _publish(layer, base_name, module_name, fingerprint, staging, replacing=live is not None)
-        layer.errors.pop(plugin_dir.name, None)
+        # A hosted plugin can load with one of its profiles refused (plugins.isolation: host): that reason stays.
+        if refused := staging.errors.get(plugin_dir.name):
+            layer.errors[plugin_dir.name] = refused
+        else:
+            layer.errors.pop(plugin_dir.name, None)
         if live is not None:
             logger.info("Provider plugin %s changed on disk; new sessions use the updated version",
                         plugin_dir.name)

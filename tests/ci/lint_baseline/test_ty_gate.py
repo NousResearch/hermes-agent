@@ -70,6 +70,12 @@ def test_linked_interpreters_share_the_base_but_still_check_each_head(tmp_path, 
 
     _isolate_ty_config(tmp_path, monkeypatch)
     repo, base = _init_repo(tmp_path)
+    (repo / "pkg/existing.py").write_text('x: int = "existing"\n', encoding="utf-8")
+    _git(repo, "commit", "-qam", "existing error")
+    base = _git(repo, "rev-parse", "HEAD")
+    ignore = tmp_path / "git" / "ignore"
+    ignore.parent.mkdir(exist_ok=True)
+    ignore.write_text("existing.py\n", encoding="utf-8")
     sibling = tmp_path / "other"
     _git(repo, "worktree", "add", "--detach", str(sibling), base)
     env = {**os.environ, "PATH": str(Path(find_ty_bin()).parent) + os.pathsep + os.environ["PATH"]}
@@ -87,6 +93,15 @@ def test_linked_interpreters_share_the_base_but_still_check_each_head(tmp_path, 
         assert result.returncode == expected, (result.stdout, result.stderr)
         reports.append(cache.stat())
     assert os.path.samestat(*reports)
+
+    # Removing an external ignore rule exposes an existing diagnostic on both sides.
+    ignore.unlink()
+    (sibling / "pkg/mod.py").write_text("x: int = 2\n", encoding="utf-8")
+    result = subprocess.run(
+        [str(sibling / ".venv/bin/python"), lint_baseline.__file__, "--repo", str(sibling), "ty-gate", "--base", base],
+        cwd=sibling, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
 
 
 def test_local_gate_bypasses_warm_cache_with_external_ty_settings(tmp_path, monkeypatch):

@@ -144,6 +144,12 @@ const IPV6_BLOCKED_RANGES: readonly (readonly [bigint, bigint, string])[] = [
   [0x00000000000000000000000000000001n, 0x00000000000000000000000000000001n, 'loopback'], // ::1
   [0x00000000000000000000000000000000n, 0x000000000000000000000000ffffffffn, 'ipv4-compatible'], // ::a.b.c.d (deprecated)
   [0x01000000000000000000000000000000n, 0x0100000000000000ffffffffffffffffn, 'discard'], // 100::/64
+  // Blocks that deliver to an address the literal does not show, whole: which RFC 6052 prefix length
+  // a local-use NAT64 network uses is not visible in the address, and Teredo obfuscates its client.
+  [0x0064ff9b000100000000000000000000n, 0x0064ff9b0001ffffffffffffffffffffn, 'nat64-local'], // 64:ff9b:1::/48 (RFC 8215)
+  [0x20010000000000000000000000000000n, 0x20010000ffffffffffffffffffffffffn, 'teredo'], // 2001::/32 (RFC 4380)
+  [0x20010002000000000000000000000000n, 0x200100020000ffffffffffffffffffffn, 'benchmark'], // 2001:2::/48
+  [0x20010020000000000000000000000000n, 0x2001002fffffffffffffffffffffffffn, 'reserved'], // 2001:20::/28 ORCHIDv2
   [0xfe800000000000000000000000000000n, 0xfebfffffffffffffffffffffffffffffn, 'link-local'], // fe80::/10
   [0xfec00000000000000000000000000000n, 0xfeffffffffffffffffffffffffffffffn, 'private'], // fec0::/10 site-local (deprecated)
   [0xfc000000000000000000000000000000n, 0xfdffffffffffffffffffffffffffffffn, 'private'], // fc00::/7 ULA

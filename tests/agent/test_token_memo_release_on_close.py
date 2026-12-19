@@ -168,3 +168,38 @@ def test_estimate_tracks_new_provider_carrier_declarations(monkeypatch):
     warm = estimate_messages_tokens_rough(json.loads(json.dumps(rows)))
     _MSG_TOKENS_CACHE.clear()
     assert warm == estimate_messages_tokens_rough(rows) < before
+
+
+def test_in_flight_estimate_does_not_repin_after_agent_retires():
+    from agent.model_metadata_token_memo import MemoPins, message_fingerprint, remember_message_tokens
+    from agent.subagent_lifecycle import bind_subagent_parent
+
+    _MSG_TOKENS_CACHE.clear()
+    agent = _closing_agent([])
+    ephemeral = "in-flight prompt " * 100
+    pins = MemoPins()
+    key = (("home", 1), message_fingerprint({"role": "system", "content": ephemeral}, pins))
+    with bind_subagent_parent(agent):
+        agent.close()  # retirement lands while the estimate is between lookup and remember
+        remember_message_tokens(key, (pins, 42, 0))
+    assert id(ephemeral) not in _pinned_ids()
+
+
+def test_compaction_eviction_keeps_live_sibling_owned_entries():
+    from agent.model_metadata_token_memo import forget_message_token_memo
+    from agent.subagent_lifecycle import bind_subagent_parent
+
+    _MSG_TOKENS_CACHE.clear()
+    shared = "shared conversation body " * 50
+    sibling = _closing_agent([])
+    compacting = _closing_agent([])
+    with bind_subagent_parent(sibling):
+        estimate_messages_tokens_rough([{"role": "user", "content": shared}])
+    with bind_subagent_parent(compacting):
+        mine = shared.encode().decode() + " extra"
+        estimate_messages_tokens_rough([{"role": "user", "content": mine}])
+        forget_message_token_memo([{"role": "user", "content": shared}, {"role": "user", "content": mine}])
+    assert id(shared) in _pinned_ids()
+    assert id(mine) not in _pinned_ids()
+    sibling.close()
+    compacting.close()

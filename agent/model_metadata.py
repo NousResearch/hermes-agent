@@ -2339,7 +2339,7 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
     ]
 
 
-def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str, int] | None = None) -> int:
+def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str, int]) -> int:
     """Text tokens + images x ``image_cost``; the memo holds text and image COUNT so a recalibrated
     per-image price re-prices cached rows without invalidating them."""
     def _compute() -> tuple[int, int]:
@@ -2347,13 +2347,10 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str,
     replay = codex_reasoning_replay_tokens(msg)  # stamp lives in display_metadata, outside the memo key
     try:
         pins = MemoPins()
-        # Persistence-only fields must not change the memo key.
-        key = message_fingerprint(
-            without_persistence_fields(msg) if type(msg) is dict else msg, pins)
-        if scope is None:
-            from providers import bound_registry_key
-            scope = bound_registry_key()
-        key = (scope, key)
+        # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate:
+        # keep them out of the key so stamping them neither costs a walk nor misses the memo.
+        key = (scope, message_fingerprint(
+            without_persistence_fields(msg) if type(msg) is dict else msg, pins))
         cached = lookup_message_tokens(key)
     except Exception:
         text, images = _compute()

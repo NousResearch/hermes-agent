@@ -44,6 +44,7 @@ from cron.jobs import (
     trigger_job,
     update_job)
 from cron.constants import NOT_RUNNABLE_ERROR
+from cron.delivery_outcome import delivery_error_is_current
 from cron.extra_fire import release_unstarted_manual_claim
 from cron.prompt_scan import _scan_cron_prompt
 from cron.job_args import (
@@ -235,8 +236,12 @@ def _manual_run_delivery_note(deliver: str, refreshed: dict[str, Any]) -> str:
     # Queued runs preserve the previous delivery error until the gateway settles them.
     if refreshed.get("last_status") == "delivery_queued":
         return " (output queued for delivery; completion unverified, do not resend)"
-    err = str(refreshed.get("last_delivery_error") or "").strip()
+    # A silent manual run keeps the previous send's error (sticky field); that is history.
+    err = str(refreshed.get("last_delivery_error") or "").strip() if delivery_error_is_current(refreshed) else ""
     if not err:
+        # A silent run ([SILENT], no_change, empty/gated) sends nothing, so never claim delivery.
+        if refreshed.get("last_run_silent"):
+            return " (run was silent; no output was produced, nothing was delivered)"
         if refreshed.get("last_delivery_queued"):
             return " (output queued for Bot Chat; completion unverified, do not resend)"
         return " (output was delivered there by the job itself)"

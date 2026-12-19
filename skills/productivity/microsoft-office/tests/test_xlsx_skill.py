@@ -588,3 +588,21 @@ def test_recalc_reports_json_both_ways(tmp_path):
     formulas = json.loads(run("xlsx_read.py", out, "--formulas").stdout)
     entry = formulas["formulas"][0]
     assert entry["formula"] == "=SUM(A1:A2)" and entry["cached"] == 5
+
+
+@pytest.mark.parametrize(("encoding", "options"), [
+    ("utf-8-sig", ()),
+    ("utf-8", ()),
+    ("cp1252", ("--encoding", "cp1252")),
+])
+def test_csv_to_xlsx_preserves_header_text(tmp_path, encoding, options):
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output.xlsx"
+    source.write_bytes("Café,Count\nParis,5\n".encode(encoding))
+
+    run("csv_to_xlsx.py", source, output, *options)
+
+    sheet = load_workbook(output)["Sheet1"]
+    assert sheet["A1"].value == "Café"
+    assert sheet["B1"].value == "Count"
+    assert sheet["B2"].value == 5

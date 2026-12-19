@@ -2,15 +2,7 @@ name: hermes-lang-sv
 repo: https://github.com/Norin-Media/hermes-lang-sv
 sha: e48929a161108bf88462a92b2a2b9146207a1618
 title: "Swedish (Svenska) Language Pack"
-description: >-
-  Swedish (Svenska) language pack for Hermes Agent 1.0.5 — full UI translation across every pluggable surface:
-  Core (CLI, gateway, approvals, tips: 3,592/3,592 keys), Ink TUI (1,471/1,471 keys), and Desktop/Webapp
-  including all 33 redesigned-shell redesign.* copy modules (7,650 YAML + 11 JS array/plural/branch entries =
-  7,661/7,661 keys; 12,724/12,724 total). Verified with hermes plugins validate.
-  Disclosure — text-only YAML catalogs plus a minimal Desktop SDK plugin.js (97 lines) that only calls
-  ctx.i18n.registerAppLocale('sv', ...) for array placeholders, plural forms, and boolean-branch voice status
-  messages (no network, file access, DOM access, credentials, or telemetry); registering the pack never changes
-  display.language, the user opts in via config or the language switcher.
+description: "Swedish (Svenska) UI translations for Hermes Agent 1.0.5, covering Core, Ink TUI, Desktop and Webapp. Disclosure — text-only YAML catalogs plus a minimal Desktop SDK plugin.js (97 lines) that only calls ctx.i18n.registerAppLocale('sv', ...) for array placeholders, plural forms, and boolean-branch voice status messages (no network, file access, DOM access, credentials, or telemetry); registering the pack never changes display.language, the user opts in via config or the language switcher. Some messages may fall back to English."
 maintainer: Norin-Media
 tier: community
 category: general

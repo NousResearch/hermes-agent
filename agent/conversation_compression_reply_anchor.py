@@ -11,14 +11,19 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal, Optional
 
+from agent.model_metadata import estimate_messages_tokens_rough
 from session_rules.turns import (
+    MODEL_ONLY_DISPLAY_METADATA_KEY,
+    _is_codex_interim,
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
+    drop_stale_api_content,
     is_compaction_summary_message,
+    message_uid_or_none,
+    record_absorbed_message,
     tool_call_id_variants,
     tool_result_id_variants,
 )
-from agent.model_metadata import estimate_messages_tokens_rough
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +116,7 @@ def _reply_turn_start_candidates(
         if role not in ("assistant", "tool") or is_summary(msg):
             break
         if role == "assistant":
-            if messages[i + 1].get("role") == "assistant":
+            if messages[i + 1].get("role") == "assistant" or msg.get("display_kind") == "hidden":
                 break
             if _message_text(msg).strip():
                 starts.insert(0, i)
@@ -124,6 +129,8 @@ def _row_matches_original(candidate: Any, orig_row: dict, *, reused_ids: frozens
 
     orig_role = orig_row.get("role")
     if not isinstance(candidate, dict) or candidate.get("role") != orig_role:
+        return False
+    if orig_row.get("display_kind") != "hidden" and candidate.get("display_kind") == "hidden":
         return False
     # Unwrap a merged summary handoff so a tail row that absorbed the summary counts as present.
     unwrapped = _strip_context_summary_handoff_message(candidate)
@@ -183,17 +190,19 @@ def _slot_allows_slice(compressed: list, index: int, anchors: list[dict]) -> boo
     return not (anchors[-1].get("role") == "assistant" and right_role == "assistant")
 
 
-def _log_skip_reason(reason: Optional[str], session_id: Optional[str]) -> None:
+def _log_skip_reason(reason: Optional[str], session_id: Optional[str], *, reply_uid: str = "none") -> None:
     sid = session_id or "none"
     if reason == "reused_ids":
         logger.warning(
             "Compression: engine folded away the just-delivered assistant reply and the surviving tool "
-            "rounds reuse tool-call ids, so its slot cannot be located; not reinserting it (session=%s).", sid,
+            "rounds reuse tool-call ids, so its slot cannot be located; not reinserting it "
+            "(session=%s, reply=%s, neighbour=tool_call).", sid, reply_uid,
         )
     elif reason == "alternation":
         logger.warning(
             "Compression: engine folded away the just-delivered assistant reply and left a non-matching "
-            "assistant row at its slot; not reinserting it to keep strict role alternation (session=%s).", sid,
+            "assistant row at its slot; not reinserting it to keep strict role alternation "
+            "(session=%s, reply=%s).", sid, reply_uid,
         )
     elif reason == "shrink":
         logger.info(
@@ -205,14 +214,17 @@ def _log_skip_reason(reason: Optional[str], session_id: Optional[str]) -> None:
 def _insert_missing_reply_slice(
     original_messages: list, compressed: list, start: int, end: int, *,
     reused_ids: frozenset, rough_in: int, session_id: Optional[str], min_pos: int = 0,
+    can_absorb: bool = False, older_end: Optional[int] = None,
 ) -> list[dict]:
     """Reinsert the earliest valid, shrink-safe suffix of ``original_messages[start:end]``."""
     from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.conversation_compression import _message_text
 
+    reply_row = original_messages[end - 1]
+    reply_uid = message_uid_or_none(reply_row) or "none"
     index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids, min_pos=min_pos)
     if index is None:
-        _log_skip_reason("reused_ids", session_id)
+        _log_skip_reason("reused_ids", session_id, reply_uid=reply_uid)
         return []
     compressed_has_reused = bool(reused_ids) and any(
         isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed
@@ -221,6 +233,7 @@ def _insert_missing_reply_slice(
         i for i in range(start, end)
         if isinstance(original_messages[i], dict)
         and original_messages[i].get("role") == "assistant"
+        and original_messages[i].get("display_kind") != "hidden"
         and _message_text(original_messages[i]).strip()
     ]
     skip_reason: Optional[str] = None
@@ -236,17 +249,26 @@ def _insert_missing_reply_slice(
         if not _slot_allows_slice(compressed, index, anchors):
             skip_reason = "alternation"
             continue
-        rough_out = estimate_messages_tokens_rough(compressed)
-        if rough_out < rough_in < rough_out + estimate_messages_tokens_rough(anchors):
+        if _reply_would_block_shrinking(rough_in, compressed, anchors):
             skip_reason = "shrink"
             continue
         for anchor in anchors:
             anchor[_DB_PERSISTED_MARKER] = True
         compressed[index:index] = anchors
         if cand_start > start and skip_reason:
-            _log_skip_reason(skip_reason, session_id)
+            _log_skip_reason(skip_reason, session_id, reply_uid=reply_uid)
         return anchors
-    _log_skip_reason(skip_reason, session_id)
+    if (
+        can_absorb
+        and skip_reason == "alternation"
+        and _absorb_into_assistant_neighbour(
+            original_messages, compressed, index, end - 1, _message_text(reply_row).strip(),
+            rough_in=rough_in, older_end=older_end if older_end is not None else end - 1,
+            session_id=session_id,
+        )
+    ):
+        return []
+    _log_skip_reason(skip_reason, session_id, reply_uid=reply_uid)
     return []
 
 
@@ -259,6 +281,9 @@ def _ensure_compressed_keeps_last_assistant_reply(
     so an engine folding away earlier visible rows of the just-delivered turn cannot silently drop them from the
     active set. Runs FIRST at the commit boundary, enforces strict role alternation, atomic tool groups, and the
     commit-site shrink guard (falling back to a later visible suffix when the full turn would prevent shrinking).
+    When the only slot for the final reply sits adjacent to an older assistant reply kept by the engine, the row is
+    never added as a peer (strict alternation beats recovery) and its delivered text is merged into that older row
+    instead (``_absorb_into_assistant_neighbour``, #144546).
 
     Returns the list of exact dicts placed into ``compressed`` (the caller names them as carried rows at commit),
     or ``None`` when nothing was reinserted.
@@ -269,6 +294,9 @@ def _ensure_compressed_keeps_last_assistant_reply(
     for i in range(len(original_messages) - 1, -1, -1):
         message = original_messages[i]
         if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        # A muted diagnostic can persist nonempty assistant text that nobody was shown.
+        if message.get("display_kind") == "hidden":
             continue
         if message.get("tool_calls") or is_compaction_summary_message(message):
             continue
@@ -302,6 +330,7 @@ def _ensure_compressed_keeps_last_assistant_reply(
         if any(
             isinstance(original_messages[j], dict)
             and original_messages[j].get("role") == "assistant"
+            and original_messages[j].get("display_kind") != "hidden"
             and _message_text(original_messages[j]).strip()
             for j in range(pos, run_end)
         ):
@@ -316,10 +345,154 @@ def _ensure_compressed_keeps_last_assistant_reply(
         added = _insert_missing_reply_slice(
             original_messages, compressed, run_start, run_end,
             reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
+            can_absorb=(run_end - 1 == span_end), older_end=span_start,
         )
         if added:
             reinserted = [*added, *reinserted]
     return reinserted or None
+
+
+def _absorb_into_assistant_neighbour(
+    original_messages: list, compressed: list, index: int, reply_pos: int, reply_text: str,
+    *, rough_in: int, older_end: int, session_id: Optional[str] = None,
+) -> bool:
+    """Carry the delivered reply INSIDE the assistant row that took its slot (#144546).
+
+    The slot cannot hold the reply as a peer row: an assistant neighbour would make the compacted
+    transcript assistant;assistant, and strict alternation is the invariant every provider path
+    relies on. Dropping the reply instead loses text the user has already read, so the ONE row that
+    can safely absorb it does: an OLDER reply the engine kept, sitting just before the slot, with
+    the delivered text appended (the reply is the newest visible assistant row of the original
+    transcript, so it belongs after that row). Row count, role shapes and chronology are unchanged.
+
+    The neighbour must be an older reply in fact, not just by role: its visible text has to match an
+    assistant row that precedes the reply in ``original_messages``. That is what keeps the compaction
+    handoff row (the engine's summary standing in for the whole folded region) and any engine-invented
+    text out of this path — folding a reply into the summary would rewrite the handoff itself.
+
+    Not mergeable, and logged as before: a tool-call neighbour (that row owns an atomic call group,
+    and it can sit on either side of the slot), a compaction summary row, a hidden diagnostic row,
+    and an assistant neighbour on the FOLLOWING side (nothing after the slot is older than the reply).
+    The no-growth pre-check applies here too, charged what the merge adds to that row: a compaction
+    that stops shrinking is refused at the commit site.
+
+    The merge lands on a copy that replaces the neighbour in ``compressed``: an engine's kept row can be
+    the live original, which must stay as stored if this compaction is refused later. The copy is
+    ``model_only`` for display, as micro-compaction's user-turn join is: both source rows stay in
+    display history, so showing the join too would paint the reply twice.
+
+    Returns True when an assistant row holds the slot (absorbed, or skipped for a reason logged
+    here), False when the slot is free of assistant neighbours.
+    """
+    pos = next(
+        (
+            candidate
+            for candidate in (index - 1, index)
+            if 0 <= candidate < len(compressed)
+            and isinstance(compressed[candidate], dict)
+            and compressed[candidate].get("role") == "assistant"
+        ),
+        None,
+    )
+    if pos is None:
+        return False
+    neighbour = compressed[pos]
+    reply_row = original_messages[reply_pos]
+    reply_uid = message_uid_or_none(reply_row) or "none"
+    kind = _neighbour_kind(neighbour, pos != index - 1, original_messages[:older_end])
+    if kind:
+        logger.warning(
+            "Compression: engine folded away the just-delivered assistant reply and left a non-matching "
+            "assistant row at its slot; not reinserting it to keep strict role alternation "
+            "(session=%s, reply=%s, neighbour=%s).",
+            session_id or "none", reply_uid, kind,
+        )
+        return True
+    merged = dict(neighbour)
+    if not _append_text_to_row(merged, reply_text):
+        logger.warning(
+            "Compression: engine folded away the just-delivered assistant reply and the assistant row at "
+            "its slot carries no visible text to merge into; not reinserting it "
+            "(session=%s, reply=%s, neighbour=empty).",
+            session_id or "none", reply_uid,
+        )
+        return True
+    drop_stale_api_content(merged)
+    merged["display_metadata"] = {**(merged.get("display_metadata") or {}), MODEL_ONLY_DISPLAY_METADATA_KEY: True}
+    if _reply_would_block_shrinking(rough_in, compressed, [merged], replaced=neighbour):
+        logger.info(
+            "Compression: not carrying the just-delivered assistant reply into the compacted transcript; "
+            "it would stop this compaction from shrinking it (session=%s).", session_id or "none",
+        )
+        return True
+    record_absorbed_message(merged, reply_row)
+    compressed[pos] = merged
+    logger.info(
+        "Compression: engine folded away the just-delivered assistant reply; merged it into the assistant "
+        "row at its slot instead of adding a peer (session=%s, reply=%s).", session_id or "none", reply_uid,
+    )
+    return True
+
+
+def _neighbour_kind(neighbour: dict, following: bool, older_messages: list) -> Optional[str]:
+    """Name an unmergeable neighbour without changing its provider-owned replay state."""
+    from agent.conversation_compression import _message_text
+
+    if following:
+        return "following"
+    if neighbour.get("tool_calls"):
+        return "tool_call"
+    if is_compaction_summary_message(neighbour):
+        return "summary"
+    if _is_codex_interim(neighbour):
+        return "codex"
+    if neighbour.get("display_kind") == "hidden":
+        return "hidden"
+    older_reply_texts = {
+        _message_text(message).strip()
+        for message in older_messages
+        if isinstance(message, dict)
+        and message.get("role") == "assistant"
+        and not message.get("tool_calls")
+        and message.get("display_kind") != "hidden"
+    }
+    text = _message_text(neighbour).strip()
+    if text not in older_reply_texts:
+        return "paraphrase" if text else "empty"
+    return None
+
+
+def _append_text_to_row(row: dict, text: str) -> bool:
+    """Append ``text`` to ``row``'s visible content, preserving its shape.
+
+    Parts-list content stays a parts list (the engine's own rendering survives); a plain string
+    gains a blank-line-separated block. Returns False — the caller logs and keeps the old skip —
+    when the row carries nothing visible to merge into, so an unexpected content shape is never
+    overwritten.
+    """
+    content = row.get("content")
+    if isinstance(content, str) and content.strip():
+        row["content"] = f"{content.rstrip()}\n\n{text}"
+        return True
+    if isinstance(content, list) and content:
+        row["content"] = [*content, {"type": "text", "text": text}]
+        return True
+    return False
+
+
+def _reply_would_block_shrinking(
+    rough_in: int, compressed: list, anchors: list[dict], *, replaced: Optional[dict] = None,
+) -> bool:
+    """True when carrying the reply would stop this compaction from shrinking the transcript.
+
+    Measured with the same rough estimate as the commit-site no-growth guard and mirroring its
+    comparison (it refuses only on ``>``, so exact break-even is still accepted). The estimate is a
+    per-row sum, so the reply's cost is added to the candidate rather than re-estimating the whole
+    transcript; a merge passes the row its replacement swaps out, so only the growth of that row counts.
+    """
+    rough_out = estimate_messages_tokens_rough(compressed)
+    added = estimate_messages_tokens_rough(anchors) - estimate_messages_tokens_rough([replaced] if replaced else [])
+    return rough_out < rough_in < rough_out + added
 
 
 def _is_todo_snapshot_row(message: Any) -> bool:
@@ -349,7 +522,6 @@ def _continuation_marker_outcome(
     from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
     from agent.conversation_compression import _message_text
     from agent.message_metadata import append_message
-    from session_rules.turns import is_compaction_summary_message
 
     for message in reversed(original_messages):
         if _is_todo_snapshot_row(message):

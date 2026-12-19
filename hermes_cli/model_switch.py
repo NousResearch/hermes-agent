@@ -1934,6 +1934,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
     from pathlib import Path
     from hermes_cli.config import _CONFIG_LOCK, atomic_config_replace, get_config_path, read_user_config_raw
     from hermes_cli.config_backend import finish_interactive_config_save, supports_file_tooling
+    from hermes_cli.config_model_section import refuse_managed_model_updates
     path = Path(config_path) if config_path else get_config_path()
     planned_from = (raw_cfg := read_user_config_raw(path)).get("model")
     alias_credential = alias_credential_on_disk(raw_cfg, result)
@@ -1957,6 +1958,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
         model_cfg = config.get("model")
         if model_cfg != planned_from:
             updates = model_selection_config_updates(result, model_cfg, alias_credential)
+        refuse_managed_model_updates(updates)
         merged = _merge_selection_updates(model_cfg, updates)
         if isinstance(model_cfg, dict):
             # A YAML anchor on ``model:`` reused elsewhere (``vision: *route``) loads as ONE shared

@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { downloadGatewayMediaFile } from '@/lib/media'
+import { downloadGatewayMediaFile, isBlockedRemoteFileMediaPath } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
 import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
@@ -21,7 +21,8 @@ async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Prom
 
   // Only the Electron host's filesystem is knowable here; a remote backend's
   // paths are not on this machine, so they keep the gateway-backed actions.
-  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode()) {
+  // As with inline media, defer network shares to an explicit action.
+  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode() || isBlockedRemoteFileMediaPath(rawTarget)) {
     return null
   }
 

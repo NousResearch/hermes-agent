@@ -18,6 +18,23 @@ afterEach(() => {
 })
 
 describe('MarkdownTextContent local images', () => {
+  it('classifies local document links without probing network shares on render', async () => {
+    const normalizePreviewTarget = vi.fn().mockResolvedValue(null)
+    desktopWindow.hermesDesktop = { normalizePreviewTarget } as unknown as Window['hermesDesktop']
+
+    render(
+      <MarkdownTextContent
+        isRunning={false}
+        text={'[notes](file://nas/share/notes.txt)\n\n[local](file:///C:/work/local.txt)'}
+      />
+    )
+
+    await waitFor(() => {
+      expect(normalizePreviewTarget).toHaveBeenCalledWith('file:///C:/work/local.txt', undefined)
+    })
+    expect(normalizePreviewTarget).toHaveBeenCalledTimes(1)
+  })
+
   // Every local source shape an agent writes renders the image through the
   // desktop file bridge with the markdown alt text, instead of "Image blocked".
   it.each([

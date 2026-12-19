@@ -458,6 +458,46 @@ export function ownerUnreadId(id: string, profile: string, connectionId: string)
   return OWNER_MARKER + JSON.stringify([connectionId, profile, id])
 }
 
+// Undefined means a legacy bare id. A malformed scoped marker must never
+// fall back to owner inference, even when only one gateway is connected.
+function markerConnection(profile: string, id: string): null | string | undefined {
+  if (!id.startsWith(OWNER_MARKER)) {
+    return undefined
+  }
+
+  try {
+    const parts: unknown = JSON.parse(id.slice(OWNER_MARKER.length))
+    if (
+      Array.isArray(parts) &&
+      parts.length === 3 &&
+      parts[1] === profile &&
+      parts.every(part => typeof part === 'string' && part.trim())
+    ) {
+      return parts[0]
+    }
+  } catch {
+    return null
+  }
+
+  return null
+}
+
+export function splitUnreadMarkers(profile: string, ids: readonly string[]) {
+  const bare: string[] = []
+  const connections: string[] = []
+
+  for (const id of ids) {
+    const connection = markerConnection(profile, id)
+    if (connection === undefined) {
+      bare.push(id)
+    } else if (connection) {
+      connections.push(connection)
+    }
+  }
+
+  return { bare, connections }
+}
+
 function ackOwnerMarkers() {
   for (const [profile, ids] of Object.entries($unreadFinishedMarkers.get())) {
     const kept = ids.filter(id => !id.startsWith(OWNER_MARKER))

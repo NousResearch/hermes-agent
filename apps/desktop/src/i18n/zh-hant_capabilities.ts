@@ -48,7 +48,10 @@ export const zhHantCapabilities = {
       searching: '搜尋中…',
       noResults: '技能中心沒有符合的技能。',
       installed: '已安裝',
-      installStarted: name => `正在安裝「${name}」…`
+      installStarted: name => `正在安裝「${name}」…`,
+      uninstallConfirmTitle: name => `移除「${name}」？`,
+      uninstallConfirmBody: name => `「${name}」將從此代理解除安裝。之後可從技能中心重新安裝。`,
+      updateSkillStarted: name => `正在更新「${name}」…`
     },
     tabSkills: '技能',
     tabToolsets: '工具集',

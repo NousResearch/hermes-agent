@@ -185,11 +185,12 @@ export function uninstallSkillFromHub(name: string, profile?: ProfileScope): Pro
   })
 }
 
-export function updateSkillsFromHub(profile?: ProfileScope): Promise<ActionResponse> {
+/** Update every hub skill, or just `name` when given (`hermes skills update [name]`). */
+export function updateSkillsFromHub(profile?: ProfileScope, name?: string): Promise<ActionResponse> {
   return window.hermesDesktop.api<ActionResponse>({
     ...capabilityScoped(profile),
     path: '/api/skills/hub/update',
     method: 'POST',
-    body: {}
+    body: name ? { name } : {}
   })
 }

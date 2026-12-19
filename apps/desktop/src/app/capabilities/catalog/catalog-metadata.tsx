@@ -34,8 +34,9 @@ interface CatalogChip {
   onClick?: () => void
 }
 
-/** Source and version, leading the card footer. Stars sit opposite them. */
-export function CatalogHeaderMeta({ entry }: { entry: CatalogEntry }) {
+/** Source and version, leading the card footer. Stars sit opposite them. `hideUpdate` drops the
+ *  inert Update badge where the surface offers a real Update button instead (the detail view). */
+export function CatalogHeaderMeta({ entry, hideUpdate }: { entry: CatalogEntry; hideUpdate?: boolean }) {
   return (
     <span className="flex min-w-0 items-center justify-start gap-1">
       {entry.source && (
@@ -44,7 +45,7 @@ export function CatalogHeaderMeta({ entry }: { entry: CatalogEntry }) {
           <span className="truncate">{catalogLabel(entry.source)}</span>
         </Badge>
       )}
-      {entry.updateAvailable && <CatalogUpdateBadge />}
+      {entry.updateAvailable && !hideUpdate && <CatalogUpdateBadge />}
       {entry.version && (
         <Badge size="xs" variant="muted">
           v{entry.version}

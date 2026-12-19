@@ -643,8 +643,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
         shadowed = shadowed_bundled_manifests(manifests, winners)
-        self._warn_unreadable_overrides(manifests, winners)
         to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
+        self._warn_unreadable_overrides(manifests, to_load)
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
@@ -655,17 +655,19 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             logger.info("Plugin discovery complete: %d found, %d enabled", len(self._plugins),
                         sum(1 for p in self._plugins.values() if p.enabled))
 
-    def _warn_unreadable_overrides(self, manifests: list[PluginManifest], winners: dict) -> None:
-        """A same-named user copy whose plugin.yaml does not parse is skipped, so the bundled plugin loads;
-        say so next to the parse warning, which alone reads as if the plugin were gone."""
+    def _warn_unreadable_overrides(self, manifests: list[PluginManifest], to_load: dict) -> None:
+        """A same-named user copy whose manifest does not parse is skipped, so the bundled plugin that is about
+        to load takes its place; say so next to the parse warning, which alone reads as if the plugin were gone.
+        Only for a bundled copy actually selected to load (a disabled plugin loads neither)."""
         parsed = {os.path.normcase(str(m.path)) for m in manifests if m.source == "user" and m.path}
-        for key, winner in winners.items():
+        for key, winner in to_load.items():
             if winner.source != "bundled" or not winner.path:
                 continue
             for candidate in {self.home_path / "plugins" / key, self.home_path / "plugins" / Path(winner.path).name}:
-                if not (candidate / "plugin.yaml").is_file() or os.path.normcase(str(candidate)) in parsed:
+                has_manifest = any((candidate / name).is_file() for name in ("plugin.yaml", "plugin.yml"))
+                if not has_manifest or os.path.normcase(str(candidate)) in parsed:
                     continue
-                logger.warning("Plugin '%s' at %s has an unreadable plugin.yaml; using the bundled copy at %s "
+                logger.warning("Plugin '%s' at %s has an unreadable manifest; using the bundled copy at %s "
                                "instead. Remove or fix %s to stop this.", key, candidate, winner.path, candidate)
                 break
 

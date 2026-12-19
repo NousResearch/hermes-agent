@@ -71,8 +71,9 @@ def test_a_download_uv_gives_up_on_is_retried_with_a_longer_wait_then_named(tmp_
     if link == "too-slow":  # the retry's wait (4 x 2 s) is still shorter than the stall
         monkeypatch.setattr(environment, "_SLOW_LINK_TIMEOUT_S", 1, raising=False)
     monkeypatch.setattr(environment.time, "sleep", lambda seconds: None)
+    shown = io.StringIO()  # what an interactive install prints
     venv = PythonEnvironment(uv=Path(uv), python=Path(sys.executable), destination=tmp_path / "venv",
-                             cache=tmp_path / "cache", env=env)
+                             cache=tmp_path / "cache", env=env, output=shown)
     try:
         venv.create()
         venv.lock(source, timeout=120)
@@ -81,10 +82,13 @@ def test_a_download_uv_gives_up_on_is_retried_with_a_longer_wait_then_named(tmp_
         if link == "slow":
             venv.sync(source, timeout=300)
             assert list((tmp_path / "venv").rglob("slowwheel/__init__.py"))
+            # The retry speaks for the first timeout: no failure banner or raw uv error before a good install.
+            assert "retrying once" in shown.getvalue() and "Failed to download" not in shown.getvalue()
         else:
             with pytest.raises(InstallError) as caught:
                 venv.sync(source, timeout=300)
             assert f"downloading slowwheel @ {url} kept timing out" in caught.value.cause
             assert "UV_HTTP_TIMEOUT" in caught.value.remedy
+            assert "Failed to download" not in shown.getvalue()  # the plain message is the whole story
     finally:
         server.shutdown()

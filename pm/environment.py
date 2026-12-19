@@ -451,6 +451,8 @@ class PythonEnvironment:
     output: TextIO | None = None
     no_config: bool = False
     _selective_seed: bool = False
+    # sync's own timeout retry speaks for a download uv gave up on (see sync), so its raw tail is not shown.
+    _quiet_download_timeouts: bool = False
 
     def _can_promote_seed(self, args: Sequence[str], result: subprocess.CompletedProcess) -> bool:
         """True when a failed online sync can retry after promoting a selective sdist-only seed."""
@@ -519,7 +521,9 @@ class PythonEnvironment:
                         tail.close(False)
                         raise
                     if (("--compile-bytecode" in args and _is_bytecode_compile_failure(result))
-                            or self._can_promote_seed(args, result)):
+                            or self._can_promote_seed(args, result)
+                            or (self._quiet_download_timeouts and result.returncode
+                                and download_timed_out(result.stderr or result.stdout))):
                         # Caller retries without the flag or after promoting the payload cache.
                         # A failure banner here would report a recovered install as failed.
                         tail.discard()
@@ -611,7 +615,7 @@ class PythonEnvironment:
             command += ["--extra", extra]
         for group in sorted(set(groups)):
             command += ["--group", group]
-        active = self
+        active = replace(self, _quiet_download_timeouts=True)
 
         def attempt() -> subprocess.CompletedProcess:
             nonlocal active

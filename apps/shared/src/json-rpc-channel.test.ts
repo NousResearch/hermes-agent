@@ -340,6 +340,38 @@ describe('JsonRpcRequestChannel', () => {
     expect(plain.sent.map(frame => (JSON.parse(frame) as { params: unknown }).params)).toEqual([{ server_requests: true }])
   })
 
+  it('keeps a short-lived socket busy through hello fallback and late client identity', async () => {
+    const client = { kind: 'desktop', name: 'hermes-desktop', version: '2.1.0' }
+    let identify!: (value: typeof client) => void
+    const identity = new Promise<typeof client>(resolve => { identify = resolve })
+    const channel = new JsonRpcRequestChannel({
+      clientIdentity: () => identity,
+      helloHandshake: { params: () => ({}), onResult: vi.fn(), onUnsupported: vi.fn() }
+    })
+    const { transport, last } = spyTransport()
+
+    channel.attach(transport)
+    channel.handleFrame(JSON.stringify({ method: 'event', params: { type: 'gateway.ready', payload: { resumed_handshake: true } } }))
+    expect(last().method).toBe('client.hello')
+    const released = vi.fn()
+    const drain = channel.pendingHandshake()?.then(released)
+
+    channel.handleFrame(JSON.stringify({ id: last().id, error: { code: -32601, message: 'unknown method' } }))
+    await vi.waitFor(() => expect(last().method).toBe('client.capabilities'))
+    const probeId = last().id
+
+    channel.handleFrame(JSON.stringify({ id: probeId, result: {} }))
+    await channel.waitForCapabilities()
+    expect(released).not.toHaveBeenCalled()
+    identify(client)
+    await vi.waitFor(() => expect(last().id).not.toBe(probeId))
+    expect(released).not.toHaveBeenCalled()
+    channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
+    await drain
+    expect(released).toHaveBeenCalledOnce()
+    expect(channel.pendingHandshake()).toBeNull()
+  })
+
   it('allows announceClient to retry on a later gateway.ready after a failed client.capabilities call', async () => {
     const client = { kind: 'desktop', name: 'hermes-desktop', version: '2.1.0' }
     const channel = new JsonRpcRequestChannel({ clientIdentity: () => client, requestIdPrefix: 'r' })

@@ -1,6 +1,6 @@
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
-import { GatewayTransportError } from './gateway-failure.js'
+import { GatewayTransportError, isRelayGatewayCloseCode } from './gateway-failure.js'
 import {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -18,19 +18,9 @@ import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
 
-/** Standalone `hermes serve` relay could not reach the gateway for this home/profile. */
-export const WS_CLOSE_GATEWAY_UNAVAILABLE = 4513
-/** Standalone `hermes serve` relay lost its loopback socket to the gateway without a close frame. */
-export const WS_CLOSE_GATEWAY_LOST = 4514
-
 export interface SocketCloseInfo {
   code: number
   reason: string
-}
-
-/** True for close codes emitted by `SessionRelay` when the upstream gateway is unavailable or lost. */
-export function isRelayGatewayCloseCode(code: number | null | undefined): boolean {
-  return code === WS_CLOSE_GATEWAY_UNAVAILABLE || code === WS_CLOSE_GATEWAY_LOST
 }
 
 export type WebSocketLike = WebSocket

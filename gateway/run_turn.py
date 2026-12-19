@@ -9,6 +9,7 @@ from pm import install_hint
 import logging
 from typing import TYPE_CHECKING
 import asyncio
+import codecs
 import dataclasses
 import inspect
 import json
@@ -698,10 +699,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                         return self._proxy_error_result(t("gateway.proxy.http_error", status=resp.status, error=error_text[:300]))
 
                     buffer = ""
+                    # iter_any() splits on arbitrary byte boundaries, so a multibyte
+                    # character can straddle two chunks; decode statefully.
+                    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                     async for chunk in resp.content.iter_any():
                         if not _run_still_current():
                             return _stale_result("stream")
-                        buffer += chunk.decode("utf-8", errors="replace")
+                        buffer += decoder.decode(chunk)
                         while "\n" in buffer:
                             line, buffer = buffer.split("\n", 1)
                             if _consume_sse_line(line):
@@ -714,6 +718,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                             raise ValueError("Proxy SSE stream exceeded max buffer size without a line boundary")
                     # The final SSE frame may not be newline-terminated: flush the residual
                     # buffer after EOF instead of silently dropping its content.
+                    buffer += decoder.decode(b"", final=True)
                     if not saw_done and buffer:
                         saw_done = _consume_sse_line(buffer)
                     if not saw_done:

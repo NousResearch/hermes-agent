@@ -140,6 +140,13 @@ def compress_now(
                     absorbed.append(dropped)
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
+    from agent.agent_init_session import agent_interface
+    from agent.aux_accounting import reset_accounting_context, set_accounting_context
+
+    # Slash commands run outside a turn, where nothing publishes the session's accounting handles: without
+    # them the summary call (local or native) is billed but never recorded against this session.
+    accounting = set_accounting_context(
+        getattr(agent, "_session_db", None), getattr(agent, "session_id", None), persistence=agent_interface(agent))
     try:
         compressed, _ = agent._compress_context(
             head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
@@ -150,6 +157,8 @@ def compress_now(
     except Exception:
         finalize_context_engine_compression_notification(agent, committed=False)
         raise
+    finally:
+        reset_accounting_context(accounting)
     # Type-pinned (is True / str): bare truthiness is fooled by MagicMock auto-attributes on test doubles.
     lock_signal = getattr(agent, "_compression_skipped_due_to_lock", None)
     if lock_signal is True or isinstance(lock_signal, str):

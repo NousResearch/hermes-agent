@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import uuid
 from typing import Any, Callable, Optional
 
 from agent.native_compaction import _is_compaction_item, native_compaction_context_management
@@ -136,6 +137,71 @@ def _build_compacted_messages(
     return compacted
 
 
+def _stream_compaction_response(agent: Any, guard: Any, request: dict[str, Any], model: str) -> tuple[Any, bool]:
+    """Send the compaction request and consume it to its terminal event: ``(final_response, completed)``."""
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, _close_quietly
+    from agent.codex_runtime import _consume_codex_event_stream
+    from agent.sdk_transform_bypass import bypass_sdk_request_transform
+
+    event_stream = agent.client.responses.create(**bypass_sdk_request_transform(request))
+    guard.adopt_stream(event_stream)
+    if guard.cancel_requested():
+        guard.close_attempt_stream("late cancelled native manual compaction stream close failed")
+        raise AuxiliaryExplicitCancellation()
+    saw_completed = False
+
+    def _on_event(ev: Any) -> None:
+        nonlocal saw_completed
+        ev_type = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None)
+        if ev_type == "response.completed":
+            saw_completed = True
+        guard.on_event(ev)
+
+    try:
+        if hasattr(event_stream, "output"):
+            final_response = event_stream
+            saw_completed = True
+        else:
+            final_response = _consume_codex_event_stream(event_stream, model=model, on_event=_on_event)
+    finally:
+        guard.release_stream(event_stream)
+        _close_quietly(event_stream, "native manual compaction stream close failed")
+    if guard.cancel_requested():
+        raise AuxiliaryExplicitCancellation()
+    return final_response, saw_completed
+
+
+def _observed_compaction_attempt(agent: Any, guard: Any, request: dict[str, Any], model: str) -> Any:
+    """Run the compaction request as the ``compression`` auxiliary call it replaces; the completed response,
+    or None when the stream ended before ``response.completed``.
+
+    The request carries the whole transcript and is billed whether or not a checkpoint comes back, so
+    observers get the same ``pre/post_auxiliary_call`` pair as the local summarizer and the reported
+    usage is recorded. Usage arrives only with ``response.completed``: an earlier end reports it unknown."""
+    from agent.aux_accounting import ServingCredential, record_aux_usage
+    from agent.auxiliary_hooks import finish_aux_call_hooks, start_aux_call_hooks
+
+    hooks = start_aux_call_hooks(
+        aux_task="compression", metadata={"api_request_id": f"aux-{uuid.uuid4().hex}"}, client=agent.client,
+        kwargs=request, provider=str(agent.provider or ""), model=str(agent.model or ""),
+        api_mode="codex_responses", streaming=False,  # consumed here, not handed back unread
+    )
+    try:
+        final_response, completed = _stream_compaction_response(agent, guard, request, model)
+    except BaseException as exc:
+        finish_aux_call_hooks(hooks, error=exc)
+        raise
+    if not completed:
+        finish_aux_call_hooks(hooks, error=ConnectionError("stream ended before response.completed"))
+        return None
+    record_aux_usage(final_response, "compression", provider=agent.provider, base_url=agent.base_url,
+                     serving=ServingCredential.of(agent.client), api_mode="codex_responses")
+    if hooks is not None:  # the reply is a Responses object: observers get its normalized usage, no content
+        finish_aux_call_hooks(hooks, final_response,
+                              normalized=(None, None, agent._usage_summary_for_api_request_hook(final_response)))
+    return final_response
+
+
 def try_native_manual_compaction(
     agent: Any,
     messages: list[dict[str, Any]],
@@ -152,11 +218,7 @@ def try_native_manual_compaction(
 
     # Keep heavy runtime imports lazy so importing conversation_compression never pulls
     # Codex/memory/transport modules into minimal bootstrap/updater environments.
-    from agent.auxiliary_client import (
-        AuxiliaryExplicitCancellation,
-        _close_quietly,
-        _CodexStreamGuard,
-    )
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, _CodexStreamGuard
 
     guard: Optional[_CodexStreamGuard] = None
     done = threading.Event()
@@ -168,9 +230,7 @@ def try_native_manual_compaction(
 
         is_codex_backend, is_xai_responses, endpoint, context_management = route
         from agent.codex_responses_adapter import _classify_responses_issuer, _wire_model_identity
-        from agent.codex_runtime import _consume_codex_event_stream
         from agent.memory_provider import spawn_context_thread
-        from agent.sdk_transform_bypass import bypass_sdk_request_transform
         from agent.transports.codex import ResponsesApiTransport
 
         sys_prompt = system_message or getattr(agent, "_cached_system_prompt", "") or ""
@@ -225,36 +285,9 @@ def try_native_manual_compaction(
         watcher = spawn_context_thread(_watch_cancel, name="native-manual-compaction-cancel", daemon=True)
         watcher.start()
         guard.start()
-        stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
-        event_stream = agent.client.responses.create(**stream_kwargs)
-        guard.adopt_stream(event_stream)
-        if guard.cancel_requested():
-            guard.close_attempt_stream("late cancelled native manual compaction stream close failed")
-            raise AuxiliaryExplicitCancellation()
-        saw_completed = False
-
-        def _on_event(ev: Any) -> None:
-            nonlocal saw_completed
-            ev_type = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None)
-            if ev_type == "response.completed":
-                saw_completed = True
-            if guard is not None:
-                guard.on_event(ev)
-
-        try:
-            if hasattr(event_stream, "output"):
-                final_response = event_stream
-                saw_completed = True
-            else:
-                final_response = _consume_codex_event_stream(
-                    event_stream, model=str(issuer_model or agent.model), on_event=_on_event,
-                )
-        finally:
-            guard.release_stream(event_stream)
-            _close_quietly(event_stream, "native manual compaction stream close failed")
-        if guard.cancel_requested():
-            raise AuxiliaryExplicitCancellation()
-        if not saw_completed:
+        final_response = _observed_compaction_attempt(
+            agent, guard, {**resp_kwargs, "stream": True}, str(issuer_model or agent.model))
+        if final_response is None:
             logger.warning(
                 "Native manual compaction stream ended before response.completed; falling back to local summarizer",
             )

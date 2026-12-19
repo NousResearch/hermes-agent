@@ -24,6 +24,7 @@ from hermes_cli.doctor_report import Finding, _section, check_bool, check_info, 
 from hermes_cli.doctor_connectivity import (
     _has_healthy_oauth_fallback_for_apikey_provider, bedrock_is_configured_provider, build_probes, run_probes,
 )
+from hermes_cli.doctor_env_overrides import _check_route_env_overrides
 from hermes_cli.doctor_tools import _safe_which
 
 from hermes_cli.doctor_config import (
@@ -121,7 +122,8 @@ DOCTOR_CHECKS = (
     ('Retired Model', _check_retired_primary_model),
     ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
-    ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
+    ('Auth Providers', _check_auth_providers), ('Environment Overrides', _check_route_env_overrides),
+    ('Dashboard Sign-in', _check_dashboard_sign_in),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
     (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), ('Web Surface & Sessions', _check_web_surface),

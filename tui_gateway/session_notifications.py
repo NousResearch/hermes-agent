@@ -403,13 +403,21 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
     if not (sid_key := session.get("session_key") or ""):
         return
     mgr = LoopManager(session_id=sid_key)
-    if not mgr.is_due() or goal_blocks_loop_tick(sid_key) or _loop_route_is_gateway_chat(mgr.state):
+    if not mgr.is_due() or _loop_route_is_gateway_chat(mgr.state):
         return  # not due, or the gateway's wakeup scanner owns the routed chat — stays due there
-    if not _notif_claim_turn(session):
+    if (expired := mgr.expire_if_past())["stopped"]:
+        _notif_loop_status(sid, expired["message"])  # its --for limit passed while idle: no wakeup turn
+        _publish_session_control_snapshot(sid, session)  # ty: ignore[unresolved-reference]  # bound by bind_module
+        return
+    if goal_blocks_loop_tick(sid_key) or not _notif_claim_turn(session):
         return  # busy — stays due, next poll retries
     claim = session.get("_notif_turn_claim")
-    if not (wakeup := mgr.fire_tick()):
+    decision = mgr.claim_tick()
+    if not (wakeup := decision.get("wakeup")):
         _notif_release_turn(session)
+        if decision.get("stopped"):
+            _notif_loop_status(sid, decision["message"])
+            _publish_session_control_snapshot(sid, session)  # ty: ignore[unresolved-reference]  # bound by bind_module
         return
     rid = f"__loop__{int(time.time() * 1000)}"
     _publish_session_control_snapshot(sid, session)  # awaiting_response: clients swap the countdown for "running"

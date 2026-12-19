@@ -1,8 +1,8 @@
 """Recurring in-session wakeups — the /loop command (Claude Code parity).
 
 A loop stops when the agent ends a wakeup reply with ``LOOP_COMPLETE`` on its own line, when
-``--times N`` ticks have fired, when the ``--until`` judge rules the condition met, or when the
-``loops.max_ticks`` backstop pauses it. State lives in the session store's ``state_meta`` (same contract as
+``--times N`` ticks have fired, when the ``--until`` judge rules the condition met, when its ``--for``
+wall-clock limit passes, or when the ``loops.max_ticks`` backstop pauses it. State lives in the session store's ``state_meta`` (same contract as
 ``hermes_cli/goals/``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
 """
 
@@ -89,16 +89,29 @@ def parse_interval_token(token: str) -> Optional[int]:
 
 
 def parse_loop_args(text: str) -> dict[str, Any]:
-    """Parse ``/loop [interval] <prompt> [--times N] [--until ...]``.
+    """Parse ``/loop [interval] <prompt> [--times N] [--for DURATION] [--until ...]``.
 
-    Returns ``{"interval_seconds": int|None, "prompt", "times", "until", "error"}``;
-    ``interval_seconds`` None means self-paced, ``error`` is set for unusable input.
+    Returns ``{"interval_seconds": int|None, "prompt", "times", "for_seconds", "until", "error"}``;
+    ``interval_seconds`` None means self-paced, ``for_seconds`` 0 means no wall-clock limit, ``error`` is
+    set for unusable input.
     """
     raw = (text or "").strip()
     result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None,
-                              "forever": False, "later": False}
+                              "forever": False, "later": False, "for_seconds": 0}
     if not raw:
         return {**result, "error": "empty"}
+
+    # Validate before stripping other flags: --for --forever must not create an uncapped loop.
+    for_seconds = 0
+    deadlines = list(re.finditer(r"(?<!\S)--for(?=\s|=|$)", raw))
+    if deadlines:
+        match = re.match(r"\s+(\S+)", raw[deadlines[0].end():])
+        if len(deadlines) != 1 or not match:
+            return {**result, "error": "Use --for once with a duration like 30m, 2h or 1d."}
+        for_seconds = parse_interval_token(match.group(1)) or 0
+        if not for_seconds:
+            return {**result, "error": f"--for expects a duration like 30m, 2h or 1d, got {match.group(1)!r}"}
+        raw = (raw[:deadlines[0].start()] + raw[deadlines[0].end() + match.end():]).strip()
 
     # --forever (no run cap) and --later (first run after one interval) are standalone words anywhere.
     for flag in ("forever", "later"):
@@ -135,7 +148,8 @@ def parse_loop_args(text: str) -> dict[str, Any]:
 
     if not raw:
         return {**result, "error": "missing prompt (usage: /loop [interval] <prompt>)"}
-    return {**result, "interval_seconds": interval, "prompt": raw, "times": times, "until": until}
+    return {**result, "interval_seconds": interval, "prompt": raw, "times": times, "until": until,
+            "for_seconds": for_seconds}
 
 
 def format_interval(seconds: float) -> str:
@@ -200,6 +214,14 @@ class LoopState(_StoredLoopState):
             return ""
         remaining = self.next_due_at - time.time()
         return "due now" if remaining <= 0 else f"next in {format_interval(remaining)}"
+
+    def expired(self, now: Optional[float] = None) -> bool:
+        """The ``--for`` wall-clock limit has passed (never true for a loop without one)."""
+        return bool(self.expires_at) and (now if now is not None else time.time()) >= self.expires_at
+
+    def limit_label(self) -> str:
+        """``2h`` for a loop set with ``--for 2h``."""
+        return format_interval(self.expires_at - self.created_at)
 
 
 _META_PREFIX = "loop:"
@@ -337,6 +359,10 @@ def _ticks_label(n: int) -> str:
     return f"{n} tick{'s' if n != 1 else ''}"
 
 
+def _expired_reason(state: LoopState) -> str:
+    return f"time limit reached ({state.limit_label()})"
+
+
 def _dash(reason: Optional[str]) -> str:
     return f" — {reason}" if reason else ""
 
@@ -424,6 +450,9 @@ class LoopManager:
             caps = ["no limit", fired] if s.ticks_fired else ["no limit"]
         if s.until:
             caps.append(f"until: {s.until}")
+        if s.expires_at and s.status in {"active", "paused"}:
+            left = s.expires_at - time.time()
+            caps.append(f"ends in {format_interval(left)}" if left > 0 else "time limit passed")
         meta = f"{s.cadence_label()}, {', '.join(caps)}"
         if s.status == "active":
             remaining = s.remaining_label()
@@ -445,9 +474,11 @@ class LoopManager:
         route: Optional[dict[str, str]] = None,
         forever: bool = False,
         later: bool = False,
+        for_seconds: int = 0,
     ) -> LoopState:
         """Start a new loop (replaces any existing one for the session). ``forever`` drops the
-        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay)."""
+        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay);
+        ``for_seconds`` stores an absolute end instant ``now + for_seconds`` (0 = no time limit)."""
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("loop prompt is empty")
@@ -465,11 +496,15 @@ class LoopManager:
             max_ticks=0 if forever else max_ticks_default(),
             created_at=now,
             next_due_at=now,
+            expires_at=now + int(for_seconds) if for_seconds and int(for_seconds) > 0 else 0.0,
             route=dict(route or {}),
             quiet=bool(forever and later),  # the /heartbeat form keeps heartbeat's quiet delivery
         )
         if later:
             state.next_due_at = now + state.current_delay
+        if state.expires_at:
+            # Drivers wake on next_due_at: never schedule past the limit, so expiry is noticed when it passes.
+            state.next_due_at = min(state.next_due_at, state.expires_at)
         self._state = state
         return self._save()
 
@@ -481,9 +516,14 @@ class LoopManager:
         return self._save()
 
     def resume(self) -> Optional[LoopState]:
+        """Re-arm the loop; one past its ``--for`` limit is finished instead (status ``done``), never revived."""
         s = self._state
         if not s or s.status == "cleared":
             return None
+        if s.expired():
+            s.status, s.awaiting_response, s.queued_turn = "done", False, ""
+            s.last_stop_reason = _expired_reason(s)
+            return self._save()
         s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "active", None, False, ""
         # Re-arm relative to now so a long pause doesn't fire instantly N times.
         delay = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
@@ -506,7 +546,32 @@ class LoopManager:
             and (now if now is not None else time.time()) >= s.next_due_at
         )
 
+    def expire_if_past(self) -> dict[str, Any]:
+        """Finish an idle loop whose ``--for`` limit has passed, without running a wakeup.
+
+        Drivers call it at claim time, before ``fire_tick`` (which also refuses an expired loop), so a session
+        that slept past the limit gets the final notice and no model call even with ticks left. Same result
+        shape as ``complete_tick``; ``stopped`` False when the loop is not (or no longer) expired.
+        """
+        s = self._state
+        if s is None or s.status not in {"active", "paused"} or s.awaiting_response or not s.expired():
+            return {"status": s.status if s else None, "stopped": False, "reason": "not expired", "message": ""}
+        return self._stop("done", _expired_reason(s),
+                          f"✓ Loop ended — its {s.limit_label()} time limit passed after "
+                          f"{_ticks_label(s.ticks_fired)}; no wakeup ran past it.")
+
     def fire_tick(self) -> Optional[str]:
+        """Compatibility entry point for callers that only consume a wakeup."""
+        return self.claim_tick().get("wakeup")
+
+    def claim_tick(self) -> dict[str, Any]:
+        """Claim a due tick or return its final notice to the winning driver."""
+        decision = self.expire_if_past()
+        if not decision["stopped"]:
+            decision["wakeup"] = self._claim_wakeup()
+        return decision
+
+    def _claim_wakeup(self) -> Optional[str]:
         """Claim a due tick; returns the message to inject, or None.
 
         The message is the wakeup-framed prompt, or the raw command when the loop's prompt is
@@ -517,10 +582,11 @@ class LoopManager:
         loop changed since this manager read it is never overwritten (None: someone else won).
         """
         s = self._state
-        if s is None or not self.is_due():
-            return None
+        now = time.time()
+        if s is None or not self.is_due(now) or s.expired(now):
+            return None  # If the clock crossed the deadline, leave the notice for the next scan.
         s.ticks_fired += 1
-        s.last_fired_at = time.time()
+        s.last_fired_at = now
         s.awaiting_response, s.queued_turn = True, uuid.uuid4().hex
         # Provisional schedule from NOW: complete_tick reschedules from turn end, but if the
         # process dies mid-turn this keeps the persisted loop from being 'due' in a tight loop.
@@ -626,6 +692,11 @@ class LoopManager:
         else:
             s.current_delay = s.interval_seconds
         s.next_due_at = now + s.current_delay
+        # 6. The next wakeup would land at or past the --for limit: finish now, with the notice, not at expiry.
+        if s.expires_at and s.next_due_at >= s.expires_at:
+            return self._stop("done", _expired_reason(s),
+                              f"✓ Loop finished after {ticks} — its {s.limit_label()} time limit ends "
+                              "before the next wakeup.")
         if not self._save_claimed():
             return self._claim_lost()
         return {"status": "active", "stopped": False, "reason": "loop continues", "message": ""}
@@ -647,12 +718,13 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
 
 
 LOOP_HELP = (
-    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]\n"
+    "Usage: /loop [interval] <prompt> [--times N] [--for DURATION] [--forever] [--later] [--until <condition>]\n"
     "  /loop 5m check the deploy status      — first run now, then every 5m\n"
     "  /loop every 10m /recap                — loop a slash command\n"
     "  /loop keep fixing tests until green   — self-paced (backs off while output is unchanged)\n"
     "  /loop 2m poll CI --times 30           — stop after 30 runs (default cap: 100)\n"
     "  /loop 10m check CI --later --forever  — first run in 10m, no run limit\n"
+    "  /loop 5m poll the deploy --for 2h     — no wakeup after 2h of wall-clock time\n"
     "  /loop 5m watch the queue --until queue is empty\n"
     "  /loop every 1.5h summarize the inbox  — 1.5h / 90min / 1d spellings work too\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
@@ -668,7 +740,12 @@ def _pause_output(mgr: LoopManager) -> str:
 
 def _resume_output(mgr: LoopManager) -> str:
     state = mgr.resume()
-    return "No loop to resume." if state is None else f"▶ Loop resumed ({state.cadence_label()}): {state.prompt}"
+    if state is None:
+        return "No loop to resume."
+    if state.status == "done":
+        return (f"Loop not resumed — its {state.limit_label()} time limit has passed. "
+                f"Start a new one with /loop: {state.prompt}")
+    return f"▶ Loop resumed ({state.cadence_label()}): {state.prompt}"
 
 
 # Control words -> handler returning the output text. Anything else is a new loop spec.
@@ -759,6 +836,7 @@ def dispatch_loop_command(
             route=route,
             forever=parsed["forever"],
             later=parsed["later"],
+            for_seconds=parsed["for_seconds"],
         )
     except ValueError as exc:
         return {"output": f"/loop: {exc}", "created": False}
@@ -780,9 +858,12 @@ def dispatch_loop_command(
         lines.append(f"Runs {state.times} time{'s' if state.times != 1 else ''}, then stops.")
     if state.until:
         lines.append(f"Stops when: {state.until}")
+    if state.expires_at:
+        ends = time.strftime("%Y-%m-%d %H:%M", time.localtime(state.expires_at))
+        lines.append(f"Ends after {state.limit_label()} (at {ends}); no wakeup runs after that.")
     if not state.times and state.max_ticks:
         lines.append(f"Backstop budget: {state.max_ticks} ticks (loops.max_ticks; 0 = unlimited).")
-    elif not state.times:
+    elif not state.times and not state.expires_at:
         lines.append("No run limit: runs until /loop stop.")
     first = ("fires now, then on the cadence above" if state.next_due_at <= state.created_at
              else f"in {format_interval(state.next_due_at - state.created_at)}")

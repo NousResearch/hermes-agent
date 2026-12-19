@@ -835,6 +835,9 @@ class CLILoopsMixin:
         if now - getattr(self, "_last_loop_tick_check", 0.0) < 2.0:
             return
         self._last_loop_tick_check = now
+        # A --for limit that passed while the session slept ends the loop here, with no wakeup turn.
+        if _print_decision_message(mgr.expire_if_past()):
+            return
         try:
             if not self._pending_input.empty():
                 return
@@ -845,7 +848,9 @@ class CLILoopsMixin:
                 return
         except Exception:
             pass
-        wakeup = mgr.fire_tick()
+        decision = mgr.claim_tick()
+        _print_decision_message(decision)
+        wakeup = decision.get("wakeup")
         if not wakeup:
             return
         try:

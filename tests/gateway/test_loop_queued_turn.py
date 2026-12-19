@@ -139,6 +139,18 @@ def test_a_stopped_or_replaced_loop_drops_its_unstarted_tick_turn(home):
         event = SimpleNamespace(message_id=turn_id, metadata={"gateway_session_id": sid})
         return asyncio.run(loop_tick_is_current(runner, event, sid))
 
+    _token, delayed = _queued_tick(runner, "sid-late")
+    late = LoopManager("sid-late")
+    assert late.state is not None
+    late.state.expires_at = late.state.last_fired_at - 1
+    late._save()
+    assert not current(delayed, "sid-late")
+    released = LoopManager("sid-late")
+    assert released.state is not None
+    assert released.state.ticks_fired == 0 and not released.state.awaiting_response
+    assert released.expire_if_past()["stopped"]
+    assert not released.expire_if_past()["stopped"]
+
     _token, stop_turn = _queued_tick(runner, "sid-s")
     assert current(stop_turn, "sid-s")
     dispatch_loop_command(LoopManager("sid-s"), "stop")

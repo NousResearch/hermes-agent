@@ -772,10 +772,17 @@ class GatewayGoalsMixin:
                     "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
                 )
             return
-        if goal_blocks_loop_tick(sid):
-            return
         mgr = LoopManager(session_id=sid)
         if not mgr.is_due(now):
+            return
+        # A --for limit that passed while the chat was idle (or the gateway down) ends the loop with a notice,
+        # never a wakeup turn.
+        expired = await self._run_in_executor_with_context(mgr.expire_if_past)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if expired["stopped"]:
+            await self._send_goal_status_notice(source, expired["message"])
+            await self._publish_local_control(source)
+            return
+        if goal_blocks_loop_tick(sid):
             return
         # An interval loop that comes due during a reply waits its turn behind it, as a heartbeat did:
         # under a session authority its tick is admitted into the durable FIFO now. A self-paced or
@@ -793,7 +800,11 @@ class GatewayGoalsMixin:
         # fire_tick()/complete_tick() are writes (BEGIN IMMEDIATE) taking the SessionDB writer lock; a slow
         # writer elsewhere holding it while the loop thread blocked froze the gateway until the watchdog
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.
-        wakeup = await self._run_in_executor_with_context(mgr.fire_tick)
+        decision = await self._run_in_executor_with_context(mgr.claim_tick)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if decision.get("stopped"):
+            await self._send_goal_status_notice(source, decision["message"])
+            await self._publish_local_control(source)
+        wakeup = decision.get("wakeup")
         if not wakeup:
             return
         # The claim token fire_tick wrote (one compare-and-set write with the claim) names the tick's turn:

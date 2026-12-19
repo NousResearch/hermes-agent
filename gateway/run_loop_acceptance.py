@@ -56,13 +56,16 @@ async def loop_tick_is_current(runner: Any, event: Any, session_id: str) -> bool
         for sid in ids:
             mgr = LoopManager(session_id=sid)
             if mgr.owns_tick(tick):
-                if paused:
+                # A queued check may have spent its entire budget behind a user reply.
+                # Release it unspent; the watcher owns the final notice on its next scan.
+                if paused or (mgr.state is not None and mgr.state.expired()):
                     mgr.abandon_tick(keep_due=True)
-                return not paused
+                    return False
+                return True
         return False
 
     if await runner._run_in_executor_with_context(owned):
         return True
     if not paused:
-        logger.info("Dropping a /loop tick whose loop was stopped or replaced before it ran (%s)", tick)
+        logger.info("Dropping a /loop tick whose loop expired, stopped or was replaced before it ran (%s)", tick)
     return False

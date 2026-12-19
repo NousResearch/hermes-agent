@@ -269,8 +269,12 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
         session["audio"]["output"]["voice"] = voice
     else:
         session.pop("audio")
-    if "input" in session:
-        session["initial_items"] = session.pop("input")
+    # This endpoint does not follow ``session.instructions`` (the voice answers as ChatGPT) and
+    # refuses a later ``session.update`` of them (``immutable_field_update``); it does follow a
+    # developer message, so the persona and delegation policy open ``initial_items``.
+    persona = {"type": "message", "role": "developer",
+               "content": [{"type": "input_text", "text": session["instructions"]}]}
+    session["initial_items"] = [persona, *session.pop("input", [])]
     call_id = str(uuid.uuid4())
     req = urllib.request.Request(
         f"{cred.base_url}/realtime/calls?{_CHATGPT_CALL_QUERY}", method="POST",

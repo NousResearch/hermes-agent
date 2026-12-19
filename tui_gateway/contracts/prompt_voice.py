@@ -41,6 +41,9 @@ class PromptSubmitParams(SessionParams):
     voice_aside: VoiceAside | None = None  # said aloud as an aside's follow-up (agent/voice_turn_route.py)
     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.
     title_preview: str | None = None
+    # Desktop quote-reply target (HADESK-838): stored as display_metadata.reply_to and framed for
+    # the MODEL INPUT only; older backends refuse the unknown key, the client retries without it.
+    reply_to: dict[str, JsonValue] | None = None
     truncate_before_user_ordinal: int | None = None
     truncate_before_row_id: int | None = None
     truncate_before_message_id: str | None = None

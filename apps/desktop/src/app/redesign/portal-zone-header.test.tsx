@@ -420,6 +420,7 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
     // Compact View menu hides desktop-only Layout editor.
     const viewTrigger = screen.getByRole('button', { name: en.keybinds.categories.view })
     fireEvent.pointerDown(viewTrigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(screen.getByRole('menuitem', { name: en.rightSidebar.aria })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: en.titlebar.layoutEditor })).toBeNull()
 
     // Crossing back to medium restores the trailing chats toggle and removes leading compact Menu.
@@ -1022,14 +1023,15 @@ it('opens a second Browser from Engineer "+ → Browser" while Overview is the a
   }
 })
 
-// With Overview the only tab on the strip there is nothing to close, hide or
-// minimize from its empty space: the right-click opened an empty menu, or,
-// with the default layout's tool tabs toggled off but still in the group,
-// one "Close all" row for tabs nobody could see.
+// The side panel's empty header is the shell's, not the zone's: with Overview
+// the only tab on the strip there is nothing to close, hide or minimize from
+// its empty space (the right-click used to open an empty or dead menu), so the
+// gap press now serves the panel's OWN shared rows — the ⋮ menu's Hide/Show
+// right sidebar and Layout editor — and no tab verbs ride along.
 it.each([
   ['Overview alone', [OVERVIEW_PANE_ID]],
   ['a hidden tool tab beside it', [OVERVIEW_PANE_ID, 'test-tool']]
-])('opens no zone menu from the Engineer side panel strip gap with %s', (_label, sidePanes) => {
+])('opens the panel menu, not the zone menu, from the Engineer side panel strip gap with %s', (_label, sidePanes) => {
   const dispose = panes()
   const disposeTools = registry.registerMany([
     { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }
@@ -1042,12 +1044,19 @@ it.each([
   $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-main' }), side]))
 
   try {
+    stubMenuDomApis()
     const { container } = renderZone(side)
     const strip = container.querySelector('[data-zone-tabstrip]')!
 
     expect(strip).not.toBeNull()
     fireEvent.contextMenu(strip, { button: 2 })
-    expect(screen.queryByRole('menu')).toBeNull()
+
+    const rows = screen.getAllByRole('menuitem').map(row => row.textContent ?? '')
+    expect(rows.some(row => /right sidebar/i.test(row))).toBe(true)
+    expect(rows.some(row => /layout editor/i.test(row))).toBe(true)
+    // The zone's own tab verbs stay off the empty header.
+    expect(rows.some(row => /close/i.test(row))).toBe(false)
+    expect(rows.some(row => /reload/i.test(row))).toBe(false)
   } finally {
     $hiddenTreePanes.set(new Set())
     $layoutTree.set(null)

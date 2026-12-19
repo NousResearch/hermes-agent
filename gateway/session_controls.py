@@ -734,6 +734,8 @@ class AuthorityConnection:
         from gateway.session_local_inventory import snapshot_info
         if set(params) != {'session_id'}:
             raise AuthorityRefusal('invalid_params')
+        from gateway.session_local_migration import local_segment_owner
+        ref = local_segment_owner(self.authority, self.actor, ref)
         await self.authority.resolve(self.actor, ref)
         return await snapshot_info(self.authority, ref)
 
@@ -857,8 +859,12 @@ class AuthorityConnection:
             row = store.sessions.get(ref.session_id)
             # Canonical LOCAL compression/reset segments keep the receipt on their logical
             # owner, not on the physical transcript ID the history picker / Desktop supplies
-            # after list_sessions projects the tip (#139306).
+            # after list_sessions projects the tip (#139306). A hosted-room member (``bot_room``)
+            # or a cron job runs on a local session whose row carries that label instead of
+            # ``local`` (#148581), so the row's local owner ``chat_id`` decides, as in authorize().
+            local_session = row is not None and str(row.chat_id or '').startswith('local-')
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
+                        or local_session
                         or adopts_client_history(self.authority, self.actor, row)):
                 ref = resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
             elif row:
@@ -983,6 +989,9 @@ class AuthorityConnection:
         return result
 
     async def events_since(self, ref, params):
+        # A live viewer holds the session's live id; a physical segment id is a stored-read
+        # selector (transcript/history/info/export/save/context_breakdown), never a connection.
+        # No local owner mapping here: the subscription/replay state is keyed by the live id.
         self.authority.authorize(self.actor, ref, 'session:read')
         sequence = params.get('last_sequence', params.get('last_seen', 0))
         epoch = params.get('replay_epoch')

@@ -259,3 +259,89 @@ def test_successful_update_publishes_matching_code_and_durable_workspace(install
                      if row.name == "transactional")
         assert check.klass == "catalog" and check.update_available is True
         assert check.current == record["revision"] and check.latest == state["sha"]
+
+
+@pytest.mark.parametrize("installed", ["catalog", "custom"], indirect=True)
+def test_an_installed_tree_this_process_cannot_read_is_refused_before_anything_moves(installed, monkeypatch):
+    """Regression for #168540: a directory the update cannot list (an elevated run had left it
+    Administrators-owned) surfaced as "Could not preserve user files" from the carry, after discovery
+    had already dropped the plugin. The dashboard update now names the entry and its repair, stages
+    nothing and writes no backup."""
+    from hermes_cli import plugins_cmd
+
+    _root, home, repo, target, state = installed
+    state["sha"] = _version(repo, "2.0.0")
+    locked = (target / "data" / "locked")
+    locked.mkdir(parents=True)
+    real = os.scandir
+
+    def scandir(entry=".", *args, **kwargs):
+        if isinstance(entry, (str, os.PathLike)) and Path(os.fspath(entry)) == locked.resolve():
+            raise PermissionError(13, "Permission denied", str(locked))
+        return real(entry, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    result = plugins_cmd.dashboard_update_user_plugin("transactional")
+
+    assert result["ok"] is False, result
+    assert "'data/locked' in it cannot be read" in result["error"]
+    assert not (home / "plugins-backup").exists()
+    assert not [p for p in target.parent.iterdir()
+                if p.is_dir() and p.name.startswith((".update-", ".repin-preview-", ".install-"))]
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("installed", ["catalog", "custom"], indirect=True)
+@pytest.mark.parametrize("entry", [".", "data/locked"], ids=["root", "nested"])
+def test_dashboard_refuses_unlistable_plugin_before_staging(installed, entry, monkeypatch):
+    """#168540: deny directory listing on a real install without changing access to its files."""
+    import tempfile
+    import win32api
+    import win32con
+    import win32security
+    from hermes_cli import plugins_cmd
+
+    _root, home, repo, target, state = installed
+    locked = target / entry
+    locked.mkdir(parents=True, exist_ok=True)
+    metadata = home / "plugins" / ".install-metadata.json"
+    original = _head(target), metadata.read_bytes(), (target / "plugin.yaml").read_bytes()
+    state["sha"] = _version(repo, "2.0.0")
+    staged = []
+    mkdtemp = tempfile.mkdtemp
+
+    def observe(*args, **kwargs):
+        path = Path(mkdtemp(*args, **kwargs))
+        if path.parent == target.parent and path.name.startswith((".update-", ".install-")):
+            staged.append(path)
+        return str(path)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", observe)
+    # Elevated runners can list a denied directory via backup semantics. Temporarily
+    # disable those privileges in this test process and restore them on exit.
+    token = win32security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32con.TOKEN_ADJUST_PRIVILEGES | win32con.TOKEN_QUERY)
+    disabled = [(win32security.LookupPrivilegeValue(None, name), 0)
+                for name in ("SeBackupPrivilege", "SeRestorePrivilege")]
+    # Deny FILE_LIST_DIRECTORY on just this disposable entry. No inheritance flags.
+    subprocess.run(["icacls", str(locked), "/deny", "*S-1-1-0:(RD)"], check=True)
+    try:
+        previous = win32security.AdjustTokenPrivileges(token, False, disabled)
+        try:
+            with pytest.raises(PermissionError) as denied:
+                os.listdir(locked)
+            assert denied.value.winerror == 5
+            result = plugins_cmd.dashboard_update_user_plugin("transactional")
+        finally:
+            win32security.AdjustTokenPrivileges(token, False, previous)
+    finally:
+        subprocess.run(["icacls", str(locked), "/remove:d", "*S-1-1-0"], check=True)
+
+    assert result["ok"] is False, result
+    where = "its folder" if entry == "." else "'data/locked' in it"
+    assert f"{where} cannot be read" in result["error"], (result, staged)
+    assert f'icacls "{locked}" /reset /t' in result["error"]
+    assert not staged
+    assert not (home / "plugins-backup").exists()
+    assert (_head(target), metadata.read_bytes(), (target / "plugin.yaml").read_bytes()) == original

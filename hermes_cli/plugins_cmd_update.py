@@ -39,7 +39,13 @@ def _pull_plugin_update(target: Path, pinned_msg, not_git_msg, before_pull=None,
     # re-cloning new code, including subdirectory installs that carry no local .git directory.
     from hermes_cli import plugins_cmd_catalog as catalog
     catalog.refuse_if_installed_removed(target.name, target)
-    if not (target / ".git").exists():
+    no_git = not (target / ".git").exists()
+    # Both paths below read the installed tree to carry user files into the replacement; an entry this
+    # process cannot read is named here, with its repair, before anything is cloned or staged (#168540).
+    from hermes_cli.plugins_transaction import _require_readable_plugin_dir
+
+    _require_readable_plugin_dir(target, no_git=no_git)
+    if no_git:
         source = install_record.get("source")
         if not isinstance(source, str) or not source:
             raise _pc().PluginOperationError(not_git_msg())

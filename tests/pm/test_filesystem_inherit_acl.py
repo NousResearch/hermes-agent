@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pm.filesystem import inherit_parent_acl
+from pm.filesystem import inherit_parent_acl, staging_dir
 from tests.pm._fixtures import windows_account
 
 
@@ -82,3 +82,34 @@ def test_a_tree_its_parent_passes_read_execute_to_is_never_made_writable(tmp_pat
         assert standard_user_access([tree / "pkg" / "mod.py"]) == {tree / "pkg" / "mod.py": ""}
     finally:
         protect([(sid, inherit, 0x001F01FF) for sid in (user, system, admins)])
+
+
+@pytest.mark.platforms("any")
+def test_a_staging_dir_lives_under_its_parent_and_is_removed(tmp_path):
+    parent = tmp_path / "plugins"
+    parent.mkdir()
+
+    with staging_dir(parent, ".update-") as staged:
+        assert staged.parent == parent
+        assert staged.name.startswith(".update-")
+        (staged / "plugin").mkdir()
+
+    assert list(parent.iterdir()) == []
+
+
+@pytest.mark.platforms("windows")
+def test_a_staging_dir_is_built_under_its_parents_entries(tmp_path):
+    """What the store's staging does by hand (#122935): mkdtemp's protected owner-only DACL (Python
+    >= 3.12.4) must not be the one a tree staged below this folder is built under."""
+    parent = tmp_path / "plugins"
+    parent.mkdir()
+    subprocess.run(["icacls", str(parent), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], check=True, capture_output=True)
+
+    with staging_dir(parent, ".update-") as staged:
+        (staged / "plugin").mkdir()
+        (staged / "plugin" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+
+        assert all("(I)" in line for line in _entries(staged)), _entries(staged)
+        users = windows_account("S-1-5-32-545")
+        for path in (staged, staged / "plugin", staged / "plugin" / "mod.py"):
+            assert any(line.startswith(f"{users}:(I)") for line in _entries(path)), (path, _entries(path))

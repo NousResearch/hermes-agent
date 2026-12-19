@@ -162,6 +162,19 @@ def model_only(row):
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
+
+def _live_turn_started_at(entry):
+    """Epoch seconds for the live turn's start, or None.
+
+    The owner stamps a marker when a turn starts, persists it, and restores it
+    on startup, so it can still say when the current turn began after a
+    restart. The client prefers this over its own previous stamp — which
+    belongs to a turn that already ended.
+    """
+    started = getattr(entry, 'active_turn_started_at', None)
+    return int(started.timestamp()) if started else None
+
+
 async def _resume_transcript(authority, ref, snapshot, history, omit):
     """A resume reply's transcript fields. *omit* (``omit_messages``): no rows and ``messages_omitted``, the
     stored count and the todo plan of the physical target the attach resolved, as the stdio resume answers
@@ -926,6 +939,15 @@ class AuthorityConnection:
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
                 **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
                 'running': snapshot.handle.execution_state == 'running',
+                # When a turn is live, report WHEN it started. The client falls
+                # back to its own previous stamp when the resume cannot vouch
+                # for the start — and that stamp belongs to a turn that has
+                # already ENDED, so a resumed session showed a clock counting
+                # from hours ago ("4:00:42" on a turn that was minutes old).
+                # The owner stamps the marker at turn start, persists it, and
+                # restores it on startup, so it can answer this; report it and
+                # every client prefers it over its own fallback.
+                'turn_started_at': _live_turn_started_at(live),
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,

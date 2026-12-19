@@ -182,6 +182,11 @@ class CanonicalSnapshot(Result):
     display_messages: list[TranscriptMessage] | None = None
     message_count: int
     running: bool
+    # When a turn is live, when it started (epoch seconds). The client prefers
+    # this over its own previous stamp for the session clock; without it the
+    # client falls back to a stamp that belongs to a turn that already ended,
+    # so a resumed session showed a clock counting from hours ago.
+    turn_started_at: int | None = None
     authority_epoch: int
     replay_epoch: str
     last_sequence: int

@@ -74,23 +74,25 @@ function AgentChats({
   const [showAll, setShowAll] = useState(false)
 
   return (
-    <MemoryRouter><StableNavigateProvider>
-      <RootTooltipProvider>
-        <SimplifiedSessionList
-          activeSessionId={activeSessionId}
-          ambiguousIds={new Set()}
-          cap={{ limit: AGENT_CHAT_CAP, onToggle: () => setShowAll(!showAll), showAll }}
-          onArchiveSession={noop}
-          onBranchSession={noop}
-          onDeleteSession={noop}
-          onResumeSession={noop}
-          onUpdate={noop}
-          pinnedIds={new Set()}
-          searching={searching}
-          sessions={sessions}
-        />
-      </RootTooltipProvider>
-    </StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={activeSessionId}
+            ambiguousIds={new Set()}
+            cap={{ limit: AGENT_CHAT_CAP, onToggle: () => setShowAll(!showAll), showAll }}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            searching={searching}
+            sessions={sessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 
@@ -98,57 +100,53 @@ const titles = () => screen.queryAllByText(/^Chat \d$/).map(node => node.textCon
 
 /** A paged agent: Show more steps the loaded window, while Load more reveals everything already
  *  loaded plus the next page, as the sidebar's own load cap does (portal-sidebar `agentLoadMore`). */
-function PagedAgentChats({
-  initialChats,
-  onLoadMore
-}: {
-  initialChats: SessionInfo[]
-  onLoadMore: () => void
-}) {
+function PagedAgentChats({ initialChats, onLoadMore }: { initialChats: SessionInfo[]; onLoadMore: () => void }) {
   const [sessions, setSessions] = useState(initialChats)
   const [extra, setExtra] = useState(0)
 
   return (
-    <MemoryRouter><StableNavigateProvider>
-      <RootTooltipProvider>
-        <SimplifiedSessionList
-          activeSessionId={null}
-          ambiguousIds={new Set()}
-          cap={{
-            extra,
-            limit: AGENT_CHAT_CAP,
-            loadMore: {
-              loading: false,
-              onLoad: () => {
-                setExtra(current => Math.max(current, sessions.length - AGENT_CHAT_CAP) + AGENT_CHAT_STEP)
-                onLoadMore()
-                setSessions(current => [
-                  ...current,
-                  makeSessionInfo({
-                    id: `chat-${current.length}`,
-                    connection_id: 'local',
-                    profile: 'default',
-                    title: `Chat ${current.length}`
-                  })
-                ])
-              }
-            },
-            onShowLess: () => setExtra(0),
-            onShowMore: () => setExtra(current => current + 1),
-            onToggle: () => setExtra(0),
-            showAll: false
-          }}
-          onArchiveSession={noop}
-          onBranchSession={noop}
-          onDeleteSession={noop}
-          onResumeSession={noop}
-          onUpdate={noop}
-          pinnedIds={new Set()}
-          searching={false}
-          sessions={sessions}
-        />
-      </RootTooltipProvider>
-    </StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={null}
+            ambiguousIds={new Set()}
+            cap={{
+              extra,
+              limit: AGENT_CHAT_CAP,
+              loadMore: {
+                loading: false,
+                onLoad: () => {
+                  setExtra(current => Math.max(current, sessions.length - AGENT_CHAT_CAP) + AGENT_CHAT_STEP)
+                  onLoadMore()
+                  setSessions(current => [
+                    ...current,
+                    makeSessionInfo({
+                      id: `chat-${current.length}`,
+                      connection_id: 'local',
+                      profile: 'default',
+                      title: `Chat ${current.length}`
+                    })
+                  ])
+                }
+              },
+              onShowLess: () => setExtra(0),
+              onShowMore: () => setExtra(current => current + 1),
+              onToggle: () => setExtra(0),
+              showAll: false
+            }}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            searching={false}
+            sessions={sessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 
@@ -550,7 +548,7 @@ describe('agentChatCount', () => {
     expect(agentChatCount(134, false)).toEqual({ value: 134, more: false })
   })
 
-  it('states the profile\'s own count when the backend sends one, the chats past the page included', () => {
+  it("states the profile's own count when the backend sends one, the chats past the page included", () => {
     expect(agentChatCount(134, true, 1873)).toEqual({ value: 1873, more: false })
     // A chat listed before the count catches up is still counted.
     expect(agentChatCount(4, false, 3)).toEqual({ value: 4, more: false })

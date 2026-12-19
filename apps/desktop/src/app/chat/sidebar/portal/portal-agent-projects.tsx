@@ -255,11 +255,7 @@ function PortalProjectMenuItems({
         </>
       )}
       <kit.Separator />
-      <kit.Item
-        className="text-destructive focus:text-destructive"
-        onSelect={onRequestDelete}
-        variant="destructive"
-      >
+      <kit.Item className="text-destructive focus:text-destructive" onSelect={onRequestDelete} variant="destructive">
         <Trash2 aria-hidden className="size-3.5" />
         {copy.deleteProject}
       </kit.Item>
@@ -434,12 +430,7 @@ function ProjectRowHeader({
       )}
       {sharedLabel ? (
         <Tip label={sharedLabel} placement="row">
-          <span
-            aria-label={sharedLabel}
-            className="portal-project-shared"
-            data-slot="portal-project-shared"
-            role="img"
-          >
+          <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
             <Codicon aria-hidden name="organization" size="0.75rem" />
             <span aria-hidden>{project.agents?.length}</span>
           </span>
@@ -817,7 +808,6 @@ function PortalProjectRow({
           )}
         </div>
       </ActionsContextMenu>
-
 
       <ProjectChats
         hasDraftHere={hasDraftHere}

@@ -49,6 +49,37 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
     }))
 
 
+def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+    """An update that turns the inactive installed plugin *target* on (*staged* declares
+    ``kind: model-provider``, which loads without a ``plugins.enabled`` entry) asks first in a terminal,
+    like ``hermes plugins enable``; with nobody to ask it is refused. A *staged* declaring Python
+    requirements gets this answer from the dependency question instead, which covers every requirement
+    of a plugin turning on."""
+    from hermes_cli import plugins_cmd as pc
+    from pm.plugin_declarations import needs_workspace_member, read_python_declaration
+    from pm.workspace import staged_plugin_active
+
+    if not staged_plugin_active(staged, target) or staged_plugin_active(target, target):
+        return
+    try:
+        if needs_workspace_member(read_python_declaration(staged)) and interactive:
+            return
+    except Exception as exc:
+        raise pc.PluginOperationError(
+            f"Invalid Python dependency declaration: {exc}", failure_class="manifest_invalid"
+        ) from exc
+    name = str(manifest.get("name") or target.name)
+    if not (interactive and pc._is_tty()):
+        raise pc.PluginOperationError(
+            f"The new version of '{name}' declares kind: model-provider, which turns the plugin on; "
+            f"run `hermes plugins update {target.name}` in a terminal to review it.")
+    pc._console().print(f"\n[bold]{name}[/bold] is not enabled. Its new version declares kind: model-provider, "
+                        "so it would load without an entry in plugins.enabled.")
+    if not pc._ask_yes("  Update it and turn it on? [y/N]: "):
+        raise pc.PluginOperationError(
+            f"Update declined: the new version would turn '{name}' on. The installed plugin is unchanged.")
+
+
 def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
     """Dependency changes carried by an update clear the same gates as an install.
 
@@ -77,6 +108,7 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     before, after = read_python_declaration(target), read_python_declaration(staged)
     after_needs = needs_workspace_member(after)
     if not after_needs:
+        consent_turning_on(target, staged, manifest, interactive=interactive)
         return
     # A plugin this update turns on (e.g. it becomes a default-on model provider) never had its requirements
     # admitted: every one of them is new to the shared environment, however unchanged the manifest is.

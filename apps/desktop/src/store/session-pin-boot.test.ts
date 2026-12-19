@@ -1,0 +1,366 @@
+// @vitest-environment jsdom
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesConnection } from '@/global'
+import type { SessionInfo } from '@/types/hermes'
+
+// A cached pin is localStorage, not a click: replaying it at boot or after a
+// connection rescope overwrote an unpin another client made meanwhile
+// (#152798). Each case imports the stores fresh, so the pin set is seeded from
+// storage exactly as a restarted app sees it.
+
+const patch = vi.fn<(id: string, pinned: boolean, profile?: null | string) => Promise<{ ok: boolean }>>(() =>
+  Promise.resolve({ ok: true })
+)
+
+const archive = vi.fn(() => Promise.resolve({ ok: true }))
+
+vi.mock('@/hermes', () => ({
+  setApiRequestProfile: () => {},
+  setSessionArchived: () => archive(),
+  setSessionPinnedRemote: (id: string, pinned: boolean, profile?: null | string) => patch(id, pinned, profile)
+}))
+
+const PIN_KEY = 'hermes.desktop.pinnedSessions'
+
+const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
+  ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
+
+const remote = (baseUrl: string): HermesConnection =>
+  ({ baseUrl, mode: 'remote', profile: 'default', token: 't', wsUrl: 'ws://x' }) as unknown as HermesConnection
+
+const flush = () => Promise.resolve()
+
+async function bootWithCachedPins(pins: string[]) {
+  window.localStorage.setItem(PIN_KEY, JSON.stringify(pins))
+  vi.resetModules()
+
+  const layout = await import('@/store/layout')
+  const session = await import('@/store/session')
+  const sync = await import('./session-pin-sync')
+
+  sync.watchSessionPins()
+  // The app publishes its (local, bare-key) connection after pin sync starts.
+  session.setConnection({ mode: 'local' } as unknown as HermesConnection)
+  await flush()
+
+  return { ...layout, ...session }
+}
+
+async function archiveActions() {
+  const { useArchiveActions } = await import('@/app/session/hooks/use-session-actions/archive-actions')
+  const { createElement } = await import('react')
+  const { renderToString } = await import('react-dom/server')
+  let actions!: ReturnType<typeof useArchiveActions>
+
+  const Harness = () => {
+    actions = useArchiveActions({
+      runtimeIdByStoredSessionIdRef: { current: new Map() },
+      selectedStoredSessionIdRef: { current: null },
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      startFreshSessionDraft: () => {}
+    } as never)
+
+    return null
+  }
+
+  renderToString(createElement(Harness))
+
+  return actions
+}
+
+// The first import transforms the whole store graph; keep that cost out of
+// the per-case timeout.
+beforeAll(async () => {
+  await import('./session-pin-sync')
+}, 120_000)
+
+beforeEach(() => {
+  ;(globalThis as { window?: unknown }).window ??= {}
+  ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {}
+  window.localStorage.clear()
+  patch.mockClear()
+})
+
+describe('cached pins at boot (#152798)', () => {
+  it('does not PATCH pinned=true for a cached pin another client unpinned', async () => {
+    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['stale'])
+
+    expect($pinnedSessionIds.get()).toEqual(['stale'])
+
+    $sessions.set([row('stale', { pinned: false, profile: 'work' })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('still migrates a cached pin to a backend that predates the pinned flag', async () => {
+    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['legacy'])
+
+    $sessions.set([row('legacy', { profile: 'work' })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('legacy', true, 'work')
+    expect($pinnedSessionIds.get()).toEqual(['legacy'])
+  })
+
+  it('still pushes a pin the user makes before its row has loaded', async () => {
+    const { $pinnedSessionIds, $sessions, pinSession } = await bootWithCachedPins([])
+
+    pinSession('clicked')
+    await flush()
+    expect(patch).not.toHaveBeenCalled()
+
+    // The first page predates the click.
+    $sessions.set([row('clicked', { pinned: false })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('clicked', true, undefined)
+    expect($pinnedSessionIds.get()).toEqual(['clicked'])
+  })
+
+  it('still pushes a pin made before a restart whose write never reached the gateway', async () => {
+    const first = await bootWithCachedPins([])
+
+    first.$sessions.set([row('offline', { pinned: false })])
+    patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
+    first.pinSession('offline')
+    await flush()
+    patch.mockClear()
+
+    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(first.$pinnedSessionIds.get())
+
+    $sessions.set([row('offline', { pinned: false })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('offline', true, undefined)
+    expect($pinnedSessionIds.get()).toEqual(['offline'])
+  })
+
+  it('unpins a cached pin the user removes before its row loads', async () => {
+    const { $pinnedSessionIds, $sessions, unpinSession } = await bootWithCachedPins(['gone'])
+
+    unpinSession('gone')
+    await flush()
+    $sessions.set([row('gone', { pinned: true })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('gone', false, undefined)
+    expect(patch).not.toHaveBeenCalledWith('gone', true, expect.anything())
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+})
+
+describe('cached pin bookkeeping survives prune and out-of-band writes', () => {
+  it('forgetPinSyncState drops a cached pin so the prune unpin does not PATCH the dead id', async () => {
+    const { $pinnedSessionIds, unpinSession } = await bootWithCachedPins(['dead'])
+    const { forgetPinSyncState } = await import('./session-pin-sync')
+
+    forgetPinSyncState('dead')
+    unpinSession('dead')
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('writes one unpin, not two, for an id tracked as both mirrored and cached', async () => {
+    const { $pinnedSessionIds, unpinSession } = await bootWithCachedPins(['dup'])
+    const { settleRemotePinWrite } = await import('./session-pin-sync')
+
+    settleRemotePinWrite(row('dup', { pinned: true }), true)
+    await flush()
+    patch.mockClear()
+
+    unpinSession('dup')
+    await flush()
+
+    expect(patch.mock.calls.filter(([id, pinned]) => id === 'dup' && pinned === false)).toHaveLength(1)
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+})
+
+describe('cached pins after a connection rescope (#152798, #157222)', () => {
+  it('does not PATCH the new gateway with its stale cached pins', async () => {
+    window.localStorage.setItem(`${PIN_KEY}.remote.${encodeURIComponent('https://gw-b.example')}`, '["stale-b"]')
+
+    const { $pinnedSessionIds, $sessions, setConnection } = await bootWithCachedPins([])
+
+    setConnection(remote('https://gw-a.example'))
+    await flush()
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['stale-b'])
+
+    $sessions.set([row('stale-b', { pinned: false })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalledWith('stale-b', true, expect.anything())
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('does not PATCH pinned=false to the new gateway for the previous scope cache', async () => {
+    window.localStorage.setItem(`${PIN_KEY}.remote.${encodeURIComponent('https://gw-b.example')}`, '["b-pin"]')
+
+    const { $pinnedSessionIds, setConnection } = await bootWithCachedPins(['local-only'])
+
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['b-pin'])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it("keeps the new gateway's rows out of the previous scope's list while the switch is in flight", async () => {
+    // The Webapp's connection is always remote, so every boot rescopes; the
+    // sidebar snapshot hydrates the new gateway's rows from a $connection
+    // listener, before the pin list is repainted from the new scope.
+    const { $connection, $pinnedSessionIds, $sessions, setConnection } = await bootWithCachedPins([])
+    $connection.listen(() => $sessions.set([row('b-pinned', { pinned: true })]))
+
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+
+    expect(JSON.parse(window.localStorage.getItem(PIN_KEY) ?? '[]')).toEqual([])
+    expect($pinnedSessionIds.get()).toEqual(['b-pinned'])
+  })
+
+  it('does not re-pin a chat unpinned elsewhere when a switch back repaints inside a batch', async () => {
+    // Returning to the primary republishes it inside batch(): the connection listener seeds the
+    // repainted pins first, and the queued pin listener then sees the old scope's list as `previous`.
+    const { $pinnedSessionIds, $sessions, setConnection } = await bootWithCachedPins(['stale'])
+    setConnection(remote('https://gw-b.example'))
+    await flush()
+
+    const { batch } = await import('nanostores')
+    batch(() => setConnection({ mode: 'local' } as unknown as HermesConnection))
+    $sessions.set([row('stale', { pinned: false })])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalled()
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it("keeps the previous gateway's late pin result away from the new gateway's pins", async () => {
+    const { $sessions, pinSession, setConnection } = await bootWithCachedPins([])
+    $sessions.set([row('a', { pinned: false })])
+    let fail: (reason: Error) => void = () => undefined
+    patch.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    pinSession('a')
+    $sessions.set([])
+    setConnection({ ...remote('https://gw-b.example'), connectionId: 'box' } as HermesConnection)
+    patch.mockClear()
+
+    fail(new Error('offline'))
+    await flush()
+    await flush()
+    $sessions.set([row('b', { pinned: false })])
+
+    expect(patch).not.toHaveBeenCalled()
+  })
+})
+
+describe('pin and unpin intent survives a restart', () => {
+  it('sends an unpin made offline once the app is back, instead of re-adopting the old pin', async () => {
+    const first = await bootWithCachedPins(['a'])
+    first.$sessions.set([row('a', { pinned: true })])
+    patch.mockRejectedValueOnce(new Error('offline'))
+    first.unpinSession('a')
+    await flush()
+    await flush()
+    patch.mockClear()
+
+    const second = await bootWithCachedPins(first.$pinnedSessionIds.get())
+    second.$sessions.set([row('a', { pinned: true })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('a', false, undefined)
+    expect(second.$pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('never replays a pin or unpin the app only adopted from the server', async () => {
+    for (const pinned of [true, false]) {
+      window.localStorage.clear()
+      const first = await bootWithCachedPins(pinned ? [] : ['a'])
+      first.$sessions.set([row('a', { pinned })])
+      await flush()
+      patch.mockClear()
+
+      // Another client flips it before this app restarts.
+      const second = await bootWithCachedPins(first.$pinnedSessionIds.get())
+      second.$sessions.set([row('a', { pinned: !pinned })])
+      await flush()
+
+      expect(patch).not.toHaveBeenCalled()
+      expect(second.$pinnedSessionIds.get()).toEqual(pinned ? [] : ['a'])
+    }
+  })
+
+  it("keeps another window's unsent re-pin when this window's server row says unpinned", async () => {
+    // X pinned it itself, and the server confirmed it.
+    const x = await bootWithCachedPins([])
+    const y = await bootWithCachedPins([])
+    x.$sessions.set([row('a', { pinned: false })])
+    x.pinSession('a')
+    await flush()
+    await flush()
+    x.$sessions.set([row('a', { pinned: true })])
+    y.$sessions.set([row('a', { pinned: true })])
+    y.unpinSession('a')
+    await flush()
+    await flush()
+    patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
+    y.pinSession('a')
+    await flush()
+    await flush()
+    patch.mockClear()
+
+    // X still mirrors the old pin and now reads the server's unpin.
+    x.$sessions.set([row('a', { pinned: false })])
+    const restarted = await bootWithCachedPins(x.$pinnedSessionIds.get())
+    restarted.$sessions.set([row('a', { pinned: false })])
+    await flush()
+
+    expect(patch).toHaveBeenCalledWith('a', true, undefined)
+  })
+
+  it.each([['default'], [undefined]])(
+    'an archive (owner %s) settles a pin whose own write never reached the gateway',
+    async owner => {
+      const { $sessions, pinSession } = await bootWithCachedPins([])
+      const chat = row('a', { pinned: false, profile: owner })
+      $sessions.set([chat])
+      patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
+      pinSession('a')
+      await flush()
+      await flush()
+      patch.mockClear()
+
+      const actions = await archiveActions()
+
+      // The archive carries pinned=false; restoring the chat must not write the older pin.
+      // A default-profile chat reads as stamped or bare depending on the route that listed it.
+      await actions.archiveSession('a', { ...chat, profile: 'default' })
+      await actions.unarchiveSession('a', { ...chat, archived: true } as never)
+      await flush()
+      await flush()
+
+      expect(patch.mock.calls.map(call => call[1])).not.toContain(true)
+    }
+  )
+
+  it("archiving another profile's same-id chat keeps this chat's unsent pin", async () => {
+    const { $sessions, pinSession } = await bootWithCachedPins([])
+    const chat = row('a', { pinned: false, profile: 'default' })
+    $sessions.set([chat])
+    patch.mockImplementation(() => Promise.reject(new Error('offline')))
+    pinSession('a')
+    await flush()
+    await flush()
+
+    await (await archiveActions()).archiveSession('a', { ...chat, profile: 'research' })
+
+    expect(JSON.parse(window.localStorage.getItem('hermes.desktop.pinIntents') ?? '{}').a?.profile).toBe('default')
+  })
+})

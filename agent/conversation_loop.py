@@ -46,7 +46,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -66,8 +66,8 @@ from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
 from session_rules.turns import (
-    _CODEX_ACK_CONTINUATION_NUDGE,
-    _CODEX_INCOMPLETE_NUDGE,
+    FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES,
+    _CODEX_ACK_CONTINUATION_NUDGE, _CODEX_INCOMPLETE_NUDGE,
     _DEGENERATE_FINAL_NUDGE,
     _DROPPED_TOOLCALL_NUDGE_CONTENT,
     _EMPTY_TOOL_RESPONSE_NUDGE,
@@ -1422,6 +1422,10 @@ def _notify_context_engine_turn_complete(
     """Notify the active context engine that a user turn has finished (fail-open; the engine
     gets a copy so it cannot mutate the persisted transcript)."""
     engine = getattr(agent, "context_compressor", None)
+    from agent.context_engine.host import observe_turn
+    observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
+                 api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
+                 failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"))
     if not _engine_overrides_hook(engine, "on_turn_complete"):
         return
     try:

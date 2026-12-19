@@ -395,6 +395,12 @@ export function dropPageRowsOfStoppedTurns(window: ChatMessage[], page: ChatMess
  * fold whose stored rows the window's fold all carries, while the window's
  * fold also carries rows older than the page, is that turn cut by the page
  * boundary: the window's whole fold stays and the page's partial copy goes.
+ *
+ * A fold records only its first row and its text rows, not the tool-call rows
+ * between them. A page that opens on one of those tool-call rows names it as
+ * its first row, and no window message lists it. A row inside the window
+ * fold's span that no window message claims is one that fold absorbed, when
+ * the page fold is the same role and shares one of the fold's listed rows.
  */
 export function dropPageFoldsCutByTheBoundary(window: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const pageRows = page.flatMap(transcriptRowIds)
@@ -404,15 +410,31 @@ export function dropPageFoldsCutByTheBoundary(window: ChatMessage[], page: ChatM
   }
 
   const pageFirst = Math.min(...pageRows)
+  const windowRows = new Set(window.flatMap(transcriptRowIds))
 
   const wholeFolds = window
-    .map(message => new Set(transcriptRowIds(message)))
-    .filter(rows => [...rows].some(id => id < pageFirst))
+    .map(message => ({ role: message.role, rows: transcriptRowIds(message) }))
+    .filter(({ rows }) => rows.some(id => id < pageFirst))
+    .map(({ role, rows }) => ({ first: Math.min(...rows), last: Math.max(...rows), role, rows: new Set(rows) }))
+
+  const carries = (whole: (typeof wholeFolds)[number], message: ChatMessage, rows: number[]) => {
+    if (rows.every(id => whole.rows.has(id))) {
+      return true
+    }
+
+    const absorbed = (id: number) => id > whole.first && id < whole.last && !windowRows.has(id)
+
+    return (
+      message.role === whole.role &&
+      rows.some(id => whole.rows.has(id)) &&
+      rows.every(id => whole.rows.has(id) || absorbed(id))
+    )
+  }
 
   const cut = (message: ChatMessage) => {
     const rows = transcriptRowIds(message)
 
-    return rows.length > 0 && wholeFolds.some(whole => rows.every(id => whole.has(id)))
+    return rows.length > 0 && wholeFolds.some(whole => carries(whole, message, rows))
   }
 
   return page.some(cut) ? page.filter(message => !cut(message)) : page

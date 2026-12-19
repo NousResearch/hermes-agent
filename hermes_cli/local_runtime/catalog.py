@@ -108,6 +108,12 @@ class CatalogEntry:
     # what the engine keeps for each full-attention layer, qwen4exp's pooled cells included (a
     # quarter on top of K and V, which is all the file's header declares).
     window_compute_bytes: int = 0
+    # Bytes the engine held beyond weights, window, microbatch logits and companion files, measured
+    # for this model on the CUDA build at ``min_engine`` after a long prompt and an image. Zero
+    # takes the general allowance, which was fitted on larger models. An entry that sets it was
+    # measured whole too: its ``per_layer_f16`` carries the compute buffer that grows with the
+    # window beside K and V.
+    runtime_overhead_bytes: int = 0
     mmproj: AssetFile | None = None    # vision projector, downloads with model
     draft: AssetFile | None = None     # spec-decode draft model (e.g. DSpark)
     # How the draft decodes. draft-dspark drafts only for a model spilled past GPU memory;
@@ -153,6 +159,10 @@ class CatalogEntry:
         """Companion files the engine loads beside the weights (vision projector, MTP head)."""
         return sum(a.size_bytes for a in (self.mmproj, self.mtp_head) if a is not None)
 
+    @property
+    def runtime_overhead(self) -> int:
+        return self.runtime_overhead_bytes or RUNTIME_OVERHEAD_BYTES
+
     def profile(self, variant: QuantVariant) -> ModelProfile:
         layers = ([(LayerKind.FULL, self.per_layer_f16)] * self.full_layers
                   + [(LayerKind.SWA, self.per_layer_f16)] * self.swa_layers
@@ -167,7 +177,7 @@ class CatalogEntry:
     def as_measured(self, profile: ModelProfile) -> ModelProfile:
         """``profile``, read from this entry's downloaded file, with what the entry measured. The
         header gives the architecture and each layer's K and V, which is not all the engine keeps."""
-        if not self.window_compute_bytes:
+        if not (self.window_compute_bytes or self.runtime_overhead_bytes):
             return profile
         layers = [(kind, self.per_layer_f16 if kind == LayerKind.FULL else cost)
                   for kind, cost in profile.layers]
@@ -176,7 +186,7 @@ class CatalogEntry:
     def launch_plan(self, variant: QuantVariant, budget: HardwareBudget) -> LaunchPlan:
         # Optional external drafts may use spare memory after download, never reduce this grant.
         return plan_launch(as_loaded(self.profile(variant), budget), budget, mtp_capable=self.mtp_capable,
-                           fixed_overhead=RUNTIME_OVERHEAD_BYTES + self.companion_bytes)
+                           fixed_overhead=self.runtime_overhead + self.companion_bytes)
 
     def download_files(self, variant: QuantVariant) -> tuple:
         """Everything a download job fetches for this variant, in order."""
@@ -258,8 +268,10 @@ _MEASURED_DECODE_TOK_S = {
 # every other entry that fits stays available. The RTX Spark gets Qwen4 35B-A3B, and the 27B where
 # Qwen4 does not fit or the installed engine cannot load it. Flash Next fits 128 GB, but Windows
 # backs GPU memory with commit outside the carve-out, so it loads only with the carve-out lowered.
+# Where neither fits (a 32 GB unit) it gets Inkling 2 Mini, which decoded at 48 tok/s on this GPU
+# against the 18 its dense-model price predicts for unified memory.
 _PRODUCT_DEFAULTS = {
-    ("win32", "cuda", "NVIDIA RTX Spark N1X"): ("qwen4-35b-a3b", "qwen3.8-27b"),
+    ("win32", "cuda", "NVIDIA RTX Spark N1X"): ("qwen4-35b-a3b", "qwen3.8-27b", "inkling-2-mini"),
 }
 
 
@@ -335,7 +347,7 @@ def recommended_entry(budget: HardwareBudget,
 
 _CATALOG_URL = ("https://raw.githubusercontent.com/NousResearch/hermes-agent"
                 "/main/hermes_cli/local_runtime/catalog.json")
-_SCHEMA_VERSION = 3  # bump when an older app would read a newer catalog but launch its entries wrongly
+_SCHEMA_VERSION = 4  # bump when an older app would read a newer catalog but launch its entries wrongly
 _REFRESH_TTL_S = 6 * 3600
 _refresh_lock = threading.Lock()
 # None = never attempted: monotonic() counts from boot, so a 0.0 sentinel read as "refreshed at
@@ -361,6 +373,7 @@ _SCALAR_FIELDS = {
     "recommend": (bool, True), "draft_spec_type": (str, "draft-dspark"), "draft_depth": (int, 3),
     "draft_min_engine": (str, ""), "reasoning_efforts": (tuple, ()),
     "window_compute_bytes": (int, 0), "reasoning_effort_overrides": (dict, {}),
+    "runtime_overhead_bytes": (int, 0),
 }
 
 

@@ -44,7 +44,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
 from gateway.platforms.helpers import bypasses_chat_order, chat_ordered_work, voice_mention_gate_enabled
-from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task
+from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task, authorization_ready
 from gateway.platforms.send_targets import regex_stripped_parser
 from utils import atomic_json_write
 
@@ -1057,7 +1057,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if not chat or not self._backlog_notice_needed(content, transcribes):
             return
         sender = (event.get("sender") or {}).get("id")
-        if self._is_sender_authorized(sender, "group", chat) is not True:
+        if await authorization_ready(self) and self._is_sender_authorized(sender, "group", chat) is not True:
             return
         # Don't turn overload into an unbounded queue of notification tasks, or let
         # a stalled sidecar hold the reader for its full request timeout.
@@ -1576,7 +1576,7 @@ class PhotonAdapter(BasePlatformAdapter):
         """Use a native cloud poll, or the numbered-text fallback in local mode."""
         if not choices:  # open-ended: base plain-text behaviour is right
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
-        # Spectrum 12.10.1 exports the generic poll builder in both runtimes, but
+        # Spectrum 12.16.0 exports the generic poll builder in both runtimes, but
         # @spectrum-ts/imessage-local rejects poll content when it is sent.
         if self._imessage_mode == "local":
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
@@ -1634,7 +1634,7 @@ class PhotonAdapter(BasePlatformAdapter):
             return False
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
-        # The 12.10.1 local provider accepts typing content only as a no-op.
+        # The 12.16.0 local provider accepts typing content only as a no-op.
         if self._imessage_mode == "local":
             return
         now = time.time()
@@ -1843,7 +1843,9 @@ class PhotonAdapter(BasePlatformAdapter):
                                        kind: str = "attachment") -> SendResult:
         """POST a local file to ``/send-attachment``. ``kind="voice"`` sends audio as a voice
         note (downgrades to a plain audio attachment where unsupported)."""
-        safe_path = self.validate_media_delivery_path(str(path))  # send_*_file / cron may pass arbitrary strings
+        # The gateway already validated the source of this delivery's private copy.
+        path = str(path)
+        safe_path = path if path in self.staged_media_paths.get() else self.validate_media_delivery_path(path)
         if not safe_path:
             return SendResult(success=False, error=f"unsafe or missing attachment path: {path}")
         body = _attachment_body(

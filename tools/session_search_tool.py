@@ -627,8 +627,11 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         # compaction: the FTS hit lives on the SAME session_id as the current session, but the matched
         # message row is an archived (active=0, compacted=1) row. The live-context load filters active=1, so
         # that content is no longer in context — let it through.
-        is_compacted_hit = _is_compacted_message(persistence, r.message_id)
-        if current_lineage_root and resolved_sid == current_lineage_root and not (
+        in_own_lineage = bool(current_lineage_root) and resolved_sid == current_lineage_root
+        # Direct session identity still matters if either parent lookup failed.
+        is_compacted_hit = (in_own_lineage or raw_sid == current_session_id) and _is_compacted_message(
+            persistence, r.message_id)
+        if in_own_lineage and not (
                 _session_left_live_context(persistence, raw_sid) or is_compacted_hit):
             # An unended same-lineage row (e.g. a gateway predecessor whose end-write was
             # lost across a restart) is dropped here with no signal, so the agent

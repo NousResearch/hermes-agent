@@ -125,6 +125,7 @@ test("cloud provider preserves the same mixed-message order", { timeout: 5000 },
   };
   const messages = imessage.config().__definition.messages({
     client: [{ phone: "shared", client }],
+    config: {},
     projectConfig: undefined,
   });
   const iterator = messages[Symbol.asyncIterator]();

@@ -246,6 +246,11 @@ The compatibility rules are:
 - **Evolve additively.** Documented `PluginContext` methods are not removed or
   renamed. New parameters are optional, have defaults, and should be
   keyword-only. Existing return fields are not removed or silently retyped.
+- **Keep documented inbound event fields stable.** Platform plugins may set the
+  documented [`MessageEvent` fields](../adding-platform-adapters.md) when
+  forwarding an inbound message. Add fields with defaults; renaming, removing,
+  or changing the meaning of a documented field follows the deprecation policy
+  below rather than silently breaking an adapter.
 - **Hook payloads are keyword payloads.** New hook data is added as keyword
   fields, never by changing the meaning or position of an existing field.
   Hermes inspects callback signatures: a legacy callback receives the fields it

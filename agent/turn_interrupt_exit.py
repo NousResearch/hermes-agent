@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.message_sanitization import close_interrupted_tool_sequence
+from agent.message_sanitization import close_interrupted_turn_tail
 from agent.turn_retry_state import TurnRetryState
 
 if TYPE_CHECKING:
@@ -34,16 +34,24 @@ def abort_turn_on_interrupt(
     persist, clear the interrupt and return the ``interrupted`` result dict (with a leftover
     ``pending_steer`` unless the interrupt is the user's own Stop)."""
     agent._vprint(f"{agent.log_prefix}⚡ {abort_message}", force=True, diagnostic=True)
+    # Capture the classified stop before the interrupt is cleared: ``settle_turn_end``
+    # below wipes ``_tool_interrupt_reason``. The text written to the transcript and the
+    # result must be the same reasoned line, so normalize before closing.
+    from agent.interrupt_control import (
+        abort_turn_exit_reason,
+        interrupted_result_text,
+        interrupted_turn_result,
+    )
+
+    turn_exit_reason, tool_reason = abort_turn_exit_reason(agent)
+    interrupt_text = interrupted_result_text(interrupt_text, turn_exit_reason, tool_reason)
     # Empty-response recovery can leave a synthetic assistant+nudge pair after an
     # already-executed tool result. Strip only that request-local scaffold before
     # closing, so this exit owner can persist its specific interrupt reason.
     agent._drop_trailing_empty_response_scaffolding(messages)
-    close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
+    close_interrupted_turn_tail(messages, interrupt_text)
     agent._persist_session(messages, conversation_history)
-    result = {
-        "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
-        "completed": False, "interrupted": True,
-    }
+    result = interrupted_turn_result(interrupt_text, messages, api_call_count, turn_exit_reason, tool_reason)
     # Only the user's own Stop drops a pending steer (hard-cancel semantics). Any other interrupt
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its

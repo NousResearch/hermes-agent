@@ -257,8 +257,8 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
     # An interrupt can leave a tool result as the tail; close the sequence so strict
     # providers don't see ``tool → user`` (placeholder: final_response is usually empty).
     if interrupted:
-        from agent.message_sanitization import close_interrupted_tool_sequence
-        close_interrupted_tool_sequence(messages, final_response, stopped=True)
+        from agent.message_sanitization import close_interrupted_turn_tail
+        close_interrupted_turn_tail(messages, final_response)
 
     # Recovery ``break`` sites can return a final_response with no closing assistant
     # row; enforce "delivered final_response ⇒ assistant row" here. Compare content,
@@ -296,6 +296,28 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
     _apply_override = getattr(agent, "_apply_persist_user_message_override", None)
     if callable(_apply_override):
         _apply_override(messages)
+
+
+def _resolve_interrupted_final_response(agent, final_response, turn_exit_reason):
+    """Normalize an interrupted turn's reply before transcript close/persist (ADR-001/002).
+
+    System stops always carry a reasoned user-visible line (never the bare placeholder or the
+    wait-for-model sentinel). User stops stay silent: drop synthetic interrupt copy and keep
+    only a real partial reply."""
+    from agent.interrupt_control import (
+        INTERRUPT_USER_PREFIX,
+        ensure_interrupt_final_response,
+        is_bare_interrupt_text,
+        is_user_interrupt,
+    )
+
+    _agent_tool_reason = getattr(agent, "_tool_interrupt_reason", None)
+    if is_user_interrupt(_agent_tool_reason, turn_exit_reason):
+        if not isinstance(final_response, str) or is_bare_interrupt_text(final_response) \
+                or final_response.strip().startswith(INTERRUPT_USER_PREFIX):
+            return ""
+        return final_response
+    return ensure_interrupt_final_response(agent, final_response, turn_exit_reason=turn_exit_reason)
 
 
 def _store_rewrite_on_tail(agent, messages, raw, final) -> None:
@@ -695,6 +717,38 @@ def _settle_leftover_steer(agent, result) -> bool:
     return user_stop
 
 
+def _apply_terminal_result_status(
+    agent, result: dict, final_response: Any, _turn_exit_reason: Any,
+    failed: bool, _exit_failure: Any, saved: Any,
+) -> None:
+    """Stamp ``error`` / ``failure_reason`` onto ``result`` for persistence, loop, or failure exits.
+
+    Interrupted turns deliberately do not get an automatic ``error`` mirror: their reasoned
+    stop line is reply text, not an error (ADR-003), and duplicating it on partial replies
+    broke clients that read ``error`` as a failure."""
+    if failed and str(_turn_exit_reason) == "session_persistence_failed":
+        from agent.turn_tool_tally import unsaved_after_run
+        from hermes_constants import profile_cli_selector
+
+        # Never rebind final_response here: the memory sync and the background-review gate
+        # below must still see an empty response on a persistence-failed turn. With explanations
+        # off the reply is empty, and once a tool may have run the generic resend advice could repeat it;
+        # ``tools_may_have_run`` lets the gateway say so without echoing ``error``.
+        result["tools_may_have_run"] = unsaved_after_run(agent)
+        result["error"] = final_response or (
+            render_exit_explanation(agent, _turn_exit_reason) if result["tools_may_have_run"] else
+            "session storage could not be written — check the state database "
+            f"health (`hermes {profile_cli_selector()}doctor`), then send your message again"
+        )
+        _cause = getattr(agent, "_last_persistence_error_cause", None)
+        result["failure_reason"] = "session_persistence_failed:" + (_cause or "unknown")
+    elif _exit_failure is not None:
+        if failed:
+            result["error"] = final_response or str(_turn_exit_reason)
+        stamp_failure(result, _exit_failure.reason, _exit_failure.retryable)
+    _stamp_unsaved(agent, result, saved)
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -752,6 +806,13 @@ def finalize_turn(
                 "No reply: the turn stopped while a tool result was still pending. "
                 "Send `continue` to let the model summarize."
             )
+
+    # System stops always carry a reasoned user-visible line (never the bare placeholder
+    # or the wait-for-model sentinel). User stops stay silent: drop synthetic interrupt
+    # copy and keep only a real partial reply. Fill BEFORE transcript close / persist so
+    # what the surface receives is what the reopened transcript holds (ADR-001/ADR-002).
+    if interrupted:
+        final_response = _resolve_interrupted_final_response(agent, final_response, _turn_exit_reason)
 
     # Loop exits that are failures in their own right (outer-loop error cap, shutdown, context
     # that could not be shrunk) carry the verdict the UI descriptor needs; a bare
@@ -921,27 +982,9 @@ def finalize_turn(
     # Persistence failures already set failed=True; also stamp `error` so the gateway
     # surfaces status="error" (desktop can toast) instead of a quiet complete frame, plus
     # the machine-readable cause 'session_persistence_failed:<locked|compression|...>'.
-    if failed and str(_turn_exit_reason) == "session_persistence_failed":
-        from agent.turn_tool_tally import unsaved_after_run
-        from hermes_constants import profile_cli_selector
-
-        # Never rebind final_response here: the memory sync and the background-review gate
-        # below must still see an empty response on a persistence-failed turn. With explanations
-        # off the reply is empty, and once a tool may have run the generic resend advice could repeat it;
-        # ``tools_may_have_run`` lets the gateway say so without echoing ``error``.
-        result["tools_may_have_run"] = unsaved_after_run(agent)
-        result["error"] = final_response or (
-            render_exit_explanation(agent, _turn_exit_reason) if result["tools_may_have_run"] else
-            "session storage could not be written — check the state database "
-            f"health (`hermes {profile_cli_selector()}doctor`), then send your message again"
-        )
-        _cause = getattr(agent, "_last_persistence_error_cause", None)
-        result["failure_reason"] = "session_persistence_failed:" + (_cause or "unknown")
-    elif _exit_failure is not None:
-        if failed:
-            result["error"] = final_response or str(_turn_exit_reason)
-        stamp_failure(result, _exit_failure.reason, _exit_failure.retryable)
-    _stamp_unsaved(agent, result, saved)
+    _apply_terminal_result_status(
+        agent, result, final_response, _turn_exit_reason, failed, _exit_failure, saved,
+    )
     # Cleanup failures are surfaced, but the response is returned either way (#8049).
     if _cleanup_errors:
         result["cleanup_errors"] = _cleanup_errors

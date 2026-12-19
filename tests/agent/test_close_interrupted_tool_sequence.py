@@ -12,7 +12,7 @@ pin the helper's contract and prove the post-interrupt + next-user-message
 transcript is alternation-safe.
 """
 
-from agent.message_sanitization import close_interrupted_tool_sequence
+from agent.message_sanitization import close_interrupted_tool_sequence, close_interrupted_turn_tail
 
 
 def _tool_tail():
@@ -83,3 +83,34 @@ def test_only_an_interrupted_close_carries_the_stopped_mark():
     assert close_interrupted_tool_sequence(truncated, "Response truncated.") is True
     assert "display_metadata" not in truncated[-1]
     assert "finish_reason" not in truncated[-1]
+
+
+def test_waiting_sentinel_closes_hidden_like_the_bare_placeholder():
+    """The wait-for-model sentinel is metadata, never the closing row's user-visible text."""
+    messages = _tool_tail()
+    sentinel = "Operation interrupted: waiting for model response (1.2s elapsed)."
+    assert close_interrupted_tool_sequence(messages, sentinel, stopped=True) is True
+    assert messages[-1]["content"] == ""
+    assert messages[-1]["display_kind"] == "hidden"
+    assert sentinel not in messages[-1]["content"]
+
+
+def test_turn_tail_close_persists_non_tool_stop_text_once():
+    """A system stop during the first model call has no tool tail; the closing row still persists."""
+    messages = [{"role": "user", "content": "hi"}]
+    line = "Operation interrupted: system stop (gateway shutdown)."
+    assert close_interrupted_turn_tail(messages, line) is True
+    assert len(messages) == 2
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"] == line
+    assert messages[-1]["finish_reason"] == "interrupted"
+    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    # A repeat on the same already-closed tail must not duplicate the row.
+    assert close_interrupted_turn_tail(messages, line) is False
+    assert len(messages) == 2
+
+
+def test_turn_tail_close_leaves_silent_user_stop_alone_without_tool_tail():
+    messages = [{"role": "user", "content": "hi"}]
+    assert close_interrupted_turn_tail(messages, "") is False
+    assert messages == [{"role": "user", "content": "hi"}]

@@ -331,6 +331,9 @@ DEFAULT_BOARD = "default"
 _CURRENT_BOARD_OVERRIDE: ContextVar[str | None] = ContextVar(
     "hermes_kanban_current_board_override", default=None,
 )
+_SESSION_PROJECT_BOARD: ContextVar[str | None] = ContextVar(
+    "hermes_kanban_session_project_board", default=None,
+)
 # Machine flows that enumerate boards (gateway notifier / watcher / dispatcher
 # ticks) resolve board paths env-pin-first — see pin_first_board_resolution().
 _PIN_FIRST_BOARD_RESOLUTION: ContextVar[bool] = ContextVar(
@@ -367,6 +370,66 @@ def scoped_current_board(slug: str):
         yield
     finally:
         _CURRENT_BOARD_OVERRIDE.reset(token)
+
+
+@contextlib.contextmanager
+def session_project_board(slug: str | None):
+    """Bind a Project board as this local session's non-explicit fallback."""
+    token: Token[str | None] = _SESSION_PROJECT_BOARD.set(slug)
+    try:
+        yield
+    finally:
+        _SESSION_PROJECT_BOARD.reset(token)
+
+
+def project_board_for_path(path: str, *, home=None, profile: str | None = None) -> str | None:
+    """Read the owning profile's Project board for *path* without creating or migrating a DB.
+
+    Missing, unreadable, archived, malformed, or nonexistent boards deliberately return None.
+    """
+    try:
+        from hermes_cli.projects_db import project_for_path, projects_db_path
+        db_path = projects_db_path(home)
+        if not db_path.is_file():
+            return None
+        import sqlite3
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            project = project_for_path(conn, path, profile=profile)
+        finally:
+            conn.close()
+        if project is None or not project.board_slug:
+            return None
+        slug = _normalize_board_slug(project.board_slug)
+        if not slug or not board_exists(slug) or read_board_metadata(slug).get("archived"):
+            return None
+        return slug
+    except Exception:
+        # Project lookup is a convenience fallback; it must never prevent a session from running.
+        return None
+
+
+def session_project_board_slug() -> str | None:
+    """The current local session's valid Project board, unless a stronger pin/fence applies."""
+    if _PIN_FIRST_BOARD_RESOLUTION.get() or os.environ.get("HERMES_KANBAN_DB", "").strip():
+        return None
+    try:
+        from agent.delegation_context import explicit_board_intent_is_pinned
+        if explicit_board_intent_is_pinned():
+            return None
+    except Exception:
+        # If delegation state cannot be inspected, fail closed rather than crossing a worker fence.
+        return None
+    slug = _SESSION_PROJECT_BOARD.get()
+    if not slug:
+        return None
+    try:
+        if not board_exists(slug) or read_board_metadata(slug).get("archived"):
+            return None
+        return _normalize_board_slug(slug)
+    except Exception:
+        return None
 
 
 # Slug = directory name: strict enough to stop traversal / separators, loose
@@ -421,9 +484,9 @@ def current_board_path() -> Path:
 
 
 def get_current_board() -> str:
-    """Active slug: context override -> ``HERMES_KANBAN_BOARD`` -> ``<root>/kanban/current``
-    (only while that board exists) -> ``DEFAULT_BOARD``. A malformed/stale slug
-    falls through — the dispatcher must never crash on a hand-edited file."""
+    """Active slug: explicit context -> ``HERMES_KANBAN_BOARD`` -> session Project board
+    -> ``<root>/kanban/current`` -> ``DEFAULT_BOARD``. The Project fallback is disabled
+    under worker/database pins and delegated or machine-flow fences."""
     def _existing(candidate: str) -> Optional[str]:
         if not candidate:
             return None
@@ -445,6 +508,11 @@ def get_current_board() -> str:
         os.environ.get("HERMES_KANBAN_BOARD", "").strip(),
     ):
         found = _existing(candidate)
+        if found:
+            return found
+    project_board = session_project_board_slug()
+    if project_board:
+        found = _existing(project_board)
         if found:
             return found
     try:

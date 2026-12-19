@@ -343,7 +343,11 @@ def _as_user(fn, skill: str) -> int:
 
 def _cmd_restore(args) -> int:
     from tools import skill_usage
-    return _as_user(skill_usage.restore_skill, args.skill)
+    rc = _as_user(skill_usage.restore_skill, args.skill)
+    if rc == 0:
+        print(f"curator: activity clock anchored to now — `hermes curator pin {args.skill}` "
+              "exempts it from future automatic archival")
+    return rc
 
 
 def _cmd_archive(args) -> int:

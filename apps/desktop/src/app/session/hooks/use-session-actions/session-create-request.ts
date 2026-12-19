@@ -1,3 +1,6 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
+
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -9,7 +12,7 @@ import {
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 import {
-  $currentCwdExplicit,
+  $connection,
   $currentFastMode,
   $currentReasoningEffort,
   $currentServiceTier,
@@ -17,6 +20,7 @@ import {
   getComposerModelSelection,
   getComposerSelectionScope
 } from '@/store/session'
+import { ownerConnectionMode } from '@/store/session-states'
 import type { SessionCreateResponse } from '@/types/hermes'
 
 type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -32,7 +36,7 @@ type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => P
  *  Delete a field once no supported backend predates it. */
 const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier', 'project_id'] as const
 
-export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number]
+export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number] | 'cwd'
 
 function rejectedField(params: Record<string, unknown>, error: unknown): DroppableCreateField | undefined {
   const message = error instanceof Error ? error.message : String(error)
@@ -86,6 +90,22 @@ function rejectedField(params: Record<string, unknown>, error: unknown): Droppab
   return undefined
 }
 
+// Gateways before #166419 checked inherited folders on their own disk before
+// resolving the profile default. Only that pre-create refusal is safe to retry.
+function rejectedWorkspace(error: unknown): boolean {
+  if (!(error instanceof JsonRpcGatewayError) || error.code !== 4001) {
+    return false
+  }
+
+  const data = error.data as { reason?: unknown; field?: unknown; detail?: unknown } | undefined
+
+  return (
+    data?.reason === 'invalid_params' &&
+    data.field === 'cwd' &&
+    data.detail === 'must be an absolute path to an existing directory'
+  )
+}
+
 /** `session.create` on the captured owner route (or the window's gateway). */
 export async function createGatewaySession(
   route: AgentProfileRoute | null,
@@ -93,6 +113,12 @@ export async function createGatewaySession(
   requestGateway: RequestGateway,
   options?: { onFieldDropped?: (field: DroppableCreateField) => void }
 ): Promise<SessionCreateResponse> {
+  const inheritedRemoteCwd =
+    params.cwd_explicit === false &&
+    typeof params.cwd === 'string' &&
+    (params.cwd.startsWith('/') || isWindowsAbsolutePath(params.cwd)) &&
+    (route ? ownerConnectionMode(route) : $connection.get()?.mode) === 'remote'
+
   const send = (requestParams: Record<string, unknown>) =>
     route
       ? requestGatewayForAgent<SessionCreateResponse>(
@@ -111,6 +137,14 @@ export async function createGatewaySession(
     try {
       return await send(requestParams)
     } catch (error) {
+      if (inheritedRemoteCwd && 'cwd' in requestParams && rejectedWorkspace(error)) {
+        const { cwd: _cwd, cwd_explicit: _flag, ...withoutCwd } = requestParams
+
+        options?.onFieldDropped?.('cwd')
+
+        return create(withoutCwd)
+      }
+
       const field = rejectedField(requestParams, error)
 
       if (!field) {
@@ -162,8 +196,11 @@ export async function desktopSessionCreateParams(
   capturedRoute = resolveNewChatOwnerRoute(),
   requestedProfile?: string,
   legacyProfileIntent = false,
-  includeComposerSelection = true
+  options: { cwdExplicit?: boolean; includeComposerSelection?: boolean } = {}
 ): Promise<Record<string, unknown>> {
+  // Quick Entry and new tabs have their own folders, independent of the open draft.
+  const { cwdExplicit = false, includeComposerSelection = true } = options
+
   // Treat Send as the linearization point for the user's sticky selection. The
   // profile handshake below can yield long enough for background config/model
   // refreshes to finish; reading atoms afterward would silently create the
@@ -203,7 +240,7 @@ export async function desktopSessionCreateParams(
     ...(cwd && { cwd }),
     // #52589: explicit provenance for the shipped cwd — an inherited app-global
     // workspace must not override the target profile's configured terminal.cwd.
-    ...(cwd && { cwd_explicit: $currentCwdExplicit.get() }),
+    ...(cwd && { cwd_explicit: cwdExplicit }),
     ...(profile ? { profile: capturedRoute?.targetProfile || profile } : {}),
     ...(includeComposerSelection
       ? {

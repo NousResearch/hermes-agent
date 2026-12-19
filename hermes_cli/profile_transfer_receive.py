@@ -276,7 +276,7 @@ def _own_chats(staged: Path, source: str, canon: str) -> None:
         return
     store = open_persistence(scope)
     try:
-        store.profile_identity.purge_profile(canon)
+        store.profile_identity.purge_profile(canon, routes_only=True)
         store.profile_identity.rekey_profile(source, canon)
     finally:
         store.close()
@@ -325,6 +325,9 @@ def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
         for rel in media_dirs():
             for sep in ("/", "\\"):
                 pairs[f"{base}{sep}{rel.replace('/', sep)}{sep}"] = f"{published / rel}{os.sep}"
+            if "\\" in base:  # a Windows home written with ``/``, bare and in a ``file:///C:/...`` URI
+                forward = f"{base.replace(chr(92), '/')}/{rel}/"
+                pairs[forward] = pairs[f"/{forward}"] = f"{published / rel}{os.sep}"
     # The staged copy's own store, which nothing serves yet (published only after this).
     store = open_persistence(scope)
     try:

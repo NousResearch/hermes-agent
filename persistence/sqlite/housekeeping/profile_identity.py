@@ -298,7 +298,7 @@ class SQLiteProfileIdentityRepository:
             self._store.holder()._execute_write(_do)
         return ProfileRekeyCounts(**counts)
 
-    def purge_profile(self, profile: str) -> ProfilePurgeCounts:
+    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
         name = (profile or "").strip()
         counts: dict[str, int] = {}
         if not name:
@@ -314,10 +314,10 @@ class SQLiteProfileIdentityRepository:
                 counts["gateway_routing"] = conn.execute(
                     "DELETE FROM gateway_routing WHERE substr(session_key, 1, ?) = ?",
                     (ns_len, ns)).rowcount
-            if "gateway_heartbeats" in existing:
+            if "gateway_heartbeats" in existing and not routes_only:
                 counts["gateway_heartbeats"] = conn.execute(
                     "DELETE FROM gateway_heartbeats WHERE profile = ?", (name,)).rowcount
-            if "delivery_obligations" in existing:
+            if "delivery_obligations" in existing and not routes_only:
                 # Terminalize, never hard-delete: a pending obligation is delivery state someone may
                 # still care about, and the ledger's own retention prunes abandoned rows. Only
                 # non-terminal rows are touched; delivered history is left exactly as it was.

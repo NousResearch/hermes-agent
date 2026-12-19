@@ -346,6 +346,7 @@ describe('resetRouteOwnedTileRuntimeBindings', () => {
 
 describe('SessionTile workspace scope', () => {
   afterEach(() => {
+    $shellChoice.set(null)
     $activeGatewayProfile.set('default')
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
@@ -469,7 +470,8 @@ describe('SessionTile workspace scope', () => {
     expect(focusedSessionWorkspaceScope()).toEqual(scope)
   })
 
-  it('keeps Bot tabs while a profile publication swaps the Sessions bucket', () => {
+  it('keeps Bot tabs while a classic profile publication swaps the Sessions bucket', () => {
+    $shellChoice.set(false)
     const scope = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'connection-a::writer' }
 
     openSessionTile('sessions-chat')
@@ -795,7 +797,9 @@ describe('dropTilesForProfile', () => {
     $selectedStoredSessionId.set(null)
     $sessionTiles.set([])
   })
-  it("drops the deleted profile's persisted session tiles from memory and storage", () => {
+  it("drops the deleted profile's persisted session tiles from memory and storage", async () => {
+    const shell = await import('@/store/shell-variant')
+    shell.$shellChoice.set(false)
     activeGatewayProfile.set('worker')
     mod.openSessionTile('worker-session-1')
     mod.openSessionTile('worker-session-2', 'left')
@@ -809,6 +813,21 @@ describe('dropTilesForProfile', () => {
     mod.openSessionTile('writer-session-1')
     expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['writer-session-1'])
     expect(storedTiles()).toHaveProperty('writer')
+  })
+  it("drops a deleted profile's tabs from the redesign's window set and keeps other owners' tabs", () => {
+    const scope = (connectionId: string, profile: string) => ({
+      ownerRoute: { connectionId, profile },
+      workspaceMode: 'sessions' as const
+    })
+
+    mod.openSessionTile('worker-chat', 'right', undefined, undefined, scope('local', 'worker'))
+    mod.openSessionTile('remote-worker-chat', 'right', undefined, undefined, scope('studio', 'worker'))
+    mod.dropTilesForProfile('worker')
+
+    expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['remote-worker-chat'])
+    expect(
+      (storedTiles().__window__ as Array<{ storedSessionId: string }>).map(tile => tile.storedSessionId)
+    ).toEqual(['remote-worker-chat'])
   })
   it("drops Bot Mode tiles owned by a locally-deleted profile and keeps the other bots' tiles", () => {
     mod.openSessionTile('bot-chat-1', 'right', undefined, undefined, {

@@ -174,6 +174,27 @@ describe('session-control store', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
+  it('silently retries a read once, then recovers after the turn without retrying a superseded read', async () => {
+    const timeout = new Error('request timed out after 30s: session.control.read')
+    const retry = deferred<unknown>()
+    const request = vi.fn().mockRejectedValue(timeout).mockRejectedValueOnce(timeout).mockReturnValueOnce(retry.promise)
+    useGateway(request)
+
+    const read = refreshSessionControl('s1')
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+    expect($sessionControlBySession.get().s1!.error).toBeNull()
+    retry.reject(timeout)
+    await read
+    expect(request).toHaveBeenCalledTimes(2)
+    expect($sessionControlBySession.get().s1!.error).toBe(timeout.message)
+
+    const refresh = refreshSupportedSessionControlAfterTurn('s1')
+    applySessionControlUpdate('s1', FULL_SNAPSHOT)
+    await refresh
+    expect(request).toHaveBeenCalledTimes(3)
+    expect($sessionControlBySession.get().s1).toMatchObject({ error: null, snapshot: FULL_SNAPSHOT })
+  })
+
   it('retains the last good snapshot and reports a bounded ordinary read error', async () => {
     applySessionControlSnapshot('s1', FULL_SNAPSHOT)
     const message = 'x'.repeat(500)

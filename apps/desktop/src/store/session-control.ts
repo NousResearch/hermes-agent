@@ -121,6 +121,7 @@ export interface SessionControlEntry {
 
 interface RefreshOptions {
   background?: boolean
+  retry?: boolean
 }
 
 type UnknownRecord = Record<string, unknown>
@@ -735,6 +736,10 @@ function isMethodNotFound(error: unknown): boolean {
   return message.toLowerCase().includes('method not found') || message.toLowerCase().includes('method-not-found')
 }
 
+/** Both gateway readiness and the RPC channel report their deadline without an error code. */
+export const isControlReadTimeout = (message?: string | null) =>
+  /^request timed out after \d+s: session\.control\.read$/.test(message ?? '')
+
 /** Hydrates one session's structured controls; background refreshes never flash a loading state. */
 export async function refreshSessionControl(
   sessionId: string,
@@ -794,6 +799,14 @@ export async function refreshSessionControl(
       finishGoneRequest(sessionId, token, false)
 
       return $sessionControlBySession.get()[sessionId]
+    }
+
+    const message = boundedError(error)
+    if (isControlReadTimeout(message)) {
+      console.warn(`[session-control] ${message}`)
+      if (options.retry !== false && gateway === $gateway.get()) {
+        return refreshSessionControl(sessionId, { retry: false })
+      }
     }
 
     publishFailure(sessionId, token, error, false)
@@ -867,11 +880,12 @@ export async function runSessionControlAction(
   }
 }
 
-/** Refreshes only sessions already proven to support the structured-control RPC. */
+/** A timeout on first load leaves support unknown. Give it another chance when the turn settles. */
 export async function refreshSupportedSessionControlAfterTurn(sessionId: string): Promise<void> {
-  if (!sessionId || $sessionControlBySession.get()[sessionId]?.capability !== 'supported') {
-    return
-  }
+  const entry = $sessionControlBySession.get()[sessionId]
+  const timedOut = isControlReadTimeout(entry?.error)
 
-  await refreshSessionControl(sessionId, { background: true })
+  if (entry?.capability === 'supported' || timedOut) {
+    await refreshSessionControl(sessionId, { background: !timedOut })
+  }
 }

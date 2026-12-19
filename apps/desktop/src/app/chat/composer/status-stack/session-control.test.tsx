@@ -33,6 +33,7 @@ vi.mock('@/store/goals', async importOriginal => {
 import { I18nProvider } from '@/i18n'
 import { clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
 import { $goalsBySession } from '@/store/goals'
+import { setSessionsWaitingOnCard } from '@/store/session-card-wait'
 import {
   $sessionControlBySession,
   type SessionControlEntry,
@@ -41,6 +42,7 @@ import {
   type SessionControlLoop,
   type SessionControlSnapshot
 } from '@/store/session-control'
+import { resetBackgroundPollingGuardAfterRebind } from '@/store/session-gone-latch'
 import { $sessionStates } from '@/store/session-states'
 import { $todosBySession } from '@/store/todos'
 
@@ -152,6 +154,7 @@ describe('ComposerStatusStack session-control UI', () => {
     $sessionControlBySession.set({})
     $todosBySession.set({})
     $sessionStates.set({})
+    setSessionsWaitingOnCard([])
     clearQueuedPrompts('stored-1')
   })
 
@@ -288,6 +291,37 @@ describe('ComposerStatusStack session-control UI', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('refreshes on each matching reattach even while the previous read is pending', () => {
+    const error = 'request timed out after 30s: session.control.read'
+    $sessionControlBySession.set({ [SID]: mockEntry({ error, snapshot: null }) })
+    renderStack()
+    const rebind = (id: string) => resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: id }, {})
+    rebind(SID)
+    act(() => $sessionControlBySession.set({ [SID]: mockEntry({ loading: true, snapshot: null }) }))
+    rebind('other')
+    expect(mockRefreshSessionControl).toHaveBeenCalledTimes(2)
+    rebind(SID)
+    expect(mockRefreshSessionControl).toHaveBeenCalledTimes(3)
+  })
+
+  it('offers a read-only retry and only confirms work for a live turn not waiting on permission', () => {
+    const error = 'request timed out after 30s: session.control.read'
+    $sessionControlBySession.set({ [SID]: mockEntry({ error, snapshot: null }) })
+    $sessionStates.set({ [SID]: { busy: true, turnLive: true } as never })
+    renderStack()
+
+    expect(screen.getByText(/Your agent is still working/)).toBeTruthy()
+    act(() => setSessionsWaitingOnCard([SID]))
+    expect(screen.getByText(/Your agent may still be working/).closest('[role="status"]')).toBeTruthy()
+    expect(screen.queryByText(/session.control.read/)).toBeNull()
+    mockRefreshSessionControl.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(mockRefreshSessionControl).toHaveBeenCalledExactlyOnceWith(SID, { retry: false })
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByText(/refresh chat controls/)).toBeNull()
   })
 
   // 13. action rejection produces alert/live feedback

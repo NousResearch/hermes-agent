@@ -325,26 +325,30 @@ describe('pin and unpin intent survives a restart', () => {
     expect(patch).toHaveBeenCalledWith('a', true, undefined)
   })
 
-  it('an archive settles a pin whose own write never reached the gateway', async () => {
-    const { $sessions, pinSession } = await bootWithCachedPins([])
-    const chat = row('a', { pinned: false, profile: 'default' })
-    $sessions.set([chat])
-    patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
-    pinSession('a')
-    await flush()
-    await flush()
-    patch.mockClear()
+  it.each([['default'], [undefined]])(
+    'an archive (owner %s) settles a pin whose own write never reached the gateway',
+    async owner => {
+      const { $sessions, pinSession } = await bootWithCachedPins([])
+      const chat = row('a', { pinned: false, profile: owner })
+      $sessions.set([chat])
+      patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
+      pinSession('a')
+      await flush()
+      await flush()
+      patch.mockClear()
 
-    const actions = await archiveActions()
+      const actions = await archiveActions()
 
-    // The archive carries pinned=false; restoring the chat must not write the older pin.
-    await actions.archiveSession('a')
-    await actions.unarchiveSession('a', { ...chat, archived: true } as never)
-    await flush()
-    await flush()
+      // The archive carries pinned=false; restoring the chat must not write the older pin.
+      // A default-profile chat reads as stamped or bare depending on the route that listed it.
+      await actions.archiveSession('a', { ...chat, profile: 'default' })
+      await actions.unarchiveSession('a', { ...chat, archived: true } as never)
+      await flush()
+      await flush()
 
-    expect(patch.mock.calls.map(call => call[1])).not.toContain(true)
-  })
+      expect(patch.mock.calls.map(call => call[1])).not.toContain(true)
+    }
+  )
 
   it("archiving another profile's same-id chat keeps this chat's unsent pin", async () => {
     const { $sessions, pinSession } = await bootWithCachedPins([])

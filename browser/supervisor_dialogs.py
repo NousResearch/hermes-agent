@@ -144,6 +144,8 @@ class DialogRecord:
 class DialogSupervisionMixin:
     """Dialog event handling for ``CDPSupervisor`` (all methods run on its loop)."""
 
+    _spawn_background: Callable[..., Any]  # provided by CDPSupervisor
+
     async def _cdp_quiet(self, method: str, params: dict[str, Any], *, session_id: Optional[str],
                          timeout: float, what: str) -> None:
         """Best-effort CDP call: failures are logged at debug and swallowed."""
@@ -212,13 +214,13 @@ class DialogSupervisionMixin:
         if auto is not None:
             with self._state_lock:
                 self._archive_dialog_locked(dialog, "auto_policy")
-            asyncio.create_task(self._respond_quiet(dialog, accept=auto[0], prompt_text=auto[1]))
+            self._spawn_background(self._respond_quiet(dialog, accept=auto[0], prompt_text=auto[1]))
             return
         with self._state_lock:
             self._pending_dialogs[dialog.id] = dialog
         self._dialog_watchdogs[dialog.id] = asyncio.get_running_loop().call_later(
             self.dialog_timeout_s,
-            lambda: asyncio.create_task(self._dialog_timeout_expired(dialog.id)),
+            lambda: self._spawn_background(self._dialog_timeout_expired(dialog.id)),
         )
 
     # ── Responding ───────────────────────────────────────────────────────────

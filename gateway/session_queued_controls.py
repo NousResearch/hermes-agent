@@ -139,7 +139,7 @@ def _receiving_agent(authority, session_id, generation):
     return agent
 
 
-def _deliver(authority, session_id, generation, agent, admission_id, text):
+def _deliver(authority, session_id, generation, agent, admission_id, text, yield_goal):
     """Hand the committed text to the claim's agent; the caller holds the stream lock. Returns
     ``(delivered, newly_delivered)``: False once the claim stopped executing (its settlement then
     decides the row) or its agent refused the text; ``newly_delivered`` is True only when this call
@@ -151,15 +151,17 @@ def _deliver(authority, session_id, generation, agent, admission_id, text):
     if not entry[1][admission_id]:
         # Ticketed by its admission id: settlement withdraws exactly it if no drain of the turn consumed it.
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
-        delivered = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
+        kwargs = {'ticket': admission_id} if ticketed else {}
+        redirect = getattr(agent, 'redirect', None) if yield_goal and ticketed else None
+        delivered = bool((callable(redirect) and redirect(text, **kwargs)) or agent.steer(text, **kwargs))
         entry[1][admission_id] = delivered
         return delivered, delivered
     return True, False
 
 
-def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection) -> tuple[bool, bool]:
+def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection, yield_goal) -> tuple[bool, bool]:
     """Deliver under ``live.event_stream.lock`` and notify the running turn on first delivery only."""
-    delivered, newly_delivered = _deliver(authority, ref.session_id, generation, agent, admission_id, text)
+    delivered, newly_delivered = _deliver(authority, ref.session_id, generation, agent, admission_id, text, yield_goal)
     if newly_delivered and authority.executing.get(ref.session_id) == generation:
         from gateway.session_busy_controls import notify_person_joined
         notify_person_joined(authority, ref, connection)
@@ -167,11 +169,13 @@ def _deliver_and_notify(authority, ref, generation, agent, admission_id, text, c
 
 
 async def steer_queued(connection, ref, params):
-    from gateway.session_control_actions import pause_interrupted_goal
+    from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
     interrupted_at = time.time()
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)
+    # Read outside the stream lock, including recovery of a committed but undelivered transfer.
+    yield_goal = await asyncio.to_thread(has_running_goal, authority, ref)
     if steer_replayed(row):
         if row['outcome'] == STEERING:
             # A transfer committed under an uncertain failure is still fenced to its claim: deliver it.
@@ -180,7 +184,7 @@ async def steer_queued(connection, ref, params):
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
                     _, fresh = _deliver_and_notify(authority, ref, row['generation'], agent, admission_id,
-                                                   row['payload']['text'], connection)
+                                                   row['payload']['text'], connection, yield_goal)
             if fresh:
                 await pause_interrupted_goal(authority, ref, interrupted_at)
         return asdict(receipt)  # an exact retry replays the committed transfer
@@ -215,7 +219,8 @@ async def steer_queued(connection, ref, params):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered, fresh = _deliver_and_notify(authority, ref, generation, agent, admission_id, text, connection)
+            delivered, fresh = _deliver_and_notify(authority, ref, generation, agent, admission_id, text,
+                                                   connection, yield_goal)
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,

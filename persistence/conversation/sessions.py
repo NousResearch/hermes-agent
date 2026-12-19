@@ -938,6 +938,11 @@ class SessionRepository(Protocol):
         """Retire never-drained queued prompt rows, freeze markerless legacy reset children as ``_reset_from`` children, clear the end stamp, and un-archive a lineage only the idle sweep archived."""
         ...
 
+    def mark_cron_run_user_reopened(self, session_id: SessionId) -> None:
+        """Stamp ``model_config._cron_user_reopened`` (earliest stamp wins) on a cron run session a
+        user turn resumed (#131433); never rewrites a non-JSON ``model_config``."""
+        ...
+
     def retire_undrained_queue_rows(self, session_id: SessionId) -> int:
         """Deactivate the session's still-active user rows marked as never-drained queued prompts; returns how many. ``ended_at`` is untouched."""
         ...

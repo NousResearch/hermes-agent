@@ -619,6 +619,15 @@ def _storage_error_data(failure, raw) -> dict:
     return {"code": failure.code, "cause": failure.cause, "details": storage_failure_details(raw)}
 
 
+def _submitting_from_cron_runtime() -> bool:
+    """True inside a cron-fired runtime (``HERMES_CRON_SESSION`` in the session env), never for an
+    interactive submit into a run."""
+    from gateway.session_context import get_session_env
+    from utils import is_truthy_value
+
+    return is_truthy_value(get_session_env("HERMES_CRON_SESSION", ""))
+
+
 def _reopen_if_finalized(db, session_id: str) -> None:
     """The first real turn is what reopens a finalized session (#85303).
 
@@ -637,7 +646,21 @@ def _reopen_if_finalized(db, session_id: str) -> None:
         except Exception:
             logger.debug("finalized-session reopen check failed for %s", session_id, exc_info=True)
             return
-        if row is not None and row.ended_at is not None:
+        if row is None:
+            return
+        # A user turn into a cron run session adopts it as a chat. The row is about to
+        # leave its closed state (#85303), and the #88443 write gate must not read
+        # "not closed + not scheduler-owned" as a crashed run for a session a live
+        # interactive runtime is serving — stamp it user-reopened so liveness
+        # reporting answers writable (#131433). Never for the scheduler's own turns.
+        # Best-effort: never block the send on the stamp.
+        if row.source == "cron":
+            try:
+                if not _submitting_from_cron_runtime():
+                    persistence.sessions.mark_cron_run_user_reopened(session_id)
+            except Exception:
+                logger.debug("cron-run user-reopen stamp failed for %s", session_id, exc_info=True)
+        if row.ended_at is not None:
             persistence.sessions.reopen(session_id)
 
 

@@ -537,6 +537,15 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         row["end_reason"] = None
         self._unarchive_auto_archived_lineage(table, str(session_id))
 
+    def mark_cron_run_user_reopened(self, session_id: SessionId) -> None:
+        scope = self._backend.scope
+        row = self._table(scope).get(session_id) if session_id else None
+        if row is None or not isinstance(row["model_config"], dict):
+            return
+        if row["model_config"].get("_cron_user_reopened") is None:  # earliest stamp wins
+            row["model_config"]["_cron_user_reopened"] = time.time()
+            row["model_config_stored"] = True  # a written config, as SQLite's COALESCE(model_config, '{}')
+
     def retire_undrained_queue_rows(self, session_id: SessionId) -> int:
         scope = self._backend.scope
         transcript = self._transcripts(scope).get(session_id)

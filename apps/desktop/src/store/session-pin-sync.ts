@@ -29,12 +29,17 @@ import {
   activeConnectionScopeSuffix,
   activeGatewayScopeSuffix,
   connectionScopeSuffix,
-  onConnectionScopeApplied,
   onConnectionScopeChange
 } from '@/lib/connection-scoped'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
-import { $unsyncedPinIds, $unsyncedUnpinIds, setJournaled } from '@/store/pinned-sessions'
+import { $pinnedSessionIds, adoptPinnedSession, dropPinnedSession } from '@/store/layout'
+import {
+  $pinIntents,
+  type PinIntent,
+  setPinIntentSink,
+  updatePinIntent,
+  withoutPinIntent
+} from '@/store/pinned-sessions'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import { $portalCarriedSessions, $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
 import { patchPortalSessionRows, type PortalSessionOwner, portalSessionRows } from '@/store/portal-session-rows'
@@ -50,6 +55,7 @@ import {
   setMessagingSessions,
   setSessions
 } from '@/store/session'
+import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { isSessionRemovalPending } from '@/store/session-removal'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -59,57 +65,51 @@ const mirrored = new Set<string>()
 /** Pin ids loaded from storage that no server row has answered for yet (#152798). */
 const unverified = new Set<string>()
 
-/**
- * How a change to the pin set is told apart from a repaint. A repaint loads another gateway's stored
- * pins (or, at boot, this one's): a cache the server must answer for. Anything else is the user's
- * own pin or unpin. `seededScope` is the gateway scope whose stored pins were last read as a cache
- * and `seededValue` the very array read, so the repaint's own listener call, whichever of the
- * connection and pin listeners runs first, is never taken for an edit; `listenerScope` is the scope
- * the pin listener last saw, so a repaint that arrives before the seed is not one either.
- */
-let seededScope: null | string = null
-let seededValue: readonly string[] | null = null
-let listenerScope = ''
-
 /** Moves on every gateway switch: a write's callback from the previous gateway must not touch the
- *  bookkeeping or the journals, which now describe this one. */
+ *  bookkeeping, which now describes this one. */
 let scopeGeneration = 0
 
-/** Above 0 while this module itself moves the pin set to match the server (not the user's edit). */
-let internalEdits = 0
+/** Intents with a write out, id -> the rev it carries: one PATCH per edit, not one per reconcile. */
+const inflight = new Map<string, number>()
 
-/** Ids the dead-session prune is about to drop: their removal is no unpin to send. */
-const ignoredEdits = new Set<string>()
+let lastRev = 0
 
-/** Track a pin made here whose pinned=true write the gateway has not acknowledged. Unlike a
- *  cached pin, it is intent the server never saw, so a restart must still push it. */
-function markUnsynced(id: string, unsynced: boolean, scope?: string): void {
-  setJournaled($unsyncedPinIds, id, unsynced, scope)
-}
+/** Ids the dead-session prune forgot just before dropping them: that drop is no unpin to send. */
+const forgotten = new Set<string>()
 
-/** The same for an unpin: a restart must still send pinned=false. */
-function markUnsyncedUnpin(id: string, unsynced: boolean, scope?: string): void {
-  setJournaled($unsyncedUnpinIds, id, unsynced, scope)
-}
-
-/** Record the user's own edit to the pin set, before any connection is ready to send it. */
-function recordPinEdit(next: readonly string[], previous: readonly string[]): void {
-  const before = new Set(previous)
-  const after = new Set(next)
-
-  for (const id of next) {
-    if (!before.has(id) && !ignoredEdits.delete(id)) {
-      unverified.delete(id)
-      markUnsyncedUnpin(id, false)
-      markUnsynced(id, true)
-    }
+/**
+ * Journal the user's pin or unpin of `id` (layout's pinSession/unpinSession, the SDK). Only this
+ * is intent: a pin read from storage is a cache the server answers for, and a pin the app adopts
+ * from a page or drops for a gone chat matches the server. The owner is recorded now, so a replay
+ * after a restart writes this chat, not a same-id one in the ambient profile.
+ */
+function recordPinIntent(id: string, pinned: boolean): void {
+  if (forgotten.delete(id) && !pinned) {
+    return
   }
 
-  for (const id of previous) {
-    if (!after.has(id) && !ignoredEdits.delete(id)) {
-      markUnsynced(id, false)
-      markUnsyncedUnpin(id, true)
-    }
+  const row = loadedRowFor(id)
+  lastRev = Math.max(Date.now(), lastRev + 1, ($pinIntents.get()[id]?.rev ?? 0) + 1)
+  updatePinIntent(id, {
+    pinned,
+    rev: lastRev,
+    profile: row?.profile ?? profileFor(id) ?? null,
+    connectionId: row?.connection_id?.trim() || null
+  })
+  countLocalToggle(id)
+
+  if (pinned) {
+    unverified.delete(id)
+  }
+}
+
+/** The acknowledged edit leaves the journal of the gateway it was sent to, unless the user has
+ *  edited the pin again since. */
+function settleIntent(id: string, rev: number, scope: string, generation: number): void {
+  updatePinIntent(id, null, { onlyRev: rev, scope })
+
+  if (generation === scopeGeneration && inflight.get(id) === rev) {
+    inflight.delete(id)
   }
 }
 
@@ -483,6 +483,32 @@ function settleCachedPin(pinId: string, row: { id: string; pinned?: boolean | nu
 }
 
 /**
+ * Move the local set to a settled server row: adopt its pin, or drop the pin `held` (the id the
+ * set holds it under; null when not held). An unpin made here and not yet acknowledged (offline, a
+ * failed write) is newer than the page: it is sent rather than the pin adopted back.
+ */
+function followServerPin(pinId: string, row: SessionInfo, held: null | string, intents: PinIntents): void {
+  if (row.pinned && !held && intents[pinId]?.pinned !== false && intents[row.id]?.pinned !== false) {
+    // Mark mirrored first: the pin listener fires synchronously, and the
+    // nested reconcile must not see this as a new pin to PATCH.
+    mirrored.add(pinId)
+    adoptPinnedSession(pinId)
+  } else if (!row.pinned && held) {
+    // Same discipline on the way down: forget the mirror before the nested
+    // reconcile runs, or it re-PATCHes pinned=false the server already has.
+    mirrored.delete(pinId)
+    mirrored.delete(row.id)
+
+    // Past every fence, the server's unpin is newer than an acknowledged pin of ours.
+    if (intents[held]?.pinned) {
+      updatePinIntent(held, null, { onlyRev: intents[held].rev })
+    }
+
+    dropPinnedSession(held)
+  }
+}
+
+/**
  * Adopt the server's pin state for every row in the current page.
  *
  * Runs after the push pass so local intent is already fenced (`pending` /
@@ -493,6 +519,7 @@ function settleCachedPin(pinId: string, row: { id: string; pinned?: boolean | nu
  */
 function pullRemotePins(): void {
   const local = new Set($pinnedSessionIds.get())
+  const intents = $pinIntents.get()
   // Unpins this pass accepted, pin id -> the profile that owns the row. A chat
   // recents just confirmed unpinned can still have a `pinned: true` copy in a
   // Portal cache, and the caches outlive a page: once recents rolls the row off
@@ -547,18 +574,7 @@ function pullRemotePins(): void {
     recordAcceptedUnpin(unpinned, pinId, row, heldLocally, guard)
     settleCachedPin(pinId, row)
 
-    if (row.pinned && !heldLocally) {
-      // Mark mirrored first: pinSession fires the pin listener synchronously,
-      // and the nested reconcile must not see this as a new pin to PATCH.
-      mirrored.add(pinId)
-      pinSession(pinId)
-    } else if (!row.pinned && heldLocally) {
-      // Same discipline on the way down: forget the mirror before the nested
-      // reconcile runs, or it re-PATCHes pinned=false the server already has.
-      mirrored.delete(pinId)
-      mirrored.delete(row.id)
-      unpinSession(local.has(pinId) ? pinId : row.id)
-    }
+    followServerPin(pinId, row, heldLocally ? (local.has(pinId) ? pinId : row.id) : null, intents)
   }
 
   carryAcceptedUnpins(unpinned)
@@ -591,60 +607,45 @@ function reconcile(): void {
   }
 }
 
-/**
- * A repaint loaded `current` from storage: every id is a cache the server must
- * answer for, except pins made here whose write was never acknowledged.
- */
-function seedCachedPins(current: ReadonlySet<string>): void {
-  const unsynced = $unsyncedPinIds.get()
-
-  for (const id of current) {
-    if (!unsynced.includes(id)) {
-      unverified.add(id)
-    }
-  }
-
-  const kept = unsynced.filter(id => current.has(id))
-
-  if (kept.length !== unsynced.length) {
-    $unsyncedPinIds.set(kept)
-  }
-}
-
-/** Read the current gateway's stored pins as a cache, once per gateway scope. */
-function seedScope(): void {
+/** PATCH pinned=false for an unpin the user made; journaled until the gateway acknowledges it. */
+function sendUnpin(id: string, intent: PinIntent): void {
   const scope = activeGatewayScopeSuffix()
-
-  if (seededScope === scope) {
-    return
-  }
-
-  const current = new Set($pinnedSessionIds.get())
-  seededScope = listenerScope = scope
-  seededValue = $pinnedSessionIds.get()
-  seedCachedPins(current)
-  replayUnsyncedUnpins(current)
-}
-
-/** PATCH pinned=false for `id`; its journal entry goes once the gateway acknowledges it. */
-function sendUnpin(id: string): void {
+  const generation = scopeGeneration
   const row = loadedRowFor(id)
-  const scope = activeGatewayScopeSuffix()
+  inflight.set(id, intent.rev)
 
-  void writePin(id, false, row?.profile ?? profileFor(id), row?.connection_id).then(
-    () => markUnsyncedUnpin(id, false, scope),
-    () => {}
+  void writePin(
+    id,
+    false,
+    intent.profile ?? row?.profile ?? profileFor(id),
+    intent.connectionId ?? row?.connection_id
+  ).then(
+    () => settleIntent(id, intent.rev, scope, generation),
+    (error: unknown) => {
+      if (isSessionNotFoundError(error)) {
+        // The chat is gone on the profile it was unpinned in: nothing is left to unpin.
+        settleIntent(id, intent.rev, scope, generation)
+      } else if (generation === scopeGeneration && inflight.get(id) === intent.rev) {
+        inflight.delete(id) // the next reconcile sends it again
+      }
+    }
   )
 }
 
-/** Unpins made here that the gateway never acknowledged (offline, a failed write) are sent again
- *  once this gateway's stored pins are read; one the user pinned again since is not. */
-function replayUnsyncedUnpins(current: ReadonlySet<string>): void {
-  for (const id of $unsyncedUnpinIds.get()) {
+/** Unpins the user made that no write has carried yet (now, or before a restart). */
+function flushUnpinIntents(current: ReadonlySet<string>): void {
+  for (const [id, intent] of Object.entries($pinIntents.get())) {
+    if (intent.pinned || inflight.get(id) === intent.rev) {
+      continue
+    }
+
     if (current.has(id)) {
-      markUnsyncedUnpin(id, false)
+      // Pinned again in another window of this gateway since: that pin is the newer intent.
+      updatePinIntent(id, null, { onlyRev: intent.rev })
     } else if (!isSessionRemovalPending(id)) {
-      sendUnpin(id)
+      // Removal owns the durable write; a separate unpin would race its
+      // revision snapshot. Archive clears the pin in the same PATCH.
+      sendUnpin(id, intent)
     }
   }
 }
@@ -672,43 +673,46 @@ function reconcileInner(): void {
   // The push pass below records the intent (`pending`, then `unconfirmed` via
   // writePin) — only then may the pull read the page, where those fences stop
   // the still-stale row from silently reverting the user's action (#74570).
-  seedScope()
+  const intents = $pinIntents.get()
+  // A pin another window of this gateway made is the user's too, though that window's copy of the
+  // shared pin list may have been written over since.
+  const missing = Object.keys(intents).filter(id => intents[id].pinned && !$pinnedSessionIds.get().includes(id))
+
+  if (missing.length) {
+    withoutPinIntent(() => missing.forEach(id => adoptPinnedSession(id)))
+  }
+
   const current = new Set($pinnedSessionIds.get())
 
-  // Unpinned: anything we were tracking that's no longer in the set.
+  // Gone from the set (the user's unpin, or the app matching the server): stop tracking it. Only
+  // a journaled unpin is sent, below.
   for (const id of new Set([...mirrored, ...pending, ...unverified])) {
     if (!current.has(id)) {
       mirrored.delete(id)
       pending.delete(id)
       unverified.delete(id)
-      markUnsynced(id, false)
-      countLocalToggle(id)
-
-      // Removal owns the durable write; a separate unpin would race its
-      // revision snapshot. Archive clears the pin in the same PATCH.
-      if (!isSessionRemovalPending(id)) {
-        sendUnpin(id)
-      }
     }
   }
 
-  // Newly pinned: hold until we can resolve the row (for its profile). A pin
-  // read from storage is not a click: it waits for its row to settle it.
+  // In the set: the user's journaled pin waits for its row (for its profile), then is written. Any
+  // other id is a cache read from storage (at boot, or a switch to this gateway): it waits for a
+  // server row to settle it, never replayed over a newer unpin made elsewhere (#152798).
   for (const id of current) {
     if (mirrored.has(id) || pending.has(id)) {
       continue
     }
 
-    if (!unverified.has(id)) {
+    if (intents[id]?.pinned) {
+      unverified.delete(id)
       pending.add(id)
-      markUnsynced(id, true)
-      countLocalToggle(id)
 
       continue
     }
 
+    unverified.add(id)
     const row = loadedRowFor(id)
 
+    // A backend predating the flag has no opinion to wait for: migrate the local pin.
     if (row && typeof row.pinned !== 'boolean') {
       unverified.delete(id)
       pending.add(id)
@@ -729,12 +733,11 @@ function reconcileInner(): void {
     mirrored.add(id)
     const generation = scopeGeneration
     const scope = activeGatewayScopeSuffix()
+    const rev = intents[id]?.pinned ? intents[id].rev : undefined
     void writePin(id, true, row.profile, row.connection_id).then(
-      // Cleared in the gateway that acknowledged it, even after a switch: left there, its next
-      // visit would replay pinned=true over whatever that gateway holds by then.
-      () => markUnsynced(id, false, scope),
+      () => rev !== undefined && settleIntent(id, rev, scope, generation),
       () => {
-        // Let a later reconcile retry the mirror (the journal keeps it for another gateway's turn).
+        // Let a later reconcile retry the mirror (the journal keeps the intent across a restart).
         if (generation === scopeGeneration) {
           mirrored.delete(id)
           pending.add(id)
@@ -743,6 +746,7 @@ function reconcileInner(): void {
     )
   }
 
+  flushUnpinIntents(current)
   pullRemotePins()
 }
 
@@ -752,34 +756,16 @@ export function watchSessionPins(): void {
   // storage scope; the mirrored/pending/unconfirmed bookkeeping describes
   // the PREVIOUS backend and must reset before that reload reconciles.
   onConnectionScopeChange(resetSessionPinMirror)
-  // Seed as soon as the new scope's pins are loaded, not at the next reconcile: when both scopes
-  // store the same (often empty) list no change fires, and a pin made next would read as a cache.
-  onConnectionScopeApplied(() => {
-    if (window.hermesDesktop) {
-      seedScope()
-    }
-
-    reconcile()
-  })
+  // Only where the pins can be written (the Electron bridge): elsewhere there is nothing to send.
+  if (window.hermesDesktop) {
+    setPinIntentSink(recordPinIntent)
+  }
   reconcile()
   // A connection published before the scope repaint (the local connection
   // never rescopes) still has to be reconciled once the publish lands: the
   // reconcile that ran at module init found no connection yet.
   $connection.listen(reconcile)
-  listenerScope = activeGatewayScopeSuffix()
-  $pinnedSessionIds.listen((next, previous) => {
-    const scope = activeGatewayScopeSuffix()
-    // The user's edit, not a repaint and not this module matching the server: journal it now, so
-    // it survives a restart even before any connection could send it.
-    const edit = !reconciling && internalEdits === 0 && scope === listenerScope && next !== seededValue
-    listenerScope = scope
-
-    if (edit) {
-      recordPinEdit(next, previous)
-    }
-
-    reconcile()
-  })
+  $pinnedSessionIds.listen(reconcile)
   $sessions.listen(reconcile)
   $cronSessions.listen(reconcile)
   $messagingSessions.listen(reconcile)
@@ -804,9 +790,10 @@ export function watchSessionPins(): void {
  * the same path that migrates pre-existing pins at boot.
  */
 export function resetSessionPinMirror(): void {
-  // The repaint that follows is storage, not a click: the next reconcile reads it as a cache
-  // (`seededScope`), and writes still out for the previous gateway are fenced off.
+  // Writes still out for the previous gateway are fenced off; the repaint that
+  // follows is storage, which the next reconcile reads as a cache.
   scopeGeneration += 1
+  inflight.clear()
   mirrored.clear()
   pending.clear()
   // The previous scope's cached pins are not this gateway's; tracked, the
@@ -826,10 +813,10 @@ export function forgetPinSyncState(id: string): void {
   mirrored.delete(id)
   pending.delete(id)
   unverified.delete(id)
-  markUnsynced(id, false)
-  markUnsyncedUnpin(id, false)
+  inflight.delete(id)
+  updatePinIntent(id, null)
   unconfirmed.delete(id)
-  ignoredEdits.add(id)
+  forgotten.add(id)
 }
 
 /**
@@ -877,45 +864,38 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
 
   // One reconcile, after every change here: a pass that saw half of it (a
   // still-held id no longer pending, say) would PATCH pinned=true.
-  internalEdits += 1
-  try {
-    batch(() => {
-      // The pull looks a guard up by the row's root or current id, so the root
-      // is guarded too when only an older tip is held.
-      for (const id of new Set([...ids, pinId])) {
-        pending.delete(id)
-        unverified.delete(id)
-        markUnsynced(id, false)
-        unconfirmed.set(id, { at: Date.now(), value: pinned })
-      }
+  batch(() => {
+    // The pull looks a guard up by the row's root or current id, so the root
+    // is guarded too when only an older tip is held.
+    for (const id of new Set([...ids, pinId])) {
+      pending.delete(id)
+      unverified.delete(id)
+      unconfirmed.set(id, { at: Date.now(), value: pinned })
+      // The sidebar's write carried the latest intent; an older one must not replay over it.
+      inflight.delete(id)
+      updatePinIntent(id, null)
+    }
 
-      // Loaded rows already showing the value are marked too: a row cached
-      // before this write is no confirmation of it, so only a later real page
-      // releases the guard.
-      applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
+    // Loaded rows already showing the value are marked too: a row cached
+    // before this write is no confirmation of it, so only a later real page
+    // releases the guard.
+    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
 
-      // The mirror matches what the backend now has, so the push pass sends
-      // nothing, now or once the row loads.
-      for (const id of ids) {
-        if (pinned) {
-          mirrored.add(id)
-        } else {
-          mirrored.delete(id)
-        }
+    // The mirror matches what the backend now has, so the push pass sends
+    // nothing, now or once the row loads.
+    for (const id of ids) {
+      if (pinned) {
+        mirrored.add(id)
+      } else {
+        mirrored.delete(id)
       }
+    }
 
-      if (pinned && !held.length) {
-        pinSession(pinId)
-      } else if (!pinned) {
-        held.forEach(id => unpinSession(id))
-      }
-
-      for (const id of new Set([...ids, pinId])) {
-        markUnsyncedUnpin(id, false)
-      }
-    })
-  } finally {
-    internalEdits -= 1
-  }
+    if (pinned && !held.length) {
+      adoptPinnedSession(pinId)
+    } else if (!pinned) {
+      held.forEach(id => dropPinnedSession(id))
+    }
+  })
   publishUnconfirmed()
 }

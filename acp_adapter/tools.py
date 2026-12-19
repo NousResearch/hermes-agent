@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional
 import acp
 from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKind
 
+from acp_adapter.edit_approval import edit_diff_contents
 from agent.display import build_tool_preview
 from tools.builtin.files.v4a import PatchShape, patch_shape
 
@@ -795,7 +796,7 @@ def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edi
     """Build the ToolCallStart event (unguarded; see ``build_tool_start``)."""
     raw_input = None
     if tool_name in ("patch", "write_file") and edit_diff is not None:
-        content = [acp.tool_diff_content(path=edit_diff.path, old_text=edit_diff.old_text, new_text=edit_diff.new_text)]
+        content = edit_diff_contents(edit_diff)
     elif tool_name in _START_CONTENT_BUILDERS:
         built = builder(arguments) if (builder := _START_CONTENT_BUILDERS[tool_name]) is not None else None
         content = None if built is None else [_text(built) if isinstance(built, str) else built]

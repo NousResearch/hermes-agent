@@ -18,14 +18,18 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from tools.builtin.files.models import ReadResult, WriteResult
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, apply_v4a_operations, parse_v4a_patch, patch_shape
 
 logger = logging.getLogger(__name__)
+
+# One file's prospective change: (path, text now or None when absent, text after; "" once removed).
+FileChange = tuple[str, "str | None", str]
 
 
 @dataclass(frozen=True)
 class EditProposal:
-    """A proposed single-file edit that can be shown to an ACP client."""
+    """A proposed edit that can be shown to an ACP client."""
 
     tool_name: str
     path: str
@@ -36,6 +40,10 @@ class EditProposal:
     # display string for multi-file V4A patches; ``paths`` is the authoritative
     # set for auto-approve checks. Empty means "``path`` alone".
     paths: tuple[str, ...] = ()
+    # What each file on this host holds now and will hold after the edit, computed without
+    # writing. Empty when it could not be computed (another backend, a patch that will not
+    # apply): the client then sees ``old_text``/``new_text``, for V4A the exact raw patch.
+    changes: tuple[FileChange, ...] = ()
 
 
 EditApprovalRequester = Callable[[EditProposal], bool]
@@ -85,8 +93,11 @@ def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProp
     content = arguments.get("content")
     if content is None:
         raise ValueError("content required")
-    old_text = _read_text_if_exists(path) if local else None
-    return EditProposal("write_file", path, old_text, str(content), dict(arguments))
+    if not local:
+        return EditProposal("write_file", path, None, str(content), dict(arguments))
+    old_text = _read_text_if_exists(path)
+    return EditProposal("write_file", path, old_text, str(content), dict(arguments),
+                        changes=((path, old_text, str(content)),))
 
 
 def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditProposal:
@@ -106,7 +117,7 @@ def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditP
         old_text, str(old_string), str(new_string), bool(arguments.get("replace_all", False)))
     if error or match_count == 0:
         raise ValueError(error or f"Could not find match for old_string in {path}")
-    return EditProposal("patch", path, old_text, new_text, dict(arguments))
+    return EditProposal("patch", path, old_text, new_text, dict(arguments), changes=((path, old_text, new_text),))
 
 
 def _extract_v4a_patch_paths(patch_body: str) -> list[str]:
@@ -116,6 +127,59 @@ def _extract_v4a_patch_paths(patch_body: str) -> list[str]:
     return [p for p in paths if p]
 
 
+class _PreviewFiles:
+    """The patch tool's file operations over memory: each file is read from this host once,
+    and writes, deletes and moves change only the copy. Running the patch tool's own applier
+    on it gives every file's result without touching disk, so the preview cannot drift from
+    what the edit does."""
+
+    def __init__(self) -> None:
+        self.before: dict[str, str | None] = {}
+        self.after: dict[str, str | None] = {}
+
+    def _expand_path(self, path: str) -> str:  # also keys the applier's alias overlay
+        return _required_path({"path": path})
+
+    def _key(self, path: str) -> str:
+        key = self._expand_path(path)
+        if key not in self.before:
+            self.before[key] = self.after[key] = _read_text_if_exists(key)
+        return key
+
+    def read_file_raw(self, path: str) -> ReadResult:
+        try:
+            text = self.after[self._key(path)]
+        except OSError as exc:  # a directory or unreadable path: not "absent"
+            return ReadResult(error=str(exc))
+        return ReadResult(error=f"File not found: {path}", not_found=True) if text is None else ReadResult(content=text)
+
+    def write_file(self, path: str, content: str, pre_content: str | None = None) -> WriteResult:
+        self.after[self._key(path)] = content
+        return WriteResult()
+
+    def delete_file(self, path: str) -> WriteResult:
+        self.after[self._key(path)] = None
+        return WriteResult()
+
+    def move_file(self, src: str, dst: str) -> WriteResult:
+        source, target = self._key(src), self._key(dst)
+        self.after[target], self.after[source] = self.after[source], None
+        return WriteResult()
+
+    def entry_write_denied(self, path: str, verb: str) -> str | None:
+        return None  # the preview only draws the card; the real edit still meets the backend's refusal
+
+
+def _v4a_changes(patch_body: str) -> tuple[FileChange, ...]:
+    """Every file *patch_body* changes, in first-touched order; empty when it will not apply."""
+    operations, error = parse_v4a_patch(patch_body)
+    files = _PreviewFiles()
+    if error or not operations or not apply_v4a_operations(operations, files).success:
+        return ()
+    return tuple((path, old, files.after[path] or "")
+                 for path, old in files.before.items() if files.after[path] != old)
+
+
 def _proposal_for_patch_v4a(arguments: dict[str, Any], local: bool) -> EditProposal:
     patch_body = arguments.get("patch")
     if not isinstance(patch_body, str) or not patch_body:
@@ -123,13 +187,15 @@ def _proposal_for_patch_v4a(arguments: dict[str, Any], local: bool) -> EditPropo
     paths = [_required_path({'path': path}) for path in _extract_v4a_patch_paths(patch_body)]
     if not paths:
         raise ValueError("no file paths found in V4A patch")
+    changes = _v4a_changes(patch_body) if local else ()
+    if len(changes) == 1 and len(paths) == 1:
+        return EditProposal("patch", paths[0], changes[0][1], changes[0][2], dict(arguments), tuple(paths), changes)
+    # Several files, or no computed result: the single-payload fields keep the exact V4A patch.
     single = len(paths) == 1
-    # ACP only supports a single diff payload: surface the exact V4A patch as new_text so
-    # patch-mode calls are permissioned and denied patches cannot mutate.
     return EditProposal(
         "patch", paths[0] if single else ", ".join(paths),
-        _read_text_if_exists(paths[0]) if single and local else None, patch_body, dict(arguments),
-        tuple(paths),
+        _read_text_if_exists(paths[0]) if single and local else None, patch_body,
+        dict(arguments), tuple(paths), changes,
     )
 
 
@@ -242,7 +308,32 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
     except Exception as exc:
         logger.warning("ACP edit approval requester failed: %s", exc)
         approved = False
-    return None if approved else _denied("Edit approval denied by ACP client; file was not modified.")
+    if not approved:
+        return _denied("Edit approval denied by ACP client; file was not modified.")
+    if changed := _changed_since_preview(proposal):
+        return _denied(f"Edit approval invalidated: {changed} changed after the preview was approved; "
+                       "no file was modified. Read it again and propose the edit anew.")
+    return None
+
+
+def _changed_since_preview(proposal: EditProposal) -> str | None:
+    """The first previewed file whose text is no longer what the approved preview showed."""
+    for path, old_text, _new_text in proposal.changes:
+        try:
+            if _read_text_if_exists(path) != old_text:
+                return path
+        except OSError:
+            return path
+    return None
+
+
+def edit_diff_contents(proposal: EditProposal) -> list:
+    """One ACP diff per file the edit changes, or the single legacy payload when unknown."""
+    import acp
+
+    # The diff keeps the raw path the client opens.
+    changes = proposal.changes or ((proposal.path, proposal.old_text, proposal.new_text),)
+    return [acp.tool_diff_content(path=path, old_text=old, new_text=new) for path, old, new in changes]
 
 
 def build_acp_edit_tool_call(proposal: EditProposal):
@@ -250,12 +341,11 @@ def build_acp_edit_tool_call(proposal: EditProposal):
     import acp
     from agent.redact import redact_approval_display
 
-    # The title is display text; the diff keeps the raw path the client opens.
     return acp.update_tool_call(
         f"edit-approval-{next(_PERMISSION_REQUEST_IDS)}", title=f"Approve edit: {redact_approval_display(proposal.path)}",
         kind="edit",
         status="pending",
-        content=[acp.tool_diff_content(path=proposal.path, old_text=proposal.old_text, new_text=proposal.new_text)],
+        content=edit_diff_contents(proposal),
         raw_input={"tool": proposal.tool_name, "arguments": proposal.arguments},
     )
 

@@ -21,8 +21,10 @@ from pathlib import Path
 
 LOG = logging.getLogger(__name__)
 
-# Packages whose packaged dirs a sealed Windows payload swaps for writable copies.
-COPIED = ("npm", "node", "python")
+# Packages whose packaged dirs a sealed Windows payload swaps for writable copies. Git's
+# cmd and usr\bin dirs carry git, ssh, scp and sftp, which any program the terminal starts
+# resolves by name (#161495).
+COPIED = ("npm", "node", "python", "git")
 
 
 def applies() -> bool:

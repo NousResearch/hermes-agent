@@ -201,8 +201,6 @@ def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
             isinstance(method, str) and not method.startswith("Target.") and not req.get("session_id"))
         if meta != "new_tab" and not implicit:
             return send(req, *args, **kwargs)
-        if implicit and (owner := _owner_tabs(helpers)) and owner[0]:
-            return send(req, *args, **kwargs)  # already attached: no allocation
 
         # Two tasks may share a daemon AND owner. Serialize cold allocation against new_tab
         # across CLI processes using the harness's portable lock on a separate file.
@@ -211,17 +209,18 @@ def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
         with lock:
             if lock.fd is None:
                 raise TimeoutError("Browser tab allocation busy; no request sent")
-            before = _existing_pages(send) if implicit or req.get("reuse") else None
+            before = _existing_pages(send)
             result = {}
             try:
                 result = send(req, *args, **kwargs)
                 return result
             finally:
                 # Even a failed screenshot or navigation can leave a new tab behind.
-                if meta == "new_tab" and not req.get("reuse"):
-                    _record_target(log_path, result.get("target_id"))
+                explicit = result.get("target_id") if meta == "new_tab" else None
+                if explicit and not req.get("reuse"):
+                    _record_target(log_path, explicit)
                 elif before is not None and (after := _owner_tabs(helpers)):
-                    tid = result.get("target_id") if meta == "new_tab" else result.get("targetId", after[0])
+                    tid = explicit or after[0]
                     if isinstance(tid, str) and tid in after[1] and tid not in before:
                         _record_target(log_path, tid)
 

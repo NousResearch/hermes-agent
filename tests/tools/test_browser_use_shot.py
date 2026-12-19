@@ -61,12 +61,13 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
     h.cdp = cdp
     def send(req, **kwargs):
         if req.get("meta") == "tabs":
-            return {"tabs": [{"targetId": "T1"}]}
+            return {"tabs": [{"targetId": tid} for tid in state.get("live", ["T1"])]}
         if req.get("meta") == "current_tab" or req.get("method") == "Page.captureScreenshot":
             h.ipc.state_path(h.NAME).write_text(json.dumps({
                 h.OWNER: {"current": "IMPLICIT", "created": ["IMPLICIT"]},
                 "sibling": {"current": "OTHER", "created": ["OTHER"]},
             }))
+            state["live"] = ["T1", "IMPLICIT"]
             return {"targetId": "IMPLICIT", "url": "about:blank", "title": ""}
         if req.get("meta") != "new_tab":
             return {}
@@ -74,8 +75,10 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
         tid = "T1" if req["reuse"] and not state.get("navigated") else "T2"
         state["navigated"] = True
         h.ipc.state_path(h.NAME).write_text(json.dumps({h.OWNER: {
-            "tabs": ["T1", "T2"], "created": [tid],  # even a reused tab can be in the shared owner’s created list
+            "tabs": ["T1", "T2"], "created": [tid], "current": tid,
         }}))
+        if req.get("lose_reply"):
+            raise TimeoutError("reply lost after allocation")
         return {"target_id": tid}
 
     h._send = send
@@ -196,12 +199,30 @@ from pathlib import Path
 import browser_harness.helpers as h
 log = Path(os.environ['HERMES_BROWSER_CREATED_TARGETS_FILE'])
 before = log.read_text().splitlines()
+import json
+h.ipc.state_path(h.NAME).write_text(json.dumps(dict([(h.OWNER, dict(current='CLOSED', created=['CLOSED']))])))
 h._send({request_code})
 h._send({request_code})
 print('CREATED', log.read_text().splitlines()[len(before):])
 """)
     assert result.get("success") is True, result
     assert "CREATED ['IMPLICIT']" in result.get("output", "") + result.get("stdout", ""), result
+
+
+def test_creation_recovered_after_reply_loss_preserves_timeout(run_exec):
+    result, _, _ = run_exec(True, code="""
+import os
+from pathlib import Path
+import browser_harness.helpers as h
+log = Path(os.environ['HERMES_BROWSER_CREATED_TARGETS_FILE'])
+before = log.read_text().splitlines()
+try:
+    h._send(dict(meta='new_tab', reuse=False, lose_reply=True))
+except TimeoutError:
+    print('RECOVERED', log.read_text().splitlines()[len(before):])
+""")
+    assert result.get("success") is True, result
+    assert "RECOVERED ['T2']" in result.get("output", "") + result.get("stdout", ""), result
 
 
 def test_cloud_new_tab_survives_a_provider_rejecting_activation(run_exec):

@@ -780,7 +780,8 @@ class AuthorityConnection:
             served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
                                   'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
+                                  'resolved_id': served.session_id if served and params['title'] == 'Bot Chat' else sid,
+                                  'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,

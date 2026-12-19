@@ -695,8 +695,12 @@ _LOCAL_CARRIERS = frozenset({RC, R})  # llama.cpp/SGLang read reasoning_content,
 
 _REASONING_CARRIER_ROUTES: tuple = (
     # (carriers, providers (lowered), hosts) — evidence per row in the PR body / FINDINGS.
-    (frozenset(), frozenset({"mistral", "groq", "cerebras", "sambanova"}),
-     ("mistral.ai", "groq.com", "cerebras.ai", "sambanova.ai", "hunyuan.cloud.tencent.com")),
+    (frozenset(), frozenset({"groq", "cerebras", "sambanova"}),
+     ("groq.com", "cerebras.ai", "sambanova.ai", "hunyuan.cloud.tencent.com")),
+    # Mistral's /openai/v1 route reads reasoning_content. Its native /v1 schema rejects the key
+    # (422) and takes the same text as a leading ThinkChunk, which the chat-completions
+    # transport writes on the wire copy (``_mistral_native_think_chunk``).
+    (frozenset({RC}), frozenset({"mistral"}), ("mistral.ai",)),
     # Fireworks' ChatMessage schema is additionalProperties:false with reasoning_content only.
     (frozenset({RC}), frozenset({"fireworks"}), ("fireworks.ai",)),
     # OpenRouter-format gateways read the unified array, the string and the alias.

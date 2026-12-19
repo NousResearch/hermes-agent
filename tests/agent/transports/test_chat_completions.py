@@ -642,6 +642,19 @@ class TestChatCompletionsNormalize:
 
 
 
+    def test_mistral_thinking_parts_are_reasoning(self, transport):
+        """Native Mistral returns reasoning as typed ``thinking`` parts of ``content``."""
+        content = [{"type": "thinking", "thinking": [{"type": "text", "text": "Read the file."}]},
+                   {"type": "text", "text": "ORBIT-8237"}]
+        r = SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content=content, tool_calls=None, reasoning_content=None),
+                finish_reason="stop",
+            )],
+            usage=None,
+        )
+        assert transport.normalize_response(r).reasoning == "Read the file."
+
     def test_empty_reasoning_content_preserved(self, transport):
         """DeepSeek can require an explicit empty reasoning_content replay field."""
         r = SimpleNamespace(

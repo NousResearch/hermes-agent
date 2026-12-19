@@ -61,6 +61,18 @@ def _text_from_part(part: Any) -> str:
     return ""
 
 
+def thinking_part_text(content: Any) -> str:
+    """Text of the typed ``thinking`` parts in list content, which ``flatten_message_text`` drops
+    as non-visible: Mistral's native ``/v1`` returns and streams its reasoning this way
+    (``{"type": "thinking", "thinking": [{"type": "text", "text": ...}]}``)."""
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        flatten_message_text(_field(part, "thinking"), sep="")
+        for part in content if str(_field(part, "type") or "").strip().lower() == "thinking"
+    )
+
+
 def flatten_message_text(content: Any, *, sep: str = "\n") -> str:
     """Return the visible text from common chat/Responses message content shapes."""
     if content is None:

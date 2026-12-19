@@ -18,10 +18,27 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Literal, TypedDict, cast
 
 from hermes_constants import get_hermes_home
 from hermes_cli.relay_plugin_cutover import (RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
+
+if TYPE_CHECKING:
+    from nemo_relay.plugin import DynamicPluginKind, DynamicPluginValidationReport
+
+    _StartupMode = Literal["required", "optional"]
+
+    class _DynamicPluginPolicyEffect(TypedDict, total=False):
+        startup: _StartupMode
+
+    class _DynamicPluginPolicyRule(_DynamicPluginPolicyEffect, total=False):
+        match_kind: DynamicPluginKind
+        match_plugin_id: str
+
+    class _DynamicPluginPolicy(TypedDict, total=False):
+        defaults: _DynamicPluginPolicyEffect
+        rules: list[_DynamicPluginPolicyRule]
+        overrides: dict[str, _DynamicPluginPolicyEffect]
 
 logger = logging.getLogger(__name__)
 
@@ -1380,15 +1397,17 @@ class RelayPluginSources:
     warnings: tuple[str, ...]
 
 
-def _dynamic_plugin_startup(policies: list[dict[str, Any]], plugin: dict[str, Any]) -> str:
+def _dynamic_plugin_startup(
+    policies: list[_DynamicPluginPolicy], plugin: DynamicPluginValidationReport,
+) -> _StartupMode:
     """Apply defaults, matching rules, then ID overrides, in Relay's precedence order."""
     plugin_id = plugin.get("plugin_id")
     plugin_kind = plugin.get("kind")
-    startup = "required"
+    startup: _StartupMode = "required"
 
     # Later files replace earlier defaults.
     for policy in policies:
-        defaults = policy.get("defaults") or {}
+        defaults: _DynamicPluginPolicyEffect = policy.get("defaults") or {}
         default_startup = defaults.get("startup")
         if default_startup:
             startup = default_startup
@@ -1408,9 +1427,9 @@ def _dynamic_plugin_startup(policies: list[dict[str, Any]], plugin: dict[str, An
 
     # ID overrides win over every rule. Keep Relay's per-file sorting and key normalization.
     for policy in policies:
-        overrides = policy.get("overrides") or {}
+        overrides: dict[str, _DynamicPluginPolicyEffect] = policy.get("overrides") or {}
         normalized_overrides = {key.strip(): effect for key, effect in sorted(overrides.items())}
-        plugin_override = normalized_overrides.get(plugin_id, {})
+        plugin_override: _DynamicPluginPolicyEffect = normalized_overrides.get(plugin_id, {})
         override_startup = plugin_override.get("startup")
         if override_startup:
             startup = override_startup
@@ -1434,12 +1453,13 @@ def resolve_plugin_sources(relay: Any = None) -> RelayPluginSources:
         if d.get("level") == "warning" and d.get("code") != "plugin.configuration_inherited"
     ]
     failed_plugins = [plugin for plugin in report.get("dynamic_plugins") or [] if plugin.get("failure")]
-    policies = []
+    policies: list[_DynamicPluginPolicy] = []
     if failed_plugins:
         # resolved_config replaces rule arrays; activation concatenates rules from all source files.
         for path in report.get("config_paths") or []:
             with Path(path).open("rb") as config_file:
-                policies.append((tomllib.load(config_file).get("plugins") or {}).get("policy") or {})
+                policy = (tomllib.load(config_file).get("plugins") or {}).get("policy") or {}
+                policies.append(cast("_DynamicPluginPolicy", policy))
     for plugin in failed_plugins:
         failure = plugin["failure"]
         messages = warnings if _dynamic_plugin_startup(policies, plugin) == "optional" else errors

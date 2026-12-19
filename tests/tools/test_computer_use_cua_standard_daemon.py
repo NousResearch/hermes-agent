@@ -283,48 +283,75 @@ def test_a_bundled_nous_signed_driver_runs_standard_mode_without_an_applications
     assert not any(str(fallback) in " ".join(c) for c in fake.calls)
 
 
-@pytest.mark.parametrize("applications_copy", [False, True], ids=["bundled-only", "applications-copy"])
-def test_permissions_grant_on_a_bundled_only_mac_runs_the_bundled_permission_host(monkeypatch, tmp_path,
-                                                                                    applications_copy):
+@pytest.mark.parametrize("case", ["bundled-only", "final-accessibility-off", "applications-copy"])
+def test_permissions_grant_on_a_bundled_only_mac_runs_the_bundled_permission_host(monkeypatch, tmp_path, case):
     """#167160: `cua-driver permissions grant` (0.52.0 through 0.76.3) always opens /Applications/CuaDriver.app
     as its permission host. With only the bundled app, Hermes runs that host from the bundled app itself
-    (`open -n -W -g <app> --args __permissions-host-request --result-file <darwin temp>/cua-driver-permissions-*.json`),
-    asks for Screen Recording once Accessibility is on, and verifies with a test screenshot. With an /Applications
-    copy the driver's own `permissions grant` runs as before."""
+    (`open -n -W -g <app> --args __permissions-host-request --result-file <getconf DARWIN_USER_TEMP_DIR>/...`,
+    whatever this process's TMPDIR), in the CLI's order: request, poll, request Screen Recording once
+    Accessibility is on, then the test screenshot, judged as cli.rs `permission_grant_is_ready` judges it (all
+    three booleans, a verification object, no verification error). With an /Applications copy the driver's own
+    `permissions grant` runs as before."""
     import json
 
-    _bundled_nous_mac(monkeypatch, tmp_path, applications_copy=applications_copy)
+    _bundled_nous_mac(monkeypatch, tmp_path, applications_copy=case == "applications-copy")
     monkeypatch.setattr(permissions.sys, "platform", "darwin")
-    monkeypatch.setattr(permissions.os, "confstr", lambda name: str(tmp_path), raising=False)
+    darwin_temp = tmp_path / "var-folders-T"
+    darwin_temp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_path))  # Hermes' own TMPDIR differs from the host's
     driver, app = _pinned_driver(tmp_path)
     monkeypatch.setattr("tools.computer_use.cua_backend_driver.resolve_cua_driver_cmd", lambda cmd=None: driver)
     fake = _FakeDriver(running=True)
     hosts: list = []
     granted = {"accessibility": False, "screen_recording": False}
+    pending: list = []  # a host run raises a prompt; the user's grant shows on the next status poll
 
     def run(argv, *args, **kwargs):
         argv = [str(a) for a in argv]
-        if argv[:5] == ["/usr/bin/open", "-n", "-W", "-g", app]:  # the permission host: one grant per run
+        if argv == ["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{darwin_temp}/\n", stderr="")
+        if argv[:5] == ["/usr/bin/open", "-n", "-W", "-g", app]:
             hosts.append(argv)
             result = argv[argv.index("--result-file") + 1]
-            assert os.path.dirname(result) == str(tmp_path) and os.path.basename(result).startswith("cua-driver-permissions-")
-            granted["screen_recording" if granted["accessibility"] else "accessibility"] = True
-            status = {**granted, "screen_recording_capturable": "--probe-direct-capture" in argv}
+            assert os.path.dirname(result).rstrip("/") == str(darwin_temp), "the host only reads its own temp dir"
+            status = dict(granted)
+            if "--probe-direct-capture" in argv:
+                status.update(screen_recording_capturable=True, direct_capture_verification={"verified_at": 1})
+                if case == "final-accessibility-off":
+                    status["accessibility"] = False
+            else:
+                pending.append("screen_recording" if granted["accessibility"] else "accessibility")
             with open(result, "w", encoding="utf-8") as fh:
                 json.dump({"structuredContent": status}, fh)
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         if argv[1:] == ["permissions", "status", "--json"]:
+            for field in pending:
+                granted[field] = True
+            pending.clear()
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(granted), stderr="")
         return _codesign_nous(fake)(argv, *args, **kwargs)
 
     monkeypatch.setattr(cua_backend.subprocess, "run", run)
     monkeypatch.setattr(permissions.subprocess, "run", run)
 
-    assert permissions.request_permissions_grant() == 0
+    code = permissions.request_permissions_grant()
     cli_grant = [c for c in fake.calls if c[1:] == ["permissions", "grant"]]
-    if applications_copy:
-        assert hosts == [] and len(cli_grant) == 1
-    else:
-        assert cli_grant == [] and len(hosts) == 3  # Accessibility, Screen Recording, the test screenshot
-        assert all(h[5:7] == ["--args", "__permissions-host-request"] for h in hosts)
-        assert hosts[-1][-1] == "--probe-direct-capture"
+    if case == "applications-copy":
+        assert code == 0 and hosts == [] and len(cli_grant) == 1
+        return
+    assert cli_grant == [] and len(hosts) == 3  # Accessibility, Screen Recording, the test screenshot
+    assert all(h[5:7] == ["--args", "__permissions-host-request"] for h in hosts)
+    assert hosts[-1][-1] == "--probe-direct-capture"
+    assert code == (1 if case == "final-accessibility-off" else 0)
+
+
+def test_permission_host_sentinel_is_validated_for_the_pinned_driver():
+    """`__permissions-host-request` is a PRIVATE argv sentinel of cua-driver (check_permissions.rs), and its result
+    rules live in cli.rs. A pin bump must re-check both against the new tag, then add the version here."""
+    import json
+    from pathlib import Path
+
+    lock = json.loads((Path(permissions.__file__).resolve().parents[2] / "pm" / "lock.json").read_text(encoding="utf-8"))
+    pinned = lock["packages"]["cua-driver"]["version"]
+    assert pinned in cua_backend_daemon.PERMISSIONS_HOST_VALIDATED_VERSIONS, (
+        f"cua-driver {pinned} is pinned: re-validate __permissions-host-request and the host's result-file rules")

@@ -38,6 +38,7 @@ from agent.conversation_compression import (
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
     PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
+import gateway.profile_scope_prefetch as _prefetch
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
@@ -1676,9 +1677,8 @@ def _profile_runtime_scope(
 
 
 @_asynccontextmanager
-async def _async_profile_runtime_scope(profile_home: Path):
-    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope  # file reads off the loop (#144883)
-    async with prepared_profile_runtime_scope(profile_home):
+async def _async_profile_runtime_scope(profile_home: Path):  # file reads off the loop (#144883)
+    async with _prefetch.prepared_profile_runtime_scope(profile_home):
         yield
 
 
@@ -1743,7 +1743,7 @@ async def _discover_gateway_mcp_tools(config: object) -> None:
             started = time.monotonic()
             logger.info("MCP tool discovery starting for profile '%s'", profile_name)
             try:
-                with _profile_runtime_scope(Path(profile_home)):
+                async with _async_profile_runtime_scope(Path(profile_home)):  # also leaves each scope prepared (#152902)
                     await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             except Exception:
                 logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
@@ -3480,7 +3480,7 @@ class GatewayRunner(
         return self._under_authorization_profile(source, lambda: self._admit_bot_message(source))
 
     def _under_authorization_profile(self, source: SessionSource, check):
-        with nullcontext() if (home := self._authorization_home_for_source(source)) is None else _profile_runtime_scope(Path(home)):
+        with nullcontext() if (home := self._authorization_home_for_source(source)) is None else _prefetch.authorization_scope(Path(home)):
             return check()
 
     def _cache_session_source(self, session_key: str, source) -> None:

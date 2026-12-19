@@ -182,7 +182,8 @@ class GatewayGoalsMixin:
             from gateway.run_heartbeat_acceptance import admit_heartbeat
             if await admit_heartbeat(self, adapter, source, session_id, quick_key):
                 return
-            if not self._revived_sender_authorized(source, "heartbeat", session_id):
+            if not await self._authorize_source_prepared(
+                    source, lambda: self._revived_sender_authorized(source, "heartbeat", session_id)):
                 return  # an internal turn skips the inbound allowlist: re-check the saved sender
             internal = True
         if (
@@ -784,7 +785,7 @@ class GatewayGoalsMixin:
                 if busy:
                     mgr.abandon_tick()  # no committed input to queue behind yet: wait for idle (heartbeat's rule)
                     return
-                if not self._revived_sender_authorized(source, "loop", sid):
+                if not await self._authorize_source_prepared(source, lambda: self._revived_sender_authorized(source, "loop", sid)):
                     mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
                     return
                 # A slash tick is completed below while its command's turn is only spawned: its claim is

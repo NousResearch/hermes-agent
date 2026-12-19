@@ -68,9 +68,23 @@ def admit_plugin_set_change(
     plugin being admitted so a resolver conflict is reported against it (:class:`DependencyConflict`).
     *settled* names the plugins the user just decided on, so an update never undoes that decision.
     """
+    from hermes_cli.gateway_migrate_backends_windows import in_package_folder
     from hermes_constants import get_hermes_home
     from pm.client import sync_venv
+    from pm.environments import selected_venv
     from pm.plugin_inputs import Selection
+
+    try:
+        venv_dir = selected_venv(Path(__file__).resolve().parent.parent)
+    except Exception:
+        venv_dir = None
+    if venv_dir is not None and in_package_folder(str(venv_dir)):
+        target = f"'{plugin}'" if plugin else "plugin"
+        raise AdmissionRefused(
+            f"Cannot install dependencies for {target}: this Microsoft Store (MSIX) build "
+            f"uses a read-only sealed venv ({venv_dir}). Update the Hermes app to receive "
+            "bundled plugin dependencies."
+        )
 
     home = Path(active_plugins_dir).parent if active_plugins_dir is not None else get_hermes_home()
     try:

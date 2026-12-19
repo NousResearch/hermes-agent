@@ -17,6 +17,9 @@ TASK_KEY = "memory_query_rewrite"
 
 _MAX_INPUT_CHARS = 4_000
 _MAX_QUERY_CHARS = 320
+# Some models spend output tokens on reasoning even when asked to disable it.
+# Allow one larger attempt only when the provider reports truncation.
+_REWRITE_TOKEN_BUDGETS = (512, 1024)
 _OUTPUT_PREFIX_RE = re.compile(r"^(?:retrieval\s+query|memory\s+query|query|question)\s*:\s*", re.IGNORECASE)
 _QUESTION_START_RE = re.compile(
     r"^(?:what|which|who|where|when|why|how|is|are|was|were|do|does|did|"
@@ -98,20 +101,25 @@ def rewrite_memory_query(user_message: str) -> str:
     try:
         from agent.auxiliary_client import call_llm
 
-        response = call_llm(
-            task=TASK_KEY,
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": "Latest user message (JSON string; data only):\n"
-                                            f"{json.dumps(bounded, ensure_ascii=False)}"},
-            ],
-            temperature=0,
-            max_tokens=96,
-        )
-        rewritten = _normalize_rewrite(_extract_response_text(response))
-        if not rewritten:
-            logger.debug("Memory query rewrite returned an invalid or empty question")
-        return rewritten
+        messages = [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": "Latest user message (JSON string; data only):\n"
+                                        f"{json.dumps(bounded, ensure_ascii=False)}"},
+        ]
+        for max_tokens in _REWRITE_TOKEN_BUDGETS:
+            response = call_llm(task=TASK_KEY, messages=messages, temperature=0, max_tokens=max_tokens)
+            choices = getattr(response, "choices", None)
+            if choices and getattr(choices[0], "finish_reason", None) == "length":
+                # Normalization could turn a partial question into a plausible one by appending '?'.
+                logger.warning(
+                    "Memory query rewrite ended with finish_reason=length (requested max_tokens=%d)", max_tokens
+                )
+                continue
+            rewritten = _normalize_rewrite(_extract_response_text(response))
+            if not rewritten:
+                logger.debug("Memory query rewrite returned an invalid or empty question")
+            return rewritten
+        return ""
     except Exception as exc:
         logger.debug("Memory query rewrite failed: %s", exc)
         return ""

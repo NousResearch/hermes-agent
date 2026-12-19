@@ -2,7 +2,7 @@ name: everything-nothing
 repo: https://github.com/dmkjr/hermes-everything-nothing
 sha: 2a520fd4f6a79fb73e9143879d7bc1254ab727d7
 title: Everything Nothing
-description: Save reusable templates, create frontend design briefs, choose how concise Hermes replies are, and get reply suggestions below the Desktop composer.
+description: "Save reusable templates, create frontend design briefs, choose how concise Hermes replies are, and get reply suggestions below the Desktop composer. Disclosure — Includes code derived from Next Prompt by soymarketing (MIT). By default, sends excerpts of recent Desktop and terminal conversations to the configured auxiliary model for suggestions, which can incur charges. Stores suggestions and compaction totals in profile-local SQLite. Can add a concision instruction, save templates and insert text into the composer or clipboard."
 maintainer: dmkjr
 tier: community
 category: desktop

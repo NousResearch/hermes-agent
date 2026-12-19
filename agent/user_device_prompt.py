@@ -28,18 +28,16 @@ def user_device_block(device: Mapping[str, Any]) -> str:
                       if windows else "- Shell for device=\"user\": none was found, so commands cannot run there.")
     return "\n".join([
         USER_DEVICE_HEADER,
-        "The user is chatting from the Hermes Desktop app on their own computer, which is connected and lets you "
-        f"act on it. You run on {agent_host_summary()}. Tools with a `device` parameter ({tools}) act on your "
+        "The user is chatting from the Hermes Desktop app on their own computer, which you can act on. You run "
+        f"on {agent_host_summary()}. Tools with a `device` parameter ({tools}) act on your "
         "machine by default; pass device=\"user\" to act on the user's computer:",
         f"- OS: {device.get('os_version')} ({device.get('arch')}); hostname {device.get('hostname')}; "
         f"user {device.get('username')}; home {device.get('home')}",
         shell_line,
         f"- Starting directory: {device.get('cwd')}",
-        "Default to your own machine (device=\"agent\"). Use device=\"user\" only when the user explicitly asks "
-        "to inspect or act on their own computer, local files, or apps. Never probe device=\"user\" speculatively "
-        "to hunt for missing files or resolve an ambiguous location; ask the user first instead. Files, "
-        "processes, and installed programs on the two machines are separate. Actions on the user's computer may "
-        "wait for the user to approve them.",
+        "Use device=\"user\" only when the user asks about or wants something done on their own computer, files "
+        "or apps, never to look there for something you couldn't find on yours (ask instead). The two machines' "
+        "files, processes and programs are separate. Actions on the user's computer may wait for their approval.",
     ])
 
 

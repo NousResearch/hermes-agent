@@ -42,30 +42,52 @@ def test_prune_of_a_transcript_over_1000_rows_and_4_mib_lands(worker):
     assert store.get_messages_as_conversation('owned')[-1]['content'] == 'a later message'
 
 
+def _call(n):
+    return {'id': f'call_{n}', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}
+
+
 @pytest.mark.parametrize('cap', ['request', 'reply'])
 def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worker, monkeypatch, cap):
-    """Over the owner's receipt cap: refused before anything commits (journal untouched), never left
-    pending to be resent and refused on every later write; the original transcript stays and the card
-    goes on. ``reply``: the annotation reply (one per row, not bounded by the request) outgrows what the
-    owner may commit, and a long append is split into receipts whose replies each fit."""
+    """``request``: over the owner's receipt cap, refused before anything commits (journal untouched),
+    never left pending to be resent and refused on every later write; the original transcript stays.
+    ``reply``: the per-row annotations of a long append or archive outgrow an inline reply. The batch
+    still commits in ONE transaction (all rows or none, tool-call uids paired across the whole batch),
+    and its annotations come back in pages, so the reply is the same size however long the batch is."""
     from agent import runtime_session_store
     from agent.runtime_session_store import WorkerPersistenceError
     from persistence.sqlite.workers import _receipt
     from persistence.workers import vocabulary
-    _, store = worker
+    persistence, store = worker
     live = _long_flushed(store, rows=40, size=2000)
     before = json.loads(json.dumps(store.journal))
-    later = [{'role': 'user', 'content': f'later {n}'} for n in range(45)]
-    with monkeypatch.context() as caps:
-        if cap == 'request':
+    if cap == 'request':
+        with monkeypatch.context() as caps:
             caps.setattr(runtime_session_store, 'RECEIPT_PAYLOAD_MAX_BYTES', 10_000)
-        else:
-            caps.setattr(_receipt, 'RECEIPT_RESULT_MAX_BYTES', 6_000, raising=False)  # absent before #150588's reply cap
-            caps.setattr(vocabulary, 'TRANSCRIPT_APPEND_CHUNK_ROWS', 10, raising=False)
-        with pytest.raises(WorkerPersistenceError, match='outbox_full|receipt_result_too_large'):
-            store.archive_and_compact('owned', [dict(m, content='[pruned]') for m in live], held_for_cas=live)
-        assert store.failure is None and store.journal == before
-        assert store.append_messages_batch('owned', later) == 45 and all('_row_id' in m for m in later)
-    assert store.failure is None
-    kept = [m['content'] for m in store.get_messages_as_conversation('owned')]
-    assert kept == [m['content'] for m in live] + [m['content'] for m in later]
+            with pytest.raises(WorkerPersistenceError, match='outbox_full'):
+                store.archive_and_compact('owned', [dict(m, content='[pruned]') for m in live], held_for_cas=live)
+            assert store.failure is None and store.journal == before
+        assert [m['content'] for m in store.get_messages_as_conversation('owned')] == [m['content'] for m in live]
+        return
+    monkeypatch.setattr(_receipt, 'RECEIPT_ANNOTATION_PAGE_BYTES', 2_000, raising=False)  # absent before paging
+    monkeypatch.setattr(vocabulary, 'TRANSCRIPT_APPEND_CHUNK_ROWS', 10, raising=False)  # the removed chunking
+    sent, apply = [], store._apply
+
+    def record(operation, payload=None, *args, **kwargs):
+        sent.append(operation)
+        return apply(operation, payload, *args, **kwargs)
+    store._apply = record
+    later = [{'role': 'user', 'content': f'later {n}'} for n in range(45)]
+    later[19] = {'role': 'assistant', 'content': '', 'tool_calls': [_call(19)]}
+    later[20] = {'role': 'tool', 'tool_call_id': 'call_19', 'content': 'out'}
+    assert store.append_messages_batch('owned', later) == 45
+    assert sent.count('transcript.append') == 1 and 'receipt.annotations' in sent, sent
+    assert all('_row_id' in m for m in later) and later[20]['_tool_call_uid'] is not None
+    assert later[20]['_tool_call_uid'] in json.dumps(later[19]['_tool_call_uids'])
+    stored = persistence.messages.read_transcript('owned')
+    assert [r.id for r in stored][-45:] == [m['_row_id'] for m in later]
+    # One transaction per append: a batch the owner refuses (row 30 is malformed) leaves none of its rows.
+    bad = [{'role': 'user', 'content': f'bad {n}'} for n in range(45)]
+    bad[30] = {'role': 'nobody', 'content': 'x'}
+    with pytest.raises(Exception):
+        store.append_messages_batch('owned', bad)
+    assert not [r for r in persistence.messages.read_transcript('owned') if str(r.content).startswith('bad ')]

@@ -92,9 +92,16 @@ class SQLiteWorkerExecutionRepository:
     def _persist(self, operation: str, payload: Any, *, epoch: Any, execution_id: Any, session_id: Any,
                  generation: Any, sequence: Any) -> Any:
         with refused():
-            return mutate_worker_execution(self._store.holder(), epoch=epoch, execution_id=execution_id,
-                                           session_id=session_id, generation=generation, sequence=sequence,
-                                           operation=operation, payload=payload)
+            result = mutate_worker_execution(self._store.holder(), epoch=epoch, execution_id=execution_id,
+                                             session_id=session_id, generation=generation, sequence=sequence,
+                                             operation=operation, payload=payload)
+            if isinstance(result, dict) and 'annotation_pages' in result:
+                # A long receipt's annotations were committed in pages; the typed API returns them whole.
+                from ._receipt import read_annotation_pages
+                pages = result.pop('annotation_pages')
+                result.pop('annotation_count', None)
+                result['annotations'] = read_annotation_pages(self._store.holder(), execution_id, sequence, pages)
+            return result
 
     def _value(self, operation: str, payload: Any, epoch: Any, execution_id: Any, session_id: Any, generation: Any,
                sequence: Any) -> Any:

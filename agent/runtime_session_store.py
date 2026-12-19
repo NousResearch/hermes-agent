@@ -508,7 +508,22 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 self._record_failure(exc)
                 raise
             self.journal = candidate
-            return self.retry_pending()[0]
+            result = self.retry_pending()[0]
+            if isinstance(result, dict) and 'annotation_pages' in result:
+                result = self._read_annotation_pages(entry['sequence'], result)
+            return result
+
+    def _read_annotation_pages(self, sequence, result):
+        """A long receipt's per-row annotations came back as a page count (its reply stays small
+        however many rows it wrote): read them one page per ``receipt.annotations`` receipt."""
+        annotations = []
+        for page in range(result['annotation_pages']):
+            annotations.extend(self._apply('receipt.annotations', {'sequence': sequence, 'page': page})['annotations'])
+        if len(annotations) != result.get('annotation_count'):
+            self._record_failure('annotation_pages_incomplete')
+            raise WorkerPersistenceError(self.failure)
+        rest = {key: value for key, value in result.items() if key not in ('annotation_pages', 'annotation_count')}
+        return {**rest, 'annotations': annotations}
 
     def retry_pending(self):
         with self.lock:
@@ -609,16 +624,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         if compression_lock_holder is not None or turn_lease_ttl_seconds != 300.0:
             return self._append_compression_messages(session_id, messages, compression_lock_holder,
                 turn_lease_holder, turn_lease_ttl_seconds)
-        # One receipt per chunk: a receipt's reply carries an annotation per row, so a long batch in
-        # one receipt could outgrow the reply the owner may commit (RECEIPT_RESULT_MAX_BYTES).
-        from persistence.workers.vocabulary import TRANSCRIPT_APPEND_CHUNK_ROWS
-        count = 0
-        for start in range(0, max(len(messages), 1), TRANSCRIPT_APPEND_CHUNK_ROWS):
-            chunk = messages[start:start + TRANSCRIPT_APPEND_CHUNK_ROWS]
-            result = self._apply('transcript.append', {'messages': chunk, 'turn_lease_holder': turn_lease_holder})
-            apply_row_annotations(chunk, result['annotations'])
-            count += result['count']
-        return count
+        result = self._apply('transcript.append', {'messages': messages, 'turn_lease_holder': turn_lease_holder})
+        apply_row_annotations(messages, result['annotations'])
+        return result['count']
 
     def try_acquire_session_turn_lease(self, session_id, holder, *, ttl_seconds=300.0, patience_s=None):
         self._session(session_id)

@@ -1118,6 +1118,42 @@ describe('list session-scroll restore', () => {
     expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
   })
 
+  it.each([false, true])('restores a running chat through delayed backfill unless the reader takes over (%s)', async takeover => {
+    const messages = sessionMessages('busy', 12)
+    Object.assign(messages[1]!.metadata.custom, { rowId: 42 })
+    const pending = { olderAvailable: true, expandWindow: () => new Promise<boolean>(() => {}) }
+    saveThreadScrollPosition('busy', { anchor: { rowId: 42, y: 100 }, fromBottom: 1500, kind: 'offset' })
+    scrollHeightValue = 1000
+    const chat = (rows: ThreadMessage[]) => <ScrollHarness isRunning messages={rows} sessionKey="busy" window={pending} />
+    const { container, rerender } = render(chat(messages.slice(-16)))
+    const vp = viewportEl(container)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.replyRowId === '42'
+        ? new DOMRect(0, 400 - vp.scrollTop, 500, 400)
+        : new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      await settleScroll(20)
+      expect(container.querySelector('[data-reply-row-id="42"]')).toBeNull()
+      if (takeover) {
+        act(() => {
+          vp.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
+          vp.scrollTop = 120
+          vp.dispatchEvent(new Event('scroll'))
+        })
+      }
+      scrollHeightValue = 2600
+      rerender(chat(messages))
+      await waitFor(() => expect(container.querySelector('[data-reply-row-id="42"]')).not.toBeNull())
+      await settleScroll(10)
+      // An intervening wheel gesture instead keeps its position on the old
+      // page, moved down by the 1600px of prepended content.
+      expect(vp.scrollTop).toBe(takeover ? 1720 : 300)
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
   it('keeps a clamped cold offset parked until the transcript is tall enough', async () => {
     const pendingHistory = { olderAvailable: true, expandWindow: () => new Promise<boolean>(() => {}) }
     saveThreadScrollPosition('b', { fromBottom: 800, kind: 'offset' })

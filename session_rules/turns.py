@@ -1095,6 +1095,26 @@ def record_absorbed_message(
         survivor[ABSORBED_MESSAGE_UIDS] = absorbed
 
 
+# A consecutive-user merge survivor's constituents in text order, ``[[message_uid or None, length], ...]``
+# joined by ``"\n\n"``: which text is whose, so the current turn's own text is found by identity. In memory
+# only (persistence-only, never stored or sent on a wire); absent or not tiling the content = unknown.
+MERGED_TURN_SPANS = "_merged_turn_spans"
+TURN_TOKEN = "_turn_token"  # in-memory attribution only, never persisted or sent to the model
+
+
+def turn_row_index(messages: Any, turn_uid: Any) -> int:
+    """Index of the newest user row holding the turn whose user message has ``turn_uid`` (its own
+    ``message_uid`` or a merge witness in ``_absorbed_message_uids``), else -1. Identity only."""
+    if not (isinstance(turn_uid, str) and turn_uid and isinstance(messages, list)):
+        return -1
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if isinstance(msg, dict) and msg.get("role") == "user" and (
+                msg.get(MESSAGE_UID) == turn_uid or turn_uid in uid_list(msg.get(ABSORBED_MESSAGE_UIDS))):
+            return i
+    return -1
+
+
 def merge_tool_call_uids(into: Mapping[str, Any], extra: Mapping[str, Any]) -> dict:
     """Union two ``_tool_call_uids`` maps without losing an occurrence. Folding two assistant turns that
     reuse a provider id (llama.cpp-style constant ids) leaves both calls in ``tool_calls``; the id then maps
@@ -1555,6 +1575,14 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
+            # Which constituent text is whose, by uid (read before the merge rewrites either dict).
+            from session_rules.turn_spans import constituents
+            layout = (constituents(prev, prev_content) if prev_content else []) + (
+                constituents(msg, new_content) if new_content else [])
+            if any(u for u, _ in layout):
+                prev[MERGED_TURN_SPANS] = layout
+            else:
+                prev.pop(MERGED_TURN_SPANS, None)
             had_api_sidecar = "api_content" in prev
             # Read before the marker is popped below. An unpersisted turn folded in ends the claim:
             # the dict no longer stands for durable rows only.
@@ -1646,6 +1674,9 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     if repairs > 0:
         # Rewrite in place so persistence/return value/DB flush see the repaired sequence.
         messages[:] = current
+        for msg in messages if agent is None else ():  # a store read or replay: the layout is live-turn only
+            if isinstance(msg, dict):
+                msg.pop(MERGED_TURN_SPANS, None)
     return repairs
 
 

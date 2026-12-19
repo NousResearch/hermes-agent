@@ -20,10 +20,13 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
 from agent.message_metadata import (
     ABSORBED_MESSAGE_UIDS, DB_ROW_SNAPSHOT, MERGED_TURN_PREFIX, MESSAGE_UID, REPAIR_BOOKKEEPING_FIELDS,
-    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, copy_identity_fields, message_identity, tool_call_uid_from_history,
+    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
-from session_rules.turns import message_uid_or_none, _durable_content, _is_ephemeral_scaffolding
+from session_rules.turn_spans import splice_turn_constituent
+from session_rules.turns import (
+    MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
+)
 from agent.transcript_repair import sync_flushed_message_markers
 from persistence.conversation.messages import NewMessage, RowDisposition
 from session_rules.turns import _EPHEMERAL_SCAFFOLDING_FLAGS, _IMAGE_PART_TYPES
@@ -63,9 +66,19 @@ def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
     )
 
 
-def _content_with_turn_override(msg: dict, content: Any, override: Any) -> Any:
+def _turn_override(msg: dict, content: Any, override: Any, turn_uid: Any = None) -> tuple[Any, Any]:
+    """``(content, constituent layout or None)`` with only this turn's text replaced. A merged row whose layout
+    names the turn (``turn_uid``) is spliced by identity, so the unanswered rows before it and a snapshot or note
+    merged after it keep their text; an unknown layout keeps the recorded-prefix rule."""
+    spliced = splice_turn_constituent(msg, content, override, turn_uid)
+    return spliced if spliced is not None else (_content_with_turn_override(msg, content, override), None)
+
+
+def _content_with_turn_override(msg: dict, content: Any, override: Any, turn_uid: Any = None) -> Any:
     """Replace only the absorbed current turn, leaving unanswered history intact. The join matches
     ``_merge_consecutive_users``; a row that no longer holds the prefix takes the plain override."""
+    if (spliced := splice_turn_constituent(msg, content, override, turn_uid)) is not None:
+        return spliced[0]
     prefix = msg.get(MERGED_TURN_PREFIX)
     if isinstance(content, str) and isinstance(override, str) and isinstance(prefix, str):
         if content == prefix or content.startswith(prefix + "\n\n"):
@@ -82,7 +95,7 @@ def durable_user_row_content(agent, msg: dict, content: Any, api_content: Any) -
     if _override_replaces_content(msg, content, override):
         if api_content is None and isinstance(content, str) and content != override:
             api_content = content
-        content = _content_with_turn_override(msg, content, override)
+        content = _content_with_turn_override(msg, content, override, getattr(agent, "_current_turn_message_uid", None))
     return content, api_content
 
 
@@ -397,6 +410,15 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
             issued.add(row[MESSAGE_UID])
 
 
+def _record_turn_output_uids(agent, batch_msgs: list) -> None:
+    """Add to ``_current_turn_uids`` the uid of every flushed row this turn produced (it carries the turn's token,
+    ``message_metadata.tag_turn_row``), so the turn's output keeps its identity when compaction later summarizes
+    the opening row away. History, a separately flushed notice, or another turn's rows carry no such token."""
+    turn_uids, token = getattr(agent, "_current_turn_uids", None), getattr(agent, "_current_turn_token", None)
+    if isinstance(turn_uids, set) and token:
+        turn_uids.update(u for m in batch_msgs if m.get(TURN_TOKEN) == token and (u := message_uid_or_none(m)))
+
+
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:
     """One transaction for the turn's new rows; markers are stamped only on acknowledgement. A write that raises
     may still have committed; the uids reserved before it stay on the live dicts and in the session uid set, so
@@ -564,7 +586,12 @@ class SessionPersistenceMixin:
         if not (isinstance(msg, dict) and msg.get("role") == "user"):
             return
         if _override_replaces_content(msg, msg.get("content"), override):
-            msg["content"] = _content_with_turn_override(msg, msg.get("content"), override)
+            msg["content"], spans = _turn_override(
+                msg, msg.get("content"), override, getattr(self, "_current_turn_message_uid", None))
+            if spans:
+                msg[MERGED_TURN_SPANS] = spans
+            else:
+                msg.pop(MERGED_TURN_SPANS, None)
         if timestamp is not None:
             msg["timestamp"] = timestamp
         if platform_id is not None:  # load-bearing for restart drain-window recovery dedup (has_platform_message_id)
@@ -642,6 +669,7 @@ class SessionPersistenceMixin:
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)
             _db_flush_write(self, batch_rows, batch_msgs, messages)
+            _record_turn_output_uids(self, batch_msgs)
             self._session_row_replay_pending = None
             # Markers are now the sole truth; reset the one-shot seed so no id() outlives this flush.
             self._flushed_db_message_ids = set()

@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -164,6 +165,26 @@ def classify_uv_failure(stage: str, returncode: int, output: str) -> InstallErro
         # uv gave up on its own HTTP timeout/retries before PM's deadline (#148262).
         return InstallError("venv", cause, TIMEOUT_HINT)
     return InstallError("venv", cause)
+
+
+_DOWNLOAD_TIMEOUT = re.compile(r"failed to download `([^`]+)`(?:(?!\n\S).)*?(?:due to network timeout|operation timed out)",
+                               re.IGNORECASE | re.DOTALL)
+_SLOW_LINK_TIMEOUT_S = 120
+
+
+def download_timed_out(output: str) -> str | None:
+    """The package uv gave up downloading on its own read timeout (after its retries), or None."""
+    found = _DOWNLOAD_TIMEOUT.search(output or "")
+    return found.group(1) if found else None
+
+
+def _slow_link_timeout(env: Mapping[str, str]) -> int:
+    """UV_HTTP_TIMEOUT for the retry: four times the wait that failed (uv's default is 30 s), at least 120 s."""
+    try:
+        current = int(float(env.get("UV_HTTP_TIMEOUT") or 30))
+    except ValueError:
+        current = 30
+    return max(_SLOW_LINK_TIMEOUT_S, current * 4)
 
 
 def _project_name(source: Path) -> str:
@@ -430,6 +451,8 @@ class PythonEnvironment:
     output: TextIO | None = None
     no_config: bool = False
     _selective_seed: bool = False
+    # sync's own timeout retry speaks for a download uv gave up on (see sync), so its raw tail is not shown.
+    _quiet_download_timeouts: bool = False
 
     def _can_promote_seed(self, args: Sequence[str], result: subprocess.CompletedProcess) -> bool:
         """True when a failed online sync can retry after promoting a selective sdist-only seed."""
@@ -498,7 +521,9 @@ class PythonEnvironment:
                         tail.close(False)
                         raise
                     if (("--compile-bytecode" in args and _is_bytecode_compile_failure(result))
-                            or self._can_promote_seed(args, result)):
+                            or self._can_promote_seed(args, result)
+                            or (self._quiet_download_timeouts and result.returncode
+                                and download_timed_out(result.stderr or result.stdout))):
                         # Caller retries without the flag or after promoting the payload cache.
                         # A failure banner here would report a recovered install as failed.
                         tail.discard()
@@ -590,7 +615,7 @@ class PythonEnvironment:
             command += ["--extra", extra]
         for group in sorted(set(groups)):
             command += ["--group", group]
-        active = self
+        active = replace(self, _quiet_download_timeouts=True)
 
         def attempt() -> subprocess.CompletedProcess:
             nonlocal active
@@ -603,6 +628,17 @@ class PythonEnvironment:
             return active._retry_without_bytecode(command, result, cwd=source, timeout=timeout)
 
         result = self._with_cache_recovery("sync", attempt)
+        if result.returncode and (package := download_timed_out(result.stderr or result.stdout)):
+            # uv already retried that download itself; a slow link (WSL behind a VPN, a 25 MB wheel) gets one
+            # more go with a longer per-read wait before the install is called failed (#125437).
+            wait = _slow_link_timeout(active.env)
+            if self.output is not None:
+                self.output.write(f"Downloading {package} timed out; retrying once, waiting up to {wait}s.\n")
+            active = replace(active, env={**active.env, "UV_HTTP_TIMEOUT": str(wait)})
+            result = self._with_cache_recovery("sync", attempt)
+            if result.returncode and (package := download_timed_out(result.stderr or result.stdout)):
+                raise InstallError("venv", f"downloading {package} kept timing out, also when waiting up to {wait}s "
+                                           "(a slow or unstable connection)", TIMEOUT_HINT)
         if result.returncode:
             raise classify_uv_failure("sync", result.returncode, result.stderr or result.stdout)
 

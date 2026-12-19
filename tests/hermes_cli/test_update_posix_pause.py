@@ -1198,7 +1198,7 @@ def test_restore_dropped_identities_and_deferred_rollback(tmp_path, monkeypatch)
 @pytest.mark.platforms("linux")
 def test_isolated_owner_survives_disabled_config_and_unreachable_identify_without_adopted_record(tmp_path, monkeypatch):
     from gateway import control_socket
-    from gateway.listener.control import clear_isolated_owner, mark_isolated_owner
+    from gateway.webapp_listener import clear_isolated_owner, mark_isolated_owner
     from hermes_cli import update_cmd_posix_pause as pause
 
     home = tmp_path / "home"
@@ -1554,7 +1554,7 @@ def test_unlisted_in_scope_service_pid_guards_isolated_owner_without_bare_stop(t
 @pytest.mark.platforms("linux")
 def test_isolated_owner_checks_marker_and_config_while_starting_without_listener_pid(tmp_path, monkeypatch):
     from gateway import control_socket
-    from gateway.listener.control import clear_isolated_owner, mark_isolated_owner
+    from gateway.webapp_listener import clear_isolated_owner, mark_isolated_owner
     from hermes_cli import update_cmd_posix_pause as pause
 
     home = tmp_path / "home"

@@ -79,6 +79,10 @@ import type { GatewayRequester } from '../types'
 type SessionStateCache = ReturnType<typeof useSessionStateCache>
 
 /** Runtime a stored session is bound to: the primary reverse lookup, else a retained tile. */
+function missingTileHistory(required?: boolean, refreshed?: number, resumed?: number) {
+  return required && !refreshed && !resumed
+}
+
 function boundTileRuntimeId(
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef'],
   storedSessionId: string
@@ -702,7 +706,7 @@ export function useSessionTileDelegate({
         // A reconnect clears the binding, not the old pane. Never trade that
         // pane for an empty new runtime if REST timed out and the resume omitted
         // history. The pane keeps its prior slice and offers its normal Retry.
-        if (options?.requireTranscript && !refreshedTranscript?.length && !resumed.messages?.length) {
+        if (missingTileHistory(options?.requireTranscript, refreshedTranscript?.length, resumed.messages?.length)) {
           throw new Error(translateNow('desktop.sessionReconnectFailed'))
         }
 

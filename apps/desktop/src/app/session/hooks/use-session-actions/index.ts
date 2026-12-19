@@ -233,6 +233,10 @@ import {
 // if the router never lands on the pending stored id (stuck navigate / lost race).
 const CREATE_GUARD_RELEASE_MS = 3_000
 
+function shouldPaintSnapshot(snapshot: ChatMessage[]) {
+  return snapshot.length > 0 && !chatMessageArraysEquivalent($messages.get(), snapshot)
+}
+
 export function useSessionActions({
   activeSessionId,
   activeSessionIdRef,
@@ -1945,7 +1949,7 @@ export function useSessionActions({
           prefetchedStoredSessionId = prefetchedResult.session_id || storedSessionId
 
           // The overlap reads await; skip painting if this resume went stale.
-          if (isCurrentResume() && localSnapshot.length && !chatMessageArraysEquivalent($messages.get(), localSnapshot)) {
+          if (isCurrentResume() && shouldPaintSnapshot(localSnapshot)) {
             setMessages(localSnapshot)
           }
         }

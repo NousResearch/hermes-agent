@@ -39,7 +39,6 @@ import {
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
-import { notify } from '@/store/notifications'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
@@ -80,7 +79,7 @@ import { useAtCompletions } from './hooks/use-at-completions'
 import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
 import { useComposerBusyInput } from './hooks/use-composer-busy-input'
 import { useComposerComposing } from './hooks/use-composer-composing'
-import { controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
+import { composerEnterGuard, controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
 import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
@@ -105,7 +104,7 @@ import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
-import { enterLocked, pausedReplyControls } from './paused-reply'
+import { pausedReplyControls } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
@@ -766,24 +765,10 @@ export function ChatBar({
   const { blockPendingPaste, handleFilePaste, handleInputDragOver, handleInputDrop } = drop
   const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
 
-  const blockEnter = (hasLivePayload: boolean) => {
-    const blockedByConnection = enterLocked(disabled, replyPaused)
-
-    if (blockedByConnection || sessionLoading) {
-      // A draft hides the connection placeholder, even when the chat is also loading.
-      if (hasLivePayload) {
-        notify({
-          id: 'composer-send-blocked',
-          title: t.settings.quickEntry.sendFailed,
-          message: connection?.notice ?? (blockedByConnection ? placeholder : t.assistant.thread.loadingSession)
-        })
-      }
-
-      return true
-    }
-
-    return blockPendingPaste()
-  }
+  const blockEnter = composerEnterGuard({
+    blockPendingPaste, disabled, replyPaused, sessionLoading, placeholder,
+    notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
+  })
 
   const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
@@ -1077,6 +1062,7 @@ export function ChatBar({
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
+  const queueLocked = sessionLoading || disabled
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Self-heal a stale composition flag before the guard below reads it.
     // compositionend can be missed (focus jumps, input-source switches, or a
@@ -1189,7 +1175,7 @@ export function ChatBar({
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k') {
       event.preventDefault()
 
-      if (canDrainQueuedShortcut(busy, sessionLoading || disabled)) {
+      if (canDrainQueuedShortcut(busy, queueLocked)) {
         void drainNextQueued()
       }
 
@@ -1382,7 +1368,7 @@ export function ChatBar({
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
       event.preventDefault()
 
-      if (busy && !disabled && !sessionLoading) {
+      if (busy && !queueLocked) {
         // As with plain Enter, source the just-typed content from the DOM so a
         // fast keypress cannot queue a stale draft.
         const editorText = liveComposerDraft(editorRef.current, draftRef.current)

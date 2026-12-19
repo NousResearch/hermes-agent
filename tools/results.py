@@ -779,6 +779,28 @@ class _Pageable(NamedTuple):
     def content(self) -> str:
         return f"{self.lead}{self.text}{self.trail}"
 
+    @property
+    def layout_note(self) -> str:
+        """The pointer line naming the metadata blocks around ``text``; ``""`` when the file is the text alone.
+
+        A block makes the whole file invalid JSON even when the text is JSON, so ``json.load`` stops
+        with ``Extra data`` and ``jq`` with a parse error, which an agent reads as a bad result (#171910).
+        """
+        lead_tag = self.lead.strip().partition("\n")[0]
+        trail_tag = self.trail.strip().partition("\n")[0]
+        if not (lead_tag or trail_tag):
+            return ""
+        parts = ["the result's text"]
+        if lead_tag:
+            parts.insert(0, f"a {lead_tag} block")
+        if trail_tag:
+            parts.append(f"a {trail_tag} block")
+        blocks = "blocks" if len(parts) == 3 else "block"
+        # Each block body is a JSON object, and it can carry the data itself: an MCP result keeps
+        # ``structuredContent`` there under a one-line status text (#115430), so never say to drop it.
+        return (f"The saved file holds {', then '.join(parts)}, so it is not one JSON document: "
+                f"parse the text and the JSON inside the metadata {blocks} separately.\n")
+
 
 def _tool_metadata_block(fields: dict) -> str:
     metadata = json.dumps(fields, ensure_ascii=False, indent=1, sort_keys=True, default=str)
@@ -1015,14 +1037,15 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
 
 
 def _build_persisted_message(preview: str, has_more: bool, original_size: int,
-                             file_path: str) -> str:
-    """Build the <persisted-output> replacement block."""
+                             file_path: str, layout_note: str = "") -> str:
+    """Build the <persisted-output> replacement block (``layout_note``: ``_Pageable.layout_note``)."""
     size_kb = original_size / 1024
     size_str = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
     return (
         f"{PERSISTED_OUTPUT_TAG}\n"
         f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
         f"Full output saved to: {file_path}\n"
+        f"{layout_note}"
         "Use the read_file tool with offset and limit to access specific sections of this output.\n"
         "Recovery: page through the saved file with read_file (offset/limit) or "
         "process it with execute_code — do NOT re-request the same data from the "
@@ -1066,7 +1089,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",
                     tool_name, tool_use_id, len(persisted_content), path, host_suffix)
-        return _build_persisted_message(preview, has_more, len(persisted_content), path)
+        return _build_persisted_message(preview, has_more, len(persisted_content), path, page.layout_note)
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)

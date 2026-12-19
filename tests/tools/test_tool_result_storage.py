@@ -792,6 +792,68 @@ class TestMcpEnvelopeSpillover:
             env=None, threshold=30_000)
         assert (get_spillover_dir() / "tc_mcp_opaque.txt").read_text(encoding="utf-8") == content
 
+    def test_pointer_says_a_json_result_with_metadata_is_not_one_json_document(self):
+        """#171910: a JSON MCP payload followed by its metadata block fails ``json.load`` as a whole."""
+        rows = json.dumps({"value": [{"id": i, "topic": "chat"} for i in range(3_000)]}, indent=2)
+        envelope = json.dumps({"result": rows, "_meta": {"http_status": 200, "result_has_more": True}})
+        result = maybe_persist_tool_result(
+            content=envelope, tool_name="mcp__m365__list_chats", tool_use_id="tc_mcp_json_meta",
+            env=None, threshold=30_000)
+
+        spill = (get_spillover_dir() / "tc_mcp_json_meta.txt").read_text(encoding="utf-8")
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(spill)
+        pointer = result.split("Preview (first", 1)[0]
+        assert ("The saved file holds the result's text, then a <mcp-result-metadata> block, "
+                "so it is not one JSON document: parse the text and the JSON inside the metadata block "
+                "separately.") in pointer
+        text, _, _ = spill.partition("\n\n<mcp-result-metadata>\n")
+        assert json.loads(text) == json.loads(rows)
+
+    def test_pointer_keeps_data_that_lives_in_the_metadata_block(self):
+        """An MCP result whose text is a status line and whose data is ``structuredContent`` keeps that
+        layout on purpose (#115430): the pointer must not tell the agent to drop the block."""
+        records = [{"id": i, "subject": f"message {i}"} for i in range(2_000)]
+        envelope = json.dumps({"result": "Found 2,000 messages. The full list is in structuredContent.",
+                               "structuredContent": {"messages": records}})
+        result = maybe_persist_tool_result(
+            content=envelope, tool_name="mcp__mail__search", tool_use_id="tc_mcp_structured",
+            env=None, threshold=30_000)
+
+        spill = (get_spillover_dir() / "tc_mcp_structured.txt").read_text(encoding="utf-8")
+        pointer = result.split("Preview (first", 1)[0]
+        assert "parse the text and the JSON inside the metadata block separately" in pointer
+        assert "only the text" not in pointer
+        _, _, block = spill.partition("\n\n<mcp-result-metadata>\n")
+        body, _, _ = block.partition("\n</mcp-result-metadata>")
+        assert json.loads(body)["structuredContent"]["messages"] == records
+
+    @pytest.mark.parametrize(
+        ("payload", "layout"),
+        [
+            ({"output": "terminal output line\n" * 2_000, "exit_code": 0},
+             "a <tool-result-metadata> block, then the result's text, so"),
+            ({"content": "skill step\n" * 4_000, "linked_files": {"references": ["references/a.md"]}},
+             "a <tool-result-metadata> block, then the result's text, then a <tool-result-metadata> block, so"),
+            ({"result": "plain mcp line\n" * 3_000}, None),
+            ({"rows": list(range(9_000))}, None),
+        ],
+        ids=["lead", "lead-and-trail", "text-only", "verbatim-json"],
+    )
+    def test_pointer_layout_names_only_the_blocks_written(self, payload, layout):
+        result = maybe_persist_tool_result(
+            content=json.dumps(payload), tool_name="any_tool", tool_use_id="tc_layout",
+            env=None, threshold=30_000)
+
+        spill = (get_spillover_dir() / "tc_layout.txt").read_text(encoding="utf-8")
+        pointer = result.split("Preview (first", 1)[0]
+        if layout is None:
+            assert "not one JSON document" not in pointer
+            assert "metadata>" not in spill
+        else:
+            assert f"The saved file holds {layout} it is not one JSON document" in pointer
+            assert spill.startswith("<tool-result-metadata>\n")
+
     def test_sandbox_write_carries_pageable_text(self):
         env = MagicMock()  # not a LocalEnvironment -> remote path
         env.execute.side_effect = [

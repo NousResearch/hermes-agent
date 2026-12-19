@@ -8,11 +8,12 @@ import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
 import type { HermesConnection } from '@/global'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $cronJobs } from '@/store/cron'
+import { $freeTierRoute, setFreeTierRoute } from '@/store/free-tier'
 import { $dismissedFreeTierNoticeIds, $freeTierNotices, setFreeTierNotices } from '@/store/free-tier-notices'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
-import { _resetMobileAppPaidPlanForTests } from '@/store/mobile-app-notice'
+import { _resetMobileAppPaidPlanForTests, forgetMobileAppPlan } from '@/store/mobile-app-notice'
 import { $trayCleared, $traySeen } from '@/store/notification-tray'
-import { $connection } from '@/store/session'
+import { $connection, $gatewayState } from '@/store/session'
 import { $backendUpdateApply, $updateOverlayOpen, $updateOverlayTarget, resetUpdateApplyState } from '@/store/updates'
 import type { CronJob } from '@/types/cron'
 
@@ -21,6 +22,28 @@ import { NotificationBell } from './notification-tray'
 import { notificationTray } from './tray-items'
 
 const copy = discoveryCopy('en')
+
+const mobileMocks = vi.hoisted(() => ({
+  email: 'a@example.com' as null | string,
+  route: { connectionId: 'local' as null | string, profile: 'default' }
+}))
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  activeGatewayRoute: () => mobileMocks.route
+}))
+
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  listOAuthProviders: async () => ({
+    providers: [
+      {
+        id: 'nous',
+        status: mobileMocks.email ? { account_email: mobileMocks.email, logged_in: true } : { logged_in: false }
+      }
+    ]
+  })
+}))
 
 /** One routine whose newest run finished. `last_run_silent: false` is what the scheduler records
  *  for a run that produced output; silent ticks record true. */
@@ -71,6 +94,10 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   $connection.set(null)
+  $gatewayState.set('idle')
+  $freeTierRoute.set(null)
+  mobileMocks.route = { connectionId: 'local', profile: 'default' }
+  mobileMocks.email = 'a@example.com'
   _resetMobileAppPaidPlanForTests()
 })
 
@@ -178,13 +205,19 @@ describe('the Hermes Mobile item in the notifications tray', () => {
     tiers: []
   })
 
-  function renderWithPlan(fetchSubscriptionState: BillingApi['fetchSubscriptionState']) {
+  type Fetch = BillingApi['fetchSubscriptionState']
+  const paid: Fetch = async () => ({ data: subscription(true), ok: true })
+  const free: Fetch = async () => ({ data: subscription(false), ok: true })
+  const local = { baseUrl: 'http://127.0.0.1:9119', isFullscreen: false, mode: 'local' } as HermesConnection
+
+  function renderWithPlan(fetch: Fetch) {
     const openExternal = vi.fn()
     vi.stubGlobal('hermesDesktop', { openExternal })
-    $connection.set({ baseUrl: 'http://127.0.0.1:9119', isFullscreen: false, mode: 'local' } as HermesConnection)
+    $connection.set(local)
+    $gatewayState.set('open')
 
     render(
-      <BillingApiProvider value={{ fetchSubscriptionState } as BillingApi}>
+      <BillingApiProvider value={{ fetchSubscriptionState: fetch } as BillingApi}>
         <MemoryRouter initialEntries={['/']}>
           <NotificationBell />
           <Routes>
@@ -199,9 +232,24 @@ describe('the Hermes Mobile item in the notifications tray', () => {
   }
 
   const row = () => within(tray()).getByText(copy.mobileApp.title).closest('article')!
+  const cloudAction = () => within(row()).queryByRole('button', { name: copy.mobileApp.cloudAction })
+
+  const reopen = async () => {
+    fireEvent.click(bell())
+    fireEvent.click(bell())
+    await act(async () => {})
+  }
+
+  /** The window moves to another route (connection + profile), signed in there as `email`. */
+  const switchRoute = (connectionId: string, email: string) =>
+    act(() => {
+      mobileMocks.route = { connectionId, profile: 'default' }
+      mobileMocks.email = email
+      $connection.set({ ...local })
+    })
 
   it('offers a paid Nous Portal subscriber the app and a move to Hermes Cloud', async () => {
-    const openExternal = renderWithPlan(async () => ({ data: subscription(true), ok: true }))
+    const openExternal = renderWithPlan(paid)
 
     expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
     fireEvent.click(bell())
@@ -216,29 +264,79 @@ describe('the Hermes Mobile item in the notifications tray', () => {
     expect(screen.getByText('Settings page')).toBeTruthy()
   })
 
+  const refused: Fetch = async () => ({ ok: false, refusal: { kind: 'transport', message: 'down' } })
+  const outage: Fetch = async () => ({ data: { ...subscription(null), error: 'portal down' }, ok: true })
+  const unidentified: Fetch = async () => ({ data: subscription(null), ok: true })
+  const signedOut = () => (mobileMocks.email = null)
+  const freeTierRoute = () => setFreeTierRoute(true)
+  const cloud = () => $connection.set({ ...local, mode: 'remote', remoteKind: 'cloud' })
+
   it.each([
-    ['on Free', false, async () => ({ data: subscription(false), ok: true as const })],
-    ['signed out', false, async () => ({ data: subscription(null, false), ok: true as const })],
-    ['when the read is refused', true, async () => ({ ok: false as const, refusal: { kind: 'transport' as const, message: 'down' } })],
-    ['when the Portal lookup failed', true, async () => ({ data: { ...subscription(null), error: 'portal down' }, ok: true as const })]
-  ])('offers only the app to a person %s', async (_, retried, fetchSubscriptionState) => {
-    const fetch = vi.fn<BillingApi['fetchSubscriptionState']>(fetchSubscriptionState)
+    ['on Free', free, null, 1],
+    ['not signed in to Nous Portal', paid, signedOut, 0],
+    ['on the free-tier route', paid, freeTierRoute, 0],
+    ['whose agent already runs on Hermes Cloud', paid, cloud, 0],
+    ['when the read is refused', refused, null, 2],
+    ['when the Portal lookup failed', outage, null, 2],
+    ['whose plan the Portal cannot identify', unidentified, null, 2]
+  ] as const)('offers only the app to a person %s', async (_, answer, setup, reads) => {
+    const fetch = vi.fn<Fetch>(answer)
     renderWithPlan(fetch)
+    act(() => {
+      setup?.()
+    })
     fireEvent.click(bell())
 
     await act(async () => {})
-    expect(fetch).toHaveBeenCalled()
     expect(within(row()).getByRole('button', { name: copy.mobileApp.action })).toBeTruthy()
     expect(within(row()).getByText(copy.mobileApp.description)).toBeTruthy()
-    expect(within(row()).queryByRole('button', { name: copy.mobileApp.cloudAction })).toBeNull()
+    expect(cloudAction()).toBeNull()
 
-    // A failed read is asked again when the tray next shows the item; a real answer is kept.
-    fetch.mockImplementation(async () => ({ data: subscription(true), ok: true }))
-    fireEvent.click(bell())
+    // Only a failed or unidentified read is asked again when the tray next shows the item.
+    fetch.mockImplementation(paid)
+    await reopen()
+    expect(fetch).toHaveBeenCalledTimes(reads)
+    expect(!!cloudAction()).toBe(reads === 2)
+  })
+
+  it('keeps each verdict to its route and account, drops a late answer, and asks again on a plan change', async () => {
+    let answerA: (paidOnA: Awaited<ReturnType<Fetch>>) => void = () => {}
+    const fetch = vi.fn<Fetch>(() => new Promise(resolve => (answerA = resolve)))
+    renderWithPlan(fetch)
     fireEvent.click(bell())
     await act(async () => {})
-    expect(fetch).toHaveBeenCalledTimes(retried ? 2 : 1)
-    expect(!!within(row()).queryByRole('button', { name: copy.mobileApp.cloudAction })).toBe(retried)
+
+    // The window moves to B (Free) while A's read is still out; A's paid answer lands late.
+    fetch.mockImplementation(free)
+    switchRoute('cloud-b', 'b@example.com')
+    await act(async () => {})
+    await act(async () => answerA({ data: subscription(true), ok: true }))
+    expect(cloudAction()).toBeNull()
+
+    // Back on A, A is asked for itself and is paid; B's Free answer is not A's.
+    fetch.mockImplementation(paid)
+    switchRoute('local', 'a@example.com')
+    await act(async () => {})
+    expect(cloudAction()).toBeTruthy()
+
+    // On B again: still Free, until B upgrades in the app.
+    fetch.mockImplementation(free)
+    switchRoute('cloud-b', 'b@example.com')
+    await act(async () => {})
+    expect(cloudAction()).toBeNull()
+    fetch.mockImplementation(paid)
+    await act(async () => forgetMobileAppPlan())
+    expect(cloudAction()).toBeTruthy()
+  })
+
+  it('lists the item only once the backend is connected, not when its address is merely known', () => {
+    renderWithPlan(paid)
+    act(() => $gatewayState.set('connecting'))
+    fireEvent.click(bell())
+    expect(within(tray()).queryByText(copy.mobileApp.title)).toBeNull()
+
+    act(() => $gatewayState.set('open'))
+    expect(within(tray()).getByText(copy.mobileApp.title)).toBeTruthy()
   })
 })
 

@@ -2,9 +2,115 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `fce981f557e27ad202562b4cc8dfc34e78ac2d63`
+Pinned commit: `a978188dac9f6c1aa49a06240ff8620cb5215672`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `a978188dac9f`
+
+The interval `fce981f557e27ad202562b4cc8dfc34e78ac2d63..a978188dac9f6c1aa49a06240ff8620cb5215672` contains **65 non-merge commits** (**65 total** including **0 merge commits**). The individual commit diffs touch **203 commit-file entries** across **74 distinct paths** and sum to **`+3286/-1019`**; the net tree delta is **71 files**, **`+2571/-304`**, because several gateway, compression, provider-stream, and native-driver files are rewritten by successive commits, one key-cache block is added and reverted, one test fixture is toggled to a net-zero change, and one test file is created and then moved into an existing suite. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..a978188dac9f6c1aa49a06240ff8620cb5215672` contains **2,340 non-merge commits** (**2,498 total** including **158 merge commits**) over **2,977 changed paths**, **`+168,428/-27,228`**. None of the 65 commits changes a `.rs`, `skills/`, `optional-skills/`, or `locales/` path. The cumulative net delta also contains no `.rs` path; its 3 `skills/`, 7 `optional-skills/`, and 35 `locales/` paths predate this interval. No Rust source was changed.
+
+The 65 commits group into three desktop Kanban commits, seven resume-read commits, six compression commits, five provider-stream commits, thirteen gateway profile-scope and startup-resume commits, three email-authentication commits, three WhatsApp-preflight and adapter-recovery commits, two scale-to-zero commits, three tool-hook test commits, four device-bridge commits, two launchd commits, three profile-home-key commits, nine native-driver commits, and two contributor-alias commits. Every commit is listed once below with its file count and `+/-` total.
+
+- Desktop Kanban (3): `ac82a1ed8300`, `5328af99f1b0`, `8630f73667cb`.
+- Resume read (7): `f200aa398935`, `8a690e72b934`, `0f75234612a3`, `4c028dba0ba7`, `d567c0c8163d`, `bffb92d5bd2c`, `5f0fe72b61c0`.
+- Compression (6): `4d9bf6d82aae`, `2d943ca2e735`, `1c6ddf55c9b0`, `9c3f8922a988`, `c69f769703ea`, `3cec6e59459a`.
+- Provider stream (5): `a21535a4ab04`, `7dff170b4d1d`, `909928ef36f3`, `c0ddf96fa05e`, `2270c481b4aa`.
+- Gateway profile scope (13): `a623d28e4005`, `76c574c3e350`, `842bbaa902d3`, `2051e584e2ce`, `8cecca7a8786`, `77e4cd714ba6`, `89d07b39e46a`, `5fb0deaea53e`, `80126a99971f`, `9362c697f434`, `0751541a8018`, `46acf127195a`, `984cc8425ae5`.
+- Email authentication (3): `3a932a9a166b`, `845ebd268abc`, `25f5ef8fc960`.
+- WhatsApp and adapter recovery (3): `579922036b4d`, `97fd4269b38f`, `a6985f2f4071`.
+- Scale-to-zero (2): `7e3efd0d1989`, `d50dfa70862d`.
+- Tool-hook tests (3): `a063647add28`, `f1e559edfe66`, `111483c6a552`.
+- Device bridge (4): `00084cfe9b4d`, `11730ded392d`, `bbbbdc4ad2be`, `3b984989c9c6`.
+- launchd service (2): `74927ab51690`, `4b4cee27694b`.
+- Profile home key (3): `5bc8ddf63e16`, `f8d81c74f80b`, `b206be082a9b`.
+- Native driver (9): `493a7146c30d`, `b8ef6374bb01`, `7702e1351bc0`, `d026322762de`, `b93d18b29b40`, `8349075dfffd`, `0dd17b964412`, `3856197dabe9`, `a978188dac9f`.
+- Contributor aliases (2): `a77365ee5d0d`, `10bcb9e05a92`.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `ac82a1ed8300` | desktop | 2 | `+44/-1` | The page-header tab fills the row (`max-w-none`, `flex-1`, no tab-level drag exclusion), so pinned board tabs keep their own scroll area; a normal tab remains capped, and the full-row tab keeps the active surface and underline. |
+| `5328af99f1b0` | desktop | 1 | `+3/-1` | The current board switcher no longer shrinks while pinned tabs scroll, so its name survives; the full-row cap still truncates a name wider than the row. |
+| `8630f73667cb` | desktop | 1 | `+3/-2` | Caps the current board name at 16rem so pinned boards keep a share of the row; a narrower row still truncates through the full-width cap. |
+| `f200aa398935` | resume | 7 | `+108/-17` | One SQLite select returns the active model projection, the deduped display history, and the ancestor display prefix; the resume result carries the optional prefix, and both gateway readers consume it. |
+| `8a690e72b934` | resume | 9 | `+87/-33` | Decodes the combined prefix fresh from the same rows and exposes it only through an opt-in `read_resume_with_prefix`; other backends keep the separate prefix read. |
+| `0f75234612a3` | resume | 2 | `+17/-20` | Gives each SQLite projection reader a fixed return shape instead of signature-dependent unpacking. |
+| `4c028dba0ba7` | resume | 1 | `+1/-1` | Clarifies in the test that the combined read is one history fetch, while decoding remains independent; no runtime change. |
+| `d567c0c8163d` | resume | 7 | `+25/-34` | Replaces signature inspection with an optional combined reader; the gateway falls back to the resume read plus a separate prefix read. |
+| `bffb92d5bd2c` | resume | 1 | `+7/-12` | Shares ancestor-row decoding between the two transcript reads. |
+| `5f0fe72b61c0` | resume | 3 | `+30/-21` | Declares `read_resume_with_prefix` on the repository protocol and reference backend, and trims the SQLite store module back under 2,000 lines. |
+| `4d9bf6d82aae` | compression | 4 | `+185/-25` | Adds `RefillWatch`: a completed compaction is scored by real post-compaction prompt tokens and by provider calls; three consecutive marginal rapid refills, each crossing the threshold within at most three provider calls, trip an elective-compaction pause with a one-time warning. One large new input and forced overflow recovery do not strike. |
+| `2d943ca2e735` | compression | 1 | `+14/-0` | Documents the rapid-refill pause and its bypasses. |
+| `1c6ddf55c9b0` | compression | 3 | `+63/-8` | Resets the watch on `update_model` (including same-provider model switches) and lets provider-proven overflow preflight bypass the cooldown. |
+| `9c3f8922a988` | compression | 6 | `+60/-16` | Preserves the response-first large-input exemption, hides the warning outside direct messages, and bypasses the cooldown on long-context overflow recovery. |
+| `c69f769703ea` | compression | 1 | `+1/-1` | Lint annotation for an activity-touch call in status output; no behavior change. |
+| `3cec6e59459a` | compression | 3 | `+44/-2` | Blocks prepare-ahead while the watch is tripped and resets untripped strikes when a compaction fails to clear. |
+| `a21535a4ab04` | provider stream | 2 | `+66/-2` | Finishes a reply at the terminal `message_stop` event instead of waiting for the server to close the stream. |
+| `7dff170b4d1d` | provider stream | 2 | `+132/-17` | Drains an immediate end-of-stream after `message_stop` within a short bound so a compliant connection returns to the pool. |
+| `909928ef36f3` | provider stream | 2 | `+82/-20` | Enforces a hard 50 ms total deadline across the end-of-stream drain reads. |
+| `c0ddf96fa05e` | provider stream | 2 | `+26/-7` | Limits the drain to HTTP/1.1, restores the read method before pool release, and covers fragmented heartbeat chunks. |
+| `2270c481b4aa` | provider stream | 2 | `+33/-16` | Restores the underlying read method before the stream close returns the connection to the pool. |
+| `a623d28e4005` | gateway | 18 | `+293/-34` | Prepares each multiplex profile's secret and terminal scope in a worker before its body re-enters it on the event loop; sender authorization waits for its own profile's pull; synchronous checks bind the last prepared scope and refresh it off the loop; dashboard requests prefetch the requested profile's secrets. |
+| `76c574c3e350` | gateway | 1 | `+1/-1` | Resets the sourceless-home marker between pooled tests. |
+| `842bbaa902d3` | gateway | 10 | `+15/-15` | Type-check annotations for the off-loop authorization seam; no runtime change. |
+| `2051e584e2ce` | gateway | 8 | `+72/-80` | Reload fallback binds the last prepared policy; the deferred auto-resume pass is queued once; a config-backend failure is contained; secondary-platform callback checks are covered during a reload. |
+| `8cecca7a8786` | gateway | 2 | `+16/-17` | Keeps the deferred auto-resume pass in its own function while retaining the existing scheduling pass. |
+| `77e4cd714ba6` | gateway | 3 | `+45/-34` | Only resumable entries wait for a cold scope; the deferred pass re-reads each live entry before resuming and snapshots the candidate list once. |
+| `89d07b39e46a` | gateway | 6 | `+73/-23` | Contains config-backend unavailability in the off-loop refresh, drops the stale fallback policy on failure, and cleans up the dashboard middleware token and docstrings. |
+| `5fb0deaea53e` | gateway | 2 | `+28/-0` | Clears the stale last-prepared policy when asynchronous scope preparation fails. |
+| `80126a99971f` | gateway | 1 | `+2/-2` | Lint annotation for an unused unpacked source variable in authorization tests. |
+| `9362c697f434` | gateway | 4 | `+65/-20` | Epoch-fences the last-prepared cache, fails closed when asynchronous preparation errors, skips only failed homes in deferred auto-resume, and re-verifies stop-fallback runs across the authorization await. |
+| `0751541a8018` | gateway | 1 | `+2/-2` | Lint annotation for a running-runs mapping attribute in the stop handler. |
+| `46acf127195a` | gateway | 4 | `+62/-32` | Skips public `/api/` routes and OPTIONS preflights in profile prefetch, rejects preparation invalidated by an epoch change, contains config-backend unavailability on platform events, and snapshots stop-confirmation identifiers before awaits. |
+| `984cc8425ae5` | gateway | 2 | `+22/-9` | Raises an exception-derived scope-invalidated error on epoch or generation mismatch and snapshots fallback run identities before the first stop await. |
+| `3a932a9a166b` | email | 2 | `+68/-4` | A 535 authentication reply is retryable for a bounded streak instead of evicting the platform immediately; the password hint remains. |
+| `845ebd268abc` | email | 2 | `+9/-22` | Keeps the password hint while the 535 streak retries and folds the streak-reset check into the retryable verdict. |
+| `25f5ef8fc960` | email | 6 | `+34/-28` | Only 5xx authentication replies spend the bounded 535 budget; temporary 4xx replies stay retryable, and the recovery path preserves the classification. |
+| `579922036b4d` | WhatsApp/recovery | 7 | `+209/-70` | Moves the adapter-heal and off-loop creation helpers into the recovery lane, makes a WhatsApp bridge-runtime version timeout retryable, hardens email SMTP quit and streak handling, and guards the reconnect pause. |
+| `97fd4269b38f` | WhatsApp/recovery | 4 | `+34/-34` | Keeps `check_whatsapp_requirements` as the preflight seam, guards the connect pause, counts only 500-599 SMTP errors, and annotates failed-platform state. |
+| `a6985f2f4071` | WhatsApp/recovery | 3 | `+48/-9` | An unmet requirement on a reconnect attempt keeps the platform queued instead of demoting it as a config failure. |
+| `7e3efd0d1989` | scale-to-zero | 4 | `+16/-7` | Non-finite or non-positive idle timeouts, including a minutes value that overflows when scaled to seconds, fall back to the default. |
+| `d50dfa70862d` | scale-to-zero | 2 | `+7/-2` | An integer too large for floating-point conversion also falls back to the default. |
+| `a063647add28` | tests | 1 | `+8/-2` | Scopes the fake sleep to the executor's own time binding so background subprocess waits are not counted as sequential tool delays. |
+| `f1e559edfe66` | tests | 1 | `+181/-0` | Pins a stamped tool-result hook across turns and a restored transcript, asserting that each provider wire resends the stored result byte-for-byte. |
+| `111483c6a552` | tests | 1 | `+76/-16` | Labels a real compaction as the one prefix rewrite after a tool hook and warms usage for the cache clock. |
+| `00084cfe9b4d` | device bridge | 2 | `+68/-1` | A messaging-platform conversation opened in the desktop application never becomes that computer's device; its turns and delegated children get no device route. |
+| `11730ded392d` | device bridge | 1 | `+4/-0` | Documents the messaging-conversation desktop restriction. |
+| `bbbbdc4ad2be` | device bridge | 2 | `+48/-58` | Moves the messaging-chat device case beside the bridge suite. |
+| `3b984989c9c6` | device bridge | 3 | `+41/-2` | A desktop chat handed off to a messaging platform releases its computer, including delegated children. |
+| `74927ab51690` | launchd | 2 | `+54/-2` | Treats an unsupported launchd domain (code 125) as absent, alongside the native missing-service code. |
+| `4b4cee27694b` | launchd | 2 | `+8/-2` | A headless macOS account loads an installed service definition into `user/<uid>` when `gui/<uid>` cannot host it. |
+| `5bc8ddf63e16` | profiles | 2 | `+49/-6` | A renamed profile home behind a compatibility link gets its new canonical key; cached resolutions are revalidated by identity and by checking that no component is a link or junction. |
+| `f8d81c74f80b` | profiles | 4 | `+62/-31` | Extends the same canonical revalidation to the registry home key and shares one helper between both keyspaces. |
+| `b206be082a9b` | profiles | 4 | `+33/-62` | Reverts the registry-key change; the process keeps the home identity it first opened for its lifetime, while the store scope keeps the canonical revalidation. |
+| `493a7146c30d` | native driver | 2 | `+4/-3` | Accepts the signed driver bundle shipped with the macOS application. |
+| `b8ef6374bb01` | native driver | 2 | `+28/-5` | Explains the unsigned-driver opt-in scope in the team-mismatch error. |
+| `7702e1351bc0` | native driver | 2 | `+16/-1` | An ad-hoc build is told to opt in rather than that the opt-in does not apply. |
+| `d026322762de` | native driver | 3 | `+93/-13` | Standard mode on a bundled-only macOS host fails with its own reason instead of searching the applications folder. |
+| `b93d18b29b40` | native driver | 4 | `+241/-58` | A standard start's failure belongs to the session, and a connect failure is blamed only when it still fails; adds permission-host helpers. |
+| `8349075dfffd` | native driver | 2 | `+2/-3` | Reads the permission-host result with a byte-order mark tolerated and imports time at module top. |
+| `0dd17b964412` | native driver | 2 | `+5/-1` | Verifies the bundled permission host with the same 15-second code-signing budget. |
+| `3856197dabe9` | native driver | 3 | `+96/-45` | The bundled-host grant is ready only when the driver reports it, in the command-line tool's order. |
+| `a978188dac9f` | native driver | 2 | `+15/-7` | Only a successful status poll ends the grant wait early. |
+| `a77365ee5d0d` | contributors | 1 | `+1/-0` | Adds one contributor identity-alias mapping; no runtime behavior. |
+| `10bcb9e05a92` | contributors | 1 | `+1/-0` | Adds one contributor identity-alias mapping; no runtime behavior. |
+
+### Rust counterpart review
+
+Searches of the Rust workspace under `crates/` and `src/` covered every subsystem named above.
+
+- **Compression.** The Rust runtime has threshold-driven deterministic and provider-assisted compaction, but no per-session refill accounting. A compaction that clears with little headroom can be elected again at the next threshold crossing, so the rapid-refill pause is missing behavior rather than an alternate implementation. A follow-up card is recommended: record post-compaction prompt readings and provider-call counts per session, pause elective compaction after three consecutive marginal rapid refills (each crossing the threshold within at most three provider calls), emit one warning per trip, reset on `update_model` (including same-provider model switches), and keep forced overflow recovery and manual compaction available. No Rust source was changed in this pass.
+- **Provider stream.** The Rust provider already treats the terminal event as final and stops reading. Its HTTP client owns connection reuse and has no manual read-method swap, so the Python-specific end-of-stream drain has no direct counterpart. No card is required.
+- **Resume read.** The Rust runtime loads a session's messages directly from the store on each turn and has no separate resume projection or ancestor-prefix replay path. No card is required.
+- **Gateway profile scope.** The Rust gateway loads one profile-scoped secret scope at startup and has no multiplex secondary-profile prefetch, epoch-fenced last-prepared cache, or deferred startup auto-resume lane. No card is required.
+- **Email and WhatsApp.** The Rust platform crate has no email adapter. Its WhatsApp adapter implements outbound delivery plus webhook verification, inbound parsing, and inbound authorization (`crates/hermes-platforms/src/whatsapp.rs:3-14`, `:276-353`, `:414-432`; gateway route at `crates/hermes-gateway/src/server.rs:1668-1670`), but has no upstream local bridge, preflight, or reconnect pause. Porting those local-bridge paths would add a product surface rather than restore parity. No card is required.
+- **Scale-to-zero and launchd.** Neither service feature exists in the Rust gateway; the launchd path is macOS-specific. No card is required.
+- **Tool hooks.** The Rust shell-hook interceptor is observational and leaves completed results unchanged; the upstream commits in this range change tests only. No card is required.
+- **Device bridge and native driver.** The Rust workspace has no user-device bridge and no native macOS driver bundle; its computer-use surface is browser control over a local debugging protocol. No card is required.
+- **Profile home key.** The Rust workspace resolves a profile home at construction and refuses symlinked state directories rather than caching a canonical key across a rename. No card is required.
+- **Desktop Kanban and contributor aliases.** There is no desktop tree, and the alias commits have no runtime behavior. No card is required.
+
+One Rust follow-up card is recommended, for the compression rapid-refill pause. No Rust source was changed in this range.
 
 ## Synchronization through `fce981f557e2`
 

@@ -296,6 +296,24 @@ If the maintained updater script is missing (for example after antivirus quarant
 
 On Windows, a Desktop reopened during packaging is stopped again immediately before the staged build is promoted. This cleanup is restricted to executables inside that checkout's Desktop release tree; unrelated installations are not stopped. A remaining lock still makes staged promotion fail rather than bypassing the rename error.
 
+### Fetch fails with `ssh: connect to host github.com port 22`
+
+Some networks (corporate, hotel or mobile) drop outbound SSH on port 22, so a checkout whose
+`origin` is `git@github.com:...` times out on every fetch. GitHub also answers SSH on port 443 at
+`ssh.github.com` with the same key. Add this to `~/.ssh/config`, keeping any `IdentityFile` lines
+you already have for GitHub:
+
+```
+Host github.com
+  HostName ssh.github.com
+  Port 443
+  User git
+```
+
+Check it with `ssh -T -p 443 git@ssh.github.com`, then run `hermes update` again. Alternatively,
+switch the checkout to HTTPS:
+`git remote set-url origin https://github.com/NousResearch/hermes-agent.git`.
+
 ### Fetch fails with `not a git repository`
 
 `hermes update` stops with "This Hermes checkout's git data is damaged" when the install's `.git` folder is still there but git no longer accepts it: a lost or empty `HEAD`, or a `.git` file pointing at a folder that is gone. A killed update, a crash mid-write, or a sync or antivirus tool touching `.git` can leave it that way. No update can fetch on such a checkout. Gateways the update paused are started again on the unchanged code, since nothing was written.

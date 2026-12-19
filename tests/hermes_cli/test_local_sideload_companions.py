@@ -109,6 +109,12 @@ def test_a_declared_projector_survives_every_regeneration(sideloaded, tmp_path):
         written = presets.read_preset_decisions(ini)
         assert written[gguf.stem].keys["mmproj"] == str(projector)
     assert json.loads(sideload.sideload_assets_path().read_text(encoding="utf-8-sig"))[gguf.stem] == {"mmproj": str(projector)}
+    # A file that no longer parses is the user's to fix: never overwritten.
+    corrupt = b'{"mine": {"mmproj": "x.gguf"},}'
+    sideload.sideload_assets_path().write_bytes(corrupt)
+    sideload.declare("Another", "mmproj", "y.gguf")
+    sideload.forget(gguf.stem)
+    assert sideload.sideload_assets_path().read_bytes() == corrupt
 
 
 def test_an_mtp_head_beside_a_sideloaded_model_turns_mtp_on(sideloaded):
@@ -170,12 +176,15 @@ def test_deleting_a_sideloaded_model_never_takes_a_companion_file(sideloaded, mo
     sideload.declare("Zed", "mmproj", "Zed.mmproj-F16.gguf")
     sideload.declare("Orion", "mmproj", "Orion.custom.gguf")
     sideload.declare("Custom", "mtp_head", "bad\0path")  # a hand edit no path can name: skipped, kept
+    sideload.declare("Qwen3.8-27B-UD-Q4_K_M", "mmproj", "hand-written.gguf")
 
     asyncio.run(local_models.local_models_delete(deleted))
 
     assert not (sideloaded / f"{deleted}.gguf").exists()
     assert (assets / path).exists() is kept
-    assert deleted not in sideload.load_declared() and "Custom" in sideload._load_raw()
+    # A sideloaded model's declaration goes with it; a catalog delete leaves the file alone, as main.
+    declared = sideload._load_raw() or {}
+    assert (deleted in declared) is not kept and "Custom" in declared
 
 
 def test_a_companion_landing_after_its_model_was_deleted_is_not_declared(sideloaded, monkeypatch):

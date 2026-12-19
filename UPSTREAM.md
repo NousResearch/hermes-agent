@@ -2,9 +2,45 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `7965ad957180d62dfa897c8dd7cdb62a1a6cfc01`
+Pinned commit: `d0f28080fca7f95cc3d76f295a489024eb44fb0a`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `d0f28080fca`
+
+The interval `7965ad957180d62dfa897c8dd7cdb62a1a6cfc01..d0f28080fca7f95cc3d76f295a489024eb44fb0a` contains **14 non-merge commits** (**14 total** including **0 merge commits**). The individual commit diffs touch **41 commit-file entries** across **16 distinct paths** and sum to **`+1,278/-477`**; the net tree delta is **14 files**, **`+861/-60`** (**net `+801`**), because two desktop thread helper/test paths are modified and then restored to their pre-interval state. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..d0f28080fca7f95cc3d76f295a489024eb44fb0a` contains **2,453 non-merge commits** (**2,611 total** including **158 merge commits**). Its individual non-merge commit diffs touch **8,396 commit-file entries** across **3,088 distinct path entries** and sum to **`+199,481/-51,630`**; the net tree delta is **3,056 files**, **`+176,420/-28,569`** (**net `+147,851`**). Neither interval changes a `.rs` path. The 14 commits change no `skills/`, `optional-skills/`, or `locales/` path; the cumulative net delta's **3** `skills/`, **7** `optional-skills/`, and **35** `locales/` paths all predate this interval. No Rust source was changed.
+
+The 14 commits group into two gateway device-route handoff commits and twelve desktop reader-hold scrolling commits. Every commit is listed once below with its file count and `+/-` total.
+
+| Subsystem | Commits | Files | `+/-` |
+|---|---:|---:|---:|
+| Gateway device-route handoff | 2 | 10 | `+171/-34` |
+| Desktop reader-hold scrolling | 12 | 31 | `+1,107/-443` |
+| **Total** | **14** | **41** | **`+1,278/-477`** |
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `487f8a55ecbe` | gateway device-route handoff | 6 | `+139/-17` | Withdraws a bound device route when a session's source stops being local, rejects device requests from non-local or source-less sessions, and lets the legacy local-only sidecar opt in without a live-session table. |
+| `01edea112bfa` | gateway device-route handoff | 4 | `+32/-17` | Centralizes the non-local route release used by the authority and recovery paths, keeps route requests working for an unregistered sidecar session, and seeds a local session in the turn-selection tests. |
+| `e1362a37ee3e` | desktop reader-hold scrolling | 1 | `+5/-7` | Stops a layout-driven scroll-top drop from latching the reader hold: a drop coincident with a content or viewport resize is treated as browser clamping or anchoring, not reader input. |
+| `cbfc47b6757d` | desktop reader-hold scrolling | 2 | `+242/-21` | Restricts the reader hold to scroll gestures: layout drops mid-run re-pin a following view, while wheel, touch, pointer, and scroll-key input hold their place; a draft-armed hold releases when rows arrive or the draft collapses. |
+| `044f99870f52` | desktop reader-hold scrolling | 2 | `+124/-1` | Adds scripted long streamed replies to the local test rig and a scenario that checks bottom-follow after no-input layout drift and a wrapping draft. |
+| `59bb15ac2f27` | desktop reader-hold scrolling | 1 | `+35/-26` | Moves the hold or release decision into a separate step; no behavior change. |
+| `eff9dcdef71a` | desktop reader-hold scrolling | 1 | `+1/-1` | Reads the document through the viewport in the reader-hold test; test-only. |
+| `b1dde24c7282` | desktop reader-hold scrolling | 4 | `+48/-11` | Ties a draft hold to the hold generation that armed it, counts any key outside a text field as reader input, and keeps a live selection from being re-pinned. |
+| `f390cf168e9d` | desktop reader-hold scrolling | 3 | `+87/-26` | Keeps a growing draft from re-arming its hold, treats a press as reader input only on the scroller or timeline rail (or after a drag past four pixels), and extends the test rig with burst typing and a click-then-drift case. |
+| `12639ddb454a` | desktop reader-hold scrolling | 2 | `+13/-5` | Restricts keyboard intent to scroll and activation keys; a bare modifier no longer counts as reading. |
+| `010486b4b70f` | desktop reader-hold scrolling | 6 | `+218/-276` | Replaces per-shape draft and click handling with one rule: only reader input changes follow state, while layout always re-pins a following view; removes the draft-epoch path and replaces the per-shape tests with generated interleavings. |
+| `317858d00a06` | desktop reader-hold scrolling | 5 | `+151/-41` | Reads the live document for an open inline editor before re-pinning, attributes direction to reader input so only an upward move holds and only a downward move releases, and adds clamp and open-editor coverage. |
+| `b60c7b5f1bdd` | desktop reader-hold scrolling | 2 | `+102/-11` | Holds a scrollbar or timeline-rail press active until pointer release instead of using a timed window, recomputes follow when it ends, and adds long-drag and stationary-thumb interleavings. |
+| `d0f28080fca7` | desktop reader-hold scrolling | 2 | `+81/-17` | Treats a timeline-tick reveal as reader navigation: while the viewport carries the reveal marker, its scrolls keep follow released and both re-pin paths stand aside; adds the tick-animation interleaving. |
+
+### Rust counterpart review
+
+- **Desktop reader-hold scrolling.** No desktop application tree exists in this workspace. The terminal interface keeps only `scroll_offset` and `auto_follow` on `AppState` (`crates/hermes-tui/src/state.rs:323-326`); PageUp and Home set the offset and clear follow (`:738-758`), while new input and turn completion restore follow (`:549`, `:1124-1132`). `render_transcript` always derives the visible offset from the full transcript height (`crates/hermes-tui/src/render.rs:167-179`) and has no browser scroll position, resize observer, draft clearance, pointer or wheel gesture tracking, timeline reveal, or inline editor guard. The twelve commits refine a document viewport with no counterpart under `crates/`; no card is recommended.
+- **Gateway device-route handoff.** `SessionMetadata` stores a static platform label (`crates/hermes-core/src/types.rs:228-238`), and session creation resolves a source string once and persists it (`crates/hermes-gateway/src/server.rs:2885-2921`, `:4953-5011`). The WebSocket server authenticates connections when a bearer token is configured and serves session RPCs (`crates/hermes-gateway/src/server.rs:2422-2471`, `:2517-2765`) but has no mutable route ownership, detached route recovery, source-change release, device-route registry, or transport declaration. The computer-use path uses an injected local desktop backend (`crates/hermes-browser/src/tools.rs:535-590`, `:721-761`) with no session-scoped device route or handoff authorization. The upstream handoff surface is absent here; no card is recommended.
+
+No Rust follow-up card is recommended from this range. No Rust source was changed.
 
 ## Synchronization through `7965ad95718`
 

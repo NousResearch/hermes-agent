@@ -1115,6 +1115,88 @@ async fn enqueue_run_delivery(queue: Arc<DeliveryQueue>, job: &CronJobRecord, ru
     }
 }
 
+/// Maximum late-only start spread for a cron occurrence (one hour).
+pub const MAX_CRON_SPREAD_SECS: i64 = 3600;
+
+/// Validate an opt-in per-job start spread in seconds.
+///
+/// Zero disables spreading. Values outside `0..=MAX_CRON_SPREAD_SECS` are
+/// rejected rather than clamped.
+pub fn validate_cron_spread_secs(max_spread_secs: i64) -> HermesResult<()> {
+    if (0..=MAX_CRON_SPREAD_SECS).contains(&max_spread_secs) {
+        Ok(())
+    } else {
+        Err(invalid_cron_spread_secs(max_spread_secs))
+    }
+}
+
+/// Return a deterministic late-only offset for one job's nominal cron slot.
+///
+/// The result is in `0..=max_spread_secs` and depends only on the normalized
+/// salt, job ID, and UTC slot identity, so recreating process state does not
+/// change it. A zero spread always returns zero.
+pub fn cron_spread_offset_secs(
+    job_id: &str,
+    nominal_slot: OffsetDateTime,
+    max_spread_secs: i64,
+    salt: &str,
+) -> HermesResult<u64> {
+    validate_cron_spread_secs(max_spread_secs)?;
+    if max_spread_secs == 0 {
+        return Ok(0);
+    }
+    let bucket_count = u64::try_from(max_spread_secs)
+        .ok()
+        .and_then(|bound| bound.checked_add(1))
+        .ok_or_else(|| invalid_cron_spread_secs(max_spread_secs))?;
+    Ok(cron_spread_hash(job_id, nominal_slot, salt) % bucket_count)
+}
+
+/// Return the effective due instant without changing the nominal cron slot.
+///
+/// This is the nominal slot plus [`cron_spread_offset_secs`]. Timestamp or
+/// duration overflow is returned as a validation error.
+pub fn effective_due_at(
+    nominal_slot: OffsetDateTime,
+    job_id: &str,
+    max_spread_secs: i64,
+    salt: &str,
+) -> HermesResult<OffsetDateTime> {
+    let offset = cron_spread_offset_secs(job_id, nominal_slot, max_spread_secs, salt)?;
+    let delay = TimeDuration::try_from(Duration::from_secs(offset))
+        .map_err(|error| HermesError::Validation(format!("invalid cron spread delay: {error}")))?;
+    nominal_slot.checked_add(delay).ok_or_else(|| {
+        HermesError::Validation("effective cron due time exceeds the timestamp range".to_owned())
+    })
+}
+
+fn invalid_cron_spread_secs(max_spread_secs: i64) -> HermesError {
+    HermesError::Validation(format!(
+        "cron spread must be between 0 and {MAX_CRON_SPREAD_SECS} seconds, got {max_spread_secs}"
+    ))
+}
+
+fn normalize_cron_spread_salt(salt: &str) -> &str {
+    if let Some(without_bom) = salt.strip_prefix('\u{feff}') {
+        without_bom.trim()
+    } else {
+        salt.trim()
+    }
+}
+
+fn cron_spread_hash(job_id: &str, nominal_slot: OffsetDateTime, salt: &str) -> u64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    let salt = normalize_cron_spread_salt(salt);
+    let unix_seconds = nominal_slot.unix_timestamp();
+    let nanoseconds = nominal_slot.nanosecond();
+    let key = format!("{salt}\u{1f}{job_id}\u{1f}{unix_seconds}:{nanoseconds:09}");
+    key.bytes().fold(FNV_OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+    })
+}
+
 fn evaluate_occurrence(
     expression: &CronExpr,
     scheduled_at: OffsetDateTime,
@@ -1350,6 +1432,92 @@ mod tests {
         job.enabled = true;
         job.next_run_at = Some(due_at);
         store.upsert_cron_job(&job).unwrap();
+    }
+
+    #[test]
+    fn cron_spread_validation_rejects_negative_and_excessive_values() {
+        for value in [0, 1, MAX_CRON_SPREAD_SECS] {
+            assert!(validate_cron_spread_secs(value).is_ok());
+        }
+        for value in [i64::MIN, -1, MAX_CRON_SPREAD_SECS + 1, i64::MAX] {
+            assert!(matches!(
+                validate_cron_spread_secs(value),
+                Err(HermesError::Validation(_))
+            ));
+            assert!(
+                cron_spread_offset_secs("job", utc(2026, 12, 19, 9, 0), value, "salt").is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn cron_spread_offset_is_restart_stable_and_spreads_job_ids() {
+        let slot = utc(2026, 12, 19, 9, 0);
+        let first = cron_spread_offset_secs("job-a", slot, 300, "stable salt").unwrap();
+        let restored_salt = "stable salt".to_owned();
+        let after_restart = cron_spread_offset_secs("job-a", slot, 300, &restored_salt).unwrap();
+        assert_eq!(first, after_restart);
+
+        let mut offsets = HashSet::new();
+        for index in 0..16 {
+            let offset =
+                cron_spread_offset_secs(&format!("job-{index}"), slot, 300, "stable salt").unwrap();
+            assert!(offset <= 300);
+            offsets.insert(offset);
+        }
+        assert!(offsets.len() > 1);
+    }
+
+    #[test]
+    fn zero_cron_spread_preserves_the_nominal_due_instant() {
+        let slot = utc(2026, 12, 19, 9, 0);
+        assert_eq!(
+            cron_spread_offset_secs("job", slot, 0, "unused salt").unwrap(),
+            0
+        );
+        assert_eq!(
+            effective_due_at(slot, "job", 0, "unused salt").unwrap(),
+            slot
+        );
+    }
+
+    #[test]
+    fn effective_due_at_is_late_only_and_leaves_nominal_slot_unchanged() {
+        let nominal_slot = utc(2026, 12, 19, 9, 0);
+        let original_slot = nominal_slot;
+        let offset = cron_spread_offset_secs("job-a", nominal_slot, 300, "stable salt").unwrap();
+        let effective = effective_due_at(nominal_slot, "job-a", 300, "stable salt").unwrap();
+        let delay = TimeDuration::try_from(Duration::from_secs(offset)).unwrap();
+
+        assert_eq!(effective, nominal_slot + delay);
+        assert!(effective >= nominal_slot);
+        assert!(effective <= nominal_slot + TimeDuration::seconds(300));
+        assert_eq!(nominal_slot, original_slot);
+    }
+
+    #[test]
+    fn effective_due_at_reports_timestamp_overflow() {
+        let max_slot = time::PrimitiveDateTime::MAX.assume_utc();
+        let mut found_late_job = false;
+        for index in 0..64 {
+            let job_id = format!("overflow-{index}");
+            if cron_spread_hash(&job_id, max_slot, "salt") % 2 == 1 {
+                found_late_job = true;
+                assert!(matches!(
+                    effective_due_at(max_slot, &job_id, 1, "salt"),
+                    Err(HermesError::Validation(_))
+                ));
+            }
+        }
+        assert!(found_late_job);
+    }
+
+    #[test]
+    fn cron_spread_salt_tolerates_bom_and_surrounding_whitespace() {
+        let slot = utc(2026, 12, 19, 9, 0);
+        let plain = cron_spread_offset_secs("job", slot, 300, "stable salt").unwrap();
+        let loaded = cron_spread_offset_secs("job", slot, 300, "\u{feff}stable salt\r\n").unwrap();
+        assert_eq!(plain, loaded);
     }
 
     #[test]

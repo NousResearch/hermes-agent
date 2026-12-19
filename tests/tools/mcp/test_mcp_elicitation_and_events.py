@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import copy_context
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +28,7 @@ from tools.mcp.events import (
 )
 
 pytest.importorskip("mcp.types")
-from mcp.types import ElicitResult
+from mcp.types import CreateMessageResult, ElicitResult, ErrorData
 
 
 def test_elicitation_form_validation_and_all_field_types() -> None:
@@ -118,6 +119,50 @@ def test_sampling_handler_session_kwargs() -> None:
     kwargs = on.session_kwargs()
     assert "sampling_callback" in kwargs
     assert "sampling_capabilities" in kwargs
+
+
+@pytest.mark.parametrize(
+    "mode, allowed_model, expected_model",
+    [
+        ("session", "session-model", "session-model"),
+        ("session", "hint-model", None),
+        ("override", "override-model", "override-model"),
+        ("no_session", "hint-model", "hint-model"),
+    ],
+)
+def test_sampling_checks_the_selected_model(monkeypatch, mode, allowed_model, expected_model) -> None:
+    from agent import auxiliary_client
+    from agent.auxiliary_task_config import session_auxiliary_scope
+    from tools.mcp.connection import _ensure_mcp_sdk
+
+    assert _ensure_mcp_sdk()
+    runtime = {"provider": "custom", "model": "session-model", "base_url": "http://127.0.0.1:8061/v1"}
+    with auxiliary_client.scoped_runtime_main(runtime), session_auxiliary_scope({"mcp": {"use_session_model": True}}):
+        caller = copy_context()
+    config = {"allowed_models": [allowed_model]}
+    if mode == "override":
+        config["model"] = "override-model"
+    handler = SamplingHandler("srv", config, call_context=lambda: caller if mode != "no_session" else None)
+    params = SimpleNamespace(messages=[], model_preferences=SimpleNamespace(hints=[SimpleNamespace(name="hint-model")]))
+    calls = []
+
+    def complete(**kwargs):
+        calls.append(kwargs)
+        choice = SimpleNamespace(message=SimpleNamespace(content="done"), finish_reason="stop")
+        return SimpleNamespace(model=kwargs["model"], choices=[choice])
+
+    monkeypatch.setattr(auxiliary_client, "call_llm", complete)
+    result = asyncio.run(handler(None, params))
+
+    if expected_model is None:
+        assert isinstance(result, ErrorData)
+        assert "session-model" in result.message
+        assert not calls
+    else:
+        assert isinstance(result, CreateMessageResult)
+        assert result.model == expected_model
+        assert len(calls) == 1
+        assert calls[0].get("base_url") == (runtime["base_url"] if mode == "session" else None)
 
 
 def test_events_state_grant_cursor_params_and_route_persistence(hermes_home) -> None:

@@ -321,5 +321,30 @@ async def test_admission_conflict_is_refused_as_permanent_not_retryable():
             adapter._seen_deliveries.clear()
             resent = await client.post('/webhooks/fixture', data=body, headers=headers)
             assert resent.status == 409, await resent.text()
+            assert resent.headers.get('webhook-delivery') == 'abort-message'
         fresh = standard_webhook_headers('owned-secret', 'conflict-two', body)
         assert (await client.post('/webhooks/fixture', data=body, headers=fresh)).status == 202
+
+
+@pytest.mark.asyncio
+async def test_coalesced_admission_conflict_releases_the_delivery_id():
+    """A coalesced flush that hits admission_conflict releases its delivery id, as a failed admission
+    does, so a resend inside the idempotency window is not answered duplicate with nothing admitted."""
+    from tests.waiting import async_wait_until
+    config = PlatformConfig(enabled=True, extra={'secret': 'owned-secret', 'routes': {
+        'fixture': {'prompt': '{text}', 'deliver': 'log'}}})
+    adapter = WebhookAdapter(config)
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        body = json.dumps({'text': 'wake'}).encode()
+        headers = standard_webhook_headers('owned-secret', 'conflict-one', body)
+        assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 202
+        adapter._routes['fixture'] = {**adapter._routes['fixture'], 'prompt': 'edited: {text}',
+                                      'coalesce': {'key': 'text', 'window_seconds': 0.05}}
+        adapter._seen_deliveries.clear()
+        resent = await client.post('/webhooks/fixture', data=body, headers=headers)
+        assert (resent.status, (await resent.json())['status']) == (202, 'coalesced')
+        await async_wait_until(lambda: not adapter._coalescer.pending and adapter._seen_deliveries == {},
+                               what='the conflicting delivery id released after the flush')

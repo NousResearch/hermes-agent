@@ -828,10 +828,11 @@ class WebhookAdapter(BasePlatformAdapter):
         if outcome is None:
             return _json_error("Admission unavailable; retry this delivery", 503)
         if outcome == "conflict":
-            # The ledger holds this delivery's identity with other content (the route was edited since,
-            # or a signed id was reused for a new body): every resend conflicts the same way, so a 4xx
-            # tells the sender to stop instead of a 503 it would retry forever.
-            return _json_error("Delivery conflicts with one already admitted; send it as a new delivery", 409)
+            # Resending conflicts again while the route stays as edited, so this is a 4xx, not a 503 the
+            # sender retries; Svix retries any non-2xx unless told to abort the message.
+            return web.json_response(
+                {"error": "Delivery was already admitted with different content; a new delivery is a new run"},
+                status=409, headers={"webhook-delivery": "abort-message"})
         if outcome == "duplicate":
             return web.json_response({"status": "duplicate", "delivery_id": delivery_id}, status=200)
         return web.json_response({"status": "accepted", "route": route_name, "event": event_type,

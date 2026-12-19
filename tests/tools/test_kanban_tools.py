@@ -1571,3 +1571,71 @@ class TestDefaultTaskId:
         assert kt._default_task_id("") == worker_env
         assert kt._default_task_id("   ") == worker_env
         assert kt._default_task_id(None) == worker_env
+
+
+# ---------------------------------------------------------------------------
+# Docker-granted scratch workspaces: container artifact paths
+# ---------------------------------------------------------------------------
+
+def _granted_scratch_workspace(monkeypatch, tid, env_type):
+    """Give the worker card a scratch workspace and the dispatcher's grant for it."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_workspace as kbw
+    conn = kbc.connect()
+    try:
+        ws = kbw.resolve_workspace(kb.get_task(conn, tid))
+        kbw.set_workspace_path(conn, tid, ws)
+    finally:
+        conn.close()
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(ws))
+    monkeypatch.setenv("TERMINAL_ENV", env_type)
+    return ws
+
+
+def test_complete_maps_docker_workspace_artifacts_to_host_scratch(monkeypatch, worker_env):
+    """A Docker worker sees its scratch workspace at /workspace and declares
+    artifacts by that container path. Completion must preserve them from the
+    host scratch folder before cleanup deletes it, not drop them as outside it."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+    ws = _granted_scratch_workspace(monkeypatch, worker_env, "docker")
+    (ws / "focus.py").write_text("print('focus')\n")
+    (ws / "tests").mkdir()
+    (ws / "tests" / "test_focus.py").write_text("def test_ok(): pass\n")
+
+    out = json.loads(kt._handle_complete({
+        "summary": "built the focus app",
+        "artifacts": ["/workspace/focus.py", "/workspace/tests/test_focus.py"],
+    }))
+
+    assert out.get("ok") is True, out
+    assert not ws.exists(), "scratch workspace should still be cleaned up"
+    conn = kbc.connect()
+    try:
+        attachments = {a.filename: a.stored_path for a in kb.list_attachments(conn, worker_env)}
+        run = kb.latest_run(conn, worker_env)
+    finally:
+        conn.close()
+    assert set(attachments) == {"focus.py", "test_focus.py"}
+    assert open(attachments["focus.py"]).read() == "print('focus')\n"
+    assert sorted(run.metadata["artifacts"]) == sorted(attachments.values())
+
+
+def test_complete_leaves_workspace_paths_alone_without_docker(monkeypatch, worker_env):
+    """Only a Docker grant has a /workspace bind; on the local backend
+    /workspace is a real host path and must not be rewritten."""
+    from tools import kanban_tools as kt
+    _granted_scratch_workspace(monkeypatch, worker_env, "local")
+    from hermes_cli import kanban_db as kb
+    captured = {}
+    real_complete = kb.complete_task
+
+    def capture(conn, tid, **kwargs):
+        captured["artifacts"] = list((kwargs.get("metadata") or {}).get("artifacts") or [])
+        return real_complete(conn, tid, **kwargs)
+
+    monkeypatch.setattr(kb, "complete_task", capture)
+    kt._handle_complete({"summary": "done", "artifacts": ["/workspace/focus.py"]})
+    assert captured["artifacts"] == ["/workspace/focus.py"]

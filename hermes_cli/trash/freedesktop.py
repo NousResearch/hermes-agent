@@ -25,6 +25,15 @@ class TrashUnavailableError(TrashError):
     """The item's volume has no trash Hermes may use, so it was left in place."""
 
 
+class TrashPartialError(TrashError):
+    """A move failed after earlier items of the same request were already moved to the Trash."""
+
+    def __init__(self, message: str, moved: list[TrashedItem], left: list[Path]):
+        super().__init__(message)
+        self.moved = moved  # in the Trash, each still restorable
+        self.left = left  # the failed item and every later one, untouched
+
+
 @dataclass(frozen=True)
 class TrashRoot:
     """A trash directory (``files/`` + ``info/``) and the directory its relative paths start from."""
@@ -177,13 +186,22 @@ def _move(item: Path, root: TrashRoot) -> TrashedItem:
 
 
 def put(raw_paths: list[str]) -> list[TrashedItem]:
-    """Move every path to its volume's Trash. Every item is checked first, so one refusal moves none."""
+    """Move every path to its volume's Trash. Every item is checked first, so one refusal moves none;
+    a move failing after others succeeded raises ``TrashPartialError`` naming both groups."""
     items = [item_path(raw) for raw in raw_paths]
     plans = []
     for item in items:
         _check_movable(item)
         plans.append((item, trash_root_for(item)))
-    return [_move(item, root) for item, root in plans]
+    moved: list[TrashedItem] = []
+    for index, (item, root) in enumerate(plans):
+        try:
+            moved.append(_move(item, root))
+        except TrashError as exc:
+            if not moved:
+                raise
+            raise TrashPartialError(str(exc), moved, [left for left, _ in plans[index:]]) from exc
+    return moved
 
 
 def _parse_info(info: Path, root: TrashRoot) -> TrashedItem | None:

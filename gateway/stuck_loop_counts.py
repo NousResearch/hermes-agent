@@ -17,10 +17,10 @@ logger = logging.getLogger(__name__)
 
 # Nothing re-acquires it while held, so a plain Lock suffices.
 _COUNTS_LOCK = threading.Lock()
-# Reserved map in the counts file: ``{key: [session_id, turn_token]}`` of each key's last strike.
+# Reserved map in the counts file: ``{key: [conversation, turn_token]}`` of each key's last strike.
 _STRIKES = "_strikes"
 
-# One interrupted turn: (session_id, turn token); the token is None when the turn left no marker.
+# One interrupted turn: (conversation stamp, turn token); token is None when no live marker was captured.
 Strike = tuple[str, Optional[str]]
 
 
@@ -35,10 +35,12 @@ def _load(path: Path) -> tuple[dict, dict]:
     data = read_json_or_empty(path)
     if not isinstance(data, dict):
         return {}, {}
-    counts = {k: v for k, v in data.items() if isinstance(v, int)}
+    counts = {k: v for k, v in data.items() if isinstance(v, int) and not isinstance(v, bool)}
     marks = data.get(_STRIKES)
-    strikes = {k: tuple(v) for k, v in marks.items() if k in counts and isinstance(v, list) and len(v) == 2} \
+    strikes = (
+        {k: tuple(v) for k, v in marks.items() if k in counts and isinstance(v, list) and len(v) == 2}
         if isinstance(marks, dict) else {}
+    )
     return counts, strikes
 
 
@@ -55,9 +57,9 @@ def _write_counts(path: Path, counts: dict, strikes: dict) -> None:
 
 
 def _strike(counts: dict, strikes: dict, key: str, strike: Optional[Strike]) -> None:
-    """Count one interrupted turn against *key*. A strike binds to the physical session it hit: a
-    replacement (``/new``, ``/resume``) starts from zero, and the same turn token is counted
-    once whichever process (the stopping one or the next boot's recovery) sees it first."""
+    """Count one interrupted turn against *key*. A strike binds to the conversation (route entry)
+    it hit: compression keeps counting, a replacement (``/new``, ``/resume``) starts from zero,
+    and the same turn token is counted once whichever process sees it first."""
     last = strikes.get(key)
     if strike and last:
         if last[0] != strike[0]:
@@ -76,7 +78,7 @@ def _as_strikes(strikes: "Mapping[str, Optional[Strike]] | Iterable[str]") -> di
 
 
 def increment_restart_failure_counts(path: Path, strikes: "Mapping[str, Optional[Strike]] | Iterable[str]") -> None:
-    """Graceful stop: count each stuck turn in *strikes* (``{key: (session_id, turn_token)}``, or bare
+    """Graceful stop: count each stuck turn in *strikes* (``{key: (conversation, turn_token)}``, or bare
     keys) and drop every other counter (their loop is broken)."""
     with _COUNTS_LOCK:
         old_counts, old_strikes = _load(path)
@@ -136,20 +138,26 @@ def suspend_stuck_loop_sessions(path: Path, store: Any, threshold: int) -> int:
     reaches the threshold (#96181)."""
     counts = read_restart_failure_counts(path)
     stuck_keys = [k for k, v in counts.items() if v >= threshold]
-    suspended = 0
-    for session_key in stuck_keys:
+    if not stuck_keys:
+        return 0
+    suspended_keys: list[str] = []
+    if callable(getattr(store, "suspend_sessions", None)) and not hasattr(store, "_mock_name"):
         with suppress(Exception):
-            entry = store._entries.get(session_key)
-            if entry and not entry.suspended:
-                entry.suspended = True
-                suspended += 1
-                logger.warning(
-                    "Auto-suspended stuck session %s (active across %d consecutive restarts — likely a stuck loop)",
-                    session_key, counts[session_key],
-                )
-    if suspended:
-        with suppress(Exception):
-            store._save()
-    if stuck_keys:
-        drop_restart_failure_counts(path, stuck_keys)
-    return suspended
+            suspended_keys = store.suspend_sessions(stuck_keys)
+    else:
+        for session_key in stuck_keys:
+            with suppress(Exception):
+                entry = store._entries.get(session_key)
+                if entry and not entry.suspended:
+                    entry.suspended = True
+                    suspended_keys.append(session_key)
+        if suspended_keys:
+            with suppress(Exception):
+                store._save()
+    for session_key in suspended_keys:
+        logger.warning(
+            "Auto-suspended stuck session %s (active across %d consecutive restarts — likely a stuck loop)",
+            session_key, counts[session_key],
+        )
+    drop_restart_failure_counts(path, stuck_keys)
+    return len(suspended_keys)

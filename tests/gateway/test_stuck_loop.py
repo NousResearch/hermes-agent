@@ -162,3 +162,10 @@ async def test_a_turn_stuck_at_shutdown_counts_exactly_once(tmp_path, monkeypatc
     runner.session_store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
     await runner._recover_unclean_sessions()
     assert read_restart_failure_counts(tmp_path / runner._STUCK_LOOP_FILE) == {key: 1}
+
+    # An intervening clean stop on the next boot breaks the consecutive-restart streak.
+    clean_runner, _ = make_restart_runner()
+    clean_runner.session_store = runner.session_store
+    with patch("gateway.status.remove_pid_file"), patch("gateway.status.publish_runtime_status"):
+        await clean_runner.stop()
+    assert read_restart_failure_counts(tmp_path / runner._STUCK_LOOP_FILE) == {}

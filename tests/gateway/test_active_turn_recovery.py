@@ -613,3 +613,39 @@ async def test_strikes_belong_to_the_session_they_hit_not_its_replacement(tmp_pa
         suspended = runner._suspend_stuck_loop_sessions()
     assert suspended == 1 and _entry_for(store, source).suspended
     _close_store_handles(store)
+
+
+@pytest.mark.asyncio
+async def test_held_plugin_route_accumulates_strikes_and_is_suspended_at_threshold(tmp_path, monkeypatch):
+    """A held plugin-platform row in _unparsed_routes (whose plugin registers after startup recovery)
+    must accumulate crash strikes and be suspended at threshold just like parsed _entries."""
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner, store = _db_runner(tmp_path)
+    key = "agent:main:lateplugin:dm:42"
+    created = datetime.now(UTC).isoformat()
+    threshold = GatewayRunner._STUCK_LOOP_THRESHOLD
+
+    for boot in range(1, threshold + 1):
+        store._ensure_loaded()
+        with store._lock:
+            store._unparsed_routes[key] = {
+                "session_key": key,
+                "session_id": f"sid-held-{boot}",
+                "created_at": created,
+                "updated_at": datetime.now(UTC).isoformat(),
+                "origin": {"platform": "lateplugin", "chat_id": "42", "chat_type": "dm"},
+                "active_turn_token": f"tok-{boot}",
+                "active_turn_started_at": datetime.now(UTC).isoformat(),
+                "suspended": False,
+            }
+        store._save()
+        await runner._recover_unclean_sessions()
+        suspended = runner._suspend_stuck_loop_sessions()
+        if boot < threshold:
+            assert suspended == 0
+            assert store._unparsed_routes[key].get("suspended") is False
+    assert suspended == 1
+    assert store._unparsed_routes[key].get("suspended") is True
+    _close_store_handles(store)

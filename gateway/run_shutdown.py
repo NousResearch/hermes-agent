@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import json
 import logging
 import os
 import shlex
@@ -148,7 +147,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         started_at: Optional[float] = None
         active_agents: dict = dataclasses.field(default_factory=dict)
         timed_out: bool = False
-        # Turns still running when the drain timed out, ``{key: (session_id, turn_token)}``: the only
+        # Turns still running when the drain timed out, ``{key: (conversation, turn_token)}``: the only
         # ones a restart counts as stuck. Taken before the interrupt, while each marker is still held.
         stuck_strikes: dict = dataclasses.field(default_factory=dict)
         drain_elapsed: float = 0.0
@@ -1228,7 +1227,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         return _hermes_home / self._STUCK_LOOP_FILE
 
     def _increment_restart_failure_counts(self, strikes) -> None:
-        """Count each stuck turn in *strikes* (``{key: (session_id, turn_token)}`` or bare keys), drop the rest."""
         from gateway.stuck_loop_counts import increment_restart_failure_counts
         increment_restart_failure_counts(self._stuck_loop_counts_path(), strikes)
 
@@ -1686,8 +1684,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             "interrupting remaining work.", ctx.drain_elapsed, self._running_agent_count(),
             self._active_cron_job_count(), self._active_api_run_count(), ctx.deferred_count(),
         )
-        # Mark resume_pending BEFORE interrupting so the next message auto-resumes (stuck sessions
-        # still escalate via .restart_failure_counts). CURRENT _running_agents, not the drain snapshot.
         stuck_keys = list(self._snapshot_running_agents())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         ctx.stuck_strikes = dict.fromkeys(stuck_keys)
         if stuck_keys:  # must never abort the teardown; a bare key still counts, just undeduplicated
@@ -1695,6 +1691,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             with _log_suppressed(logging.DEBUG, "Stuck-turn snapshot failed: %s"):
                 ctx.stuck_strikes.update(await self.async_session_store.turn_strikes(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     crash_turn_max_age(), keys=stuck_keys))
+        # Mark resume_pending BEFORE interrupting so the next message auto-resumes (stuck sessions
+        # still escalate via .restart_failure_counts). CURRENT _running_agents, not the drain snapshot.
         await GatewayRunner._mark_running_sessions_resume_pending(self, "mark_resume_pending")
         reason = GatewayRunner._shutdown_interrupt_reason(self)
         self._interrupt_running_agents(reason)
@@ -1904,9 +1902,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.info("Skipping .clean_shutdown marker — drain timed out with interrupted agents; "
                         "next startup will recover their interrupted turns.")
         # Stuck-loop counter: sessions active across 3 consecutive restarts are auto-suspended next boot.
-        # Only turns the drain could not finish count, each here whether or not its marker outlives the
-        # unwind; the next boot's recovery skips a marker whose turn token was already counted.
-        if ctx.stuck_strikes:
+        # Only turns the drain could not finish count; on a clean stop clear any leftover file so
+        # prior subthreshold strikes do not carry across an intervening clean restart.
+        if ctx.stuck_strikes or (callable(getattr(self, "_stuck_loop_counts_path", None)) and self._stuck_loop_counts_path().exists()):
             self._increment_restart_failure_counts(ctx.stuck_strikes)
         if self._restart_requested and self._restart_command_source is None:
             # One writer for the marker (gateway/restart_notice.py): the CLI restart stamps the same

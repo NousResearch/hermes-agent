@@ -300,23 +300,57 @@ class SessionLifecycleMixin(SessionStoreHost):
 
     def turn_strikes(self, max_age_seconds: int, keys: Optional[Iterable[str]] = None) -> dict[str, tuple]:
         """``{key: (conversation, turn_token)}`` naming one interrupted turn each for the stuck-loop
-        counter: every crash-left marker :meth:`recover_interrupted_turns` would re-arm, or the
-        sessions under *keys* (token None when recovery would not re-arm theirs). The conversation
-        is the route entry's creation stamp: compression rotates ``session_id`` on the same entry,
-        while ``/new``, ``/resume`` and resets publish a fresh entry, so only those restart a count."""
+        counter: every crash-left marker :meth:`recover_interrupted_turns` would re-arm (including
+        held plugin-platform rows in ``_unparsed_routes``), or the sessions under *keys* (token None
+        when recovery would not re-arm theirs). The conversation is the route entry's creation stamp:
+        compression rotates ``session_id`` on the same entry, while ``/new``, ``/resume`` and resets
+        publish a fresh entry, so only those restart a count."""
         self._ensure_loaded()
         epoch_now = time.time()
 
         def _conversation(entry: SessionEntry) -> str:
             return entry.created_at.isoformat() if entry.created_at else entry.session_id
 
+        def _entry_for(key: str) -> Optional[SessionEntry]:
+            entry = self._entries.get(key)
+            if entry is not None:
+                return entry
+            held = self._unparsed_routes.get(key)
+            return _held_row_entry(held) if held is not None else None
+
         with self._lock:
+            if keys is not None:
+                out: dict[str, tuple] = {}
+                for key in keys:
+                    entry = _entry_for(key)
+                    if entry is not None:
+                        tok = entry.active_turn_token if _is_live_turn_marker(entry, epoch_now, max_age_seconds) else None
+                        out[key] = (_conversation(entry), tok)
+                return out
             live = {key: (_conversation(entry), entry.active_turn_token) for key, entry in self._entries.items()
                     if _is_live_turn_marker(entry, epoch_now, max_age_seconds)}
-            if keys is None:
-                return live
-            return {key: live.get(key, (_conversation(entry), None)) for key in keys
-                    if (entry := self._entries.get(key)) is not None}
+            for key, data in self._unparsed_routes.items():
+                if key not in live and (entry := _held_row_entry(data)) is not None and _is_live_turn_marker(entry, epoch_now, max_age_seconds):
+                    live[key] = (_conversation(entry), entry.active_turn_token)
+            return live
+
+    def suspend_sessions(self, session_keys: Iterable[str]) -> list[str]:
+        """Suspend every matching session (including held plugin-platform rows) in one save.
+        Returns the keys that transitioned from non-suspended to suspended."""
+        targets = set(session_keys)
+        if not targets:
+            return []
+        suspended: list[str] = []
+
+        def _suspend(entry: SessionEntry) -> bool:
+            if entry.session_key not in targets or entry.suspended:
+                return False
+            entry.suspended = True
+            suspended.append(entry.session_key)
+            return True
+
+        self._update_all_entries_locked(_suspend)
+        return suspended
 
     def recover_interrupted_turns(self, max_age_seconds: int = 60 * 60) -> int:
         """Promote crash-left turn markers into ``resume_pending`` (unclean startup only).

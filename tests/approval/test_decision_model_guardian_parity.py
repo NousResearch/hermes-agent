@@ -8,10 +8,12 @@ writer and the guardian are stubbed; every command is synthetic.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 from approval import context as approval_context
 from approval import decision_model
@@ -167,3 +169,35 @@ def test_a_selected_transport_is_shown_the_reason_the_guardian_never_saw(monkeyp
     assert result["approved"] is False
     assert len(seen) == 1 and seen[0]["description"] == DESCRIPTION
     assert [request.description for request in requests] == [f"{DESCRIPTION}; {reason}"]
+
+
+# --- Locale text of the log-only branch ------------------------------------------------------------------------
+
+_EN = Path(__file__).resolve().parents[2] / "locales" / "en.yaml"
+
+
+def _english() -> dict:
+    return yaml.safe_load(_EN.read_text(encoding="utf-8"))
+
+
+def test_no_slash_description_advertises_a_gate_command_this_branch_lacks():
+    """The log-only branch ships no ``/gate`` command, so no catalog may describe one."""
+    from hermes_cli.commands import resolve_command
+
+    assert resolve_command("gate") is None
+    assert "gate" not in _english()["slash"]
+
+
+def test_the_model_down_notice_claims_no_change_to_approvals():
+    """Whether enforced or log-only, the notice of a silent model must not say approvals changed.
+
+    In log-only mode approvals never leave the normal prompt, so a notice that they are "back to the
+    normal prompt" would describe something that did not happen.
+    """
+    from approval.decision_model_notify import notice_model_down
+
+    header, _, body = notice_model_down().partition("\n")
+    assert header == "**Decision model: not answering**"
+    assert "last 5 commands" in body
+    assert "approvals are unchanged" in body.lower()
+    assert "back to the normal prompt" not in body.lower()

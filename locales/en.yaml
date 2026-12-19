@@ -650,7 +650,7 @@ gateway:
     notice_why_rule: "**Why:** the rule \"{policy}\" scored {score}"
     notice_no_rule_why: "**Why:** no policy rule scored"
     notice_calibration_hint: "**Log:** `{verdict_id}` in decision_gate.jsonl"
-    notice_down: "**Decision model: not answering**\nApprovals are back to the normal prompt; the model gave no answer for the last 5 commands."
+    notice_down: "**Decision model: not answering**\nThe model gave no answer for the last 5 commands. Approvals are unchanged; scores are missing from the decision log."
   shared:
     fallback_model_suffix: " — fallback for `{primary}`"
     session_db_unavailable: "Session database not available."
@@ -1709,8 +1709,6 @@ slash:
     description: "Toggle YOLO mode (skip all dangerous command approvals)"
   approvals:
     description: "Show or set the persistent dangerous-command approval mode"
-  gate:
-    description: "Answer a decision-model pass: /gate ok|wrong|cancel <id>, /gate status"
   reasoning:
     description: "Manage reasoning effort and display"
   fast:

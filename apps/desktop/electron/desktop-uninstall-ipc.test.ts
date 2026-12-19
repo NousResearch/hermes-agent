@@ -90,6 +90,7 @@ test('excluded artifact owners block every uninstall IPC before a Python probe o
     expect(await ipc.invoke('hermes:uninstall:summary')).toMatchObject({
       ...fallbackSummary,
       code_removal_allowed: false,
+      native_removal: expect.objectContaining({kind: expect.any(String)}),
       native_removal_instructions: expect.any(String)
     })
     expect(ipc.probeSummary).not.toHaveBeenCalled()

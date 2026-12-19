@@ -15,6 +15,16 @@ export const arSettings = {
     noResults: 'لا توجد لغة مطابقة'
   },
   settings: {
+    nativeRemoval: {
+      nix: 'أزل hermes-agent من ملف flake أو ملف تعريف Nix ثم أعد البناء.',
+      external: 'أزل Hermes باستخدام مدير الحزم الذي استخدمته لتثبيته.',
+      windows: 'افتح إعدادات Windows ← التطبيقات ← التطبيقات المثبتة.',
+      macDefault: 'أغلق Hermes وانقله من مجلد التطبيقات إلى سلة المهملات.',
+      linuxDefault: 'احذف ملف AppImage الخاص بـ Hermes أو مجلد التطبيق من مكان حفظه.',
+      mac: (bundle: string, folder: string) => `أغلق التطبيق وانقل ${bundle} من ${folder} إلى سلة المهملات.`,
+      appImage: (path: string) => `احذف ملف AppImage في ${path}.`,
+      directory: (path: string) => `احذف مجلد التطبيق في ${path}.`
+    },
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',

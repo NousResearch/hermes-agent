@@ -1588,7 +1588,7 @@ export function isActiveRosterBot(
     return Boolean(activeId) && activeId === botId && botName === activeName
   }
 
-  if (activeId && activeId !== 'local' && botId && activeId !== botId) {
+  if (botId && (activeId || 'local') !== botId) {
     return false
   }
 

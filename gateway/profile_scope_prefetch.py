@@ -22,7 +22,6 @@ import asyncio
 import contextlib
 import logging
 import threading
-from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -31,8 +30,10 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import hermes_home_key
 
 logger = logging.getLogger("gateway.run")
-# Per home key: (scope generation, (secrets, terminal policy)) of the last scope a worker prepared, and
-# the refreshes in flight; read by synchronous on-loop checks while that home's pull runs (#152902).
+# Per home key: (secrets, terminal policy) of the last scope a worker prepared, and the refreshes in
+# flight. The last usable policy, not a task-local freshness record: a reload bumps the scope generation
+# (``invalidate_env_file_cache``) before its pull, and a synchronous on-loop check made while that pull
+# runs binds this instead of waiting on it (#152902); the refresh it starts replaces it.
 _LAST_PREPARED: dict[str, tuple] = {}
 _REFRESHING: dict[str, asyncio.Task] = {}
 _LAST_LOCK = threading.Lock()
@@ -49,14 +50,13 @@ async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> t
         prepared = await asyncio.to_thread(
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
         with _LAST_LOCK:
-            _LAST_PREPARED[hermes_home_key(profile_home)] = (generation, prepared)
+            _LAST_PREPARED[hermes_home_key(profile_home)] = prepared
     return (*prepared, generation)
 
 
 def _last_prepared(profile_home: Path) -> Optional[tuple]:
     with _LAST_LOCK:
-        entry = _LAST_PREPARED.get(hermes_home_key(profile_home))
-    return entry[1] if entry is not None and entry[0] == scope_generation() else None
+        return _LAST_PREPARED.get(hermes_home_key(profile_home))
 
 
 def _refresh_off_loop(profile_home: Path) -> None:
@@ -77,46 +77,29 @@ def _refresh_off_loop(profile_home: Path) -> None:
 
 
 @contextlib.contextmanager
-def authorization_scope(profile_home: Path):
+def authorization_scope(profile_home: Path, *, hydrate_secrets: bool = True):
     """``gateway.run._profile_runtime_scope`` for a synchronous authorization check. On the event loop,
     outside a body that prepared *profile_home*, while its secret-source pull is still needed: bind the
-    last scope prepared for it and refresh it off the loop, instead of pulling on the loop. With no
-    earlier scope (nothing prepared it yet in this process) the bind pulls inline, as before: it never
-    judges on a policy it has not read."""
+    last scope prepared for it and refresh it off the loop, instead of pulling on the loop or judging on
+    the emptied record. With no earlier scope the bind is the caller's (*hydrate_secrets*), as before."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.env_loader import secret_sources_ready
     home = Path(profile_home)
-    last = None
-    if _on_loop() and prepared_for(home) is None and not secret_sources_ready(home):
-        last = _last_prepared(home)
-        if last is not None:
-            _refresh_off_loop(home)
+    last = _last_prepared(home) if not authorization_scope_ready(home) else None
+    if last is not None:
+        _refresh_off_loop(home)
     secrets, terminal = last if last is not None else (None, None)
-    with _profile_runtime_scope(home, secrets, prepared_terminal_scope=terminal):
+    with _profile_runtime_scope(home, secrets, hydrate_secrets=hydrate_secrets, prepared_terminal_scope=terminal):
         yield
 
 
-_DEFERRED_RERUN: ContextVar[bool] = ContextVar("authorization_deferred_rerun", default=False)
-
-
 def authorization_scope_ready(profile_home: Any) -> bool:
-    """Whether :func:`authorization_scope` binds *profile_home* on the loop without pulling a source: no
-    home, off the loop, prepared by the enclosing body, ready in the loader, or a last prepared scope to
-    bind. Inside a :func:`deferred_rerun` it is True, so a deferred path never defers twice."""
-    if profile_home is None or _DEFERRED_RERUN.get() or not _on_loop():
+    """Whether a synchronous bind of *profile_home* pulls no source: no home, off the loop, prepared by the
+    enclosing body, or loaded (or needing no pull) in the loader."""
+    if profile_home is None or not _on_loop():
         return True
     from hermes_cli.env_loader import secret_sources_ready
     home = Path(profile_home)
-    return prepared_for(home) is not None or secret_sources_ready(home) or _last_prepared(home) is not None
-
-
-def deferred_rerun(then: Any) -> Any:
-    """Run *then()*, the synchronous path a not-ready scope deferred, once its scope was prepared."""
-    token = _DEFERRED_RERUN.set(True)
-    try:
-        return then()
-    finally:
-        _DEFERRED_RERUN.reset(token)
+    return prepared_for(home) is not None or secret_sources_ready(home)
 
 
 def _on_loop() -> bool:

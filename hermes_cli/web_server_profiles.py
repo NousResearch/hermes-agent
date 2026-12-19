@@ -233,6 +233,7 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
     ``_config_profile_scope`` on the event loop: the request waits for a cold or reloading pull there,
     and the scope's own hydrate then returns the loaded snapshot instead of stalling the loop (#152902).
     Best effort: an unknown name or a failing source leaves the handler to meet it as before."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.env_loader import hydrate_profile_secret_sources, secret_sources_ready
     if _is_current_profile(profile):
         return
@@ -242,7 +243,7 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
             return
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_dir)
         _PULLED_FOR_REQUEST.set(hermes_home_key(profile_dir))  # a failed source is not re-pulled on the loop
-    except Exception:  # health: allow BLE001 -- the handler's own scope entry meets it where it is handled
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the handler's own scope entry meets it (its 503 included)
         _log.debug("Off-loop secret preparation for profile %r failed", profile, exc_info=True)
 
 

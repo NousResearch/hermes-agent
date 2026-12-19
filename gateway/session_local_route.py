@@ -10,7 +10,8 @@ def _trial_pick_provider(model: str, config: dict) -> str | None:
     from hermes_cli.inventory import build_models_payload, load_picker_context
     try:
         catalog = build_models_payload(load_picker_context(config=config), explicit_only=True,
-                                       probe_custom_providers=False, non_blocking_catalogs=True)
+                                       probe_custom_providers=False, non_blocking_catalogs=True,
+                                       strip_aggregator_overlaps=False)
     except Exception:  # health: allow BLE001 -- an unavailable catalog must not block session creation
         import logging
         logging.getLogger(__name__).debug('Launch model catalog unavailable', exc_info=True)
@@ -44,8 +45,9 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
         user_providers=config.get('providers'), custom_providers=config.get('custom_providers'),
         alias_config=config)  # this snapshot's aliases, not a cache keyed on config.yaml alone
     if route is None:
-        if (not explicit_provider and str(model_cfg.get('provider') or '').strip().lower() in {'', 'auto'}
-                and not model_cfg.get('base_url')):
+        from hermes_cli.runtime_provider import uses_local_endpoint
+        if (explicit_provider.lower() in {'', 'auto'} and not uses_local_endpoint(model_cfg)
+                and str(model_cfg.get('provider') or '').strip().lower() in {'', 'auto'}):
             if picked := _trial_pick_provider(model, config):
                 return dict(params, provider=picked)
         return params

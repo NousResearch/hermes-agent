@@ -40,19 +40,27 @@ def _config():
 
 
 def test_trial_bare_pick_requires_one_exact_configured_provider(monkeypatch):
+    from types import SimpleNamespace
+    from gateway.session_local import _lazy_model
     from gateway.session_local_route import resolve_launch_route
-    from hermes_cli import anon_auth, inventory
+    from gateway.session_policy import build_policy
+    from hermes_cli import anon_auth, auth, model_switch
 
     monkeypatch.setattr(anon_auth, "free_tier_route", lambda: True)
-    rows = [{"slug": "anthropic", "models": ["claude-opus-5-5"]}]
-    monkeypatch.setattr(inventory, "build_models_payload", lambda ctx, **kw: {"providers": rows})
+    monkeypatch.setattr(auth, "is_provider_explicitly_configured", lambda slug: True)
+    rows = [{"slug": "kilo", "models": ["openai/gpt-4o"]}]
+    monkeypatch.setattr(model_switch, "list_authenticated_providers", lambda **kw: rows)
     config = {"model": {"provider": "auto"}}
-    pick = {"model": "claude-opus-5-5"}
-    assert resolve_launch_route(pick, config) == {**pick, "provider": "anthropic"}
-    rows.append({"slug": "other", "models": ["claude-opus-5-5"]})
-    assert resolve_launch_route(pick, config) is pick
+    pick = {"model": "openai/gpt-4o"}
+    for params in (pick, {**pick, "provider": "Auto"}):
+        assert resolve_launch_route(params, config) == {**pick, "provider": "kilo"}
     explicit = {**pick, "provider": "chosen"}
     assert resolve_launch_route(explicit, config) is explicit
+    # Picker display hides an aggregator duplicate. Routing must still see both choices.
+    rows.append({"slug": "custom:lab", "is_user_defined": True, "models": [pick["model"]]})
+    assert resolve_launch_route(pick, config) is pick
+    config["model"]["base_url"] = "http://localhost:11434/v1"
+    assert _lazy_model(SimpleNamespace(runner=None), build_policy(pick, config)) == pick["model"]
 
 
 def test_alias_launch_carries_alias_endpoint_and_key(home):

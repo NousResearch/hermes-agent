@@ -48,7 +48,7 @@ def _admissions(bot):
 
 
 def _pending(bot):
-    return [json.loads(path.read_text()) for path in (bot.home / 'cron' / 'bot_chat_pending').glob('*.json')]
+    return [json.loads(path.read_text(encoding='utf-8-sig')) for path in (bot.home / 'cron' / 'bot_chat_pending').glob('*.json')]
 
 
 @pytest.mark.parametrize('reason', ['runtime_draining', 'session_busy', 'queue_full'])
@@ -114,3 +114,42 @@ async def test_a_final_refusal_is_still_a_failed_delivery(wired, monkeypatch):
     assert error and 'permission_denied' in error, error
     assert _pending(bot) == []
     assert _admissions(bot) == []
+
+@pytest.mark.asyncio
+async def test_only_definite_refusals_spend_the_parked_delivery_budget(wired, monkeypatch):
+    from cron import bot_chat_legacy, delivery_queue
+    from cron.delivery_outcome import settled_outcome
+    from cron.scheduler_delivery import _deliver_result
+    from gateway import session_bot
+    from persistence.core.errors import AuthorityRefusal
+
+    job = dict(id='tea', name='Tea', execution_id='parked', deliver='bot-chat')
+    busy = _refuse(monkeypatch, 'session_busy')
+    delivery_queue.enqueue('parked', job, 'Tea is ready')
+    await asyncio.to_thread(delivery_queue.drain, _deliver_result, execution_id='parked')
+    busy.clear()
+    calls = []
+
+    async def refuse(*args, **kwargs):
+        calls.append(reason)
+        raise AuthorityRefusal(reason)
+
+    monkeypatch.setattr(session_bot, '_target', refuse)
+    for permanent in ('invalid_params', 'not_found', 'permission_denied'):
+        for reason in ['admission_conflict', 'session_busy'] * 3 + [permanent]:
+            # Each drain reads the file afresh. Advance past any scheduled backoff.
+            [record] = _pending(wired)
+            assert record['status'] == 'queued'
+            if 'retry_at' in record:
+                deadline = record['retry_at']
+                monkeypatch.setattr(bot_chat_legacy, '_now', lambda: deadline + 1)
+            await asyncio.to_thread(bot_chat_legacy.drain_legacy_pending)
+    [record] = _pending(wired)
+    assert calls == (['admission_conflict', 'session_busy'] * 3 + ['invalid_params']
+                     + ['admission_conflict', 'session_busy'] * 3 + ['not_found']
+                     + ['admission_conflict', 'session_busy'] * 3 + ['permission_denied'])
+    assert record['status'] == 'failed', record
+    assert settled_outcome('parked') == 'failed'
+    before = calls.copy()
+    await asyncio.to_thread(bot_chat_legacy.drain_legacy_pending)
+    assert calls == before and _admissions(wired) == []

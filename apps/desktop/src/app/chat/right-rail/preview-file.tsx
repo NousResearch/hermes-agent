@@ -751,6 +751,42 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+interface PreviewModeInputs {
+  hasDiff: boolean
+  /** The pane hands an HTML file over only once Source was picked; that pick
+   *  outranks the diff-first default. */
+  htmlSourcePicked: boolean
+  isMarkdown: boolean
+  /** A delivery card (MEDIA: target) asks for the file's content view first:
+   *  a delivered file in a git-tracked dir almost always carries uncommitted
+   *  changes, so the diff-first auto default would swallow the content. */
+  requested?: PreviewViewMode
+  userMode: null | PreviewViewMode
+}
+
+/** The switcher's modes, ordered as the toggle reads left→right, and the one
+ *  to show: an explicit switcher pick, then a requested view, then the HTML
+ *  Source pick, then the most useful view for the file. */
+function resolvePreviewModes({ hasDiff, htmlSourcePicked, isMarkdown, requested, userMode }: PreviewModeInputs) {
+  const modes: PreviewViewMode[] = []
+
+  if (isMarkdown || htmlSourcePicked) {
+    modes.push('rendered')
+  }
+
+  modes.push('source')
+
+  if (hasDiff) {
+    modes.push('diff')
+  }
+
+  const available = (candidate?: null | PreviewViewMode) => (candidate && modes.includes(candidate) ? candidate : null)
+  const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
+  const mode = available(userMode) ?? available(requested) ?? (htmlSourcePicked ? 'source' : autoMode)
+
+  return { mode, modes }
+}
+
 class FileRenamedDuringSaveError extends Error {
   constructor() {
     super('This file was renamed while saving. Save again to write to the new path.')
@@ -1453,23 +1489,14 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   if (isText && state.text !== undefined) {
     const isMarkdown = (state.language || target.language) === 'markdown'
     const hasDiff = Boolean(state.diff && state.diff.trim())
-    // Order the toggle reads left→right; default lands on the most useful view.
-    const modes: PreviewViewMode[] = []
+    const { mode, modes } = resolvePreviewModes({
+      hasDiff,
+      htmlSourcePicked: Boolean(onSelectRendered),
+      isMarkdown,
+      requested: target.initialViewMode,
+      userMode
+    })
 
-    if (isMarkdown || onSelectRendered) {
-      modes.push('rendered')
-    }
-
-    modes.push('source')
-
-    if (hasDiff) {
-      modes.push('diff')
-    }
-
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
-    // The pane hands an HTML file over only once Source was picked; that pick
-    // outranks the diff-first default.
-    const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
     const selectMode = (next: PreviewViewMode) => {
       if (next === 'rendered' && onSelectRendered) {
         onSelectRendered()

@@ -228,7 +228,17 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boole
 
             return answer.rooms
           },
-          () => listCanonicalRooms(route)
+          (error: unknown) => {
+            // Only a missing or profile-scoped RPC warrants a narrower list.
+            // On a transient failure React Query must retain the last host inventory.
+            const reason = error instanceof Error ? error.message : String(error)
+
+            if (rpcMethodMissing(error) || /permission[_ ]denied/i.test(reason)) {
+              return listCanonicalRooms(route)
+            }
+
+            throw error
+          }
         )
       : await listCanonicalRooms(route)
   } catch (error) {

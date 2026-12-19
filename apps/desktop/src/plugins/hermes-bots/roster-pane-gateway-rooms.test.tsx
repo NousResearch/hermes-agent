@@ -83,3 +83,27 @@ it('shows gateway Group Chats when the bot list fails', async () => {
   expect(screen.queryByText(/exploded/)).toBeNull()
   expect(screen.queryByRole('button', { name: /refresh/i })).toBeNull()
 })
+
+it('keeps a confirmed room through a transport failure and removes it on a successful empty read', async () => {
+  const { refreshGatewayGroupRooms } = await import('./canonical-group-registry')
+  const { act, waitFor } = await import('@testing-library/react')
+  let reads = 0
+  requestProfile.mockImplementation(async (_route: unknown, method: string) => {
+    if (method === 'groups.list_all') {
+      reads++
+      if (reads === 2) {throw new Error('WebSocket disconnected')}
+      if (reads === 1) {
+        return { rooms: [{ room_id: 'r1', profile: 'default', name: 'Known room', members: [] }], next_offset: null }
+      }
+    }
+    return { rooms: [], next_offset: null }
+  })
+  renderPane()
+  expect(await screen.findByRole('button', { name: 'Known room' })).toBeTruthy()
+  act(() => refreshGatewayGroupRooms())
+  await waitFor(() => expect(reads).toBe(2))
+  expect(requestProfile.mock.calls.map(([, method]) => method)).not.toContain('groups.list')
+  expect(screen.getByRole('button', { name: 'Known room' })).toBeTruthy()
+  act(() => refreshGatewayGroupRooms())
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Known room' })).toBeNull())
+})

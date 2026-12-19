@@ -3,15 +3,17 @@
 import logging
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Protocol
 
 from .activation import Activation
 
 if TYPE_CHECKING:
+    from hermes_cli.plugins import PluginManager
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import Plugin
-    from hermes_sdk.providers import ContextEngine, MemoryProvider, ProviderProfile
+    from hermes_sdk.providers import ComputerUseProvider, ContextEngine, MemoryProvider, Provider, ProviderProfile
     from .activation import Registrar
     from .services import ModelHost
 
@@ -91,6 +93,8 @@ def publish_profiles(
         or declaration.subscriptions
         or declaration.wrappers
         or declaration.platforms
+        or declaration.endpoints
+        or declaration.blueprints
         or declaration.surfaces
         or declaration.extensions
         or declaration.initializer
@@ -103,7 +107,6 @@ def publish_profiles(
     clients = any(isinstance(p, ModelProvider) and isinstance(p.transport, ExternalProcess)
                   for p in profiles)
     if declaration.model_factories or clients:
-        from pathlib import Path
         from agent.secret_scope import get_secret
         from hermes_cli.plugins_state import PluginState
         from hermes_cli.version_info import get_version_info
@@ -133,17 +136,57 @@ def publish_profiles(
         publish(profile)
 
 
-def declared_engine(module: object) -> "ContextEngine | None":
+def category_context(directory: Path, manager: "PluginManager") -> "PluginContext | None":
+    """Bind category factories to the selected package without running its general setup."""
+    from hermes_cli.plugins_context import PluginContext
+    from hermes_cli.plugins_manifest import parse_manifest_file
+    from .manifest import _manifest
+
+    try:
+        path = _manifest(directory)
+    except ValueError:
+        return None
+    manifest = parse_manifest_file(path, directory, "user", "")
+    return PluginContext(manifest, manager) if manifest is not None else None
+
+
+def _category_providers(module: object, declaration: "Plugin", ctx: "Registrar | None") -> "tuple[Provider, ...]":
+    if not declaration.provider_factories:
+        return declaration.providers
+    if ctx is None and isinstance(module, ModuleType) and module.__file__:
+        from hermes_cli.plugins import get_plugin_manager
+
+        ctx = category_context(Path(module.__file__).parent, get_plugin_manager())
+    if ctx is None:
+        raise ValueError("Provider factories require a plugin manifest")
+    from .services import bind_services
+
+    services = bind_services(ctx)
+    return (*declaration.providers, *(factory(services) for factory in declaration.provider_factories))
+
+
+def declared_engine(module: object, ctx: "Registrar | None" = None) -> "ContextEngine | None":
     """A category lookup needs only a fresh engine, never unrelated tools or profile setup."""
     declaration = _declaration(module)
     if declaration is None:
         return None
     from hermes_sdk.providers import ContextEngine
 
-    engines = [p for p in declaration.providers if isinstance(p, ContextEngine)]
+    engines = [p for p in _category_providers(module, declaration, ctx) if isinstance(p, ContextEngine)]
     if len(engines) != 1:
         raise ValueError("Expected one declared context engine")
     return engines[0].clone_for_agent()
+
+
+def declared_computer_use(module: object, ctx: "Registrar | None" = None) -> "ComputerUseProvider | None":
+    """The first computer-use provider a ``computer_use.backend`` package declares, without its other extensions."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    from hermes_sdk.providers import ComputerUseProvider
+
+    providers = _category_providers(module, declaration, ctx)
+    return next((p for p in providers if isinstance(p, ComputerUseProvider)), None)
 
 
 def memory_registration(module: object) -> Callable[[_MemoryRegistry], None] | None:

@@ -507,7 +507,8 @@ class Source(SecretSource):
     def fetch(self, cfg, home_path): return FetchResult(warnings=[str(os.getpid())])
 
 plugin = Plugin()
-for instance in (Route(), Web(), Engine(), Note(), Source()): plugin.provider(instance)
+for instance in (Route(), Web(), Note(), Source()): plugin.provider(instance)
+plugin.provider(lambda services: Engine())
 plugin.auxiliary_task('sdk_audio', display_name='Audio', description='Choose a voice', defaults={'timeout': 37})
 
 @plugin.rpc('voice.name')

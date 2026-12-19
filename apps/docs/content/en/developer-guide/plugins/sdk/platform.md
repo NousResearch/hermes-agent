@@ -25,6 +25,33 @@ ApprovalCard(session_key: str, request_id: str | None, actions: tuple[tuple[str,
 Attachment(path: str, mime_type: str, text_inlined: bool | None = None)
 ```
 
+## ButtonHandler [#button-handler]
+
+`from hermes_sdk.platform import ButtonHandler`
+
+```python
+ButtonHandler = Callable[[Services, ButtonPress], str | None | Awaitable[str | None]]
+```
+
+See [`Services`](./services.md#services), [`ButtonPress`](./platform.md#button-press).
+
+## ButtonPress [#button-press]
+
+A tap the gateway authorized on a button whose data starts with the declared prefix.
+
+`from hermes_sdk.platform import ButtonPress`
+
+```python
+ButtonPress(
+    platform: str,
+    chat_id: str,
+    user_id: str,
+    payload: str,
+    message_id: str | None = None,
+    thread_id: str | None = None,
+)
+```
+
 ## CardAdapter [#card-adapter]
 
 `from hermes_sdk.platform import CardAdapter`
@@ -734,6 +761,14 @@ Dispatch = Callable[[Inbound], Awaitable[None]]
 
 See [`Inbound`](./platform.md#inbound).
 
+## HttpMethod [#http-method]
+
+`from hermes_sdk.platform import HttpMethod`
+
+```python
+HttpMethod = Literal['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+```
+
 ## Inbound [#inbound]
 
 `from hermes_sdk.platform import Inbound`
@@ -790,6 +825,13 @@ Declare a gateway transport for one profile.
 `dispatch` and `report_failure` on every connect; both stop working once that
 connection ends. Set `cards` when `send` renders approval and clarification buttons.
 
+`access_policy` drops inbound messages that the platform's `dm_policy`, `group_policy`,
+`allow_from` and `group_allow_from` settings refuse, before the gateway's own
+allowlists run. A missing policy means `pairing`. An `open` policy needs
+`GATEWAY_ALLOW_ALL_USERS` or `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start.
+`streaming_voice` plays spoken replies while they are generated; `create` must then
+return a `VoiceTransport`.
+
 `from hermes_sdk.platform import Platform`
 
 ```python
@@ -800,6 +842,8 @@ class Platform:
     available: Callable[[], bool] | Callable[[Services], bool]
     create: Callable[[Services], PlatformAdapter]
     cards: bool = False
+    access_policy: bool = False
+    streaming_voice: bool = False
 ```
 
 See [`Services`](./services.md#services), [`PlatformAdapter`](./platform.md#platform-adapter).
@@ -1631,4 +1675,111 @@ class ReportFailure(Protocol): ...
 
 ```python
 ReportFailure.__call__(reason: str, *, retryable: bool) -> None
+```
+
+## RouteHandler [#route-handler]
+
+`from hermes_sdk.platform import RouteHandler`
+
+```python
+RouteHandler = Callable[[Services, RouteRequest], RouteResponse | Awaitable[RouteResponse]]
+```
+
+See [`Services`](./services.md#services), [`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response).
+
+## RouteRequest [#route-request]
+
+An API server request that already passed the server's key check.
+
+`from hermes_sdk.platform import RouteRequest`
+
+```python
+RouteRequest(
+    method: str,
+    path: str,
+    params: dict[str, str],
+    query: dict[str, str],
+    body: bytes,
+    content_type: str,
+)
+```
+
+## RouteResponse [#route-response]
+
+`from hermes_sdk.platform import RouteResponse`
+
+```python
+RouteResponse(status: int = 200, body: str | bytes = '', content_type: str = 'text/plain')
+```
+
+## VoiceTransport [#voice-transport]
+
+Plays a reply while it is generated. Chunks are signed 16-bit little-endian PCM.
+
+`from hermes_sdk.platform import VoiceTransport`
+
+```python
+class VoiceTransport(PlatformAdapter, Protocol): ...
+```
+
+See [`PlatformAdapter`](./platform.md#platform-adapter).
+
+### VoiceTransport.connect [#voice-transport-connect]
+
+```python
+VoiceTransport.connect(dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool
+```
+
+See [`Dispatch`](./platform.md#dispatch), [`ReportFailure`](./platform.md#report-failure).
+
+### VoiceTransport.disconnect [#voice-transport-disconnect]
+
+```python
+VoiceTransport.disconnect() -> None
+```
+
+### VoiceTransport.send [#voice-transport-send]
+
+```python
+VoiceTransport.send(message: Outbound) -> Receipt
+```
+
+See [`Outbound`](./platform.md#outbound), [`Receipt`](./platform.md#receipt).
+
+### VoiceTransport.get_chat_info [#voice-transport-get-chat-info]
+
+```python
+VoiceTransport.get_chat_info(chat_id: str) -> ChatInfo
+```
+
+See [`ChatInfo`](./platform.md#chat-info).
+
+### VoiceTransport.begin_voice [#voice-transport-begin-voice]
+
+```python
+VoiceTransport.begin_voice(chat_id: str, sample_rate: int, channels: int) -> str | None
+```
+
+### VoiceTransport.write_voice [#voice-transport-write-voice]
+
+```python
+VoiceTransport.write_voice(stream_id: str, chunk: bytes) -> None
+```
+
+### VoiceTransport.end_voice [#voice-transport-end-voice]
+
+```python
+VoiceTransport.end_voice(stream_id: str, *, interrupted: bool, error: str | None) -> None
+```
+
+## button_data [#button_data]
+
+The callback data of a Telegram inline button that `plugin.button(prefix)` receives.
+
+Raises `ValueError` when the data exceeds Telegram's 64-byte limit.
+
+`from hermes_sdk.platform import button_data`
+
+```python
+button_data(prefix: str, payload: str) -> str
 ```

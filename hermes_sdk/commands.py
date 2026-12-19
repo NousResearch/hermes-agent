@@ -4,10 +4,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .invocation import CommandContext
 from .services import Choice, Services
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_idle_tasks import IdleTaskRun
 
 __all__ = [
     "CliArgument",
@@ -221,4 +224,28 @@ class Skill:
         return path
 
 
-Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc
+@dataclass(frozen=True, slots=True)
+class LocaleDir:
+    name: str
+    path: Path
+
+    def resolve(self, root: Path) -> Path:
+        path = (root / self.path).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_dir():
+            raise ValueError(f"Expected a locale directory inside the package: {self.path}")
+        return path
+
+
+IdleHandler = Callable[[Services, "IdleTaskRun"], str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class IdleTask:
+    name: str
+    callback: IdleHandler
+    interval_hours: float
+    min_idle_hours: float
+    first_run: Literal["defer", "immediate"]
+
+
+Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc | LocaleDir | IdleTask

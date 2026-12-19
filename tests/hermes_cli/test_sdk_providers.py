@@ -43,6 +43,16 @@ def test_public_contracts_are_the_host_types() -> None:
         assert getattr(providers, name) is getattr(image_gen_provider, name)
     assert providers.video_error is video_gen_provider.error_response
     assert providers.save_url_video is video_gen_provider.save_url_video
+    from tools.computer_use import backend
+    from cron.blueprint_catalog import BlueprintSlot
+    from hermes_cli.plugins_idle_tasks import IdleTaskRun
+
+    for name in ("ComputerUseBackend", "ComputerUseProvider", "ActionResult", "CaptureResult", "UIElement", "InputTarget"):
+        assert name in providers.__all__ and getattr(providers, name, None) is getattr(backend, name)
+    for name in ("Completions", "AsyncCompletions", "AcpOptions"):
+        assert getattr(models, name, None) is getattr(model, name)
+    assert getattr(services, "BlueprintSlot", None) is BlueprintSlot
+    assert getattr(services, "IdleTaskRun", None) is IdleTaskRun
 
 
 

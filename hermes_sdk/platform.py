@@ -1,11 +1,14 @@
-"""Gateway transports. Plugin clients stay beside the callbacks."""
+"""Gateway transports, buttons and API routes. Plugin clients stay beside the callbacks."""
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass as record
+from typing import TYPE_CHECKING, Literal
 
 from gateway.platform_adapter import (
     ApprovalCard,
     Attachment,
+    ButtonPress,
     ChatInfo,
     ClarifyCard,
     Dispatch,
@@ -15,6 +18,9 @@ from gateway.platform_adapter import (
     PlatformAdapter,
     Receipt,
     ReportFailure,
+    RouteRequest,
+    RouteResponse,
+    VoiceTransport,
 )
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
@@ -36,10 +42,13 @@ def __getattr__(name: str) -> object:
 __all__ = [
     "ApprovalCard",
     "Attachment",
+    "ButtonHandler",
+    "ButtonPress",
     "CardAdapter",
     "ChatInfo",
     "ClarifyCard",
     "Dispatch",
+    "HttpMethod",
     "Inbound",
     "Media",
     "Outbound",
@@ -48,6 +57,11 @@ __all__ = [
     "PluginAdapter",
     "Receipt",
     "ReportFailure",
+    "RouteHandler",
+    "RouteRequest",
+    "RouteResponse",
+    "VoiceTransport",
+    "button_data",
 ]
 
 
@@ -64,6 +78,13 @@ class Platform:
     `create` builds a new `PlatformAdapter` for each gateway adapter. Hermes passes it
     `dispatch` and `report_failure` on every connect; both stop working once that
     connection ends. Set `cards` when `send` renders approval and clarification buttons.
+
+    `access_policy` drops inbound messages that the platform's `dm_policy`, `group_policy`,
+    `allow_from` and `group_allow_from` settings refuse, before the gateway's own
+    allowlists run. A missing policy means `pairing`. An `open` policy needs
+    `GATEWAY_ALLOW_ALL_USERS` or `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start.
+    `streaming_voice` plays spoken replies while they are generated; `create` must then
+    return a `VoiceTransport`.
     """
 
     name: str
@@ -71,6 +92,8 @@ class Platform:
     available: Callable[[], bool] | Callable[[Services], bool]
     create: Callable[[Services], PlatformAdapter]
     cards: bool = False
+    access_policy: bool = False
+    streaming_voice: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -82,3 +105,55 @@ class Platform:
 
     def _owns(self, callback: Callable[..., object]) -> bool:
         return callback is self.available or callback is self.create
+
+
+ButtonHandler = Callable[[Services, ButtonPress], str | None | Awaitable[str | None]]
+RouteHandler = Callable[[Services, RouteRequest], RouteResponse | Awaitable[RouteResponse]]
+HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+_PREFIX = re.compile(r"[a-z][a-z0-9-]{3,15}")
+_PATH = re.compile(r"(?:/[A-Za-z0-9._~-]+|/\{[a-z_][a-z0-9_]*\})+")
+_TELEGRAM_DATA_BYTES = 64
+
+
+def _checked_prefix(prefix: str) -> str:
+    if not _PREFIX.fullmatch(prefix):
+        raise ValueError(
+            "A button prefix is 4-16 lowercase letters, digits or hyphens, starting with a letter"
+        )
+    return prefix
+
+
+def button_data(prefix: str, payload: str) -> str:
+    """The callback data of a Telegram inline button that `plugin.button(prefix)` receives.
+
+    Raises `ValueError` when the data exceeds Telegram's 64-byte limit.
+    """
+    data = f"{_checked_prefix(prefix)}:{payload}"
+    if len(data.encode()) > _TELEGRAM_DATA_BYTES:
+        raise ValueError(f"Button data exceeds {_TELEGRAM_DATA_BYTES} bytes")
+    return data
+
+
+@record(frozen=True, slots=True)
+class Button:
+    prefix: str
+    callback: ButtonHandler
+
+    def __post_init__(self) -> None:
+        _checked_prefix(self.prefix)
+
+
+@record(frozen=True, slots=True)
+class HttpRoute:
+    method: HttpMethod
+    path: str
+    callback: RouteHandler
+
+    def __post_init__(self) -> None:
+        if self.method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            raise ValueError(f"Unsupported HTTP method: {self.method}")
+        if not _PATH.fullmatch(self.path) or {".", ".."} & set(self.path.split("/")):
+            raise ValueError(
+                "A route path starts with / and uses plain segments or {name} parameters"
+            )

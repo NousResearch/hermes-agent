@@ -786,6 +786,7 @@ def _action_create(a: dict[str, Any]) -> str:
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
+            **({"owner_plugin": a["_owner_plugin"]} if a.get("_owner_plugin") else {}),
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
@@ -1161,7 +1162,9 @@ def cronjob(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int | str] = None,
-    jitter_seconds: Optional[int | str] = None) -> str:
+    jitter_seconds: Optional[int | str] = None,
+    *, _owner_plugin: str | None = None,
+) -> str:
     """Unified cron job management tool."""
     a = dict(locals())
     try:

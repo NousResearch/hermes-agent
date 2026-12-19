@@ -7,13 +7,13 @@ from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .services import bind_services, bind_session
+from .services import _rebuilt, bind_services, bind_session
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import Plugin, SessionService
-    from hermes_sdk.commands import CliCommand, Rpc, SlashCommand
+    from hermes_sdk.commands import CliCommand, IdleTask, Rpc, SlashCommand
     from hermes_sdk.providers import Provider
     from hermes_sdk.hooks import Event, ModelOutput
     from hermes_sdk.plugin import Subscription
@@ -183,8 +183,16 @@ class Activation:
 
         return invoke
 
+    def idle_handler(self, task: "IdleTask") -> Callable[[object], str | None]:
+        from hermes_cli.plugins_idle_tasks import IdleTaskRun
+
+        def run(state: object) -> str | None:
+            return task.callback(self.services, _rebuilt(IdleTaskRun, state))
+
+        return run
+
     def bind_extensions(self, declaration: "Plugin") -> None:
-        from hermes_sdk.commands import AuxiliaryTask, CliCommand, Rpc, SlashCommand
+        from hermes_sdk.commands import AuxiliaryTask, CliCommand, IdleTask, LocaleDir, Rpc, SlashCommand
 
         cli: dict[str, list[dict[str, object]]] = {}
         for item in declaration.extensions:
@@ -209,6 +217,16 @@ class Activation:
                 )
             elif isinstance(item, Rpc):
                 self.ctx.register_rpc(item.name, self.rpc_handler(item))
+            elif isinstance(item, IdleTask):
+                self.ctx.register_idle_task(
+                    item.name,
+                    self.idle_handler(item),
+                    interval_hours=item.interval_hours,
+                    min_idle_hours=item.min_idle_hours,
+                    first_run=item.first_run,
+                )
+            elif isinstance(item, LocaleDir):
+                self.ctx.register_locale_dir(str(item.resolve(self._package_root())))
             elif isinstance(item, CliCommand):
                 command, *path = item.name.split(" ")
                 fields = [
@@ -234,14 +252,17 @@ class Activation:
                     }
                 )
             else:
-                root = self.ctx.manifest.path
-                if not root:
-                    raise ValueError("A packaged skill needs a plugin directory")
                 self.ctx.register_skill(
-                    item.name, item.resolve(Path(root)), description=item.description
+                    item.name, item.resolve(self._package_root()), description=item.description
                 )
         for command, actions in cli.items():
             self.ctx.register_cli_action(command, actions)
+
+    def _package_root(self) -> Path:
+        root = self.ctx.manifest.path
+        if not root:
+            raise ValueError("Packaged files need a plugin directory")
+        return Path(root)
 
     def bind_provider(self, provider: "Provider") -> None:
         from hermes_sdk import providers as spi
@@ -258,6 +279,8 @@ class Activation:
             case spi.ContextReferenceProvider():
                 self.ctx.register_context_reference(provider)
                 return
+            case spi.ComputerUseProvider():
+                return  # computer_use.backend selects the package directory, and its loader imports the driver
             case spi.TTSProvider():
                 handle = self.ctx.register_tts_provider(provider)
             case spi.TranscriptionProvider():
@@ -289,11 +312,27 @@ class Activation:
             from hermes_cli.plugin_sdk.surface import bind_surfaces
 
             bind_surfaces(self.ctx, declaration)
-        if declaration.platforms:
-            from hermes_cli.plugin_sdk.platform import bind_platforms
+        if declaration.platforms or declaration.endpoints:
+            from hermes_cli.plugin_sdk.platform import bind_endpoints, bind_platforms
 
             bind_platforms(self.ctx, declaration, self.services)
+            bind_endpoints(self.ctx, declaration, self.services)
         self.bind_extensions(declaration)
+        for blueprint in declaration.blueprints:
+            registered = self.ctx.register_automation_blueprint(
+                blueprint.key,
+                title=blueprint.title,
+                description=blueprint.description,
+                schedule_template=blueprint.schedule_template,
+                prompt_template=blueprint.prompt_template,
+                category=blueprint.category,
+                slots=blueprint.slots,
+                deliver_default=blueprint.deliver_default,
+                skills=blueprint.skills,
+                tags=blueprint.tags,
+            )
+            if registered is None:
+                raise ValueError(f"Cannot register automation blueprint {blueprint.key}")
         for provider in declaration.providers:
             self.bind_provider(provider)
         if declaration.provider_factories or declaration.speech_factories:

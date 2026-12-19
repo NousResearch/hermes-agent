@@ -47,6 +47,7 @@ from .snapshots import (
     InterimMessage,
     InterruptedCleanup,
     ModelOutput,
+    CloseReason,
     SessionClosing,
     SessionOpened,
     SessionReset,
@@ -57,6 +58,7 @@ from .snapshots import (
     StreamDelta,
     StreamEnded,
     StreamStarted,
+    SteerDrained,
     TerminalOutput,
     ToolFinished,
     ToolProposed,
@@ -74,6 +76,7 @@ from .messaging import (
     Approval,
     ApprovalReported,
     ApprovalRequested,
+    ClarifyQuestion,
     CommandSeen,
     HumanWaitEnded,
     HumanWaitStarted,
@@ -143,8 +146,10 @@ __all__ = [
     "Child",
     "ChildFinished",
     "ChildRequested",
+    "ClarifyQuestion",
     "Classification",
     "ClassifyFailure",
+    "CloseReason",
     "CommandSeen",
     "Compacted",
     "ContinueTurn",
@@ -195,6 +200,7 @@ __all__ = [
     "Skip",
     "SkipSkills",
     "StaleClaim",
+    "SteerDrained",
     "Stream",
     "StreamDelta",
     "StreamEnded",
@@ -464,6 +470,7 @@ class turn:
     )
     interrupted: Hook[LoopStopped, None] = Hook("agent_loop_stopped", LoopStopped)
     reply_ready: Hook[TurnReply, None] = Hook("post_llm_call", TurnReply)
+    steer_drained: Hook[SteerDrained, None] = Hook("on_steer_drained", SteerDrained)
 
 
 _BY_PHASE: Mapping[tuple[str, str], Hook[object, object]] = MappingProxyType({
@@ -523,6 +530,7 @@ _BY_PHASE: Mapping[tuple[str, str], Hook[object, object]] = MappingProxyType({
         turn.interim_message,
         turn.interrupted,
         turn.reply_ready,
+        turn.steer_drained,
     )
 })
 

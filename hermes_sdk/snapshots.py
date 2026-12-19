@@ -1,7 +1,7 @@
 """Model calls, turns, tools and session lifecycle."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from .ids import (
     ApiRequestId,
@@ -144,6 +144,18 @@ class StreamEnded(Stream):
 class InterimMessage(Stream):
     text: str
     already_streamed: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SteerDrained(Event):
+    """Steer text the running turn just took in as a user row, before its next model request
+    (``before_request``) or right after a tool batch (``after_tools``)."""
+
+    session_id: SessionId | None = None
+    turn_id: TurnId | None = None
+    platform: str | None = None
+    text: str
+    stage: Literal["before_request", "after_tools"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -292,11 +304,17 @@ class InterruptedCleanup(TurnEnded):
     pass
 
 
+CloseReason: TypeAlias = Literal["shutdown", "new_session", "expired", "closed"]
+"""Why a session closed: the host process is exiting, the user started a new session, the host
+reclaimed an idle session, or the session closed for any other reason (a viewer closed it,
+a transport dropped, a resume replaced it)."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionClosing(Event):
     session_id: SessionId | None = None
     platform: str = ""
-    reason: str | None = None
+    reason: CloseReason | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

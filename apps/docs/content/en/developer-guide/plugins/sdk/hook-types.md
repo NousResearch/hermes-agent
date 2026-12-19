@@ -122,6 +122,7 @@ ApiReceived(
     response_model: str | None = None,
     response_preview: Arguments | None = None,
     usage: Arguments | None = None,
+    cost: UsageCost | None = None,
     context_length: int | None = None,
     assistant_message: Arguments,
     assistant_content_chars: int,
@@ -130,7 +131,7 @@ ApiReceived(
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments), [`Json`](./hook-types.md#json).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments), [`UsageCost`](./models.md#usage-cost), [`Json`](./hook-types.md#json).
 
 ## ApiRequestId [#api-request-id]
 
@@ -195,6 +196,7 @@ Approval(
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     tool_call_id: ToolCallId | None = None,
+    tool_name: str | None = None,
     coalesced: bool | None = None,
     request_id: RequestId | None = None,
 )
@@ -220,6 +222,7 @@ ApprovalReported(
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     tool_call_id: ToolCallId | None = None,
+    tool_name: str | None = None,
     coalesced: bool | None = None,
     request_id: RequestId | None = None,
     choice: str,
@@ -248,6 +251,7 @@ ApprovalRequested(
     session_id: SessionId | None = None,
     turn_id: TurnId | None = None,
     tool_call_id: ToolCallId | None = None,
+    tool_name: str | None = None,
     coalesced: bool | None = None,
     request_id: RequestId | None = None,
 )
@@ -354,13 +358,14 @@ AuxFinished(
     finish_reason: str | None = None,
     response_model: str | None = None,
     usage: Arguments | None = None,
+    cost: UsageCost | None = None,
     response_preview: Arguments | None = None,
     assistant_content_chars: int,
     assistant_tool_call_count: int,
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Arguments`](./hook-types.md#arguments).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Arguments`](./hook-types.md#arguments), [`UsageCost`](./models.md#usage-cost).
 
 ## AuxSending [#aux-sending]
 
@@ -512,6 +517,20 @@ ChildRequested(
 
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id).
 
+## ClarifyQuestion [#clarify-question]
+
+One question of a clarify prompt as the person sees it, secrets redacted.
+
+`from hermes_sdk.hooks import ClarifyQuestion`
+
+```python
+class ClarifyQuestion(TypedDict):
+    id: str
+    question: str
+    choices: list[str]
+    multi_select: bool
+```
+
 ## Classification [#classification]
 
 `from hermes_sdk.hooks import Classification`
@@ -553,6 +572,18 @@ ClassifyFailure(
 ```
 
 See [`Arguments`](./hook-types.md#arguments).
+
+## CloseReason [#close-reason]
+
+Why a session closed: the host process is exiting, the user started a new session, the host
+reclaimed an idle session, or the session closed for any other reason (a viewer closed it,
+a transport dropped, a resume replaced it).
+
+`from hermes_sdk.hooks import CloseReason`
+
+```python
+CloseReason: TypeAlias = Literal['shutdown', 'new_session', 'expired', 'closed']
+```
 
 ## CommandSeen [#command-seen]
 
@@ -754,11 +785,12 @@ HumanWaitEnded(
     session_key: SessionKey | None = None,
     platform: str | None = None,
     prompt: str,
+    questions: list[ClarifyQuestion] | None = None,
     outcome: str,
 )
 ```
 
-See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
+See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key), [`ClarifyQuestion`](./hook-types.md#clarify-question).
 
 ## HumanWaitStarted [#human-wait-started]
 
@@ -775,10 +807,11 @@ HumanWaitStarted(
     session_key: SessionKey | None = None,
     platform: str | None = None,
     prompt: str,
+    questions: list[ClarifyQuestion] | None = None,
 )
 ```
 
-See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
+See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key), [`ClarifyQuestion`](./hook-types.md#clarify-question).
 
 ## Inbound [#inbound]
 
@@ -1140,11 +1173,11 @@ SessionClosing(
     empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     platform: str = '',
-    reason: str | None = None,
+    reason: CloseReason | None = None,
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id).
+See [`SessionId`](./hook-types.md#session-id), [`CloseReason`](./hook-types.md#close-reason).
 
 ## SessionId [#session-id]
 
@@ -1190,13 +1223,13 @@ SessionReset(
     empty_ids: frozenset[str] = frozenset(),
     session_id: SessionId | None = None,
     platform: str = '',
-    reason: str | None = None,
+    reason: CloseReason | None = None,
     old_session_id: SessionId | None = None,
     new_session_id: SessionId | None = None,
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id).
+See [`SessionId`](./hook-types.md#session-id), [`CloseReason`](./hook-types.md#close-reason).
 
 ## SessionStarted [#session-started]
 
@@ -1294,6 +1327,28 @@ StaleClaim(
 ```
 
 See [`TaskId`](./hook-types.md#task-id).
+
+## SteerDrained [#steer-drained]
+
+Steer text the running turn just took in as a user row, before its next model request
+(`before_request`) or right after a tool batch (`after_tools`).
+
+`from hermes_sdk.hooks import SteerDrained`
+
+```python
+SteerDrained(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    turn_id: TurnId | None = None,
+    platform: str | None = None,
+    text: str,
+    stage: Literal['before_request', 'after_tools'],
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
 ## Stream [#stream]
 
@@ -1826,10 +1881,11 @@ Wait(
     session_key: SessionKey | None = None,
     platform: str | None = None,
     prompt: str,
+    questions: list[ClarifyQuestion] | None = None,
 )
 ```
 
-See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
+See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key), [`ClarifyQuestion`](./hook-types.md#clarify-question).
 
 ## WorkerExited [#worker-exited]
 

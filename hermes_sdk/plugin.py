@@ -1,6 +1,7 @@
 """Compose declarations without invoking plugin code."""
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from inspect import Parameter, getdoc, isasyncgenfunction, iscoroutinefunction, isgeneratorfunction
 from pathlib import Path
@@ -14,6 +15,9 @@ from .commands import (
     CliCommand,
     CliHandler,
     Extension,
+    IdleHandler,
+    IdleTask,
+    LocaleDir,
     Rpc,
     RpcHandler,
     Skill,
@@ -24,10 +28,12 @@ from .invocation import HookContext
 from .snapshots import ModelOutput
 from .hooks import Hook, OutputHook, model
 from .middleware import Middleware, MiddlewareContext, Next, _TARGETS
-from .platform import Platform
+from .platform import Button, ButtonHandler, HttpMethod, HttpRoute, Platform, RouteHandler
 from .services import ModelServices, Services, SetupContext
 
 if TYPE_CHECKING:
+    from cron.blueprint_catalog import BlueprintSlot
+
     from .models import ModelProvider
     from .providers import MemoryProvider, Provider, ProviderProfile, TranscriptionProvider, TTSProvider
 
@@ -39,6 +45,7 @@ SpeechFactory = Callable[[Services], "TTSProvider | TranscriptionProvider"]
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar("_Setup", bound=Setup)
 _Output = TypeVar("_Output", bound=OutputHandler)
+_Idle = TypeVar("_Idle", bound=IdleHandler)
 
 _Event = TypeVar("_Event")
 _Answer = TypeVar("_Answer")
@@ -67,12 +74,27 @@ def _check_cli_tree(items: tuple[Extension, ...]) -> None:
             raise ValueError(f"{command.name}: a command with subcommands cannot take positional arguments")
 
 
+@dataclass(frozen=True, slots=True)
+class Blueprint:
+    key: str
+    title: str
+    description: str
+    schedule_template: str
+    prompt_template: str
+    category: str
+    slots: tuple["BlueprintSlot", ...]
+    deliver_default: str
+    skills: tuple[str, ...]
+    tags: tuple[str, ...]
+
+
 class Plugin:
     """Export a module-level `plugin` to declare tools and event handlers."""
 
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._platforms: dict[str, Platform] = {}
+        self._endpoints: dict[str, Button | HttpRoute] = {}
         self._subscriptions: list[Subscription] = []
         self._wrappers: list[Wrapper] = []
         self._setup: Setup | None = None
@@ -83,6 +105,7 @@ class Plugin:
         self._factories: list[ProviderFactory] = []
         self._speech: list[SpeechFactory] = []
         self._memory: Callable[[], MemoryProvider] | None = None
+        self._blueprints: dict[str, Blueprint] = {}
 
     def include(self, group: "Plugin") -> None:
         """Copy a feature's declarations in order. Only the root plugin owns setup."""
@@ -104,7 +127,13 @@ class Plugin:
         if overlap := self._platforms.keys() & group._platforms.keys():
             raise ValueError(f"Duplicate platforms: {sorted(overlap)}")
         _check_cli_tree(self.extensions + group.extensions)
+        if overlap := self._blueprints.keys() & group._blueprints.keys():
+            raise ValueError(f"Duplicate blueprints: {sorted(overlap)}")
+        self._blueprints.update(group._blueprints)
+        if overlap := self._endpoints.keys() & group._endpoints.keys():
+            raise ValueError(f"Duplicate endpoints: {sorted(overlap)}")
         self._platforms.update(group._platforms)
+        self._endpoints.update(group._endpoints)
         self._wrappers.extend(group._wrappers)
         self._providers.update(group._providers)
         self._models.extend(group._models)
@@ -286,6 +315,85 @@ class Plugin:
             raise ValueError("Skill path must be relative to the plugin package")
         self._add(Skill(name, location, description))
 
+    def blueprint(
+        self,
+        key: str,
+        *,
+        title: str,
+        description: str,
+        schedule_template: str,
+        prompt_template: str,
+        category: str = "general",
+        slots: Sequence["BlueprintSlot"] = (),
+        deliver_default: str = "origin",
+        skills: Sequence[str] = (),
+        tags: Sequence[str] = (),
+    ) -> None:
+        """Offer an Automation Blueprint as `<plugin name>:<key>` in `/blueprint` and the automations gallery.
+
+        The templates take `{slot}` placeholders; `{minute}` and `{hour}` come from a slot named `time`
+        and `{dow}` from one named `recurrence` or `day`. Hermes checks the templates when the plugin
+        activates and refuses the activation for a blueprint it cannot fill.
+        """
+        from cron.blueprint_catalog import BlueprintSlot
+
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", key):
+            raise ValueError(f"Invalid blueprint key {key!r}: use lowercase letters, digits, '-' or '_'")
+        if key in self._blueprints:
+            raise ValueError(f"Duplicate blueprint: {key}")
+        if any(isinstance(group, str) for group in (slots, skills, tags)):
+            raise TypeError("Pass slots, skills and tags as sequences, not one string")
+        if not all(isinstance(slot, BlueprintSlot) for slot in slots):
+            raise TypeError("Blueprint slots must be BlueprintSlot values")
+        self._blueprints[key] = Blueprint(
+            key, title, description, schedule_template, prompt_template, category,
+            tuple(slots), deliver_default, tuple(skills), tuple(tags),
+        )
+
+    @property
+    def blueprints(self) -> tuple[Blueprint, ...]:
+        """Automation Blueprint declarations in registration order."""
+        return tuple(self._blueprints.values())
+
+    def locale_dir(self, path: str | Path) -> None:
+        """Publish language packs: the `<lang>[.tui|.desktop].yaml` files of a package-relative directory.
+
+        Hermes adds them while the plugin is enabled and skips a broken file with a warning.
+        """
+        location = Path(path)
+        if location.is_absolute() or ".." in location.parts:
+            raise ValueError("Locale path must be relative to the plugin package")
+        key = LocaleDir, location.as_posix()
+        if key in self._extensions:
+            raise ValueError(f"Duplicate LocaleDir: {location.as_posix()}")
+        self._extensions[key] = LocaleDir(location.as_posix(), location)
+
+    def idle_task(
+        self,
+        name: str,
+        *,
+        interval_hours: float,
+        min_idle_hours: float = 2.0,
+        first_run: Literal["defer", "immediate"] = "defer",
+    ) -> Callable[[_Idle], _Idle]:
+        """Run a handler on its own thread while Hermes is idle, at most once per `interval_hours`.
+
+        The handler receives `(services, run)` and may return a short summary. A run starts only after
+        `min_idle_hours` without activity, and the first waits one interval unless `first_run` is
+        `"immediate"`. Intervals under one hour count as one. `hermes plugins idle-tasks` lists the
+        runs and pauses or resumes the task.
+        """
+        if first_run not in ("defer", "immediate"):
+            raise ValueError("first_run must be 'defer' or 'immediate'")
+
+        def declare(fn: _Idle) -> _Idle:
+            parameters(fn)
+            declaration(fn).bind(None, None)
+            self._add(IdleTask(name, fn, float(interval_hours), float(min_idle_hours), first_run))
+            return fn
+
+        return declare
+
     def platform(self, platform: Platform) -> None:
         """Declare a gateway transport. Hermes builds one with `create` for each gateway adapter."""
         if platform.name in self._platforms:
@@ -296,6 +404,42 @@ class Plugin:
     def platforms(self) -> tuple[Platform, ...]:
         """Platform declarations in registration order."""
         return tuple(self._platforms.values())
+
+    def _endpoint(self, key: str, endpoint: Button | HttpRoute) -> None:
+        declaration(endpoint.callback).bind(None, None)
+        if key in self._endpoints:
+            raise ValueError(f"Duplicate endpoint: {key}")
+        self._endpoints[key] = endpoint
+
+    def button(self, prefix: str) -> Callable[[ButtonHandler], ButtonHandler]:
+        """Receive authorized taps on Telegram inline buttons whose data `button_data(prefix, ...)` made.
+
+        The handler gets (Services, ButtonPress); returned text answers the tap.
+        """
+
+        def declare(fn: ButtonHandler) -> ButtonHandler:
+            self._endpoint(f"button {prefix}", Button(prefix, fn))
+            return fn
+
+        return declare
+
+    def http_route(self, method: HttpMethod, path: str) -> Callable[[RouteHandler], RouteHandler]:
+        """Serve `method /plugins/<plugin id><path>` on the API server to callers with its key.
+
+        The handler gets (Services, RouteRequest) and returns a RouteResponse.
+        `{name}` segments of `path` arrive in `RouteRequest.params`.
+        """
+
+        def declare(fn: RouteHandler) -> RouteHandler:
+            self._endpoint(f"{method} {path}", HttpRoute(method, path, fn))
+            return fn
+
+        return declare
+
+    @property
+    def endpoints(self) -> tuple[Button | HttpRoute, ...]:
+        """Button and API route declarations in registration order."""
+        return tuple(self._endpoints.values())
 
     @property
     def surfaces(self) -> tuple[surface.Surface, ...]:
@@ -496,6 +640,7 @@ class Plugin:
             or self._memory is callback
             or any(factory is callback for factory in (*self._speech, *self._factories))
             or any(p._owns(callback) for p in self._platforms.values())
+            or any(e.callback is callback for e in self._endpoints.values())
             or any(
                 isinstance(item, (SlashCommand, CliCommand, Rpc))
                 and item.callback is callback

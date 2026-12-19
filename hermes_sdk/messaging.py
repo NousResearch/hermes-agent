@@ -1,7 +1,7 @@
 """Inbound messages, approvals, prompts, speech and platform events."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypedDict
 
 from .ids import (
     MemberId,
@@ -59,6 +59,7 @@ class Approval(Event):
     session_id: SessionId | None = None
     turn_id: TurnId | None = None
     tool_call_id: ToolCallId | None = None
+    tool_name: str | None = None
     coalesced: bool | None = None
     request_id: RequestId | None = None
 
@@ -75,6 +76,15 @@ class ApprovalReported(Approval):
     cancelled: Json = None
 
 
+class ClarifyQuestion(TypedDict):
+    """One question of a clarify prompt as the person sees it, secrets redacted."""
+
+    id: str
+    question: str
+    choices: list[str]
+    multi_select: bool
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Wait(Event):
     request_id: RequestId
@@ -83,6 +93,7 @@ class Wait(Event):
     session_key: SessionKey | None = None
     platform: str | None = None
     prompt: str
+    questions: list[ClarifyQuestion] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

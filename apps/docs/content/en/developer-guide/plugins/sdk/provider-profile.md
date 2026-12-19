@@ -57,6 +57,8 @@ ProviderProfile(
     prompt_cache_spec: str | None = None,
     login_args: tuple = (),
     use_builtin_acp: bool = False,
+    acp_options: AcpOptions | None = None,
+    acp_keep_env: tuple[str, ...] = (),
     login_dir_env_var: str = '',
     serves_cli_logins: tuple = (),
     forwards_max_tokens: bool = False,
@@ -101,6 +103,8 @@ ProviderProfile(
     strict_client: bool = False,
 )
 ```
+
+See [`AcpOptions`](./models.md#acp-options).
 
 ### ProviderProfile.supports_callable_usage_key [#provider-profile-supports-callable-usage-key]
 

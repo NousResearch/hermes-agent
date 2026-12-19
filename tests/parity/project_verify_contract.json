@@ -1,0 +1,225 @@
+{
+  "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "family": "project_verify_contract",
+  "description": "Exact argv-only recipe, loopback readiness URL, and Compose output parsing contracts.",
+  "cases": [
+    {
+      "name": "recipe_valid_argv_only",
+      "operation": "verify_recipe",
+      "phase": "test",
+      "recipe_name": "project-tests",
+      "program": "cargo",
+      "args": ["test", "--quiet"],
+      "timeout_ms": 30000,
+      "expected": {
+        "phase": "test",
+        "name": "project-tests",
+        "program": "cargo",
+        "args": ["test", "--quiet"],
+        "timeout_ms": 30000
+      }
+    },
+    {
+      "name": "recipe_reject_bin_dash",
+      "operation": "verify_recipe",
+      "phase": "test",
+      "recipe_name": "shell-probe",
+      "program": "/bin/dash",
+      "args": ["-c", "true"],
+      "timeout_ms": 1000,
+      "expected": "invalid verify recipe: shell programs are not allowed; pass an explicit executable and argv array"
+    },
+    {
+      "name": "recipe_reject_cmd_exe",
+      "operation": "verify_recipe",
+      "phase": "test",
+      "recipe_name": "shell-probe",
+      "program": "CMD.EXE",
+      "args": ["/C", "true"],
+      "timeout_ms": 1000,
+      "expected": "invalid verify recipe: shell programs are not allowed; pass an explicit executable and argv array"
+    },
+    {
+      "name": "recipe_reject_busybox",
+      "operation": "verify_recipe",
+      "phase": "test",
+      "recipe_name": "shell-probe",
+      "program": "busybox",
+      "args": ["sh", "-c", "true"],
+      "timeout_ms": 1000,
+      "expected": "invalid verify recipe: shell programs are not allowed; pass an explicit executable and argv array"
+    },
+    {
+      "name": "recipe_reject_env_with_args",
+      "operation": "verify_recipe",
+      "phase": "test",
+      "recipe_name": "environment-probe",
+      "program": "env",
+      "args": ["-i"],
+      "timeout_ms": 1000,
+      "expected": "invalid verify recipe: env with arguments is not allowed; pass the target executable directly with extra_env"
+    },
+    {
+      "name": "recipe_allow_plain_env",
+      "operation": "verify_recipe",
+      "phase": "verify-app",
+      "recipe_name": "environment-probe",
+      "program": "env",
+      "args": [],
+      "timeout_ms": 1000,
+      "expected": {
+        "phase": "verify-app",
+        "name": "environment-probe",
+        "program": "env",
+        "args": [],
+        "timeout_ms": 1000
+      }
+    },
+    {
+      "name": "recipe_reject_carriage_return_arg",
+      "operation": "verify_recipe",
+      "phase": "test",
+      "recipe_name": "control-probe",
+      "program": "cargo",
+      "args": ["test", "before\rafter"],
+      "timeout_ms": 1000,
+      "expected": "invalid verify recipe: argument 1 contains a control character"
+    },
+    {
+      "name": "recipe_reject_line_feed_arg",
+      "operation": "verify_recipe",
+      "phase": "test",
+      "recipe_name": "control-probe",
+      "program": "cargo",
+      "args": ["test", "before\nafter"],
+      "timeout_ms": 1000,
+      "expected": "invalid verify recipe: argument 1 contains a control character"
+    },
+    {
+      "name": "readiness_valid_ipv4_loopback",
+      "operation": "readiness_url",
+      "input": "http://127.0.0.1:8080/health",
+      "expected": "http://127.0.0.1:8080/health"
+    },
+    {
+      "name": "readiness_valid_localhost",
+      "operation": "readiness_url",
+      "input": "http://localhost:3000/",
+      "expected": "http://localhost:3000/"
+    },
+    {
+      "name": "readiness_valid_ipv6_loopback",
+      "operation": "readiness_url",
+      "input": "http://[::1]:9000/ready",
+      "expected": "http://[::1]:9000/ready"
+    },
+    {
+      "name": "readiness_reject_external_host",
+      "operation": "readiness_url",
+      "input": "http://api.example.invalid:8080/health",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL host is not loopback"
+    },
+    {
+      "name": "readiness_reject_metadata_ip",
+      "operation": "readiness_url",
+      "input": "http://169.254.169.254:80/latest/meta-data/",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL host is not loopback"
+    },
+    {
+      "name": "readiness_reject_userinfo",
+      "operation": "readiness_url",
+      "input": "http://user@localhost:8080/health",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL credentials are not allowed"
+    },
+    {
+      "name": "readiness_reject_non_http_scheme",
+      "operation": "readiness_url",
+      "input": "ftp://localhost:8080/",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL scheme must be HTTP or HTTPS"
+    },
+    {
+      "name": "readiness_reject_fragment",
+      "operation": "readiness_url",
+      "input": "http://localhost:8080/#fragment",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL fragments are not allowed"
+    },
+    {
+      "name": "readiness_reject_unspecified_ipv4",
+      "operation": "readiness_url",
+      "input": "http://0.0.0.0:8080/health",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL host is not loopback"
+    },
+    {
+      "name": "readiness_reject_hex_ipv4",
+      "operation": "readiness_url",
+      "input": "http://0x7f000001:8080/health",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL host is not loopback"
+    },
+    {
+      "name": "readiness_reject_decimal_ipv4",
+      "operation": "readiness_url",
+      "input": "http://2130706433:8080/health",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL host is not loopback"
+    },
+    {
+      "name": "readiness_reject_trailing_dot_localhost",
+      "operation": "readiness_url",
+      "input": "http://localhost.:8080/health",
+      "expected": "invalid readiness configuration: invalid readiness URL: URL host is not loopback"
+    },
+    {
+      "name": "compose_valid_ndjson",
+      "operation": "compose_ps",
+      "input": "{\"Name\":\"demo-api-1\",\"Service\":\"api\",\"State\":\"running\",\"Health\":\"healthy\",\"Running\":true}\n{\"Name\":\"demo-worker-1\",\"Service\":\"worker\",\"State\":\"exited\",\"Health\":\"\",\"Running\":false}\n",
+      "expected": [
+        {
+          "name": "demo-api-1",
+          "service": "api",
+          "state": "running",
+          "health": "healthy",
+          "running": true
+        },
+        {
+          "name": "demo-worker-1",
+          "service": "worker",
+          "state": "exited",
+          "health": null,
+          "running": false
+        }
+      ]
+    },
+    {
+      "name": "compose_valid_json_array",
+      "operation": "compose_ps",
+      "input": "[{\"name\":\"api\",\"service\":\"api\",\"state\":\"running\",\"health\":\"healthy\",\"running\":true},{\"name\":\"db\",\"service\":\"db\",\"state\":\"running\"}]",
+      "expected": [
+        {
+          "name": "api",
+          "service": "api",
+          "state": "running",
+          "health": "healthy",
+          "running": true
+        },
+        {
+          "name": "db",
+          "service": "db",
+          "state": "running",
+          "health": null,
+          "running": true
+        }
+      ]
+    },
+    {
+      "name": "compose_malformed_json",
+      "operation": "compose_ps",
+      "input": "[not-json]",
+      "expected": "invalid compose ps output: compose ps array is not valid JSON"
+    },
+    {
+      "name": "compose_empty_input",
+      "operation": "compose_ps",
+      "input": "",
+      "expected": []
+    }
+  ]
+}

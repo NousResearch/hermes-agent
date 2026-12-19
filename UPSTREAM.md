@@ -2,9 +2,25 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `ca270f84d05ea55bea99ba715a28252550644f9f`
+Pinned commit: `51000b9c5de57df67ac62fd97920824428bedcb5`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `51000b9c5de5`
+
+The interval `ca270f84d05ea55bea99ba715a28252550644f9f..51000b9c5de57df67ac62fd97920824428bedcb5` contains **1 non-merge commit** (**1 total** including **0 merge commits**). The commit diff touches **19 commit-file entries** across **19 distinct paths** and sums to **`+271/-83`**; with one commit, the net tree delta is likewise **19 files**, **`+271/-83`**. The cumulative interval `580460aaab995a8091689a1ef53f4fe0191d97eb..51000b9c5de57df67ac62fd97920824428bedcb5` contains **2,362 non-merge commits** (**2,520 total** including **158 merge commits**) over **2,988 changed paths**, **`+169,496/-27,301`**. The commit changes no `.rs`, `skills/`, `optional-skills/`, or `locales/` path. The cumulative net delta also contains no `.rs` path; its 3 `skills/`, 7 `optional-skills/`, and 35 `locales/` paths predate this interval. No Rust source was changed.
+
+The commit covers gateway profile-scope preparation and sender admission. It comprises 18 gateway and platform-adapter source files plus one gateway test file.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `51000b9c5de5` | gateway | 19 | `+271/-83` | A synchronous sender check made while a profile's secret-source pull is pending no longer denies: an allow from the newest loaded snapshot answers at once, while a deny or no loaded snapshot waits for the pull and then answers from what loaded. Asynchronous adapter entries await the pull before authorizing, every ready synchronous check records the newest loaded policy under the existing epoch fence, and a preparation invalidated mid-flight remains pending while any other preparation failure still fails closed. The reviewed generated property test covers cold, warm, and reloading states crossed with added, removed, and unchanged sender sets and awaited or unawaited checks, plus intake and topic-transfer cases. |
+
+### Counterpart review
+
+Searches of the gateway crate found no `profile_scope_prefetch`, `authorize_under`, or `_ScopeInvalidatedError` symbol, and no multiplex profile-scope prefetch, pending-policy authorization, or scope-invalidation error counterpart. The gateway builds one in-memory redaction secret scope for its runtime and its adapters consult one shared pairing gate for sender admission; there is no secondary-profile preparation, epoch-fenced last-prepared policy, deferred authorization lane, or reload-invalidated preparation to fence. No card is required.
+
+No Rust source was changed.
 
 ## Synchronization through `ca270f84`
 

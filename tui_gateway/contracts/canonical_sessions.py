@@ -97,7 +97,15 @@ class CanonicalInterruptResult(CanonicalSessionHandle):
     hold_stored: bool | None = None
 
 
+class CanonicalDetachedHold(Result):
+    """Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold."""
+    first_detected_at: float
+    check_deadline_at: float
+    remaining_s: float
+
+
 class CanonicalPendingAdmission(AdmissionStatus):
+    detached_hold: CanonicalDetachedHold | None = None
     input_id: str
     text: str
     # The queued-row verbs the owner serves for this row: ``steer`` (``prompt.steer_queued``) and

@@ -9558,6 +9558,31 @@
         "title": "CanonicalCreateParams",
         "type": "object"
       },
+      "CanonicalDetachedHold": {
+        "additionalProperties": false,
+        "description": "Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold.",
+        "properties": {
+          "first_detected_at": {
+            "title": "First Detected At",
+            "type": "number"
+          },
+          "check_deadline_at": {
+            "title": "Check Deadline At",
+            "type": "number"
+          },
+          "remaining_s": {
+            "title": "Remaining S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "first_detected_at",
+          "check_deadline_at",
+          "remaining_s"
+        ],
+        "title": "CanonicalDetachedHold",
+        "type": "object"
+      },
       "CanonicalEventsParams": {
         "additionalProperties": false,
         "properties": {
@@ -10123,6 +10148,17 @@
               }
             ],
             "title": "Execution Generation"
+          },
+          "detached_hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalDetachedHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "input_id": {
             "title": "Input Id",
@@ -37260,6 +37296,25 @@
         "title": "PromptReceiptResult",
         "type": "object"
       },
+      "PromptRecheckDetachedHoldResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "alive",
+              "dead",
+              "unverified"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "PromptRecheckDetachedHoldResult",
+        "type": "object"
+      },
       "PromptResolveUnknownParams": {
         "additionalProperties": false,
         "properties": {
@@ -55881,6 +55936,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptReceiptResult"
+        }
+      }
+    },
+    {
+      "name": "prompt.recheck_detached_hold",
+      "summary": "Check a held execution after automatic checks end. Never discard or retry its input.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptResolveUnknownParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptRecheckDetachedHoldResult"
         }
       }
     },

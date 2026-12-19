@@ -223,7 +223,8 @@ export const zhHantSettings = {
         notInstalled: name => `未偵測到。安裝 ${name} 命令列工具並登入後，Hermes 會自動偵測。`,
         disabledDesc: '已偵測到，但已為 Hermes 關閉。',
         lockedDesc: '已偵測到。代理需要登入資訊時會請你解鎖，也可立即解鎖。',
-        unlockedDesc: '本工作階段已解鎖。閒置 30 分鐘或關閉 Hermes 後會自動鎖定。',
+        unlockedDesc:
+          '在你選擇「鎖定」或 Hermes 停止執行之前，密碼管理員會保持解鎖，排程工作和聊天可繼續存取。1Password 的互動式工作階段可能會提前到期。',
         statusLocked: '已鎖定',
         statusNotDetected: '未偵測到',
         statusOff: '已關閉',

@@ -1454,7 +1454,7 @@ export type ProfileScope =
   | undefined
   | null
   | string
-  | { authHost?: true; connectionId?: null | string; profile?: null | string }
+  | { authHost?: true; connectionId?: null | string; pinnedRoute?: true; profile?: null | string }
 
 export function capabilityScoped(scope?: ProfileScope): {
   authHost?: true
@@ -1603,7 +1603,7 @@ export function sessionMutationOwnerPin(
   id: string,
   profile?: ProfileScope
 ): { connectionId?: string; profile?: string } {
-  if (profile && typeof profile === 'object' && String(profile.connectionId ?? '').trim()) {
+  if (profile && typeof profile === 'object' && (profile.pinnedRoute || String(profile.connectionId ?? '').trim())) {
     return {}
   }
 

@@ -22,7 +22,9 @@ from hermes_cli.plugins_manifest import (
     PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source,
     parse_manifest_file, portable_plugin_manifest,
 )
-from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, keyed_identity, plugin_listed
+from hermes_cli.plugin_identity import (
+    BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, keyed_identity, plugin_identity, plugin_listed,
+)
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
 
 logger = logging.getLogger("hermes_cli.plugins")
@@ -111,6 +113,31 @@ def _get_disabled_plugins() -> set:
         return set(disabled) if isinstance(disabled, list) else set()
     except Exception:
         return set()
+
+
+def is_platform_plugin_disabled(platform_name: str) -> bool:
+    """True when *platform_name* (e.g. ``zulip``) is parked in ``plugins.disabled``."""
+    disabled = _get_disabled_plugins()
+    if not disabled or not platform_name:
+        return False
+    target = platform_name.strip().lower()
+    from hermes_cli import plugins as _origin
+    if (_origin.get_bundled_plugins_dir() / "platforms" / target).is_dir():
+        # The loader's own names for a bundled platform: a bare ``irc`` does not disable ``platforms/irc``.
+        return plugin_listed(plugin_identity(f"platforms/{target}", f"{target}-platform"), disabled)
+    for entry in disabled:
+        if not isinstance(entry, str):
+            continue
+        norm = entry.strip().lower()
+        if norm == target or norm.endswith(f"/{target}"):
+            return True
+    return False
+
+
+def is_disabled_platform_warning(platform: str, pdata: dict) -> bool:
+    """A persisted ``adapter_unavailable`` for a parked platform. A ``<profile>:<name>`` key never matches:
+    that profile has its own ``plugins.disabled``."""
+    return pdata.get("error_code") == "adapter_unavailable" and is_platform_plugin_disabled(platform)
 
 
 def _get_enabled_plugins() -> Optional[set]:

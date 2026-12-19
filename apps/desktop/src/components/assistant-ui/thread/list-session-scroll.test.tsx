@@ -773,6 +773,38 @@ describe('list session-scroll restore', () => {
     expect(viewportEl(container).scrollTop).toBe(SCROLL_H - CLIENT_H - 5)
   })
 
+  it('returns to the same stored reply when tools added height below it while away', async () => {
+    const messages = sessionMessages('a', 2)
+    Object.assign(messages[1]!.metadata.custom, { rowId: 42 })
+    const chat = () => <ScrollHarness messages={messages} sessionKey="a" />
+    const { container, rerender } = render(chat())
+    const vp = viewportEl(container)
+    await settleScroll()
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.replyRowId === '42'
+        ? new DOMRect(0, 3700 - vp.scrollTop, 500, 400)
+        : new DOMRect(0, 0, 500, CLIENT_H)
+    })
+    try {
+      act(() => {
+        vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -800 }))
+        vp.scrollTop = 3600
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll()
+      const replyY = () => container.querySelector('[data-reply-row-id="42"]')!.getBoundingClientRect().top
+      expect(replyY()).toBe(100)
+      rerender(<ScrollHarness messages={sessionMessages('b')} sessionKey="b" />)
+      await settleScroll()
+      scrollHeightValue += 300
+      rerender(chat())
+      await settleScroll()
+      expect(replyY()).toBe(100)
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
   it('restores a reading offset on return after switching away', async () => {
     saveThreadScrollPosition('a', { fromBottom: 800, kind: 'offset' })
 

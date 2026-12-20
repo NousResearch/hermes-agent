@@ -45,7 +45,13 @@ export function missingSourceHistory(
 
 /** A live projection, journal tail or pending local row can be nonempty even
  * when history was lost. Retry instead of replacing a painted conversation. */
-export function needsHistoryRetry({ painted, resumed, page, listed, preferred }: {
+export function needsHistoryRetry({
+  painted,
+  resumed,
+  page,
+  listed,
+  preferred
+}: {
   painted: ChatMessage[] | null
   resumed: SessionResumeResult
   page?: SessionMessage[]

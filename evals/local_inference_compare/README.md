@@ -56,6 +56,9 @@ trailer after the answer has finished: a `{"choices": [], "usage": {...}}` (or
 - **Loopback only.** Every `base_url` must be `127.0.0.1`, `::1` or `localhost`,
   so the harness cannot reach a paid or remote API. Requests ignore environment
   proxies and refuse every HTTP redirect.
+- Use distinct server endpoints. First-request comparisons also require distinct
+  processes when PID evidence is supplied. Each run has a unique ID; passing a
+  result file twice, including under another name, is rejected.
 - **Results are validated, then merged only when matched.** `report` checks
   every file, even a single one: the schema version, required metadata, and that
   each backend has exactly the (phase, case, repetition) samples its run
@@ -104,7 +107,8 @@ start from the same state as without restarts.
 relaunch the server in the background, write the new PID to
 `server_pid_file` (required with `restart_argv`), and exit. It must not run
 the server in the foreground. The
-command and the readiness wait share one `--timeout` budget.
+command and the readiness wait share one `--timeout` budget. A blocking OS or HTTP
+operation can return late, but readiness after the deadline never counts.
 
 ## Usage
 

@@ -10,8 +10,6 @@
 
 <p align="center">
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
-  <a href="https://hermesagent.com/desktop">Desktop</a> ·
-  <a href="https://hermesagent.com/mobile">Mobile</a> ·
   <a href="https://hermesagent.com/docs/">Docs</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
   <a href="LICENSE">MIT</a>
@@ -45,13 +43,35 @@ Use any model you want — [Nous Portal](https://portal.nousresearch.com), OpenR
 
 ## Quick Install
 
-### Linux, macOS, WSL2
+<table dir="ltr">
+<tr>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
+    <p dir="auto">Use the app on macOS, Windows, or Linux.</p>
+    <a href="https://hermesagent.com/desktop#downloads"><strong>Download Desktop →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
+    <p dir="auto">Work in a terminal, run scripts, or connect over SSH.</p>
+    <a href="#hermes-cli"><strong>Install the CLI →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
+    <p dir="auto">Continue a conversation on iPhone or Android.</p>
+    <a href="https://hermesagent.com/mobile#download"><strong>Get the app →</strong></a>
+  </td>
+</tr>
+</table>
+
+### Hermes CLI
+
+#### Linux, macOS, WSL2
 
 ```bash
 curl -fsSL https://hermesagent.com/install.sh | bash
 ```
 
-### Windows (native, PowerShell)
+#### Windows (native, PowerShell)
 
 > **Heads up:** Native Windows runs Hermes without WSL — CLI, gateway, TUI, and tools all work natively. If you'd rather use WSL2, the Linux/macOS one-liner above works there too. Found a bug? Please [file issues](https://github.com/NousResearch/hermes-agent/issues).
 

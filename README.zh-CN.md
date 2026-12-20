@@ -10,8 +10,6 @@
 
 <p align="center">
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
-  <a href="https://hermesagent.com/desktop">桌面版</a> ·
-  <a href="https://hermesagent.com/mobile">移动版</a> ·
   <a href="https://hermesagent.com/docs/">文档</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
   <a href="LICENSE">MIT</a>
@@ -44,6 +42,28 @@ Hermes 会记住你的偏好，检索过去的对话，并将复杂任务的处�
 </details>
 
 ## 快速安装
+
+<table dir="ltr">
+<tr>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
+    <p dir="auto">在 macOS、Windows 或 Linux 上使用桌面应用。</p>
+    <a href="https://hermesagent.com/desktop#downloads"><strong>下载桌面版 →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
+    <p dir="auto">使用终端、运行脚本或通过 SSH 连接。</p>
+    <a href="#hermes-cli"><strong>安装命令行工具 →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
+    <p dir="auto">在 iPhone 或 Android 上继续对话。</p>
+    <a href="https://hermesagent.com/mobile#download"><strong>下载移动版 →</strong></a>
+  </td>
+</tr>
+</table>
+
+### Hermes CLI
 
 ```bash
 curl -fsSL https://hermesagent.com/install.sh | bash

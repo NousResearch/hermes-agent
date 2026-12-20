@@ -12,8 +12,6 @@
 
 <p align="center">
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
-  <a href="https://hermesagent.com/desktop">ڈیسک ٹاپ</a> ·
-  <a href="https://hermesagent.com/mobile">موبائل</a> ·
   <a href="https://hermesagent.com/docs/">دستاویزات</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
   <a href="LICENSE">MIT</a>
@@ -47,7 +45,29 @@
 
 ## فوری انسٹالیشن (Quick Install)
 
-### لینکس (Linux)، میک او ایس (macOS)، ڈبلیو ایس ایل ٹو (WSL2)
+<table dir="ltr">
+<tr>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
+    <p dir="auto">macOS، Windows یا Linux پر ایپ چلائیں۔</p>
+    <a href="https://hermesagent.com/desktop#downloads"><strong>ڈیسک ٹاپ ایپ لیں →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
+    <p dir="auto">ٹرمینل میں کام کریں، اسکرپٹ چلائیں یا SSH سے جڑیں۔</p>
+    <a href="#hermes-cli"><strong>CLI انسٹال کریں →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
+    <p dir="auto">آئی فون یا اینڈرائیڈ پر گفتگو جاری رکھیں۔</p>
+    <a href="https://hermesagent.com/mobile#download"><strong>موبائل ایپ لیں →</strong></a>
+  </td>
+</tr>
+</table>
+
+### Hermes CLI
+
+#### لینکس (Linux)، میک او ایس (macOS)، ڈبلیو ایس ایل ٹو (WSL2)
 
 <div dir="ltr">
 
@@ -57,7 +77,7 @@ curl -fsSL https://hermesagent.com/install.sh | bash
 
 </div>
 
-### ونڈوز (نیٹو، پاور شیل)
+#### ونڈوز (نیٹو، پاور شیل)
 
 > **توجہ فرمائیں:** مقامی ونڈوز (Native Windows) پر ہرمیس بغیر WSL کے چلتا ہے — CLI، گیٹ وے، TUI، اور ٹولز سب مقامی طور پر کام کرتے ہیں۔ اگر آپ WSL2 استعمال کرنا پسند کرتے ہیں، تو اوپر دی گئی لینکس/میک او ایس کی کمانڈ وہاں بھی کام کرے گی۔ کوئی مسئلہ نظر آیا؟ براہ کرم [مسائل (issues) درج کریں](https://github.com/NousResearch/hermes-agent/issues)۔
 

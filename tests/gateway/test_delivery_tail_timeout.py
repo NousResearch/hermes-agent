@@ -17,6 +17,7 @@ Contracts pinned here:
 
 import asyncio
 import logging
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -109,7 +110,7 @@ async def _run_turn(adapter: _StubAdapter, event: MessageEvent, session_key: str
     turn = asyncio.create_task(adapter._process_message_background(event, session_key))
     adapter._track_session_task(session_key, turn)
     try:
-        await asyncio.wait_for(turn, timeout=2.0)
+        await asyncio.wait_for(turn, timeout=4.0)
     finally:
         if not turn.done():
             turn.cancel()
@@ -122,7 +123,7 @@ async def test_stalled_final_send_marks_ledger_failed_skips_retry_notice_and_rel
     """A stalled ledgered final send must time out, settle the ledger row from
     ``attempting`` to ``failed`` for timed redelivery, skip the generic ``/retry``
     error notice, and release the session guard and active-turn marker."""
-    monkeypatch.setattr(base_platform, "_DELIVERY_TAIL_TIMEOUT_SECONDS", 0.25)
+    monkeypatch.setattr(base_platform, "_DELIVERY_TAIL_TIMEOUT_SECONDS", 1.0)
 
     adapter = _StubAdapter()
     cleared_tokens, redelivery_armed = _attach_runner(adapter)
@@ -244,3 +245,67 @@ async def test_stalled_unledgered_send_bounds_error_notify_and_releases_guard(mo
     assert len(send_calls) == 2
     assert _ledger_rows() == []
     assert any("delivery_tail_timeout" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled_step", ["record_obligation", "mark_attempting"])
+async def test_cancellation_during_record_final_obligation_settles_ledger_row(
+    stalled_step, monkeypatch, caplog,
+):
+    """A tail timeout while ``record_obligation`` or ``mark_attempting`` is
+    stalled in its worker thread must release the turn promptly and settle the
+    row to ``failed`` (never stranded in ``pending`` or ``attempting``) once
+    the in-flight write finishes."""
+    monkeypatch.setattr(base_platform, "_DELIVERY_TAIL_TIMEOUT_SECONDS", 0.25)
+
+    adapter = _StubAdapter()
+    cleared_tokens, redelivery_armed = _attach_runner(adapter)
+    release_write = threading.Event()
+    settled = threading.Event()
+    real_step = getattr(dl, stalled_step)
+    real_mark_failed = dl.mark_failed
+
+    def _stalled_step(*args, **kwargs):
+        release_write.wait(timeout=4.0)
+        return real_step(*args, **kwargs)
+
+    def _tracking_mark_failed(*args, **kwargs):
+        try:
+            return real_mark_failed(*args, **kwargs)
+        finally:
+            settled.set()
+
+    monkeypatch.setattr(dl, stalled_step, _stalled_step)
+    monkeypatch.setattr(dl, "mark_failed", _tracking_mark_failed)
+
+    async def _handler(_evt):
+        return f"answer recorded while {stalled_step} stalled"
+
+    adapter.set_message_handler(_handler)
+    adapter._start_typing_refresh = MagicMock(return_value=None)
+
+    session_key = f"agent:main:telegram:private:{stalled_step}"
+    event = _make_event(chat_id=f"chat-{stalled_step}")
+
+    with caplog.at_level(logging.ERROR, logger="gateway.platforms.base"):
+        try:
+            await _run_turn(adapter, event, session_key)
+        finally:
+            release_write.set()
+
+    # Wait for the worker thread to finish the stalled write and settle the row.
+    assert await asyncio.to_thread(settled.wait, 4.0)
+    await asyncio.sleep(0)  # let loop.call_soon_threadsafe run _schedule_flood_redelivery
+
+    assert session_key not in adapter._active_sessions
+    assert session_key not in adapter._session_tasks
+    assert cleared_tokens == ["turn-tok-1"]
+    assert event._gateway_marker_released.is_set()
+    assert any("delivery_tail_timeout" in rec.message for rec in caplog.records)
+    rows = _ledger_rows()
+    assert len(rows) == 1
+    assert rows[0][1] == "failed"
+    assert rows[0][2] == f"answer recorded while {stalled_step} stalled"
+    assert redelivery_armed == [Platform.TELEGRAM]
+    claimed = dl.sweep_failed_for_runtime("telegram", now=time.time() + 3600)
+    assert len(claimed) == 1

@@ -201,6 +201,7 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
 _PERMISSION_DENIED_RE = re.compile(
     r"^(?P<tool>rg|grep|find): (?P<path>.+?): "
     r"(?:IO error for operation on .+?: )?Permission denied(?: \(os error \d+\))?$")
+_NONFATAL_RG_TRAVERSAL_RE = re.compile(r"^rg: Resource deadlock avoided \(os error 11\)$")
 
 
 _SHELL_EXEC_FAILURE_CODES = frozenset({126, 127})
@@ -229,7 +230,10 @@ def _is_permission_only_error(diagnostics: str) -> bool:
     native runner's omitted-lines tally is judged by the lines it kept."""
     lines = [line.strip() for line in diagnostics.splitlines()
              if line.strip() and not _OMITTED_DIAGNOSTICS_RE.match(line.strip())]
-    return bool(lines) and all(_PERMISSION_DENIED_RE.match(line) for line in lines)
+    return bool(lines) and all(
+        _PERMISSION_DENIED_RE.match(line) or _NONFATAL_RG_TRAVERSAL_RE.match(line)
+        for line in lines
+    )
 
 
 def _extract_unreadable_paths(diagnostics: str) -> list[str]:
@@ -1361,10 +1365,13 @@ class Searcher:
         # Permission-denied diagnostics are partial-success signals independent of
         # the exit code: exit 2 = traversal hit unreadable paths (degrade below),
         # exit 124 = timed out while ALSO skipping them (warning rides along).
-        skip = _skipped_fields(diagnostics) if _is_permission_only_error(diagnostics) \
+        nonfatal_diag = _is_permission_only_error(diagnostics)
+        skip = _skipped_fields(diagnostics) if nonfatal_diag \
             else {"skipped_paths": [], "skipped_omitted": 0}
-        permission_only = result.exit_code == 2 and bool(skip["skipped_paths"])
+        permission_only = result.exit_code == 2 and nonfatal_diag
         warning = _prepend_skipped_paths_warning(skip, None)
+        if permission_only and not warning:
+            warning = "Skipped unreadable directories during search (Resource deadlock avoided (os error 11))."
         if scoped_common:
             all_files = [
                 f if posixpath.isabs(f) else posixpath.normpath(posixpath.join(scoped_common, f))

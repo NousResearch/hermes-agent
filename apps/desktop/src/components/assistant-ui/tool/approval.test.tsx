@@ -1,7 +1,7 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render as renderUi, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import type { HermesGateway } from '@/hermes'
@@ -16,8 +16,9 @@ import {
   sessionApprovalRequests,
   setApprovalRequest
 } from '@/store/prompts'
+import { $routeRequest } from '@/store/recovery-requests'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
-import { $activeSessionId } from '@/store/session'
+import { $activeSessionId, forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from '@/store/session'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { PendingApprovalStack } from './approval'
@@ -116,6 +117,28 @@ describe('PendingApprovalStack', () => {
     render(<PendingApprovalStack />)
 
     expect(screen.getByText('chmod -R 777 /tmp/x')).toBeTruthy()
+  })
+
+  it('says which policy asked and links to where saved approvals are managed', () => {
+    const asked =
+      'Asked because approvals are set to Manual and no saved approval for this chat or profile covers this.'
+    onTestFinished(() => forgetSessionOwnerHintsForConnection('remote-safety'))
+    setSessionOwnerHint('sess-1', { connectionId: 'remote-safety', profile: 'work' })
+    const why = `${asked} This profile's saved rule \`rm -rf dist*\` does not match this exact command.`
+    setApprovalRequest({ command: 'rm -rf build', description: 'recursive delete', sessionId: 'sess-1', why })
+    $activeSessionId.set('sess-1')
+    render(<PendingApprovalStack />)
+
+    expect(screen.getByText(asked, { exact: false })).toBeTruthy()
+    // The saved rule reads as code, not as text wrapped in backticks.
+    expect(screen.getByText('rm -rf dist*').tagName).toBe('CODE')
+    fireEvent.click(screen.getByRole('button', { name: 'Open Safety settings' }))
+    const params = new URL($routeRequest.get()!.path, 'https://example.test').searchParams
+    expect(Object.fromEntries(params)).toMatchObject({
+      agentProfile: 'work',
+      connection: 'remote-safety',
+      tab: 'config:safety'
+    })
   })
 
   it('falls back to the description when a request carries no command at all', () => {

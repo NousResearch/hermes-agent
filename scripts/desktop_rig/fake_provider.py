@@ -15,6 +15,9 @@ every reply by <s> seconds.
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
 path, message count and last role so a scenario can assert a turn reached the model.
+
+A user message containing ``RIG_TERMINAL: <command>`` is answered with one ``terminal`` tool
+call running that command (approval-card scenarios); the tool's result then gets "done".
 """
 
 import json
@@ -32,6 +35,7 @@ BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
 BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
 STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
+TERMINAL_MARKER = "RIG_TERMINAL:"
 
 
 def _text(message: dict) -> str:
@@ -48,6 +52,9 @@ def _call(args: dict) -> dict:
 
 def _tool_call(msgs: list) -> tuple[dict, str | None] | None:
     """The scripted ``terminal`` call (and the text before it) the conversation asks for, if any."""
+    rig = _rig_terminal_command(msgs)
+    if rig is not None:
+        return _call({"command": rig}), None
     match = USER_TERMINAL.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
     if match:
         return _call({"command": match.group(1).strip(), "device": "user"}), None
@@ -72,6 +79,17 @@ def _tool_call(msgs: list) -> tuple[dict, str | None] | None:
         return None
     time.sleep(3)
     return _call({"command": f"sleep 1 && echo step {step}"}), f"Working on step {step}."
+
+
+def _rig_terminal_command(msgs: list) -> str | None:
+    """The command a ``RIG_TERMINAL:`` user turn asks for, or None (also after the tool ran)."""
+    last = msgs[-1]
+    if last.get("role") != "user":
+        return None
+    content = _text(last)
+    if TERMINAL_MARKER not in content:
+        return None
+    return content.split(TERMINAL_MARKER, 1)[1].strip().splitlines()[0].strip() or None
 
 
 class Handler(BaseHTTPRequestHandler):

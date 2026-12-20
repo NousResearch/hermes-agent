@@ -208,6 +208,8 @@ When a dangerous command prompt appears, the user has a configurable amount of t
 
 An expired prompt cannot be reopened: the pending entry is discarded and the agent is told not to retry on its own within that turn. To run the operation after all, send a new message asking for it (for example "go ahead and run that now") — the agent issues a fresh tool call, which raises a fresh approval card, and a "once" approval applies only to that call. A timeout is not counted as a denial, so asking again is never penalized.
 
+You can still keep the answer you would have given for next time. When the expired prompt offered **Always** (the command is a kind Hermes may remember, not a one-run class such as a command too complex to scan), its request carries a `rule_proposal` listing the exact pattern keys **Always** would have saved. A client calls `approval.save_rule` with that request's id to add them to this profile's `command_allowlist`. The expired command stays refused and is never run by this call. A late **Approve** on the old request is still rejected. The rule is checked against the current policy and saved to the profile that asked, and a request id is saved only once (`already_saved`), unless its rule has since left `command_allowlist`, in which case saving it again restores it. The save must satisfy the same approval policy as an **Always** answer to the original prompt: with `approvals.approvers_only` set, or `approvals.approvers` narrowed to a list without `"*"`, a client that cannot identify an approver is refused (`not_allowed`). If the config write fails, a managed install refuses it, or the file read back after the write does not hold the rule (for example, an administrator pinned `command_allowlist`), the call returns `not_saved`, nothing is approved, and the same request can be saved again later. A second save of the same request while the first is still writing waits for its outcome instead of reporting it saved early. The next matching command then runs without a prompt. Expired requests are kept only in the running Hermes process, for 30 minutes each and at most 8 per chat; restarting Hermes or ending the chat discards them. This applies to sessions the TUI gateway serves directly. Sessions owned by the unified gateway do not offer it yet.
+
 Configure the timeout in `~/.hermes/config.yaml`:
 
 ```yaml
@@ -316,6 +318,20 @@ The four options:
 - **session** — allow this pattern for the rest of the session
 - **always** — add to permanent allowlist (saved to `config.yaml`)
 - **deny** (default) — block the command
+
+#### Why you are being asked
+
+Every approval prompt in the CLI, the TUI, the desktop app and messaging platforms carries one
+line saying why it asked. It names the policy that asked (Manual mode, smart review escalating or flagging the
+command, or a kind of command that is approved one run at a time), the part of the command a
+saved approval already covers when only part of it is new, and, for recognized Git verbs and chmod modes, a summary of the closest saved
+`command_allowlist` rule that did not match. Saved targets and other arguments stay out of the prompt.
+Saved command rules never match commands joined by shell operators.
+A **session** answer covers only the chat it was given in, so the same command in another chat
+asks again; the line says so. It reads only the asking chat's and profile's own approvals:
+it never names another chat or another profile, and it never suggests a broader grant. In
+the desktop app the line links to **Settings → Safety**. On messaging platforms it follows the
+flagged reason, and a card that runs out of room shortens this line first.
 
 ### Approval Flow (Gateway/Messaging)
 

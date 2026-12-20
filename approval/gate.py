@@ -42,12 +42,13 @@ from approval.detection.patterns import (
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
 from approval.detection.remote_vcs import detect_remote_writes
+from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
-    _command_matches_permanent_allowlist, _hardline_block_result, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
-    _user_deny_block_result,
+    _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
+    _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
-from approval.provenance import allowlisted_result, preapproved_result
+from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
 
@@ -61,6 +62,9 @@ _YOLO_MODE_FROZEN: bool = is_truthy_value(os.getenv("HERMES_YOLO_MODE", ""))
 # --- Per-session approval state (thread-safe) -----------------------------------------------------------------------
 
 _lock = threading.RLock()  # re-entrant: a card settle checks and resolves under one hold
+# Serializes every ``command_allowlist`` read-modify-write (load, merge, save, baseline) across sessions,
+# so one save's stale read cannot drop another's grant. Taken before ``_lock``, never while holding it.
+_allowlist_write_lock = threading.RLock()
 _session_approved: dict[str | tuple[str, str], set] = {}
 _session_yolo: set[str] = set()
 # Session keys whose launch YOLO (`hermes chat --yolo` session policy) was already seeded by
@@ -214,6 +218,12 @@ def _entry_for_request(session_key: str, request_id: Optional[str]):
     if not request_id:
         return None
     return next((e for e in _gateway_queues.get(session_key) or [] if e.data.get("request_id") == request_id), None)
+
+
+def has_pending_request(session_key: str, request_id: Optional[str]) -> bool:
+    """True while the request with this id is still waiting for an answer in *session_key*."""
+    with _lock:
+        return _entry_for_request(session_key, request_id) is not None
 
 
 def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optional[str], restricted: bool = True) -> None:
@@ -412,6 +422,7 @@ def clear_session(session_key: str) -> None:
             # the prompt was withdrawn, nobody denied it.
             entry.cancelled = "the session ended before the prompt was answered"
             entry.event.set()
+    _forget_expired_rules(session_key)
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
     # finished conversation cannot leak a live interpreter.
@@ -543,6 +554,18 @@ def approve_permanent(pattern_key: str):
         _permanent_set().add(pattern_key)
 
 
+def permanently_covers(pattern_keys: list[str]) -> bool:
+    """True when the active profile's permanent allowlist already approves every key."""
+    return all(_is_permanently_approved(key) for key in pattern_keys)
+
+
+def save_permanent_grants(pattern_keys: list[str]) -> bool:
+    """Write *pattern_keys* to the active profile's ``command_allowlist`` and only then let them
+    govern. False (nothing activated) when the write failed or a managed install refuses config
+    writes, so a caller never reports a rule saved that the next check would not find on disk."""
+    return save_permanent_allowlist(set(pattern_keys), require_written=True)
+
+
 def load_permanent(patterns: set):
     """Bulk-load permanent allowlist entries from config."""
     with _lock:
@@ -575,13 +598,16 @@ def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
         if choice == "session":
             approve_session(session_key, key)
         elif choice == "always":
-            approve_permanent(key)
+            # Grant and save under the write lock, so a concurrent allowlist save (another chat's
+            # Always, an expired prompt's rule) cannot read the file between the two and drop it.
             # Pass only this process's grants, taken against the baseline of the same snapshot. A
             # check that syncs a hand removal before the save runs advances the baseline, so a
             # removed entry left in a full snapshot would pass for a new grant and be written back.
-            with _lock:
-                grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
-            save_permanent_allowlist(grants)
+            with _allowlist_write_lock:
+                approve_permanent(key)
+                with _lock:
+                    grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
+                save_permanent_allowlist(grants)
 
 
 # --- Config persistence for permanent allowlist ---------------------------------------------------------------------
@@ -682,11 +708,12 @@ def load_permanent_allowlist() -> set:
         return set()
 
 
-def save_permanent_allowlist(patterns: set):
+def save_permanent_allowlist(patterns: set, *, require_written: bool = False) -> bool:
     """Save permanently allowed command patterns to config, reconciling with the file.
 
     ``command_allowlist`` is a file an operator edits by hand; removing an entry
-    there is the documented way to withdraw a standing approval. This process read
+    there is the documented way to withdraw a standing approval. Returns whether the
+    write landed; on failure the governing set is left as it was. This process read
     it once at import and ``load_permanent`` only ever unions, so writing the
     in-memory set straight back deleted entries added on disk since import and
     resurrected the ones removed. The result written is ``what is on disk now``
@@ -702,47 +729,64 @@ def save_permanent_allowlist(patterns: set):
     and that read stops being honoured. A grant whose write failed or was refused (a managed
     install's ``save_config`` prints an error and returns) stays in memory only, outside the
     baseline, so the next check keeps honouring it instead of reading it as a removal.
+
+    ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's
+    rule): every key in *patterns* is written even if an earlier sync had it, none governs before
+    the write lands, and the result is True only when the re-read file holds every one of them.
+    The whole read-merge-write-reread runs under ``_allowlist_write_lock``, so a live **Always**
+    and such a save cannot drop each other's entry.
     """
     saved = False
     grants = set(patterns)
     try:
-        config = _hermes_config.load_config()
-        with _lock:
-            governing, key = _governing_set()
-            grants = set(patterns) - _permanent_baseline_by_home.get(key, set())
-            # A frozen worker's load_config() is its creation snapshot; the list comes from the live file.
-            live = _worker_live_config()
-            on_disk = _allowlist_of(live if live is not None else config)
-            _sync_permanent_from_disk(governing, key, on_disk)
-            governing.update(grants)
-            if not grants - on_disk:
-                return
-            if _hermes_config.is_managed():  # save_config would refuse (print, return); keep the grants out of the baseline
-                _unsaved_permanent_by_home.setdefault(key, set()).update(grants)
-                logger.warning("Allowlist not saved: this install's configuration is managed; "
-                               "the approval lasts until this process exits.")
-                return
-            merged = on_disk | grants
-            config["command_allowlist"] = sorted(merged)
-            # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
-            # operator withdrew after the snapshot was taken can be granted (and written) again.
-            if live is None:
-                _hermes_config.save_config(config)
-            else:
-                _hermes_config.save_config(config, edit_base={
-                    "command_allowlist": live.get("command_allowlist", _ABSENT)})
-            saved = True
-            if live is None and _current_policy() is not None:
-                return  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
-            _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
-            _permanent_baseline_by_home[key] = merged
-            after = _worker_live_config()
-            _sync_permanent_from_disk(governing, key, _allowlist_of(after if after is not None else _hermes_config.load_config()))
+        with _allowlist_write_lock:
+            config = _hermes_config.load_config()
+            with _lock:
+                governing, key = _governing_set()
+                if not require_written:
+                    grants = set(patterns) - _permanent_baseline_by_home.get(key, set())
+                # A frozen worker's load_config() is its creation snapshot; the list comes from the live file.
+                live = _worker_live_config()
+                on_disk = _allowlist_of(live if live is not None else config)
+                _sync_permanent_from_disk(governing, key, on_disk)
+                if not require_written:
+                    governing.update(grants)
+                if not grants - on_disk:
+                    return True
+                if _hermes_config.is_managed():  # save_config would refuse (print, return); keep the grants out of the baseline
+                    if not require_written:
+                        _unsaved_permanent_by_home.setdefault(key, set()).update(grants)
+                    logger.warning("Allowlist not saved: this install's configuration is managed%s.",
+                                   "" if require_written else "; the approval lasts until this process exits")
+                    return False
+                merged = on_disk | grants
+                config["command_allowlist"] = sorted(merged)
+                # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
+                # operator withdrew after the snapshot was taken can be granted (and written) again.
+                if live is None:
+                    _hermes_config.save_config(config)
+                else:
+                    _hermes_config.save_config(config, edit_base={
+                        "command_allowlist": live.get("command_allowlist", _ABSENT)})
+                saved = True
+                governing.update(grants)
+                if live is None and _current_policy() is not None:
+                    return True  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
+                _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
+                _permanent_baseline_by_home[key] = merged
+                after = _worker_live_config()
+                written = _allowlist_of(after if after is not None else _hermes_config.load_config())
+                # The re-read decides: a key save_config dropped (a managed-layer pin such as
+                # ``command_allowlist: []``) leaves the governing set here and is reported unsaved.
+                _sync_permanent_from_disk(governing, key, written)
+                return grants <= written
     except Exception as e:
-        if not saved and grants:
+        if not saved and grants and not require_written:
             with _lock:
                 _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
         logger.warning("Could not save allowlist: %s", e)
+        return False
+    return True
 
 
 # --- Bypass check (yolo / mode=off) ---------------------------------------------------------------------------------
@@ -1005,6 +1049,17 @@ def _approved_with_provenance(findings: list[tuple[str, str]], scopes: dict[str,
     return preapproved_result(findings, scopes.__getitem__)
 
 
+def _saved_choice_context(command: str, findings: list[tuple[str, str]], scopes: dict[str, str | None]) -> dict:
+    """What the asking chat's and profile's saved choices already say about *command*, for the
+    prompt's explanation line: the findings a saved approval covers, and the nearest saved command
+    rule that did not match. *scopes* are the reads the approval check accepted."""
+    with _lock:
+        entries = tuple(_permanent_set())
+    return {"covered": [(text, scopes[key]) for key, text in findings if scopes[key] is not None],
+            "near_rule": nearest_saved_rule(command, entries),
+            "chained": _has_allowlist_shell_operator(command) and any(op in command for op in ("&&", "||", ";", "|", "\n"))}
+
+
 def _allowlisted(command: str) -> dict:
     """Approved result for a ``command_allowlist`` match; names the entry when the command was flagged."""
     findings = _command_findings(command)
@@ -1225,7 +1280,7 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None, why=None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
@@ -1235,6 +1290,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     A key in ``SMART_MANUAL_ONLY_DESCRIPTIONS`` (osascript that can discard the operator's unsaved
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
+
+    ``why`` is a thunk for what the asking chat's and profile's saved choices already say about the
+    command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
+    it as one line saying which policy asked.
     """
     from agent.redact import redact_approval_display
 
@@ -1253,6 +1312,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers grants
     # at most this chat's session, so no Always rule lets every later member's identical command through.
     allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
+    layer = ("smart_denied" if smart_denied else "one_run" if one_shot
+             else "smart_escalated" if smart or approval_context._get_approval_mode() == "smart" else "manual")
+    why_text = prompt_reason(layer, pending=description, **(why() if why else {}))
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1316,7 +1378,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 "pattern_keys": pattern_keys, "description": display_description,
                 "allow_permanent": allow_permanent,
                 "allow_session": not one_shot,
+                "why": redact_approval_display(why_text),
             }
+            # Typed rule an expired card may still save for next time (approval/expired_rules.py).
+            data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
             if smart_denied:
                 data["smart_denied"] = True
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
@@ -1367,7 +1432,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied,
-                                       approval_callback=approval_callback)
+                                       approval_callback=approval_callback, why=why_text)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1682,6 +1747,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         _COMMAND_GATE, command=command, description=description,
         pattern_key=keys[0], pattern_keys=keys,
         session_key=session_key, approval_callback=approval_callback,
+        why=lambda: _saved_choice_context(command, findings, scopes),
         # The guardian LLM never approves a command the scanners could not read to the end: a person must.
         # Key on the finding too (as _approval_scope does), so a detection-budget trip on a command the
         # hardline scan finished still reaches a human.

@@ -818,12 +818,27 @@ def _quotes_mcp_boundary(text: str) -> bool:
     # A genuine trailer ends on its closing tag. No JSON document ends
     # that way, so even deeply nested or large-number JSON needs no parse.
     lines = text.splitlines()
-    # The writer always separates fields from a nonempty report with a
-    # blank line. A root XML element on its own is not a trailer.
-    return lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG and any(
-        lines[i - 1] == "" and lines[i] == _ENVELOPE_METADATA_TAG
-        for i in range(2, len(lines) - 2)
-    )
+    if lines[-1] != _ENVELOPE_METADATA_CLOSING_TAG:
+        return False
+    # Validate a whole field object, not an XML root or a JSON-looking prefix.
+    # splitlines() also splits Unicode separators inside quoted field values;
+    # allow those projected newlines when recognizing (not consuming) JSON.
+    decoder = json.JSONDecoder(strict=False)
+    body = "\n".join(lines[:-1])
+    marker = f"\n\n{_ENVELOPE_METADATA_TAG}\n"
+    pos = body.rfind(marker)
+    while pos >= 0:
+        start = pos + len(marker)
+        if body.startswith("{", start):
+            try:
+                fields, end = decoder.raw_decode(body, start)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                if end == len(body) and set(fields) <= _MCP_ENVELOPE_KEYS - {"result"}:
+                    return True
+        pos = body.rfind(marker, 0, start - 1)
+    return False
 
 
 def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:

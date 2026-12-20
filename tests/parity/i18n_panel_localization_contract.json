@@ -1,0 +1,413 @@
+{
+  "upstream_sha": "db233300833e0a3db4927e59171af5df15e2b3fd",
+  "family": "i18n_panel_localization_contract",
+  "description": "Panel and modal chrome localization through the layered TUI overlay loader: default English chrome, real fr and zh-hant TUI overlays, missing-key fallback, ANSI/OSC/bidi/control stripping, and profile overlay precedence.",
+  "cases": [
+    {
+      "name": "default_english_without_catalog",
+      "catalog": null,
+      "state": {
+        "transcript_entries": 2,
+        "modal": "help"
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": false,
+        "language": null,
+        "labels": [
+          {
+            "key": "tui.hint.keybindings",
+            "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+            "value": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel"
+          },
+          {
+            "key": "hubs.agentControls.transcriptTitle",
+            "fallback": "Transcript",
+            "value": "Transcript"
+          },
+          {
+            "key": "tui.panel.context",
+            "fallback": "Context",
+            "value": "Context"
+          },
+          {
+            "key": "tui.panel.compose",
+            "fallback": "Compose",
+            "value": "Compose"
+          },
+          {
+            "key": "prompt.approval.title",
+            "fallback": "Approval Required",
+            "value": "Approval Required"
+          },
+          {
+            "key": "help.quickHelp",
+            "fallback": "Help",
+            "value": "Help"
+          }
+        ],
+        "frame_contains": [
+          " Transcript  2 ",
+          " Context ",
+          " Compose ",
+          " Help ",
+          "Hermes keyboard shortcuts",
+          "Slash commands",
+          "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel"
+        ],
+        "frame_not_contains": [],
+        "frame_changed": false
+      }
+    },
+    {
+      "name": "fr_real_tui_overlay_translates_panel_chrome",
+      "catalog": {
+        "language": "fr",
+        "use_bundled": true
+      },
+      "state": {
+        "transcript_entries": 2,
+        "modal": "help"
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "labels": [
+          {
+            "key": "hubs.agentControls.transcriptTitle",
+            "fallback": "Transcript",
+            "value": "Transcription en direct"
+          },
+          {
+            "key": "help.quickHelp",
+            "fallback": "Help",
+            "value": "? aide rapide"
+          },
+          {
+            "key": "help.hotkeys",
+            "fallback": "Hermes keyboard shortcuts",
+            "value": "Raccourcis"
+          },
+          {
+            "key": "help.commonCommands",
+            "fallback": "Slash commands",
+            "value": "Commandes courantes"
+          },
+          {
+            "key": "pickers.session.title",
+            "fallback": "Session Picker",
+            "value": "Sessions"
+          },
+          {
+            "key": "prompt.approval.once",
+            "fallback": "Approve once",
+            "value": "Autoriser une fois"
+          },
+          {
+            "key": "tui.panel.context",
+            "fallback": "Context",
+            "value": "Context"
+          },
+          {
+            "key": "tui.hint.keybindings",
+            "fallback": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel",
+            "value": "Enter send · Ctrl+K palette · Ctrl+T theme · Ctrl+B sidebar · Esc cancel"
+          }
+        ],
+        "frame_contains": [
+          "Transcription en direct  2",
+          "? aide rapide",
+          "Raccourcis",
+          "Commandes courantes"
+        ],
+        "frame_not_contains": [
+          "Hermes keyboard shortcuts",
+          "Slash commands"
+        ],
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "zh_hant_real_tui_overlay_normalizes_script_subtag",
+      "catalog": {
+        "language": "zh-Hant-TW",
+        "use_bundled": true
+      },
+      "state": {
+        "transcript_entries": 1,
+        "modal": "approval"
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "zh-hant",
+        "labels": [
+          {
+            "key": "hubs.agentControls.transcriptTitle",
+            "fallback": "Transcript",
+            "value": "即時對話記錄"
+          },
+          {
+            "key": "prompt.approval.title",
+            "fallback": "Approval Required",
+            "value": "\u26a0 需要批准"
+          },
+          {
+            "key": "prompt.approval.once",
+            "fallback": "Approve once",
+            "value": "允許一次"
+          },
+          {
+            "key": "prompt.approval.session",
+            "fallback": "Approve session",
+            "value": "本工作階段允許"
+          },
+          {
+            "key": "prompt.approval.always",
+            "fallback": "Always allow",
+            "value": "一律允許"
+          },
+          {
+            "key": "prompt.approval.deny",
+            "fallback": "Deny",
+            "value": "拒絕"
+          }
+        ],
+        "frame_contains": [
+          "即時對話記錄  1",
+          "\u26a0 需要批准",
+          "[1] 允許一次",
+          "[2] 本工作階段允許",
+          "[3] 拒絕"
+        ],
+        "frame_not_contains": [
+          "Approval Required",
+          "[1] Approve once",
+          " Transcript  1 "
+        ],
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "missing_key_falls_back_to_english_chrome",
+      "catalog": {
+        "language": "fr",
+        "profile_yaml": "tui.status.ready: \"Prêt\"\n"
+      },
+      "state": {
+        "transcript_entries": 2,
+        "modal": "sessionPicker"
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "labels": [
+          {
+            "key": "hubs.agentControls.transcriptTitle",
+            "fallback": "Transcript",
+            "value": "Transcript"
+          },
+          {
+            "key": "pickers.session.title",
+            "fallback": "Session Picker",
+            "value": "Session Picker"
+          },
+          {
+            "key": "help.quickHelp",
+            "fallback": "Help",
+            "value": "Help"
+          },
+          {
+            "key": "tui.panel.compose",
+            "fallback": "Compose",
+            "value": "Compose"
+          }
+        ],
+        "frame_contains": [
+          " Transcript  2 ",
+          " Session Picker ",
+          " Context ",
+          " Compose "
+        ],
+        "frame_not_contains": [
+          "Transcription en direct"
+        ],
+        "frame_changed": false
+      }
+    },
+    {
+      "name": "ansi_osc_escapes_stripped_from_approval_title",
+      "catalog": {
+        "language": "fr",
+        "profile_tui_yaml": "prompt.approval.title: \"ok \\u001B[31m \\u001B]0;t\\u0007 red\"\n"
+      },
+      "state": {
+        "transcript_entries": 1,
+        "modal": "approval"
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "labels": [
+          {
+            "key": "prompt.approval.title",
+            "fallback": "Approval Required",
+            "value": "ok [31m ]0;t red"
+          }
+        ],
+        "frame_contains": [
+          "ok [31m ]0;t red"
+        ],
+        "frame_not_contains": [
+          "\u001b",
+          "\u0007"
+        ],
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "bidi_overrides_stripped_from_transcript_title",
+      "catalog": {
+        "language": "fr",
+        "profile_tui_yaml": "hubs.agentControls.transcriptTitle: \"\\u202Ered\\u202C \\u2066left\\u2069 \\u200Ftail\"\n"
+      },
+      "state": {
+        "transcript_entries": 2,
+        "modal": null
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "labels": [
+          {
+            "key": "hubs.agentControls.transcriptTitle",
+            "fallback": "Transcript",
+            "value": "red left tail"
+          }
+        ],
+        "frame_contains": [
+          "red left tail  2"
+        ],
+        "frame_not_contains": [
+          "\u202e",
+          "\u202c",
+          "\u2066",
+          "\u2069",
+          "\u200f"
+        ],
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "control_chars_stripped_from_slash_popup_title",
+      "catalog": {
+        "language": "fr",
+        "profile_tui_yaml": "tui.panel.commands: \"one\\u0000two\\tthree\\nfour\\u007Ffive\"\n"
+      },
+      "state": {
+        "transcript_entries": 1,
+        "modal": null,
+        "slash_suggestions": true
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "labels": [
+          {
+            "key": "tui.panel.commands",
+            "fallback": "Commands",
+            "value": "onetwothreefourfive"
+          }
+        ],
+        "frame_contains": [
+          "onetwothreefourfive"
+        ],
+        "frame_not_contains": [
+          "\u0000",
+          "\u007f"
+        ],
+        "frame_changed": true
+      }
+    },
+    {
+      "name": "profile_overlay_overrides_bundled_tui_overlay",
+      "catalog": {
+        "language": "fr",
+        "use_bundled": true,
+        "profile_tui_yaml": "prompt.approval.title: \"Priorité du profil\"\nhubs.agentControls.transcriptTitle: \"Journal du profil\"\ntui.panel.context: \"Contexte du profil\"\n"
+      },
+      "state": {
+        "transcript_entries": 2,
+        "modal": "approval"
+      },
+      "frame": {
+        "width": 100,
+        "height": 30
+      },
+      "expected": {
+        "catalog_attached": true,
+        "language": "fr",
+        "labels": [
+          {
+            "key": "hubs.agentControls.transcriptTitle",
+            "fallback": "Transcript",
+            "value": "Journal du profil"
+          },
+          {
+            "key": "prompt.approval.title",
+            "fallback": "Approval Required",
+            "value": "Priorité du profil"
+          },
+          {
+            "key": "tui.panel.context",
+            "fallback": "Context",
+            "value": "Contexte du profil"
+          },
+          {
+            "key": "prompt.approval.once",
+            "fallback": "Approve once",
+            "value": "Autoriser une fois"
+          }
+        ],
+        "frame_contains": [
+          "Journal du profil  2",
+          "Priorité du profil",
+          "Contexte du profil",
+          "[1] Autoriser une fois"
+        ],
+        "frame_not_contains": [
+          "Transcription en direct",
+          "\u26a0 approbation requise",
+          " Context "
+        ],
+        "frame_changed": true
+      }
+    }
+  ]
+}

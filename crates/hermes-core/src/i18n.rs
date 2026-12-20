@@ -51,6 +51,46 @@ impl I18nCatalog {
         })
     }
 
+    /// Load a layered catalog for `language`, additionally merging the bundled
+    /// and profile `<lang>.tui.yaml` overlay catalogs on top of the layers used
+    /// by [`I18nCatalog::load`].  Profile overlays always win.
+    ///
+    /// The merged entry count of the largest checked-in combination (bundled
+    /// `en.yaml` plus `<lang>.yaml` plus `<lang>.tui.yaml`) stays well below
+    /// [`MAX_LOCALE_ENTRIES`], leaving ample headroom.
+    pub fn load_with_tui_overlay(
+        home: &HermesHome,
+        bundled_locales_dir: Option<&Path>,
+        language: &str,
+    ) -> HermesResult<Self> {
+        let lang = normalize_language(language);
+        let mut entries = BTreeMap::new();
+
+        if let Some(dir) = bundled_locales_dir {
+            merge_yaml_if_exists(&dir.join("en.yaml"), &mut entries)?;
+            if lang != "en" {
+                merge_yaml_if_exists(&dir.join(format!("{lang}.yaml")), &mut entries)?;
+                merge_yaml_if_exists(&dir.join(format!("{lang}.tui.yaml")), &mut entries)?;
+            }
+        }
+        merge_yaml_if_exists(&home.locales_dir().join("en.yaml"), &mut entries)?;
+        if lang != "en" {
+            merge_yaml_if_exists(
+                &home.locales_dir().join(format!("{lang}.yaml")),
+                &mut entries,
+            )?;
+            merge_yaml_if_exists(
+                &home.locales_dir().join(format!("{lang}.tui.yaml")),
+                &mut entries,
+            )?;
+        }
+
+        Ok(Self {
+            language: lang,
+            entries,
+        })
+    }
+
     /// Active normalized language code.
     pub fn language(&self) -> &str {
         &self.language
@@ -76,7 +116,8 @@ impl I18nCatalog {
     }
 }
 
-/// Normalize a language identifier (e.g. `fr_FR.UTF-8` -> `fr`, `zh_CN` -> `zh-CN`).
+/// Normalize a language identifier (e.g. `fr_FR.UTF-8` -> `fr`, `zh_CN` ->
+/// `zh-CN`, `zh-Hant-TW` -> `zh-hant`).
 /// Rejects path traversal or non-ASCII tags by falling back to `"en"`.
 pub fn normalize_language(raw: &str) -> String {
     let cleaned = raw
@@ -91,11 +132,13 @@ pub fn normalize_language(raw: &str) -> String {
     if cleaned.eq_ignore_ascii_case("zh-cn") {
         return "zh-CN".to_owned();
     }
-    let primary = cleaned
-        .split('-')
-        .next()
-        .unwrap_or("en")
-        .to_ascii_lowercase();
+    let mut subtags = cleaned.split('-');
+    let primary = subtags.next().unwrap_or("en").to_ascii_lowercase();
+    // Traditional-Chinese tags keep their `Hant` script subtag so they resolve
+    // to `locales/zh-hant.yaml` and `locales/zh-hant.tui.yaml`.
+    if primary == "zh" && subtags.any(|tag| tag.eq_ignore_ascii_case("hant")) {
+        return "zh-hant".to_owned();
+    }
     if (2..=8).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic()) {
         primary
     } else {
@@ -329,5 +372,100 @@ mod tests {
             Err(HermesError::Security(_))
         ));
         assert_eq!(out.len(), MAX_LOCALE_ENTRIES);
+    }
+
+    #[test]
+    fn normalize_language_preserves_zh_hant() {
+        for raw in [
+            "zh-hant",
+            "zh_Hant",
+            "zh-Hant-TW",
+            "ZH-HANT",
+            "zh-Hant-x-tw",
+        ] {
+            assert_eq!(normalize_language(raw), "zh-hant", "raw tag {raw:?}");
+        }
+        // Existing mappings and protections stay intact.
+        assert_eq!(normalize_language("zh-cn"), "zh-CN");
+        assert_eq!(normalize_language("zh_CN"), "zh-CN");
+        assert_eq!(normalize_language("zh"), "zh");
+        assert_eq!(normalize_language("zh-TW"), "zh");
+        assert_eq!(normalize_language("zh-tw.UTF-8"), "zh");
+        assert_eq!(normalize_language("fr_FR.UTF-8"), "fr");
+        assert_eq!(normalize_language(""), "en");
+        assert_eq!(normalize_language("  "), "en");
+        assert_eq!(normalize_language("../../etc/passwd"), "en");
+        assert_eq!(normalize_language("日本語"), "en");
+        assert_eq!(normalize_language("zh-漢字"), "zh");
+    }
+
+    #[test]
+    fn load_with_tui_overlay_loads_all_17_base_and_16_tui_overlays() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+
+        let mut base_names: Vec<String> = std::fs::read_dir(&bundled)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml"))
+                    && !name.ends_with(".tui.yaml")
+            })
+            .collect();
+        base_names.sort();
+        let mut tui_names: Vec<String> = std::fs::read_dir(&bundled)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tui.yaml"))
+            .collect();
+        tui_names.sort();
+
+        assert_eq!(base_names.len(), 17, "bundled base locales: {base_names:?}");
+        assert_eq!(tui_names.len(), 16, "bundled TUI overlays: {tui_names:?}");
+        assert!(base_names.contains(&"en.yaml".to_owned()));
+        assert!(base_names.contains(&"zh-hant.yaml".to_owned()));
+        assert!(tui_names.contains(&"zh-hant.tui.yaml".to_owned()));
+
+        // Every base locale and every TUI overlay language must load cleanly;
+        // a successful load also proves the merged catalogs stay below
+        // MAX_LOCALE_ENTRIES, which flatten_yaml enforces.
+        for name in base_names.iter().chain(tui_names.iter()) {
+            let language = name
+                .strip_suffix(".tui.yaml")
+                .or_else(|| name.strip_suffix(".yaml"))
+                .unwrap_or_default();
+            let first = I18nCatalog::load_with_tui_overlay(&home, Some(&bundled), language)
+                .unwrap_or_else(|err| panic!("{name} must load: {err}"));
+            let second = I18nCatalog::load_with_tui_overlay(&home, Some(&bundled), language)
+                .unwrap_or_else(|err| panic!("{name} must reload: {err}"));
+            assert_eq!(first.language(), language, "{name}");
+            assert_eq!(first.language(), second.language(), "{name}");
+            assert_eq!(
+                first.get("prompt.approval.title"),
+                second.get("prompt.approval.title"),
+                "{name}"
+            );
+        }
+
+        // Real overlay keys resolve through the layered load.
+        let fr = I18nCatalog::load_with_tui_overlay(&home, Some(&bundled), "fr").unwrap();
+        assert_eq!(fr.language(), "fr");
+        assert_eq!(
+            fr.get("prompt.approval.title"),
+            Some("⚠ approbation requise")
+        );
+        assert_eq!(fr.get("pickers.session.title"), Some("Sessions"));
+
+        // Script subtags normalize before resolving overlay file names.
+        let zh = I18nCatalog::load_with_tui_overlay(&home, Some(&bundled), "zh-Hant-TW").unwrap();
+        assert_eq!(zh.language(), "zh-hant");
+        assert_eq!(zh.get("prompt.approval.title"), Some("⚠ 需要批准"));
+        assert_eq!(zh.get("pickers.session.title"), Some("工作階段"));
     }
 }

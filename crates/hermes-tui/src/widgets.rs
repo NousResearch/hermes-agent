@@ -41,6 +41,61 @@ pub const MAX_SESSION_ROWS: usize = 8;
 /// Maximum reasoning lines rendered from one collapsed block when expanded.
 const MAX_REASONING_LINES: usize = 12;
 
+/// Localized replacement labels for translated panel and modal chrome.
+///
+/// The frame compositor builds one set per rendered frame whenever the
+/// application state carries an attached [`hermes_core::I18nCatalog`]; every
+/// value is sanitized before it reaches this struct, and `None` renders every
+/// label with its default English text.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TuiLabels {
+    /// `tui.hint.keybindings` — persistent keybinding hint bar.
+    pub(crate) hint: String,
+    /// `hubs.agentControls.transcriptTitle` — transcript panel title.
+    pub(crate) transcript_title: String,
+    /// `tui.panel.context` — context sidebar title.
+    pub(crate) context_title: String,
+    /// `tui.panel.compose` — composer panel title.
+    pub(crate) compose_title: String,
+    /// `tui.panel.commands` — slash popup title.
+    pub(crate) commands_title: String,
+    /// `prompt.approval.title` — approval modal title.
+    pub(crate) approval_title: String,
+    /// `tui.modal.commandPalette` — command palette title.
+    pub(crate) palette_title: String,
+    /// `pickers.session.title` — session picker title.
+    pub(crate) session_picker_title: String,
+    /// `help.quickHelp` — help modal title.
+    pub(crate) help_title: String,
+    /// `prompt.approval.once` — approval choice label.
+    pub(crate) approval_once: String,
+    /// `prompt.approval.session` — approval choice label.
+    pub(crate) approval_session: String,
+    /// `prompt.approval.always` — approval choice label.
+    pub(crate) approval_always: String,
+    /// `prompt.approval.deny` — approval choice label.
+    pub(crate) approval_deny: String,
+    /// `help.hotkeys` — help modal keyboard shortcut heading.
+    pub(crate) help_hotkeys: String,
+    /// `help.commonCommands` — help modal slash command heading.
+    pub(crate) help_common_commands: String,
+}
+
+impl TuiLabels {
+    /// Approval choice labels in `once`, `session`, `always`, `deny` order.
+    ///
+    /// The approval modal offers three of the four translated choices, keeping
+    /// its `[1]` / `[2]` / `[3]` keyboard mapping identical in every language.
+    pub(crate) fn approval_choices(&self) -> [&str; 4] {
+        [
+            self.approval_once.as_str(),
+            self.approval_session.as_str(),
+            self.approval_always.as_str(),
+            self.approval_deny.as_str(),
+        ]
+    }
+}
+
 /// A compact, renderer-owned view of the application state.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
@@ -1138,8 +1193,13 @@ pub(crate) fn slash_popup_lines(
         .collect()
 }
 
-/// Build approval modal content.
-pub(crate) fn approval_modal_lines(view: &UiView, palette: &Palette) -> Vec<Line<'static>> {
+/// Build approval modal content, translating the choice labels when a
+/// localized label set is attached.
+pub(crate) fn approval_modal_lines(
+    view: &UiView,
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) -> Vec<Line<'static>> {
     let mut header = vec![Span::styled(
         "⚠  Approval required",
         Style::default()
@@ -1183,10 +1243,14 @@ pub(crate) fn approval_modal_lines(view: &UiView, palette: &Palette) -> Vec<Line
     lines.push(Line::from(""));
 
     let selected = view.approval_selected.min(DEFAULT_APPROVAL_SELECTION);
+    let [once, session, _always, deny] = labels.map_or(
+        ["Approve once", "Approve session", "Always allow", "Deny"],
+        TuiLabels::approval_choices,
+    );
     let choices = [
-        ("[1] Approve once", palette.ok),
-        ("[2] Approve session", palette.info),
-        ("[3] Deny", palette.danger),
+        (format!("[1] {once}"), palette.ok),
+        (format!("[2] {session}"), palette.info),
+        (format!("[3] {deny}"), palette.danger),
     ];
     let mut choice_spans = Vec::with_capacity(5);
     for (index, (label, color)) in choices.into_iter().enumerate() {
@@ -1402,13 +1466,18 @@ pub(crate) fn session_picker_lines(view: &UiView, palette: &Palette) -> Vec<Line
 }
 
 /// Build the help modal content covering keyboard shortcuts and every entry in
-/// [`SLASH_COMMANDS`].
-pub(crate) fn help_modal_lines(palette: &Palette) -> Vec<Line<'static>> {
+/// [`SLASH_COMMANDS`], translating the section headings when a localized label
+/// set is attached.
+pub(crate) fn help_modal_lines(
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) -> Vec<Line<'static>> {
     let heading = Style::default()
         .fg(palette.accent_primary)
         .add_modifier(Modifier::BOLD);
     let secondary = Style::default().fg(palette.text_secondary);
-    let mut lines = vec![Line::styled("Hermes keyboard shortcuts", heading)];
+    let hotkeys = labels.map_or("Hermes keyboard shortcuts", |l| l.help_hotkeys.as_str());
+    let mut lines = vec![Line::styled(hotkeys.to_owned(), heading)];
     for ((left_key, left_action), (right_key, right_action)) in [
         (("Enter", "send prompt"), ("Ctrl+K", "command palette")),
         (("Ctrl+N", "new session"), ("Ctrl+S", "switch session")),
@@ -1425,7 +1494,8 @@ pub(crate) fn help_modal_lines(palette: &Palette) -> Vec<Line<'static>> {
         ]));
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled("Slash commands", heading));
+    let commands = labels.map_or("Slash commands", |l| l.help_common_commands.as_str());
+    lines.push(Line::styled(commands.to_owned(), heading));
     for pair in SLASH_COMMANDS.chunks(2) {
         let mut spans = Vec::with_capacity(5);
         for (column, command) in pair.iter().enumerate() {

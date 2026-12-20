@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use crate::state::{AppState, TuiState};
 use crate::theme::Palette;
 use crate::widgets::{
-    ModalView, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, UiView, approval_modal_lines,
+    ModalView, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, TuiLabels, UiView, approval_modal_lines,
     command_palette_lines, composer_line, header_line, help_modal_lines, hint_line, palette_for,
     session_picker_lines, sidebar_lines, slash_popup_lines, transcript_lines, welcome_lines,
 };
@@ -29,14 +29,38 @@ const HINT_FALLBACK: &str =
 /// The header is always exactly one line, the composer and keybinding hint are
 /// pinned to the bottom, and the transcript owns the remaining vertical space.
 /// A context sidebar appears only on wide terminals and only when the
-/// application state requests it.
+/// application state requests it.  Panel and modal chrome is translated
+/// through the attached catalog when one is present; without a catalog every
+/// label renders its default English text.
 pub fn render(frame: &mut Frame<'_>, state: &AppState) {
     let view = UiView::from_state(state);
-    if state.i18n.is_some() {
-        let hint = render_translated_label(state, HINT_KEY, HINT_FALLBACK);
-        render_view_with_hint(frame, &view, Some(&hint));
-    } else {
-        render_view_with_hint(frame, &view, None);
+    let labels = state.i18n.is_some().then(|| localized_labels(state));
+    render_view_with_labels(frame, &view, labels.as_ref());
+}
+
+/// Build the localized chrome label set from the catalog attached to `state`.
+///
+/// Every value flows through [`render_translated_label`], so translated panel
+/// and modal chrome is stripped of terminal control and bidi formatting
+/// characters before it reaches the compositor.
+fn localized_labels(state: &AppState) -> TuiLabels {
+    let label = |key: &str, fallback: &str| render_translated_label(state, key, fallback);
+    TuiLabels {
+        hint: label(HINT_KEY, HINT_FALLBACK),
+        transcript_title: label("hubs.agentControls.transcriptTitle", "Transcript"),
+        context_title: label("tui.panel.context", "Context"),
+        compose_title: label("tui.panel.compose", "Compose"),
+        commands_title: label("tui.panel.commands", "Commands"),
+        approval_title: label("prompt.approval.title", "Approval Required"),
+        palette_title: label("tui.modal.commandPalette", "Command Palette"),
+        session_picker_title: label("pickers.session.title", "Session Picker"),
+        help_title: label("help.quickHelp", "Help"),
+        approval_once: label("prompt.approval.once", "Approve once"),
+        approval_session: label("prompt.approval.session", "Approve session"),
+        approval_always: label("prompt.approval.always", "Always allow"),
+        approval_deny: label("prompt.approval.deny", "Deny"),
+        help_hotkeys: label("help.hotkeys", "Hermes keyboard shortcuts"),
+        help_common_commands: label("help.commonCommands", "Slash commands"),
     }
 }
 
@@ -54,10 +78,14 @@ pub fn render_translated_label(state: &TuiState, key: &str, fallback: &str) -> S
 /// every visual state without reaching into the sibling-owned state module.
 #[cfg(test)]
 pub(crate) fn render_view(frame: &mut Frame<'_>, view: &UiView) {
-    render_view_with_hint(frame, view, None);
+    render_view_with_labels(frame, view, None);
 }
 
-fn render_view_with_hint(frame: &mut Frame<'_>, view: &UiView, hint_override: Option<&str>) {
+/// Render a projected view with optional localized chrome labels.
+///
+/// `None` renders every panel, modal, and hint label with its default English
+/// text, byte-identical to an unlocalized frame.
+fn render_view_with_labels(frame: &mut Frame<'_>, view: &UiView, labels: Option<&TuiLabels>) {
     let palette = palette_for(view);
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
@@ -78,12 +106,12 @@ fn render_view_with_hint(frame: &mut Frame<'_>, view: &UiView, hint_override: Op
     .split(area);
 
     render_header(frame, rows[0], view, &palette);
-    render_body(frame, rows[1], view, &palette);
-    render_composer(frame, rows[2], view, &palette);
-    let hint = hint_override.map_or_else(
+    render_body(frame, rows[1], view, &palette, labels);
+    render_composer(frame, rows[2], view, &palette, labels);
+    let hint = labels.map_or_else(
         || hint_line(&palette),
-        |text| {
-            Line::styled(text.to_owned(), Style::default().fg(palette.text_muted))
+        |labels| {
+            Line::styled(labels.hint.clone(), Style::default().fg(palette.text_muted))
                 .alignment(Alignment::Center)
         },
     );
@@ -95,9 +123,14 @@ fn render_view_with_hint(frame: &mut Frame<'_>, view: &UiView, hint_override: Op
     );
 
     if view.modal.is_none() {
-        render_slash_popup(frame, rows[1], view, &palette);
+        render_slash_popup(frame, rows[1], view, &palette, labels);
     }
-    render_modal(frame, area, view, &palette);
+    render_modal(frame, area, view, &palette, labels);
+}
+
+/// Wrap a panel or modal title in the single-space padding used by blocks.
+fn padded_title(title: &str) -> String {
+    format!(" {title} ")
 }
 
 fn render_header(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Palette) {
@@ -107,7 +140,13 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Pal
     );
 }
 
-fn render_body(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Palette) {
+fn render_body(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &UiView,
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) {
     if area.height == 0 || area.width == 0 {
         return;
     }
@@ -122,19 +161,26 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Palet
             Constraint::Length(SIDEBAR_WIDTH),
         ])
         .split(area);
-        render_transcript(frame, columns[0], view, palette);
-        render_sidebar(frame, columns[2], view, palette);
+        render_transcript(frame, columns[0], view, palette, labels);
+        render_sidebar(frame, columns[2], view, palette, labels);
     } else {
-        render_transcript(frame, area, view, palette);
+        render_transcript(frame, area, view, palette, labels);
     }
 }
 
-fn render_transcript(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Palette) {
+fn render_transcript(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &UiView,
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) {
     let count = view.transcript.len();
+    let title_text = labels.map_or("Transcript", |l| l.transcript_title.as_str());
     let title = if count == 0 {
-        " Transcript ".to_owned()
+        padded_title(title_text)
     } else {
-        format!(" Transcript  {count} ")
+        format!(" {title_text}  {count} ")
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -213,14 +259,20 @@ fn render_welcome(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Pa
     );
 }
 
-fn render_sidebar(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Palette) {
+fn render_sidebar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &UiView,
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(palette.border_subtle))
         .style(Style::default().bg(palette.canvas))
         .title(Line::from(Span::styled(
-            " Context ",
+            padded_title(labels.map_or("Context", |l| l.context_title.as_str())),
             Style::default()
                 .fg(palette.text_secondary)
                 .add_modifier(Modifier::BOLD),
@@ -238,14 +290,20 @@ fn render_sidebar(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Pa
     );
 }
 
-fn render_composer(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Palette) {
+fn render_composer(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &UiView,
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(palette.accent_primary))
         .style(Style::default().bg(palette.surface))
         .title(Line::from(Span::styled(
-            " Compose ",
+            padded_title(labels.map_or("Compose", |l| l.compose_title.as_str())),
             Style::default()
                 .fg(palette.accent_primary)
                 .add_modifier(Modifier::BOLD),
@@ -262,7 +320,13 @@ fn render_composer(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &P
     );
 }
 
-fn render_slash_popup(frame: &mut Frame<'_>, body: Rect, view: &UiView, palette: &Palette) {
+fn render_slash_popup(
+    frame: &mut Frame<'_>,
+    body: Rect,
+    view: &UiView,
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) {
     if view.slash_suggestions.is_empty() || body.width < 30 || body.height < 6 {
         return;
     }
@@ -284,7 +348,7 @@ fn render_slash_popup(frame: &mut Frame<'_>, body: Rect, view: &UiView, palette:
         .border_style(Style::default().fg(palette.accent_primary))
         .style(Style::default().bg(palette.elevated))
         .title(Line::from(Span::styled(
-            " Commands ",
+            padded_title(labels.map_or("Commands", |l| l.commands_title.as_str())),
             Style::default()
                 .fg(palette.accent_primary)
                 .add_modifier(Modifier::BOLD),
@@ -302,30 +366,41 @@ fn render_slash_popup(frame: &mut Frame<'_>, body: Rect, view: &UiView, palette:
     );
 }
 
-fn render_modal(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Palette) {
+fn render_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &UiView,
+    palette: &Palette,
+    labels: Option<&TuiLabels>,
+) {
     let Some(modal) = view.modal else {
         return;
     };
     let (title, width, height, lines) = match modal {
         ModalView::Approval => (
-            " Approval Required ",
+            padded_title(labels.map_or("Approval Required", |l| l.approval_title.as_str())),
             72,
             12,
-            approval_modal_lines(view, palette),
+            approval_modal_lines(view, palette, labels),
         ),
         ModalView::CommandPalette => (
-            " Command Palette ",
+            padded_title(labels.map_or("Command Palette", |l| l.palette_title.as_str())),
             74,
             20,
             command_palette_lines(view, palette),
         ),
         ModalView::SessionPicker => (
-            " Session Picker ",
+            padded_title(labels.map_or("Session Picker", |l| l.session_picker_title.as_str())),
             68,
             18,
             session_picker_lines(view, palette),
         ),
-        ModalView::Help => (" Help ", 66, 20, help_modal_lines(palette)),
+        ModalView::Help => (
+            padded_title(labels.map_or("Help", |l| l.help_title.as_str())),
+            66,
+            20,
+            help_modal_lines(palette, labels),
+        ),
     };
     let modal_area = centered_rect(area, width, height);
     if modal_area.width < 4 || modal_area.height < 3 {
@@ -337,7 +412,7 @@ fn render_modal(frame: &mut Frame<'_>, area: Rect, view: &UiView, palette: &Pale
         .border_style(Style::default().fg(palette.accent_primary))
         .style(Style::default().bg(palette.elevated))
         .title(Line::from(Span::styled(
-            title.to_owned(),
+            title,
             Style::default()
                 .fg(palette.accent_primary)
                 .add_modifier(Modifier::BOLD),
@@ -382,11 +457,14 @@ fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use hermes_core::{HermesHome, I18nCatalog, SessionId, ThemeName};
+    use hermes_security::approval::RiskLevel;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use time::OffsetDateTime;
 
     use super::*;
+    use crate::state::{ModalKind, TranscriptEntry};
 
     fn test_state() -> AppState {
         AppState::new(
@@ -405,6 +483,14 @@ mod tests {
         home.ensure_layout().unwrap();
         std::fs::write(home.locales_dir().join("fr.yaml"), yaml).unwrap();
         I18nCatalog::load(&home, None, "fr").unwrap()
+    }
+
+    fn load_tui_overlay_catalog(yaml: &str) -> I18nCatalog {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        std::fs::write(home.locales_dir().join("fr.tui.yaml"), yaml).unwrap();
+        I18nCatalog::load_with_tui_overlay(&home, None, "fr").unwrap()
     }
 
     fn load_test_catalog() -> I18nCatalog {
@@ -450,6 +536,59 @@ mod tests {
         assert_eq!(
             render_translated_label(&state, "tui.status.missing", "Fallback"),
             "Fallback"
+        );
+    }
+
+    #[test]
+    fn render_translates_panel_and_modal_chrome_when_catalog_attached() {
+        let (width, height) = (100, 30);
+        let mut state = test_state();
+        state.transcript.push(TranscriptEntry::User {
+            content: "fixture prompt".to_owned(),
+            timestamp: OffsetDateTime::UNIX_EPOCH,
+        });
+        state.modal = ModalKind::Approval {
+            call_id: "call-1".to_owned(),
+            tool: "fixture-tool".to_owned(),
+            command: "fixture --command".to_owned(),
+            risk: RiskLevel::High,
+            reason: "fixture reason".to_owned(),
+            selected: 0,
+        };
+
+        let default = render_state_buffer(&state, width, height);
+        let default_text = buffer_text(&default, width, height);
+        assert!(default_text.contains(" Transcript  1 "));
+        assert!(default_text.contains(" Context "));
+        assert!(default_text.contains(" Compose "));
+        assert!(default_text.contains(" Approval Required "));
+        assert!(default_text.contains("[1] Approve once"));
+
+        let translated_state = state.clone().with_i18n_catalog(load_tui_overlay_catalog(
+            "hubs.agentControls.transcriptTitle: \"Transcription\"\n\
+                 tui.panel.context: \"Contexte\"\n\
+                 tui.panel.compose: \"Rédiger\"\n\
+                 prompt.approval.title: \"Approbation requise\"\n\
+                 prompt.approval.once: \"Autoriser une fois\"\n",
+        ));
+        let translated = render_state_buffer(&translated_state, width, height);
+        let translated_text = buffer_text(&translated, width, height);
+        assert!(
+            translated_text.contains(" Transcription  1 "),
+            "{translated_text}"
+        );
+        assert!(translated_text.contains(" Contexte "));
+        assert!(translated_text.contains(" Rédiger "));
+        assert!(translated_text.contains(" Approbation requise "));
+        assert!(translated_text.contains("[1] Autoriser une fois"));
+        assert!(!translated_text.contains(" Transcript  1 "));
+        assert!(!translated_text.contains(" Approval Required "));
+        assert!(!translated_text.contains("[1] Approve once"));
+
+        let rerendered = render_state_buffer(&translated_state, width, height);
+        assert_eq!(
+            translated.content, rerendered.content,
+            "localized frames must render byte-identically"
         );
     }
 

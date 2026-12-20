@@ -12,7 +12,7 @@ import zlib
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, _get_platform_default_hermes_home, get_default_hermes_root, get_hermes_home,
@@ -25,6 +25,7 @@ from sqlite_support import RETIRED_GENERATION_DIR_SUFFIX, is_zeroed_sqlite_file
 from agent.provider_media import GENERATED_SUBDIR
 from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_parts
 from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
+from hermes_cli.backup_cron_prompts import restore_cron_jobs_if_emptied
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
@@ -38,7 +39,6 @@ from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
     ExternalPlan, external_restore_roots,
-    _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,
     _default_new_file_mode,
@@ -1346,27 +1346,27 @@ def _create_quick_snapshot_locked(
     # Auto-prune. Defaults preserve historical manual /snapshot behavior; callers
     # with known high-churn safety snapshots (for example pre-update) can pass a
     # smaller keep value so large state.db copies do not accumulate indefinitely.
-    # #68805 review: skip pruning when a present DB failed to capture OR was
-    # skipped for size — either way the snapshot is incomplete and the older
-    # snapshot may contain the only recoverable database.
-    incomplete = failed_dbs or oversized_skipped
-    if not incomplete:
-        _prune_quick_snapshots(root, keep=_QUICK_DEFAULT_KEEP if keep is None else keep)
-    else:
-        if oversized_skipped:
-            print(
-                "  ⚠ Skipping snapshot prune: DB file(s) skipped for size: "
-                + ", ".join(oversized_skipped)
-            )
-            logger.warning(
-                "Quick snapshot skipped oversized DB file(s): %s",
-                ", ".join(oversized_skipped),
-            )
+    # #68805 review: skip pruning completely when a present DB failed to capture.
+    # When DB(s) were skipped only for max_file_size (oversized_skipped), keep
+    # logging the warning and pass preserve_files so _prune_quick_snapshots
+    # spares the newest snapshot that still holds each omitted DB without
+    # disabling pruning of older oversized snapshots.
+    if oversized_skipped:
         logger.warning(
-            "Skipping snapshot prune because %d DB(s) failed to capture "
-            "and/or %d were oversized — preserving older snapshots as "
-            "recovery source",
-            len(failed_dbs), len(oversized_skipped),
+            "Quick snapshot skipped oversized DB file(s): %s",
+            ", ".join(oversized_skipped),
+        )
+    if not failed_dbs:
+        _prune_quick_snapshots(
+            root,
+            keep=_QUICK_DEFAULT_KEEP if keep is None else keep,
+            preserve_files=oversized_skipped,
+        )
+    else:
+        logger.warning(
+            "Skipping snapshot prune because %d DB(s) failed to capture — "
+            "preserving older snapshots as recovery source",
+            len(failed_dbs),
         )
 
     logger.info(
@@ -1532,82 +1532,6 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
 
     logger.info("Restored %d files from snapshot %s", restored, snapshot_id)
     return restored > 0 and not auth_restore_failed
-
-
-def restore_cron_jobs_if_emptied(
-    snapshot_id: str,
-    hermes_home: Optional[Path] = None,
-) -> Optional[dict[str, Any]]:
-    """Safety net for silent cron-job loss across ``hermes update``.
-
-    Config-version migrations have been observed to leave ``cron/jobs.json``
-    valid-but-empty after an update, silently dropping every scheduled job
-    (issue #34600). The desktop scheduler can also overwrite the file with its
-    own small set of internally-tracked crons, causing partial loss (issue
-    #52144).
-
-    This compares the *current* job count against the pre-update snapshot. If
-    the live file now has **fewer** jobs than the snapshot, the snapshot copy
-    of ``cron/jobs.json`` is restored in place.
-
-    The check is deliberately conservative — it only ever restores when there
-    is unambiguous evidence of loss (snapshot had more jobs than live file),
-    so a user who genuinely deleted jobs during/after the update is never
-    second-guessed, and an unreadable live file (count ``None``) is left
-    untouched so real corruption still surfaces.
-
-    Args:
-        snapshot_id: The pre-update quick-snapshot id (from
-            :func:`create_quick_snapshot`).
-        hermes_home: Override for the Hermes home directory (tests).
-
-    Returns:
-        ``None`` when no action was taken (the common, healthy path). On a
-        successful restore, a dict ``{"restored": True, "job_count": N,
-        "snapshot_id": ...}`` so the caller can warn the user.
-    """
-    if not snapshot_id:
-        return None
-
-    home = hermes_home or get_hermes_home()
-    live_path = home / _CRON_JOBS_REL
-
-    live_count = _count_cron_jobs(live_path)
-    # ``None`` (missing or unparseable) is intentionally left alone — that's a
-    # different failure mode the user should see rather than have papered over.
-    if live_count is None:
-        return None
-
-    snap_path = _quick_snapshot_root(home) / snapshot_id / _CRON_JOBS_REL
-    snap_count = _count_cron_jobs(snap_path)
-    if not snap_count:  # None or 0 — nothing worth restoring
-        return None
-
-    # Restore when live has FEWER jobs than the pre-update snapshot.
-    # Catches both total loss (0 vs N) and partial loss (1 vs 19) — the
-    # desktop scheduler can overwrite jobs.json with its own small set of
-    # internally-tracked crons after an update/restart.
-    if live_count >= snap_count:
-        return None
-
-    try:
-        live_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(snap_path, live_path)
-    except (OSError, PermissionError) as exc:
-        logger.error(
-            "Cron jobs were emptied during update but auto-restore failed: %s", exc
-        )
-        return None
-
-    logger.warning(
-        "Restored %d cron job(s) from pre-update snapshot %s "
-        "(live file had %d job(s), snapshot had %d — jobs were lost during migration)",
-        snap_count,
-        snapshot_id,
-        live_count,
-        snap_count,
-    )
-    return {"restored": True, "job_count": snap_count, "snapshot_id": snapshot_id}
 
 
 def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
@@ -1856,8 +1780,20 @@ def restore_cron_jobs_all_profiles(
     return restored
 
 
-def _prune_quick_snapshots(root: Path, keep: int = _QUICK_DEFAULT_KEEP) -> int:
-    """Remove oldest quick snapshots beyond the keep limit. Returns count deleted."""
+def _prune_quick_snapshots(
+    root: Path,
+    keep: int = _QUICK_DEFAULT_KEEP,
+    *,
+    preserve_files: Sequence[str] = (),
+) -> int:
+    """Remove oldest quick snapshots beyond the keep limit. Returns count deleted.
+
+    When ``preserve_files`` names relative paths omitted from the newest
+    snapshot (for example oversized DBs skipped by ``max_file_size``), the
+    newest existing snapshot that still holds each omitted file is spared so a
+    capped snapshot never evicts the sole complete recovery copy (#68805),
+    while older snapshots that also lack those files are pruned normally.
+    """
     if not root.exists():
         return 0
 
@@ -1871,8 +1807,26 @@ def _prune_quick_snapshots(root: Path, keep: int = _QUICK_DEFAULT_KEEP) -> int:
         reverse=True,
     )
 
+    kept = dirs[:keep]
+    candidates = dirs[keep:]
+    if preserve_files and candidates:
+        uncovered = {
+            rel for rel in preserve_files
+            if not any((d / rel).is_file() for d in kept)
+        }
+        if uncovered:
+            protected: set[Path] = set()
+            for d in candidates:
+                if not uncovered:
+                    break
+                hits = {rel for rel in uncovered if (d / rel).is_file()}
+                if hits:
+                    protected.add(d)
+                    uncovered -= hits
+            candidates = [d for d in candidates if d not in protected]
+
     deleted = 0
-    for d in dirs[keep:]:
+    for d in candidates:
         try:
             shutil.rmtree(d)
             deleted += 1

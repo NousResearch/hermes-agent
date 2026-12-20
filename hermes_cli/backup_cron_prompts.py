@@ -1,16 +1,17 @@
-"""Post-update cron safety net for field-level loss: restore agent-job prompts an update
-collapsed to the job name while the job count stayed the same (issue #82990).
+"""Post-update cron safety nets: restore ``cron/jobs.json`` count loss (#34600, #52144) and
+agent-job prompt degradation (#82990) from the pre-update quick snapshot.
 
-Split out of ``hermes_cli.backup`` (which owns the quick snapshots this compares against and
-the count-based net); ``backup`` names are late-imported so its patch seams
-(``_sibling_profile_homes``) hold.
+Split out of ``hermes_cli.backup`` (which owns the quick snapshots these compare against);
+``backup`` names are late-imported so its patch seams (``_sibling_profile_homes``) hold.
 """
 
 import json
 import logging
+import shutil
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_cli.backup_restore import _count_cron_jobs
 from hermes_constants import get_hermes_home
 
 # Log-record parity with the origin module.
@@ -231,3 +232,81 @@ def restore_cron_prompt_fields_all_profiles(
             result["profile"] = name
             restored.append(result)
     return restored
+
+
+def restore_cron_jobs_if_emptied(
+    snapshot_id: str,
+    hermes_home: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Safety net for silent cron-job loss across ``hermes update``.
+
+    Config-version migrations have been observed to leave ``cron/jobs.json``
+    valid-but-empty after an update, silently dropping every scheduled job
+    (issue #34600). The desktop scheduler can also overwrite the file with its
+    own small set of internally-tracked crons, causing partial loss (issue
+    #52144).
+
+    This compares the *current* job count against the pre-update snapshot. If
+    the live file now has **fewer** jobs than the snapshot, the snapshot copy
+    of ``cron/jobs.json`` is restored in place.
+
+    The check is deliberately conservative — it only ever restores when there
+    is unambiguous evidence of loss (snapshot had more jobs than live file),
+    so a user who genuinely deleted jobs during/after the update is never
+    second-guessed, and an unreadable live file (count ``None``) is left
+    untouched so real corruption still surfaces.
+
+    Args:
+        snapshot_id: The pre-update quick-snapshot id (from
+            :func:`create_quick_snapshot`).
+        hermes_home: Override for the Hermes home directory (tests).
+
+    Returns:
+        ``None`` when no action was taken (the common, healthy path). On a
+        successful restore, a dict ``{"restored": True, "job_count": N,
+        "snapshot_id": ...}`` so the caller can warn the user.
+    """
+    if not snapshot_id:
+        return None
+
+    from hermes_cli.backup import _CRON_JOBS_REL, _quick_snapshot_root
+
+    home = hermes_home or get_hermes_home()
+    live_path = home / _CRON_JOBS_REL
+
+    live_count = _count_cron_jobs(live_path)
+    # ``None`` (missing or unparseable) is intentionally left alone — that's a
+    # different failure mode the user should see rather than have papered over.
+    if live_count is None:
+        return None
+
+    snap_path = _quick_snapshot_root(home) / snapshot_id / _CRON_JOBS_REL
+    snap_count = _count_cron_jobs(snap_path)
+    if not snap_count:  # None or 0 — nothing worth restoring
+        return None
+
+    # Restore when live has FEWER jobs than the pre-update snapshot.
+    # Catches both total loss (0 vs N) and partial loss (1 vs 19) — the
+    # desktop scheduler can overwrite jobs.json with its own small set of
+    # internally-tracked crons after an update/restart.
+    if live_count >= snap_count:
+        return None
+
+    try:
+        live_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(snap_path, live_path)
+    except (OSError, PermissionError) as exc:
+        logger.error(
+            "Cron jobs were emptied during update but auto-restore failed: %s", exc
+        )
+        return None
+
+    logger.warning(
+        "Restored %d cron job(s) from pre-update snapshot %s "
+        "(live file had %d job(s), snapshot had %d — jobs were lost during migration)",
+        snap_count,
+        snapshot_id,
+        live_count,
+        snap_count,
+    )
+    return {"restored": True, "job_count": snap_count, "snapshot_id": snapshot_id}

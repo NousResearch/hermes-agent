@@ -813,13 +813,19 @@ def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
 
 def _quotes_mcp_boundary(text: str) -> bool:
     # Match the archive reader's splitlines semantics without rewriting the file.
-    if _ENVELOPE_METADATA_TAG not in text or _ENVELOPE_METADATA_TAG not in text.splitlines():
+    if _ENVELOPE_METADATA_TAG not in text:
+        return False
+    lines = text.splitlines()
+    if not any(lines[i - 1] == "" and lines[i] == _ENVELOPE_METADATA_TAG
+               for i in range(2, len(lines) - 1)):
         return False
     # Unicode line separators are legal inside JSON strings. Don't append a
     # synthetic trailer to an otherwise parseable JSON document.
     try:
-        json.loads(text)
-    except (ValueError, RecursionError):
+        json.loads(text, parse_int=str)
+    except RecursionError:
+        return False  # An inconclusive parse must not damage a valid document.
+    except ValueError:
         return True
     return False
 
@@ -866,6 +872,9 @@ def _pageable_text(content: str) -> _Pageable:
         return _Pageable(text)
     try:
         metadata = json.dumps(extras, ensure_ascii=False, indent=1, sort_keys=True, default=str)
+        # JSON already escapes C0 controls. Escape the other three line breaks
+        # recognized by splitlines so a field cannot create a standalone tag.
+        metadata = metadata.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     except (TypeError, ValueError):
         return _Pageable(text)
     return _Pageable(

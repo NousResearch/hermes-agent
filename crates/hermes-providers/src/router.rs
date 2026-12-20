@@ -525,7 +525,27 @@ fn build_fallback_chain(
     }
     let entries = fallbacks
         .iter()
-        .map(|fallback| {
+        .enumerate()
+        .map(|(index, fallback)| {
+            let provider_name = fallback.provider.trim().to_ascii_lowercase();
+            let default_credential = match provider_name.as_str() {
+                "anthropic" => Some("ANTHROPIC_API_KEY"),
+                "openai" => Some("OPENAI_API_KEY"),
+                "openrouter" => Some("OPENROUTER_API_KEY"),
+                "nous" => Some("NOUS_API_KEY"),
+                _ => None,
+            };
+            if let Some(default_credential) = default_credential {
+                let credential_name = fallback
+                    .api_key_env
+                    .as_deref()
+                    .unwrap_or(default_credential);
+                if credential_pool(secrets, credential_name).is_empty() {
+                    return Err(HermesError::Config(format!(
+                        "fallback index {index} provider '{provider_name}' requires secret '{credential_name}' to be configured"
+                    )));
+                }
+            }
             let secondary_mode = effective_secondary_api_mode(&fallback.provider, api_mode);
             let provider = build_provider(
                 &fallback.provider,
@@ -660,14 +680,33 @@ fn build_preset_provider(
     secrets: &SecretScope,
     allow_private: bool,
 ) -> HermesResult<Arc<dyn LlmProvider>> {
-    let retry = RetryConfig::default();
-    let base_url = configured_base_url(base_url, preset.default_base_url);
     let credential_name = api_key_env.unwrap_or(preset.api_key_env);
-    let credential_pool = credential_pool(secrets, credential_name);
     let reload = resolve_file_credential_reload(preset.id, credential_name, secrets, |env_key| {
         std::env::var_os(env_key)
     })?;
-    if preset.requires_api_key && credential_pool.is_empty() && reload.is_none() {
+    build_preset_provider_with_reload(
+        preset,
+        base_url,
+        credential_name,
+        api_mode,
+        credential_pool(secrets, credential_name),
+        reload,
+        allow_private,
+    )
+}
+
+fn build_preset_provider_with_reload(
+    preset: &ProviderPreset,
+    base_url: Option<&str>,
+    credential_name: &str,
+    api_mode: &str,
+    credential_pool: CredentialPool,
+    reload: Option<crate::credential_reload::FileCredentialReload>,
+    allow_private: bool,
+) -> HermesResult<Arc<dyn LlmProvider>> {
+    let retry = RetryConfig::default();
+    let base_url = configured_base_url(base_url, preset.default_base_url);
+    if preset.requires_api_key && credential_pool.is_empty() {
         return Err(HermesError::Config(format!(
             "provider '{}' requires secret '{credential_name}' to be configured",
             preset.id
@@ -1072,6 +1111,121 @@ mod tests {
         assert!(!Arc::ptr_eq(&provider, &router.primary()));
     }
 
+    #[test]
+    fn keyless_builtin_first_fallback_fails_before_keyed_second() {
+        for (provider, credential_name, configured_name) in [
+            ("anthropic", "ANTHROPIC_API_KEY", None),
+            ("openai", "OPENAI_API_KEY", None),
+            ("openrouter", "OPENROUTER_API_KEY", None),
+            ("nous", "NOUS_API_KEY", None),
+            (
+                "openai",
+                "CUSTOM_FIRST_API_KEY",
+                Some("CUSTOM_FIRST_API_KEY"),
+            ),
+        ] {
+            let mut secrets = SecretScope::in_memory();
+            secrets
+                .set("USABLE_SECOND_API_KEY", "second-credential")
+                .unwrap();
+            let cfg = HermesConfig {
+                fallbacks: vec![
+                    FallbackProviderConfig {
+                        provider: provider.to_owned(),
+                        api_key_env: configured_name.map(str::to_owned),
+                        ..FallbackProviderConfig::default()
+                    },
+                    FallbackProviderConfig {
+                        provider: "nous".to_owned(),
+                        api_key_env: Some("USABLE_SECOND_API_KEY".to_owned()),
+                        ..FallbackProviderConfig::default()
+                    },
+                ],
+                ..HermesConfig::default()
+            };
+            let error = ProviderRouter::from_config(&cfg, &secrets, false)
+                .err()
+                .expect("keyless first fallback must fail closed");
+            assert!(matches!(error, HermesError::Config(_)), "{error}");
+            assert!(
+                error.to_string().contains("fallback index 0"),
+                "{provider}: {error}"
+            );
+            assert!(
+                error.to_string().contains(credential_name),
+                "{provider}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn keyed_builtin_fallbacks_construct_cleanly() {
+        for (provider, credential_name) in [
+            ("anthropic", "ANTHROPIC_API_KEY"),
+            ("openai", "OPENAI_API_KEY"),
+            ("openrouter", "OPENROUTER_API_KEY"),
+            ("nous", "NOUS_API_KEY"),
+        ] {
+            let mut secrets = SecretScope::in_memory();
+            secrets.set(credential_name, "fallback-credential").unwrap();
+            let cfg = HermesConfig {
+                fallbacks: vec![FallbackProviderConfig {
+                    provider: provider.to_owned(),
+                    ..FallbackProviderConfig::default()
+                }],
+                ..HermesConfig::default()
+            };
+            let router = ProviderRouter::from_config(&cfg, &secrets, false)
+                .expect("keyed fallback must construct");
+            assert_eq!(router.primary().name(), "openai");
+        }
+    }
+
+    #[test]
+    fn keyless_local_compatible_and_optional_key_preset_fallbacks_construct() {
+        for (provider, base_url) in [
+            ("local", None),
+            ("compatible", Some("https://compatible.example/v1")),
+            ("lm-studio", None),
+        ] {
+            let cfg = HermesConfig {
+                fallbacks: vec![FallbackProviderConfig {
+                    provider: provider.to_owned(),
+                    base_url: base_url.map(str::to_owned),
+                    ..FallbackProviderConfig::default()
+                }],
+                ..HermesConfig::default()
+            };
+            assert!(
+                ProviderRouter::from_config(&cfg, &SecretScope::in_memory(), false).is_ok(),
+                "keyless route '{provider}' must construct"
+            );
+        }
+    }
+
+    #[test]
+    fn preset_empty_pool_fails_closed_with_configured_reload() {
+        let preset = find_provider_preset("groq").unwrap();
+        let reload = crate::credential_reload::FileCredentialReload::new(
+            "unused-credential-file",
+            preset.api_key_env,
+        )
+        .unwrap();
+        let error = build_preset_provider_with_reload(
+            preset,
+            None,
+            preset.api_key_env,
+            "chat_completions",
+            CredentialPool::new(Vec::new()),
+            Some(reload),
+            false,
+        )
+        .err()
+        .expect("reload source must not excuse an empty pool");
+        assert!(matches!(error, HermesError::Config(_)), "{error}");
+        assert!(error.to_string().contains(preset.api_key_env), "{error}");
+    }
+
     type StreamStep = (Vec<crate::types::StreamChunk>, HermesResult<ChatResponse>);
 
     struct EmittingProvider {
@@ -1377,7 +1531,13 @@ mod tests {
             "chat_completions"
         );
 
-        let secrets = SecretScope::in_memory();
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("ANTHROPIC_API_KEY", "anthropic-fallback-credential")
+            .unwrap();
+        secrets
+            .set("OPENAI_API_KEY", "openai-fallback-credential")
+            .unwrap();
         let mut openai_primary = HermesConfig {
             provider: "openai".to_owned(),
             api_mode: "responses".to_owned(),

@@ -2,9 +2,22 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `c06a83eeedbf81b4bdab6adbb290e570100b1fd0`
+Pinned commit: `d5cef077f57c2c7be7f30e7e710d281fbdc19e09`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `d5cef077f57`
+
+The interval `c06a83eeedbf81b4bdab6adbb290e570100b1fd0..d5cef077f57c2c7be7f30e7e710d281fbdc19e09` contains **10 commits** (**10 non-merge commits** and **0 merge commits**). Net tree delta: **20 files**, **`+582/-56`** (**net `+526`**). Changed paths are confined to Electron Desktop TypeScript sources and tests, the delegation user-guide page, and runtime/delegation fallback-credential sources with their tests. No upstream `.rs`, `crates/`, `src/`, root `Cargo.toml`, or `Cargo.lock` path changed.
+
+| Upstream group | Commits | Disposition | Rust accounting |
+|---|---:|---|---|
+| Electron Desktop held-reply, image-frame, thread-anchor, and viewport refinements (`50d6393d06e`, `80ac6f2779e`, `18b16479b4f`, `d298a701301`, `2c13bba2405`, `1de3739bec5` — `apps/desktop/...`) | 6 | N/A | The workspace implements an independent web dashboard with no Electron Desktop counterpart. |
+| Runtime/delegation fallback-credential and selected-route propagation (`f90526252b0`, `9f5750421fc`, `518d7c99162`, `d5cef077f57` — `agent/subagent_lifecycle.py`, `agent/subagents/config.py`, `agent/subagents/routes.py`, `hermes_cli/runtime_provider.py`, docs, and tests) | 4 | Adapted | Existing Rust delegation preserves the selected fallback route's model override and endpoint validation; credential-pool validation now fails closed instead of accepting unusable entries. |
+
+Delegation already reuses the parent provider chain. `FallbackProvider::complete_inner` replaces `request.model` for each selected fallback attempt, `configured_base_url` and transport validation preserve the selected endpoint, and `ChatRequest` has no route-specific override map that could leak per-request overrides between attempts. Those upstream model-selection and endpoint invariants therefore required no new routing surface.
+
+`build_fallback_chain` now rejects every keyless key-requiring built-in fallback during `ProviderRouter::from_config`, returning `HermesError::Config` with the fallback's zero-based index and expected secret name, including a configured secret-name override. An invalid first entry cannot be bypassed by a keyed second entry. Intentional no-key `local`, `compatible`, and optional-key preset routes remain supported. `build_preset_provider` applies the same empty-pool rejection when a reload source is configured, because rotated-credential reload requires a previously rejected credential. Focused unit coverage exercises all four built-ins, keyed success, no-key routes, configured secret names, and reload-only empty pools. Rust source and regression coverage changed only for this fail-closed credential hardening.
 
 ## Synchronization through `c06a83eeedb`
 

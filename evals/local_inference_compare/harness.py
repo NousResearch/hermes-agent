@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import ipaddress
 import json
 import socket
@@ -85,11 +86,14 @@ def _fingerprint(value: Any) -> str:
 
 
 def _is_loopback(base_url: str) -> bool:
-    host = urllib.parse.urlparse(base_url).hostname or ""
-    if host == "localhost":
-        return True
+    if not _nonempty_str(base_url):
+        return False
     try:
-        return ipaddress.ip_address(host).is_loopback
+        url = urllib.parse.urlsplit(base_url)
+        if url.scheme not in ("http", "https") or url.username is not None or url.port == 0:
+            return False
+        host = url.hostname or ""
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
 
@@ -168,12 +172,12 @@ def validate_spec(spec: dict) -> None:
     if len(backends) < 2:
         errors.append("need at least two backends to compare")
     names = [b.get("name") for b in backends]
-    if any(not n for n in names) or len(set(names)) != len(names):
+    if not all(_nonempty_str(n) for n in names) or len(set(names)) != len(names):
         errors.append("every backend needs a unique 'name'")
     views = []
     for backend in backends:
         name = backend.get("name") or "?"
-        if not backend.get("base_url") or not backend.get("model_id"):
+        if not _nonempty_str(backend.get("base_url")) or not _nonempty_str(backend.get("model_id")):
             errors.append(f"{name}: 'base_url' and 'model_id' are required")
         elif not _is_loopback(backend["base_url"]):
             errors.append(f"{name}: base_url must be a loopback host (127.0.0.1, ::1, localhost)")
@@ -195,7 +199,7 @@ def validate_spec(spec: dict) -> None:
         errors.append("need at least one case")
         cases = []
     ids = [c.get("id") for c in cases if isinstance(c, dict)]
-    if len(set(ids)) != len(ids):
+    if not all(_nonempty_str(i) for i in ids) or len(set(ids)) != len(ids):
         errors.append("case ids must be unique")
     for index, case in enumerate(cases):
         errors.extend(_check_case(case, index))
@@ -386,7 +390,7 @@ def measure(spec: dict, backend: dict, case: Case, spec_dir: Path, phase: str, t
             row["ttft_s"] = None if ttft is None else round(ttft, 4)
             row["ok"], reason = score(case, text, calls)
             row["error"] = reason or None
-        except (urllib.error.URLError, OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+        except (http.client.HTTPException, OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             # One bad reply is a failed row, never a lost run.
             row["total_s"] = round(time.perf_counter() - started, 4)
             row["error"] = f"{type(exc).__name__}: {exc}"
@@ -437,8 +441,14 @@ def probe_context(backend: dict, timeout: float) -> int | None:
     for url in (root + "/props", base + "/models"):
         try:
             with _open(url, min(timeout, 5)) as resp:
-                found = _find_context(json.loads(resp.read(1 << 20).decode("utf-8", "replace")))
-        except (urllib.error.URLError, OSError, ValueError):
+                payload = json.loads(resp.read(1 << 20).decode("utf-8", "replace"))
+            if url.endswith("/models"):
+                models = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(models, list):
+                    continue
+                payload = next((m for m in models if isinstance(m, dict) and m.get("id") == backend["model_id"]), None)
+            found = _find_context(payload)
+        except (http.client.HTTPException, OSError, ValueError):
             continue
         if found is not None:
             return found
@@ -555,7 +565,7 @@ def summarize(results: dict) -> dict:
             "pass_by_kind": by_kind,
             "cold_ttft_median_s": _median([r["ttft_s"] for r in rows if r["phase"] == "cold" and r["ttft_s"] is not None]),
             "warm_ttft_median_s": _median([r["ttft_s"] for r in rows if r["phase"] == "warm" and r["ttft_s"] is not None]),
-            "peak_rss_mb": max(rss) if rss else None,
+            "peak_rss_mb": max(rss) if len(rss) == len(rows) else None,
             "failures": [{k: r[k] for k in ("case", "phase", "error")} for r in rows if not r["ok"]],
         }
     return summary
@@ -573,6 +583,9 @@ def verdict(results: dict, summary: dict) -> dict:
     winners = []
     for name, cand in summary.items():
         if name == baseline:
+            continue
+        if not base["passed"] or base["requests"] != cand["requests"]:
+            notes.append(f"{name}: insufficient successful baseline or unequal request counts")
             continue
         if cand["passed"] < base["passed"]:
             notes.append(f"{name} passed fewer cases than {baseline}")
@@ -597,7 +610,7 @@ def verdict(results: dict, summary: dict) -> dict:
         winners.append(name)
     want = (results.get("matched") or {}).get("settings", {}).get("context_tokens")
     reported = {b.get("name"): b.get("context_tokens_reported") for b in results.get("backends") or []}
-    if not reported or any(v != want for v in reported.values()):
+    if not want or set(reported) != set(summary) or any(v != want for v in reported.values()):
         notes.append(f"context window not verified as {want} on every backend (reported: {reported}); "
                      "no candidate can clear the bar")
         winners = []

@@ -53,6 +53,7 @@ const composer = (chat: string) =>
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  handle.stop.mockReset()
 })
 
 describe('one voice conversation at a time (#140954)', () => {
@@ -70,6 +71,25 @@ describe('one voice conversation at a time (#140954)', () => {
     await act(async () => chats[0]!.result.current.endConversation())
     expect(spies.resume).toHaveBeenCalledTimes(1)
     expect(spies.lease).toHaveBeenCalledWith(expect.anything(), false)
+  })
+
+  it('releases a late microphone open without taking voice back from the newer chat', async () => {
+    const a = composer('a')
+    const b = composer('b')
+    const opening = Promise.withResolvers<void>()
+    const stopping = Promise.withResolvers<null>()
+    handle.start.mockReturnValueOnce(opening.promise)
+    handle.stop.mockReturnValueOnce(stopping.promise)
+
+    act(() => a.result.current.dictate())
+    await act(async () => b.result.current.startConversation())
+    expect(b.result.current.voiceConversationActive).toBe(true)
+
+    await act(async () => opening.resolve())
+    await act(async () => stopping.resolve(null))
+    expect(a.result.current.voiceStatus).toBe('idle')
+    expect(b.result.current.voiceConversationActive).toBe(true)
+    expect(handle.cancel).toHaveBeenCalledTimes(1)
   })
 
   it('moves voice between windows', async () => {

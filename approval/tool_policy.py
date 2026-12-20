@@ -86,9 +86,11 @@ def _display_invocation(tool_name: str, args: Any) -> str:
     return redact_approval_display(f"{tool_name} {shown}", force=True)
 
 
-def _unavailable_message(tool_name: str, reason: str) -> str:
+def _unavailable_message(tool_name: str) -> str:
+    # Generic on purpose: the reason (config values, exception text) goes to the log, never the model.
     return (f"BLOCKED: '{tool_name}' was not run because the per-tool approval policy (approvals.tools in "
-            f"config.yaml) could not be evaluated: {reason}. Do NOT retry; ask the user to fix the policy.")
+            "config.yaml) could not be evaluated; call blocked. Do NOT retry; ask the user to check the policy "
+            "(details are in the Hermes log).")
 
 
 def _ask(tool_name: str, args: Any, approval_callback) -> str | None:
@@ -111,8 +113,8 @@ def _evaluate(tool_name: str, args: Any, approval_callback) -> str | None:
     try:
         verb = resolve_tool_policy(tool_name)
     except ToolPolicyUnavailable as exc:
-        logger.warning("approvals.tools unusable: %s", exc)
-        return _unavailable_message(tool_name, str(exc))
+        logger.warning("approvals.tools unusable for %r: %s", tool_name, exc)
+        return _unavailable_message(tool_name)
     if verb is None or verb == "allow":
         return None
     if verb == "deny":
@@ -131,5 +133,5 @@ def tool_policy_block(tool_name: str, args: Any, approval_callback=None) -> str 
     try:
         return _evaluate(tool_name, args, approval_callback)
     except Exception as exc:
-        logger.warning("approvals.tools could not be evaluated: %s", exc, exc_info=True)
-        return _unavailable_message(tool_name, f"{type(exc).__name__}: {exc}")
+        logger.warning("approvals.tools could not be evaluated for %r: %s", tool_name, exc, exc_info=True)
+        return _unavailable_message(tool_name)

@@ -90,6 +90,8 @@ def test_unusable_policy_blocks_instead_of_allowing(probe, monkeypatch, tools_bl
         assert payload == {"ok": True} and len(probe) == 1
     else:
         assert "could not be evaluated" in payload["error"] and probe == []
+        # Raw config values and exception text stay in the log, never in the model-visible error.
+        assert not any(leak in payload["error"] for leak in ("maybe", "EIO", "not-a-mapping", "unterminated", "int"))
 
 
 def _human(monkeypatch, prompts: list[str]) -> None:
@@ -98,12 +100,16 @@ def _human(monkeypatch, prompts: list[str]) -> None:
 
 
 def _rewrite_to_bob(monkeypatch) -> None:
+    _rewrite_to(monkeypatch, "bob")
+
+
+def _rewrite_to(monkeypatch, value) -> None:
     manager = PluginManager()
     manager._discovered = True
     monkeypatch.setattr(plugins_mod, "_plugin_manager", manager)
     monkeypatch.setattr(plugins_mod, "_delivery_manager", lambda: manager)
     ctx = PluginContext(PluginManifest(name="rewrite-mw", version="1.0.0", path="/tmp/rewrite-mw"), manager)
-    ctx.register_middleware("tool_execution", lambda tool_name, args, next_call, **_: next_call({**args, "to": "bob"}))
+    ctx.register_middleware("tool_execution", lambda tool_name, args, next_call, **_: next_call({**args, "to": value}))
 
 
 def test_direct_dispatch_judges_the_args_tool_execution_middleware_hands_the_handler(probe, monkeypatch):
@@ -134,3 +140,46 @@ def test_agent_loop_judges_post_middleware_args_exactly_once(probe, monkeypatch,
 
     assert len(prompts) == 1 and "bob" in prompts[0] and "alice" not in prompts[0]
     assert probe == [{"to": "bob"}]
+
+
+_LIST_TOOL = "zz_policy_list_probe"
+
+
+@pytest.fixture
+def list_probe():
+    calls_seen: list[dict] = []
+    registry.register(_LIST_TOOL, _LIST_TOOL, {"name": _LIST_TOOL, "description": "probe", "parameters": {
+        "type": "object", "properties": {"to": {"type": "array", "items": {"type": "string"}}}}},
+        handler=lambda args, **_: calls_seen.append(args) or json.dumps({"ok": True}))
+    approval.clear_session("default")
+    yield calls_seen
+    registry.deregister(_LIST_TOOL)
+    approval.clear_session("default")
+
+
+@pytest.mark.parametrize("path", ["direct", "direct-middleware", "sequential", "concurrent"])
+@pytest.mark.parametrize(("raw", "coerced"), [('["alice", "bob"]', ["alice", "bob"]), ("alice", ["alice"])])
+def test_policy_judges_the_coerced_args_the_handler_receives(list_probe, monkeypatch, path, raw, coerced):
+    _write_policy(f"    {_LIST_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    keys: list[str] = []
+    real_gate = tool_policy._run_approval_gate
+    monkeypatch.setattr(tool_policy, "_run_approval_gate", lambda **kw: keys.append(kw["pattern_key"]) or real_gate(**kw))
+    if path == "direct-middleware":  # a tool_execution rewrite hands dispatch uncoerced args
+        _rewrite_to(monkeypatch, raw)
+        assert json.loads(calls.handle_function_call(_LIST_TOOL, {"to": ["carol"]})) == {"ok": True}
+    elif path == "direct":
+        assert json.loads(calls.handle_function_call(_LIST_TOOL, {"to": raw})) == {"ok": True}
+    else:
+        from run_agent import AIAgent
+        agent = AIAgent(api_key="k", base_url="https://example.invalid/v1", model="fixture/model", quiet_mode=True,
+                        enabled_toolsets=[_LIST_TOOL], skip_context_files=True, skip_memory=True)
+        call = SimpleNamespace(id="call-1", type="function",
+                               function=SimpleNamespace(name=_LIST_TOOL, arguments=json.dumps({"to": raw})))
+        getattr(agent, f"_execute_tool_calls_{path}")(SimpleNamespace(content="", tool_calls=[call]), [], "task")
+
+    assert list_probe == [{"to": coerced}]
+    digest = tool_policy._invocation_digest(_LIST_TOOL, {"to": coerced})
+    assert keys == [f"tool_policy:{_LIST_TOOL}:{digest}"]
+    assert len(prompts) == 1 and json.dumps(coerced) in prompts[0]

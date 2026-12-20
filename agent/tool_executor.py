@@ -55,6 +55,7 @@ from agent.tool_dispatch_helpers import (
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
+from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.context import propagate_context_to_thread
 from tools.results import (
@@ -694,6 +695,7 @@ def _dispatch_authorized_once(
         # The user's approvals.tools rule, on the FINAL args (after plugin modify hooks), under the
         # same serialization as plugin prompts so concurrent asks never interleave on screen.
         from approval.tool_policy import tool_policy_block
+        ref.args = state.args = coerce_tool_args(ref.name, ref.args)  # judge exactly what the handler receives
         check = lambda: tool_policy_block(ref.name, ref.args)
         if policy_block := (check() if authorization_gate is None else authorization_gate.run(check)):
             block_body, block_error_type = {"error": policy_block}, "tool_policy_block"

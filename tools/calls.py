@@ -6,6 +6,7 @@ connector batches). The three Tool Search bridge tools are caught here by name. 
 ``tools.arg_coercion``: the inline executors import it without loading the tools.
 """
 
+import copy
 import importlib
 import json
 import logging
@@ -348,11 +349,25 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         # refuse calls the live agent makes; live-turn handlers see no new kwarg.
         dispatch_kwargs["turn_origin"] = turn_origin
 
-    def _dispatch(next_args: dict[str, Any]) -> Any:
-        if not tool_policy_checked and (policy_block := tool_policy_block(function_name, next_args)) is not None:
+    approved: list[Any] = []  # deep copy of the args the policy last cleared
+
+    def _policy_refusal(args: dict[str, Any]) -> str | None:
+        # Judged on coerced args, and again whenever a later coercion changes them, so an ask digest
+        # always names exactly what the handler receives.
+        if approved and approved[0] == args:
+            return None
+        if (policy_block := tool_policy_block(function_name, args)) is not None:
             if policy_blocks is not None:
                 policy_blocks.append(policy_block)
             return tool_error(policy_block)
+        approved[:] = [copy.deepcopy(args)]
+        return None
+
+    def _dispatch(next_args: dict[str, Any]) -> Any:
+        if tool_policy_checked:
+            approved[:] = [copy.deepcopy(next_args)]
+        if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
+            return refusal
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
@@ -367,12 +382,14 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                     enabled_toolsets, disabled_toolsets, quiet_mode=True
                 ):
                     return tool_error(f"'{function_name}' is not available in this session.")
-                next_args = coerce_tool_args(function_name, next_args)
+                if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
+                    return refusal
         if validate_deferred_after_revival:
             from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
                 return probe_err
-            next_args = coerce_tool_args(function_name, next_args)
+            if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
+                return refusal
         return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
                                lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
 
@@ -426,7 +443,10 @@ def handle_function_call(
     bridge catalog to this session's grant (None = unrestricted). tool_policy_checked: the agent
     loop already enforced ``approvals.tools`` on the final args (never forwarded to a bridged tool).
     """
+    received_args = copy.deepcopy(function_args)
     function_args = coerce_tool_args(function_name, function_args)
+    # The caller cleared the args it passed; a coercion rewrite here must be judged again.
+    tool_policy_checked = tool_policy_checked and function_args == received_args
     if not isinstance(function_args, dict):
         function_args = {}
     trace = list(tool_request_middleware_trace or [])

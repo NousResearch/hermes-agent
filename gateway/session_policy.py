@@ -6,6 +6,7 @@ from functools import cached_property
 import contextlib
 import json
 import logging
+import sqlite3
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal

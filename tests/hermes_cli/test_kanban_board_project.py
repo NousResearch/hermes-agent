@@ -208,7 +208,7 @@ def test_gateway_profile_path_resolves_projects_profile_name(fresh_home, tmp_pat
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
     try:
         import hermes_constants
-        hermes_constants._cached_default_hermes_root = None  # type: ignore[attr-defined]
+        monkeypatch.setattr(hermes_constants, "_cached_default_hermes_root", None)
     except (ImportError, AttributeError):
         pass
 

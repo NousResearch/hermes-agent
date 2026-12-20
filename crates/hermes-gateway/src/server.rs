@@ -157,6 +157,10 @@ pub(crate) const SESSION_HISTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WS_PAGINATION_OFFSET: usize = 100_000;
 /// Maximum Unicode scalar values accepted for a `model` identifier on HTTP and WS routes.
 const MAX_MODEL_NAME_CHARS: usize = 256;
+/// Maximum Unicode scalar values accepted for a WebSocket session title.
+const MAX_SESSION_TITLE_CHARS: usize = 256;
+/// Maximum raw UTF-8 bytes accepted before trimming or validating a WebSocket session title.
+const MAX_SESSION_TITLE_BYTES: usize = 1024;
 
 #[cfg(test)]
 pub(crate) type WsReadHook = dyn Fn(&str) + Send + Sync + 'static;
@@ -1128,6 +1132,56 @@ impl GatewayApprovalBroker {
                     .is_some_and(|entry| !entry.sender.is_closed())
             })
             .count()
+    }
+
+    fn pending_summary(&self, mut allow_session: impl FnMut(&str) -> bool) -> Vec<Value> {
+        let inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut summaries = inner
+            .pending
+            .iter()
+            .filter(|(_, entry)| !entry.sender.is_closed() && allow_session(&entry.session_id))
+            .map(|(key, entry)| {
+                let call_id = inner
+                    .aliases
+                    .iter()
+                    .filter(|(alias, target)| {
+                        *target == key
+                            && split_scoped_approval_key(alias).0 == entry.session_id.as_str()
+                    })
+                    .map(|(alias, _)| split_scoped_approval_key(alias).1)
+                    .filter(|call_id| !call_id.is_empty())
+                    .min()
+                    .unwrap_or(entry.approval_id.as_str());
+                let mut restricted_approvers =
+                    if entry.audience_policy.declares_approver_restriction() {
+                        entry
+                            .audience_policy
+                            .approvers
+                            .iter()
+                            .map(|approver| approver.trim().to_owned())
+                            .filter(|approver| !approver.is_empty())
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                restricted_approvers.sort();
+                restricted_approvers.dedup();
+                (
+                    entry.entry_id,
+                    json!({
+                        "approval_id": entry.approval_id,
+                        "session_id": entry.session_id,
+                        "call_id": call_id,
+                        "restricted_approvers": restricted_approvers,
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        summaries.sort_by_key(|(entry_id, _)| *entry_id);
+        summaries.into_iter().map(|(_, summary)| summary).collect()
     }
 
     /// Return the pinned choices and audience for a call ID in one session.
@@ -3929,7 +3983,16 @@ fn is_concurrent_ws_read(value: &Value) -> bool {
     value.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
         && matches!(
             value.get("method").and_then(Value::as_str),
-            Some("health" | "session.list" | "session.history" | "cron.list")
+            Some(
+                "health"
+                    | "session.list"
+                    | "session.history"
+                    | "session.status"
+                    | "session.most_recent"
+                    | "session.active_list"
+                    | "approval.pending"
+                    | "cron.list"
+            )
         )
 }
 
@@ -4000,6 +4063,14 @@ fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>, conn_id: u64
     #[cfg(test)]
     if let Some(hook) = state.ws_read_hook.as_ref() {
         hook(method);
+    }
+    if let Some(result) = handle_ws_session_read_request(method, &params, state, conn_id) {
+        return Some(match result {
+            Ok(result) => ws_rpc_result(response_id, result),
+            Err((code, message)) => {
+                ws_rpc_error(response_id, code, &message, None, state.secrets())
+            }
+        });
     }
     let result = match method {
         "health" => Ok(json!({
@@ -4080,6 +4151,93 @@ fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>, conn_id: u64
         Ok(result) => ws_rpc_result(response_id, result),
         Err((code, message)) => ws_rpc_error(response_id, code, &message, None, state.secrets()),
     })
+}
+
+fn handle_ws_session_read_request(
+    method: &str,
+    params: &Value,
+    state: &Arc<RuntimeState>,
+    conn_id: u64,
+) -> Option<Result<Value, (i64, String)>> {
+    let result = match method {
+        "session.status" => match required_ws_session(params) {
+            Ok(session_id) => {
+                let owned_by_connection = {
+                    let owners = match state.active_ws_session_owners.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    match owners.get(session_id.as_str()).copied() {
+                        Some(owner) if owner != conn_id => {
+                            return Some(Err((-32001, WS_SESSION_OWNERSHIP_ERROR.to_owned())));
+                        }
+                        Some(_) => true,
+                        None => false,
+                    }
+                };
+                match state.store.get_session(&session_id) {
+                    Ok(metadata) => {
+                        let active = state.controls.has_active_turn(&session_id);
+                        Ok(json!({
+                            "session_id": session_id,
+                            "exists": metadata.is_some(),
+                            "active": active,
+                            "owned_by_connection": owned_by_connection,
+                            "metadata": metadata,
+                        }))
+                    }
+                    Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+                }
+            }
+            Err(error) => Err(error),
+        },
+        "session.most_recent" => match state.store.list_sessions(256, 0) {
+            Ok(sessions) => {
+                let owners = match state.active_ws_session_owners.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let most_recent = sessions.into_iter().find(|session| {
+                    owners
+                        .get(session.id.as_str())
+                        .is_none_or(|owner| *owner == conn_id)
+                });
+                to_value(&most_recent)
+            }
+            Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+        },
+        "session.active_list" => {
+            let mut session_ids = {
+                let active = match state.controls.active.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                active
+                    .keys()
+                    .map(|session_id| session_id.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            session_ids.sort();
+            let owners = match state.active_ws_session_owners.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            session_ids
+                .retain(|session_id| owners.get(session_id).is_none_or(|owner| *owner == conn_id));
+            session_ids.truncate(MAX_ACTIVE_TURNS_TRACKED);
+            to_value(&session_ids)
+        }
+        "approval.pending" => Ok(Value::Array(state.approval_broker.as_ref().map_or_else(
+            Vec::new,
+            |broker| {
+                broker.pending_summary(|session_id| {
+                    ensure_ws_session_access(state, conn_id, session_id).is_ok()
+                })
+            },
+        ))),
+        _ => return None,
+    };
+    Some(result)
 }
 
 const PROMPT_SUBMIT_PARAM_KEYS: &[&str] = &[
@@ -4243,6 +4401,9 @@ fn ensure_ws_request_ownership(
         method,
         "session.interrupt"
             | "session.steer"
+            | "session.title"
+            | "session.close"
+            | "session.delete"
             | "turn.send"
             | "turn.steer"
             | "turn.cancel"
@@ -4380,6 +4541,87 @@ async fn handle_ws_request(
                 }
             }
         }
+        "session.title" => match parse_ws_session_title_params(&params) {
+            Ok((session_id, title)) => match connection.claim(&session_id) {
+                Ok(newly_claimed) => {
+                    let store = Arc::clone(&state.store);
+                    let stored_session_id = session_id.clone();
+                    match run_blocking_storage(&state.storage_permits, move || {
+                        store.rename_session(&stored_session_id, &title)
+                    })
+                    .await
+                    {
+                        Ok(updated) => Ok(json!({
+                            "session_id": session_id,
+                            "updated": updated,
+                        })),
+                        Err(error) => {
+                            if newly_claimed {
+                                connection.release_claim(&session_id);
+                            }
+                            Err((-32603, sanitize_hermes_error_message(&error)))
+                        }
+                    }
+                }
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        },
+        "session.close" => match required_ws_session(&params) {
+            Ok(session_id) => match connection.claim(&session_id) {
+                Ok(newly_claimed) => match cancel_ws_turn(state, &session_id).await {
+                    Ok(_) => {
+                        connection.release_claim(&session_id);
+                        Ok(json!({ "session_id": session_id, "closed": true }))
+                    }
+                    Err(error) => {
+                        if newly_claimed {
+                            connection.release_claim(&session_id);
+                        }
+                        Err(error)
+                    }
+                },
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        },
+        "session.delete" => match required_ws_session(&params) {
+            Ok(session_id) => match connection.claim(&session_id) {
+                Ok(newly_claimed) => match cancel_ws_turn(state, &session_id).await {
+                    Ok(_) => {
+                        let store = Arc::clone(&state.store);
+                        let stored_session_id = session_id.clone();
+                        match run_blocking_storage(&state.storage_permits, move || {
+                            store.delete_session(&stored_session_id)
+                        })
+                        .await
+                        {
+                            Ok(deleted) => {
+                                connection.release_claim(&session_id);
+                                Ok(json!({
+                                    "session_id": session_id,
+                                    "deleted": deleted,
+                                }))
+                            }
+                            Err(error) => {
+                                if newly_claimed {
+                                    connection.release_claim(&session_id);
+                                }
+                                Err((-32603, sanitize_hermes_error_message(&error)))
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        if newly_claimed {
+                            connection.release_claim(&session_id);
+                        }
+                        Err(error)
+                    }
+                },
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        },
         "turn.send" => match required_ws_session(&params) {
             Ok(session_id) => match params
                 .get("prompt")
@@ -5935,6 +6177,49 @@ fn parse_ws_offset(params: &Value) -> Result<usize, (i64, String)> {
 
 fn required_ws_session(params: &Value) -> Result<SessionId, (i64, String)> {
     optional_session(params).ok_or_else(|| (-32602, "session_id is required".to_owned()))
+}
+
+fn parse_ws_session_title_params(params: &Value) -> Result<(SessionId, String), (i64, String)> {
+    let session_id = required_ws_session(params)?;
+    let raw_title = params
+        .get("title")
+        .and_then(Value::as_str)
+        .ok_or_else(|| (-32602, "session.title requires string title".to_owned()))?;
+    if raw_title.len() > MAX_SESSION_TITLE_BYTES {
+        return Err((
+            -32602,
+            format!("session.title title must be at most {MAX_SESSION_TITLE_BYTES} bytes"),
+        ));
+    }
+    if raw_title.chars().any(is_forbidden_session_title_char) {
+        return Err((
+            -32602,
+            "session.title title must not contain control or bidi formatting characters".to_owned(),
+        ));
+    }
+    let title = raw_title.trim();
+    if title.is_empty() {
+        return Err((-32602, "session.title title must not be empty".to_owned()));
+    }
+    if title.chars().count() > MAX_SESSION_TITLE_CHARS {
+        return Err((
+            -32602,
+            format!("session.title title must be at most {MAX_SESSION_TITLE_CHARS} characters"),
+        ));
+    }
+    Ok((session_id, title.to_owned()))
+}
+
+const fn is_forbidden_session_title_char(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 fn optional_session(params: &Value) -> Option<SessionId> {
@@ -10110,6 +10395,55 @@ mod security_hardening_tests {
         serde_json::from_str(&ws_read_text(socket, pending).await.unwrap()).unwrap()
     }
 
+    fn ws_direct_read(
+        runtime: &Arc<RuntimeState>,
+        conn_id: u64,
+        id: i64,
+        method: &str,
+        params: &Value,
+    ) -> Value {
+        handle_ws_read_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }),
+            runtime,
+            conn_id,
+        )
+        .unwrap()
+    }
+
+    async fn ws_direct_write(
+        runtime: &Arc<RuntimeState>,
+        connection: &mut WsConnectionState,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let (tx, _rx) = mpsc::channel(4);
+        let turn_permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let control_permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut tasks = JoinSet::new();
+        handle_ws_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }),
+            runtime,
+            &tx,
+            &turn_permits,
+            &control_permits,
+            &mut tasks,
+            connection,
+        )
+        .await
+        .unwrap()
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn websocket_created_session_is_private_until_creator_disconnects() {
@@ -10424,6 +10758,456 @@ mod security_hardening_tests {
 
         drop(connection);
         assert!(runtime.active_ws_session_owners.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn websocket_batch_one_rejects_foreign_sessions_and_hides_reads() {
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let _foreign_pending =
+            broker.register_scoped("private-approval", "zz-private", true, true, String::new());
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions {
+                approval_broker: Some(Arc::clone(&broker)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        seed_detached_session(&runtime.store, "zz-private");
+        seed_detached_session(&runtime.store, "mm-public");
+        let private = SessionId("zz-private".to_owned());
+        let public = SessionId("mm-public".to_owned());
+        let mut creator = WsConnectionState::new(&runtime);
+        let mut outsider = WsConnectionState::new(&runtime);
+        assert!(creator.claim(&private).unwrap());
+        let (_private_cancel, _private_turn) = runtime.controls.begin(private.clone()).unwrap();
+        let (_public_cancel, _public_turn) = runtime.controls.begin(public).unwrap();
+
+        let denied = ws_direct_read(
+            &runtime,
+            outsider.conn_id,
+            1,
+            "session.status",
+            &json!({"session_id": "zz-private"}),
+        );
+        assert_eq!(denied["error"]["code"], -32001);
+        for (id, method, params) in [
+            (
+                10_i64,
+                "session.title",
+                json!({"session_id": "zz-private", "title": "stolen"}),
+            ),
+            (11_i64, "session.close", json!({"session_id": "zz-private"})),
+            (
+                12_i64,
+                "session.delete",
+                json!({"session_id": "zz-private"}),
+            ),
+        ] {
+            let response = ws_direct_write(&runtime, &mut outsider, id, method, params).await;
+            assert_eq!(response["error"]["code"], -32001, "{method}: {response}");
+            assert_eq!(response["error"]["message"], WS_SESSION_OWNERSHIP_ERROR);
+        }
+
+        let recent = ws_direct_read(
+            &runtime,
+            outsider.conn_id,
+            20,
+            "session.most_recent",
+            &json!({}),
+        );
+        assert_eq!(recent["result"]["id"], "mm-public");
+        assert!(!recent.to_string().contains("zz-private"));
+        let active = ws_direct_read(
+            &runtime,
+            outsider.conn_id,
+            21,
+            "session.active_list",
+            &json!({}),
+        );
+        assert_eq!(active["result"], json!(["mm-public"]));
+        let pending = ws_direct_read(
+            &runtime,
+            outsider.conn_id,
+            22,
+            "approval.pending",
+            &json!({}),
+        );
+        assert_eq!(pending["result"], json!([]));
+        assert!(
+            runtime
+                .store
+                .get_session(&private)
+                .unwrap()
+                .is_some_and(|session| session.title == "Fixture zz-private")
+        );
+        assert_eq!(
+            runtime
+                .active_ws_session_owners
+                .lock()
+                .unwrap()
+                .get(private.as_str()),
+            Some(&creator.conn_id)
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn websocket_batch_one_creator_lifecycle_and_approval_summary() {
+        let raw_command = "raw-tool-argument-secret-314159";
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let _owned_pending = broker.register_scoped_for_audience(
+            "owned-approval",
+            "aa-owned",
+            true,
+            true,
+            raw_command,
+            ApprovalAudience::for_chat_type("group").with_approvers(
+                vec![" reviewer-2 ".to_owned(), "reviewer-1".to_owned()],
+                true,
+            ),
+        );
+        broker.associate_call_id("aa-owned", "owned-call");
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions {
+                approval_broker: Some(Arc::clone(&broker)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        seed_detached_session(&runtime.store, "aa-owned");
+        seed_detached_session(&runtime.store, "zz-delete");
+        let owned = SessionId("aa-owned".to_owned());
+        let deleted = SessionId("zz-delete".to_owned());
+        let mut creator = WsConnectionState::new(&runtime);
+        let mut second = WsConnectionState::new(&runtime);
+        assert!(creator.claim(&owned).unwrap());
+        assert!(creator.claim(&deleted).unwrap());
+        let (close_cancel, _close_turn) = runtime.controls.begin(owned.clone()).unwrap();
+
+        let status = ws_direct_read(
+            &runtime,
+            creator.conn_id,
+            1,
+            "session.status",
+            &json!({"session_id": "aa-owned"}),
+        );
+        assert_eq!(status["result"]["exists"], true);
+        assert_eq!(status["result"]["active"], true);
+        assert_eq!(status["result"]["owned_by_connection"], true);
+        assert_eq!(status["result"]["metadata"]["id"], "aa-owned");
+        let pending = ws_direct_read(&runtime, creator.conn_id, 2, "approval.pending", &json!({}));
+        assert_eq!(
+            pending["result"],
+            json!([{
+                "approval_id": "owned-approval",
+                "session_id": "aa-owned",
+                "call_id": "owned-call",
+                "restricted_approvers": ["reviewer-1", "reviewer-2"],
+            }])
+        );
+        assert!(!pending.to_string().contains(raw_command));
+
+        let renamed = ws_direct_write(
+            &runtime,
+            &mut creator,
+            3,
+            "session.title",
+            json!({"session_id": "aa-owned", "title": "  Renamed session  "}),
+        )
+        .await;
+        assert_eq!(renamed["result"]["updated"], true);
+        assert_eq!(
+            runtime
+                .store
+                .get_session(&owned)
+                .unwrap()
+                .map(|session| session.title),
+            Some("Renamed session".to_owned())
+        );
+        let recent = ws_direct_read(
+            &runtime,
+            creator.conn_id,
+            4,
+            "session.most_recent",
+            &json!({}),
+        );
+        assert_eq!(recent["result"]["id"], "aa-owned");
+        assert_eq!(recent["result"]["title"], "Renamed session");
+
+        let closed = ws_direct_write(
+            &runtime,
+            &mut creator,
+            5,
+            "session.close",
+            json!({"session_id": "aa-owned"}),
+        )
+        .await;
+        assert_eq!(
+            closed["result"],
+            json!({"session_id": "aa-owned", "closed": true})
+        );
+        assert!(*close_cancel.borrow());
+        assert!(
+            !runtime
+                .active_ws_session_owners
+                .lock()
+                .unwrap()
+                .contains_key(owned.as_str())
+        );
+        let resumed = ws_direct_write(
+            &runtime,
+            &mut second,
+            6,
+            "session.title",
+            json!({"session_id": "aa-owned", "title": "Resumed session"}),
+        )
+        .await;
+        assert_eq!(resumed["result"]["updated"], true);
+        let second_status = ws_direct_read(
+            &runtime,
+            second.conn_id,
+            7,
+            "session.status",
+            &json!({"session_id": "aa-owned"}),
+        );
+        assert_eq!(second_status["result"]["owned_by_connection"], true);
+        assert_eq!(
+            second_status["result"]["metadata"]["title"],
+            "Resumed session"
+        );
+
+        let removed = ws_direct_write(
+            &runtime,
+            &mut creator,
+            8,
+            "session.delete",
+            json!({"session_id": "zz-delete"}),
+        )
+        .await;
+        assert_eq!(
+            removed["result"],
+            json!({"session_id": "zz-delete", "deleted": true})
+        );
+        assert!(runtime.store.get_session(&deleted).unwrap().is_none());
+        assert!(
+            !runtime
+                .active_ws_session_owners
+                .lock()
+                .unwrap()
+                .contains_key(deleted.as_str())
+        );
+        let missing = ws_direct_read(
+            &runtime,
+            second.conn_id,
+            9,
+            "session.status",
+            &json!({"session_id": "zz-delete"}),
+        );
+        assert_eq!(missing["result"]["exists"], false);
+        assert_eq!(missing["result"]["active"], false);
+        assert_eq!(missing["result"]["owned_by_connection"], false);
+        assert_eq!(missing["result"]["metadata"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn websocket_session_title_rejects_empty_long_and_control_titles() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        seed_detached_session(&runtime.store, "title-validation");
+        let session_id = SessionId("title-validation".to_owned());
+        let mut connection = WsConnectionState::new(&runtime);
+        assert!(connection.claim(&session_id).unwrap());
+        for (id, title) in (1_i64..).zip([
+            json!(""),
+            json!("   "),
+            json!("x".repeat(MAX_SESSION_TITLE_CHARS + 1)),
+            json!("bad\ntitle"),
+            json!("bad\u{7f}title"),
+            json!(42),
+        ]) {
+            let response = ws_direct_write(
+                &runtime,
+                &mut connection,
+                id,
+                "session.title",
+                json!({"session_id": session_id, "title": title}),
+            )
+            .await;
+            assert_eq!(response["error"]["code"], -32602, "{title}: {response}");
+        }
+        assert_eq!(
+            runtime
+                .store
+                .get_session(&session_id)
+                .unwrap()
+                .map(|session| session.title),
+            Some("Fixture title-validation".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_invalid_session_title_does_not_leak_ownership_claim() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        seed_detached_session(&runtime.store, "title-claim");
+        let session_id = SessionId("title-claim".to_owned());
+        let mut first = WsConnectionState::new(&runtime);
+        let mut second = WsConnectionState::new(&runtime);
+        for (id, title) in (1_i64..).zip([json!("bad\n"), json!("\tbad"), json!("\u{202e}bad")]) {
+            let response = ws_direct_write(
+                &runtime,
+                &mut first,
+                id,
+                "session.title",
+                json!({"session_id": session_id, "title": title}),
+            )
+            .await;
+            assert_eq!(response["error"]["code"], -32602, "{title}: {response}");
+            assert!(!first.owned_sessions.contains(session_id.as_str()));
+            assert!(
+                runtime
+                    .active_ws_session_owners
+                    .lock()
+                    .unwrap()
+                    .get(session_id.as_str())
+                    .is_none()
+            );
+        }
+        assert!(second.claim(&session_id).unwrap());
+        assert_eq!(
+            runtime
+                .active_ws_session_owners
+                .lock()
+                .unwrap()
+                .get(session_id.as_str()),
+            Some(&second.conn_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_session_close_and_delete_claim_ownership_atomically() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        for session in ["close-owned", "delete-owned", "close-fresh", "delete-fresh"] {
+            seed_detached_session(&runtime.store, session);
+        }
+        let close_owned = SessionId("close-owned".to_owned());
+        let delete_owned = SessionId("delete-owned".to_owned());
+        let close_fresh = SessionId("close-fresh".to_owned());
+        let delete_fresh = SessionId("delete-fresh".to_owned());
+        let mut owner = WsConnectionState::new(&runtime);
+        let mut outsider = WsConnectionState::new(&runtime);
+        assert!(owner.claim(&close_owned).unwrap());
+        assert!(owner.claim(&delete_owned).unwrap());
+
+        for (id, method, session_id) in [
+            (1_i64, "session.close", close_owned.as_str()),
+            (2_i64, "session.delete", delete_owned.as_str()),
+        ] {
+            let response = ws_direct_write(
+                &runtime,
+                &mut outsider,
+                id,
+                method,
+                json!({"session_id": session_id}),
+            )
+            .await;
+            assert_eq!(response["error"]["code"], -32001, "{method}: {response}");
+            assert_eq!(
+                runtime
+                    .active_ws_session_owners
+                    .lock()
+                    .unwrap()
+                    .get(session_id),
+                Some(&owner.conn_id)
+            );
+        }
+        assert!(runtime.store.get_session(&delete_owned).unwrap().is_some());
+
+        let closed = ws_direct_write(
+            &runtime,
+            &mut owner,
+            3,
+            "session.close",
+            json!({"session_id": close_owned.as_str()}),
+        )
+        .await;
+        assert_eq!(
+            closed["result"],
+            json!({"session_id": "close-owned", "closed": true})
+        );
+        assert!(
+            !runtime
+                .active_ws_session_owners
+                .lock()
+                .unwrap()
+                .contains_key(close_owned.as_str())
+        );
+
+        let removed = ws_direct_write(
+            &runtime,
+            &mut owner,
+            4,
+            "session.delete",
+            json!({"session_id": delete_owned.as_str()}),
+        )
+        .await;
+        assert_eq!(
+            removed["result"],
+            json!({"session_id": "delete-owned", "deleted": true})
+        );
+        assert!(runtime.store.get_session(&delete_owned).unwrap().is_none());
+        assert!(
+            !runtime
+                .active_ws_session_owners
+                .lock()
+                .unwrap()
+                .contains_key(delete_owned.as_str())
+        );
+
+        for (id, method, session_id) in [
+            (5_i64, "session.close", close_fresh.as_str()),
+            (6_i64, "session.delete", delete_fresh.as_str()),
+        ] {
+            let response = ws_direct_write(
+                &runtime,
+                &mut outsider,
+                id,
+                method,
+                json!({"session_id": session_id}),
+            )
+            .await;
+            assert_eq!(
+                response["result"]["session_id"], session_id,
+                "{method}: {response}"
+            );
+            assert!(
+                !runtime
+                    .active_ws_session_owners
+                    .lock()
+                    .unwrap()
+                    .contains_key(session_id)
+            );
+            assert!(!outsider.owned_sessions.contains(session_id));
+        }
+        assert!(runtime.store.get_session(&close_fresh).unwrap().is_some());
+        assert!(runtime.store.get_session(&delete_fresh).unwrap().is_none());
     }
 
     #[tokio::test]

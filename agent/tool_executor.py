@@ -56,6 +56,7 @@ from agent.tool_dispatch_helpers import (
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from tools.context import propagate_context_to_thread
 from tools.results import (
     result_environment,
@@ -684,10 +685,14 @@ def _dispatch_authorized_once(
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
+    approved = None
     if block_message is None:
         block_error_type = "plugin_block"
         resolve = lambda: _pre_tool_block(agent, ref)
-        block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
+        with approvals_checked() as approved_effects:
+            block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
+        # Frozen now: on_tool_start hooks and guardrails below see the same dict and could edit it in place.
+        approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
         state.args = ref.args
     block_body = None if block_message is None else {"error": block_message}
 
@@ -723,7 +728,8 @@ def _dispatch_authorized_once(
     from tools.context import bound_tool_progress
     from tools.mcp.elicitation import bound_form_asker
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
-            bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
+            bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \
+            enforcing(approved):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:

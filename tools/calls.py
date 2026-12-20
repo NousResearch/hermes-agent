@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
-from tools.connectors.effects import ApprovalSnapshot, approvals_checked
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
@@ -517,8 +517,9 @@ def handle_function_call(
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
                                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
                                validate_deferred_after_revival=_validate_deferred_after_revival.get(),
-                               approved=(ApprovalSnapshot.capture(function_name, function_args, approved_effects[-1])
-                                         if approved_effects else None))
+                               # The agent loop's gate ran before this call (hook skipped here) and bound its own.
+                               approved=(ApprovalSnapshot.of(function_name, function_args, approved_effects)
+                                         or enforced(function_name)))
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)

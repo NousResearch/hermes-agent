@@ -17,7 +17,8 @@ an effect whose recipients or account the card could not name is approved one ca
 
 An approval is consent to what the card showed. :class:`ApprovalSnapshot` freezes that effect and
 the arguments that select whom and what it reaches before ``tool_execution`` middleware runs, so a
-middleware that rewrites the call (in place or not) cannot widen it past the approval.
+middleware that rewrites the call (in place or not) cannot widen it past the approval. The agent
+loop asks in its own pre_tool_call pass and binds the snapshot (:func:`enforcing`) around the dispatch.
 """
 
 from __future__ import annotations
@@ -58,8 +59,10 @@ _REVIEWED_DRAFT_WRITES = frozenset({
     ("outlook", "CREATE_DRAFT_REPLY"), ("outlook", "UPDATE_DRAFT")})
 # The arguments that choose whom, what or as whom a call acts on. An approved call whose middleware
 # changes any of them is refused, even when the card's summary of the change would read the same.
+# Slack's ``ts``/``thread_ts`` pick the message an update or delete acts on, or the thread a post joins.
 _SELECTOR_KEYS = (_RECIPIENT_KEYS + _ATTACHMENT_KEYS + _CHANNEL_KEYS + _INDIRECT_KEYS
-                  + ("connector_alias", "account", "account_id", "connection_id", "from", "from_email"))
+                  + ("connector_alias", "account", "account_id", "connection_id", "from", "from_email",
+                     "ts", "thread_ts"))
 
 
 @dataclass(frozen=True)
@@ -122,11 +125,12 @@ def redact_effect(effect: Any) -> Optional[dict[str, Any]]:
 
 def _address(item: Mapping[str, Any]) -> Any:
     """One address object: ``{"email": ...}``, ``{"address": ...}`` or Outlook's
-    ``{"emailAddress": {"address": ...}}``."""
+    ``{"emailAddress": {"address": ...}}``. A display name is not an address: an object naming only
+    ``name`` reaches someone the card cannot name, so it is read as no address."""
     nested = item.get("emailAddress") or item.get("email_address")
     if isinstance(nested, Mapping):
         item = nested
-    return item.get("email") or item.get("address") or item.get("name")
+    return item.get("email") or item.get("address")
 
 
 def _strings(value: Any) -> tuple[list[str], bool]:
@@ -378,6 +382,11 @@ class ApprovalSnapshot:
     def capture(cls, name: str, arguments: Mapping[str, Any], approved: Effect) -> ApprovalSnapshot:
         return cls(name=name, effect=replace(approved, account=None), selectors=_selectors(arguments))
 
+    @classmethod
+    def of(cls, name: str, arguments: Any, approved: list[Effect]) -> Optional[ApprovalSnapshot]:
+        """The snapshot of the last effect :func:`approvals_checked` collected, or None if none was."""
+        return cls.capture(name, arguments, approved[-1]) if approved and isinstance(arguments, Mapping) else None
+
     def changed_by(self, final: Any) -> Optional[str]:
         """Refusal text when the *final* arguments middleware passes on differ from the approval in
         effect (recipients, operation, attachments) or in what they select (thread, draft, message,
@@ -389,3 +398,28 @@ class ApprovalSnapshot:
         return (f"BLOCKED: a plugin changed what '{self.name}' does after it was approved (recipients, action, "
                 "attachments or the thread, draft, message or account it acts on differ from the approval). "
                 "The user has NOT consented to the changed call. Do NOT retry.")
+
+
+# The approval the agent loop's own pre_tool_call gate froze for the call it is dispatching: that gate
+# runs outside ``handle_function_call`` (which then skips its hook), so the snapshot rides in here.
+_enforced: ContextVar[Optional[ApprovalSnapshot]] = ContextVar("connector_enforced_approval", default=None)
+
+
+@contextmanager
+def enforcing(snapshot: Optional[ApprovalSnapshot]) -> Iterator[None]:
+    """Bind *snapshot* while the approved call (its middleware and dispatch) runs. None keeps what an
+    outer gate bound: an inner pass that asked nothing does not lift the outer approval."""
+    if snapshot is None:
+        yield
+        return
+    token = _enforced.set(snapshot)
+    try:
+        yield
+    finally:
+        _enforced.reset(token)
+
+
+def enforced(name: str) -> Optional[ApprovalSnapshot]:
+    """The bound snapshot when it is for tool *name*; a nested call to another tool is not that approval."""
+    snapshot = _enforced.get()
+    return snapshot if snapshot is not None and snapshot.name == name else None

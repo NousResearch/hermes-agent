@@ -217,69 +217,6 @@ def test_path_traversal_guard(tmp_path):
         registry.mission_detail("does-not-exist", tmp_path / "plans")
 
 
-def test_append_inbox(tmp_path):
-    mission = make_mission(tmp_path, "2026-12-19_0312_inbox", inbox="# INBOX\n\n- [2026-12-19 08:00] human: old\n")
-    entry = registry.append_inbox(mission, "  hello\nworld  ")
-    assert entry["text"] == "hello world"
-    text = (mission / "INBOX.md").read_text(encoding="utf-8")
-    assert text.endswith("human: hello world\n")
-    assert text.count("human:") == 2
-    with pytest.raises(ValueError):
-        registry.append_inbox(mission, "   ")
-
-
-def test_resolve_escalation_approve_releases_pause_and_resumes(tmp_path):
-    mission = make_mission(
-        tmp_path,
-        "2026-12-19_0313_approve",
-        state={"pending_gen": 5, "in_flight": {"role": "executor", "token": "exec-tok", "cycle": 6}, "pending_eval": None},
-        flags={"PAUSE": "pause-tok"},
-        escalation="# Escalation\n\nblocked\n",
-        inbox="# INBOX\n\n",
-    )
-    result = registry.resolve_escalation_by_id("2026-12-19_0313_approve", "approve", "go ahead", tmp_path / "plans")
-    assert result["decision"] == "approve"
-    assert result["pause_released"] is True
-    assert result["paused"] is False
-    assert not (mission / "run" / "PAUSE").exists()
-    state = json.loads((mission / "run" / "state.json").read_text(encoding="utf-8"))
-    assert state["last_stop"] == "acknowledged"
-    assert state["pending_eval"] == "INBOX"
-    assert state["pending_gen"] == 6
-    assert state["ack_in_flight"] == "exec-tok"
-    inbox = (mission / "INBOX.md").read_text(encoding="utf-8")
-    assert "human: APPROVED escalation: go ahead" in inbox
-
-
-def test_resolve_escalation_deny_keeps_pause(tmp_path):
-    mission = make_mission(
-        tmp_path,
-        "2026-12-19_0314_deny",
-        state={"pending_gen": 2},
-        flags={"PAUSE": "pause-tok"},
-        escalation="# Escalation\n\nblocked\n",
-        inbox="# INBOX\n\n",
-    )
-    result = registry.resolve_escalation_by_id("2026-12-19_0314_deny", "deny", "not now", tmp_path / "plans")
-    assert result["pause_released"] is False
-    assert result["paused"] is True
-    assert (mission / "run" / "PAUSE").exists()
-    state = json.loads((mission / "run" / "state.json").read_text(encoding="utf-8"))
-    assert state["pending_eval"] is None
-    assert state["pending_gen"] == 2
-    assert "human: DENIED escalation: not now" in (mission / "INBOX.md").read_text(encoding="utf-8")
-    with pytest.raises(ValueError):
-        registry.resolve_escalation_by_id("2026-12-19_0314_deny", "maybe", "", tmp_path / "plans")
-
-
-def test_clear_flag_if_ignores_a_newer_pause(tmp_path):
-    mission = make_mission(tmp_path, "2026-12-19_0315_token", flags={"PAUSE": "new-token"})
-    assert registry._clear_flag_if(mission, "PAUSE", "old-token") is False
-    assert (mission / "run" / "PAUSE").read_text(encoding="utf-8") == "new-token"
-    assert registry._clear_flag_if(mission, "PAUSE", "new-token") is True
-    assert not (mission / "run" / "PAUSE").exists()
-
-
 def test_legacy_mission_row(tmp_path):
     make_mission(tmp_path, "2026-12-18_0618_legacy", legacy=True)
     row = registry.mission_row(tmp_path / "plans" / "2026-12" / "2026-12-18_0618_legacy", "legacy")

@@ -5,10 +5,9 @@ The mission protocol is file-first: ``goal.md`` (charter), ``plan.md``
 history), ``INBOX.md`` (human steering), ``directives/NNNN-*.md`` (evaluator
 verdicts) and ``run/`` (``state.json``, ``supervisor.log``, ``SLEEP``/``PAUSE``
 flags, ``ESCALATION.md``). This module is the read model behind the gateway's
-``/api/missions`` endpoints. It never writes during reads; the two operator
-actions (:func:`append_inbox_by_id`, :func:`resolve_escalation_by_id`) append to
-INBOX.md and apply the same token-checked resume transition as
-``hermes mission resume``. It never touches any ``state.db``.
+``/api/missions`` endpoints. It is strictly read-only: no writes, no locks, no
+mutation helpers (the operator actions live on the interactive chunk branch). It
+never touches any ``state.db``.
 
 Discovery mirrors ``hermes mission list``: month dirs (``name[:2].isdigit()``)
 then child dirs holding ``goal.md``. A pre-protocol legacy mission directory
@@ -428,121 +427,3 @@ def mission_detail(mission_id: str, root: Path | str | None = None, now: datetim
         },
     })
     return detail
-
-
-# --- operator actions (append-only INBOX + token-checked resume) -------------
-
-
-@contextlib.contextmanager
-def _state_lock(run_dir: Path):
-    """Hold run/state.lock exclusively (same lock file as MissionStore)."""
-    import fcntl
-
-    with (run_dir / "state.lock").open("w", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
-
-
-def _write_state_locked(state_file: Path, state: dict) -> None:
-    tmp = state_file.with_name(state_file.name + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(tmp, state_file)
-
-
-def _apply_operator_transition(mission_dir: Path, updates: dict) -> bool:
-    """Bump pending_gen and apply ``updates`` to run/state.json under the lock.
-
-    Mirrors MissionStore.set_operator_transition (hermes mission resume): the
-    generation bump makes a supervisor's in-flight resolution of an OLDER
-    pending request a no-op.
-    """
-    run = mission_dir / "run"
-    state_file = run / "state.json"
-    if not state_file.exists():
-        return False
-    with _state_lock(run):
-        disk = _load_state_raw(mission_dir)
-        disk.update(updates)
-        disk["pending_gen"] = int(disk.get("pending_gen", 0) or 0) + 1
-        _write_state_locked(state_file, disk)
-    return True
-
-
-def _clear_flag_if(mission_dir: Path, name: str, token: str | None) -> bool:
-    """Release a flag only if it still carries ``token`` (newer pauses stand)."""
-    run = mission_dir / "run"
-    path = run / name
-    if not run.is_dir():
-        return False
-    with _state_lock(run):
-        current = _flag_token(mission_dir, name)
-        if current != token:
-            return False
-        path.unlink(missing_ok=True)
-        return True
-
-
-def append_inbox(mission_dir: Path, text: str) -> dict:
-    """Append ``- [YYYY-MM-DD HH:MM] human: <text>`` to INBOX.md (one line)."""
-    clean = " ".join(str(text or "").split())
-    if not clean:
-        raise ValueError("INBOX text must not be empty")
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    line = f"- [{stamp}] human: {clean}"
-    inbox = mission_dir / "INBOX.md"
-    if inbox.exists():
-        current = _read_text(inbox) or ""
-        prefix = "" if current.endswith("\n") or not current else "\n"
-    else:
-        prefix = "# INBOX (human -> mission; executor acknowledges every entry)\n\n"
-    with inbox.open("a", encoding="utf-8") as fh:
-        fh.write(f"{prefix}{line}\n")
-    return {"timestamp": stamp, "text": clean, "line": line}
-
-
-def resolve_escalation(mission_dir: Path, decision: str, text: str | None = None) -> dict:
-    """Approve or deny an escalation: append the INBOX answer; approve resumes.
-
-    Approve mirrors ``hermes mission resume``: observe the PAUSE flag token,
-    apply ``last_stop=acknowledged`` + ``pending_eval=INBOX`` (+
-    ``ack_in_flight`` = the unresolved execution token) with a pending_gen
-    bump, then release PAUSE only if it still carries the observed token.
-    Deny appends the denial and leaves PAUSE set for the human.
-    """
-    choice = (decision or "").strip().lower()
-    if choice not in ("approve", "deny"):
-        raise ValueError("decision must be 'approve' or 'deny'")
-    label = "APPROVED escalation" if choice == "approve" else "DENIED escalation"
-    extra = " ".join(str(text or "").split())
-    entry = append_inbox(mission_dir, f"{label}: {extra}" if extra else label)
-    released = False
-    if choice == "approve":
-        observed_pause = _flag_token(mission_dir, "PAUSE")
-        updates: dict[str, Any] = {"last_stop": "acknowledged", "pending_eval": "INBOX"}
-        state = _load_state_raw(mission_dir)
-        in_flight = state.get("in_flight")
-        if isinstance(in_flight, dict) and in_flight.get("token"):
-            updates["ack_in_flight"] = in_flight["token"]
-        _apply_operator_transition(mission_dir, updates)
-        released = _clear_flag_if(mission_dir, "PAUSE", observed_pause)
-    return {
-        "decision": choice,
-        "entry": entry,
-        "pause_released": released,
-        "paused": (mission_dir / "run" / "PAUSE").exists(),
-    }
-
-
-def append_inbox_by_id(mission_id: str, text: str, root: Path | str | None = None) -> dict:
-    mission_dir, _kind = find_mission_dir(mission_id, root)
-    return append_inbox(mission_dir, text)
-
-
-def resolve_escalation_by_id(
-    mission_id: str, decision: str, text: str | None = None, root: Path | str | None = None
-) -> dict:
-    mission_dir, _kind = find_mission_dir(mission_id, root)
-    return resolve_escalation(mission_dir, decision, text)

@@ -1,4 +1,4 @@
-"""Gateway /api/missions endpoints: list, detail, INBOX append, escalation decision."""
+"""Gateway /api/missions read-only endpoints: list and detail (no POST routes on this branch)."""
 
 from __future__ import annotations
 
@@ -83,32 +83,7 @@ def test_detail_endpoint_and_404(client):
     assert client.get("/api/missions/..%2Fetc").status_code == 404
 
 
-def test_inbox_post_appends_and_validates(client, missions_root):
-    mission = missions_root / "2026-12" / "2026-12-19_0320_web-mission"
-    resp = client.post("/api/missions/2026-12-19_0320_web-mission/inbox", json={"text": "operator note"})
-    assert resp.status_code == 200
-    assert resp.json()["ok"] is True
-    assert "human: operator note" in (mission / "INBOX.md").read_text(encoding="utf-8")
-    assert client.post("/api/missions/2026-12-19_0320_web-mission/inbox", json={"text": "  "}).status_code == 400
-    assert client.post("/api/missions/nope/inbox", json={"text": "x"}).status_code == 404
-
-
-def test_escalation_approve_and_deny(client, missions_root):
-    mission = missions_root / "2026-12" / "2026-12-19_0320_web-mission"
-    (mission / "run" / "PAUSE").write_text("pause-token", encoding="utf-8")
-    (mission / "run" / "ESCALATION.md").write_text("# Escalation\n\nblocked\n", encoding="utf-8")
-
-    denied = client.post("/api/missions/2026-12-19_0320_web-mission/escalation", json={"decision": "deny", "text": "later"})
-    assert denied.status_code == 200
-    assert denied.json()["paused"] is True
-    assert (mission / "run" / "PAUSE").exists()
-
-    approved = client.post("/api/missions/2026-12-19_0320_web-mission/escalation", json={"decision": "approve", "text": "go"})
-    assert approved.status_code == 200
-    assert approved.json()["pause_released"] is True
-    assert not (mission / "run" / "PAUSE").exists()
-    state = json.loads((mission / "run" / "state.json").read_text(encoding="utf-8"))
-    assert state["pending_eval"] == "INBOX"
-    assert state["ack_in_flight"] == "tok-should-not-leak"
-    assert state["pending_gen"] == 2
-    assert client.post("/api/missions/2026-12-19_0320_web-mission/escalation", json={"decision": "bogus"}).status_code == 400
+def test_post_routes_are_not_registered(client):
+    """The read-only branch registers no mutation endpoints (split out per review finding 3)."""
+    assert client.post("/api/missions/2026-12-19_0320_web-mission/inbox", json={"text": "x"}).status_code in (404, 405)
+    assert client.post("/api/missions/2026-12-19_0320_web-mission/escalation", json={"decision": "approve"}).status_code in (404, 405)

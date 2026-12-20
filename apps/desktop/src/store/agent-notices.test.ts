@@ -11,6 +11,7 @@ import {
   usageFraction
 } from './agent-notices'
 import { $notifications, clearNotifications } from './notifications'
+import { $routeRequest } from './recovery-requests'
 
 function usage(overrides: Partial<AgentNoticePayload> = {}): AgentNoticePayload {
   return {
@@ -27,6 +28,24 @@ beforeEach(() => {
 })
 
 // ── noticeToToast: the whole mapping contract ────────────────────────────────
+
+test('a pending plugin update keeps the reason and command behind Details, without granting consent', () => {
+  const text =
+    'Plugin update for notes needs your review; nothing was changed. Run `hermes plugins update notes` in a terminal. ' +
+    "(Updating 'notes' to 104633df adds hooks: on_tool_start. Confirm to continue.)"
+  const notice = { key: 'startup-warning.12345678', level: 'warn', text }
+  expect(noticeToToast(notice)?.action).toBeUndefined()
+  const toast = noticeToToast(notice, { connectionId: 'remote', profile: 'research' })
+
+  expect(toast?.message).toBe('Plugin update for notes needs your review; nothing was changed.')
+  expect(toast?.detail).toContain('104633df adds hooks: on_tool_start')
+  expect(toast?.detail).toContain('hermes plugins update notes')
+  expect(noticeToToast({ key: 'other', text })?.message).toBe(text)
+  toast?.action?.onClick()
+  expect($routeRequest.get()?.path).toBe(
+    '/settings?agentProfile=research&connection=remote&panel=capabilities&tab=plugins'
+  )
+})
 
 test('drops a notice with no text', () => {
   expect(noticeToToast(undefined)).toBeNull()

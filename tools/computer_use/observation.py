@@ -85,6 +85,9 @@ def format_response(response: str | dict, *, windows: list[dict], target: dict |
     observation["ax_preview"] = [
         [e["index"], e["role"][:32], e["label"][:60]] for e in elements[:8]
     ]
-    text = json.dumps(report) + "\n\n" + json.dumps(observation, ensure_ascii=False) + "\n" + header
+    # Keep every receipt and observation field; whitespace repeats on each model turn.
+    receipt = json.dumps(report, separators=(",", ":"))
+    snapshot = json.dumps(observation, ensure_ascii=False, separators=(",", ":"))
+    text = receipt + "\n\n" + snapshot + "\n" + header
     return {**capture, "action_result": report, "text_summary": text,
             "content": [{"type": "text", "text": text}, *capture["content"][1:]]}

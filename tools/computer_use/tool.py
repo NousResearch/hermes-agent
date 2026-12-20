@@ -959,7 +959,7 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
         if last and not _step_stops(payload):
             batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
             if isinstance(res, dict):
-                res["content"][0]["text"] = res["text_summary"] = json.dumps(batch) + "\n\n" + res["text_summary"]
+                res["content"][0]["text"] = res["text_summary"] = json.dumps(batch, separators=(",", ":")) + "\n\n" + res["text_summary"]
                 return res
             return json.dumps({**json.loads(res), **batch, "last_step": step["action"]})
         done.append({k: payload[k] for k in ("ok", "action", "effect", "code", "error", "message") if k in payload})

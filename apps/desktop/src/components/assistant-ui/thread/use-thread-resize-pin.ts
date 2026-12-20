@@ -438,9 +438,15 @@ export function useThreadResizePin({
 
       const navigating = activePress || isTimelineJumping(el)
 
-      if (top < lastTop && !atEnd && (navigating || readerMoved(el, 'up'))) {
-        hold.set(true)
-      } else if (hold.active && atEnd && top > lastTop && (navigating || readerMoved(el, 'down'))) {
+      const up = top < lastTop && (navigating || readerMoved(el, 'up'))
+      const down = hold.active && top > lastTop && (navigating || readerMoved(el, 'down'))
+
+      if (!atEnd && (up || down)) {
+        // The first move can share a frame with a new line. Count only how
+        // far the reader moved from the followed end, not that line too.
+        const gap = hold.active ? next.scrollHeight - next.clientHeight - top : lastTop - top
+        hold.set(true, navigating ? undefined : gap)
+      } else if (down && atEnd) {
         hold.set(false)
         void scrollToBottom('instant')
       } else if (!atEnd) {

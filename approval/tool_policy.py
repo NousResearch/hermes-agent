@@ -54,6 +54,10 @@ _RECIPIENT_SEPARATORS = re.compile(r"[,;]")
 # Maximal runs between address delimiters; one with an "@" is an address token. A bare character-class
 # run never backtracks, so extraction stays linear on any length or nesting of brackets and quotes.
 _ADDR_TOKEN_RE = re.compile(r'[^\s<>,;:"()\[\]]+')
+# RFC 5322 allows folding whitespace and comments around "@" and "." (``bad @ x``, ``bad@(c)x``). Runs are
+# collapsed first so the bounded " ?" pattern stays linear; a bare ``\s*([@.])\s*`` is quadratic on long runs.
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+_SPACE_AROUND_ADDR_PUNCT_RE = re.compile(r" ?([@.]) ?")
 
 
 class ToolPolicyUnavailable(Exception):
@@ -124,15 +128,43 @@ def _string_texts(text: str) -> Iterator[str]:
         yield stripped
     # Display names, comments and quotes may hold separators ("Bob, Jr" <bad@x>, bad@x (Bob, Jr)), so
     # every address token is pulled out of the whole text rather than trusting the naive split below.
-    for match in _ADDR_TOKEN_RE.finditer(text):
-        token = match.group()
-        if "@" in token and token != stripped:
-            yield token
+    if "@" in text:
+        for source in (text, _without_cfws(text)):
+            for match in _ADDR_TOKEN_RE.finditer(source):
+                token = match.group()
+                if "@" in token and token != stripped:
+                    yield token
     if _RECIPIENT_SEPARATORS.search(text):
         for item in _RECIPIENT_SEPARATORS.split(text):
             item = item.strip()
             if item and item != stripped:
                 yield item
+
+
+def _without_cfws(text: str) -> str:
+    """``text`` with RFC 5322 comments dropped and whitespace around ``@`` and ``.`` removed, in linear time."""
+    if "(" in text:
+        out: list[str] = []
+        depth, quoted, escaped = 0, False, False
+        for ch in text:
+            if escaped or ch == "\\":
+                escaped = not escaped
+                if depth == 0:
+                    out.append(ch)
+            elif quoted:
+                out.append(ch)
+                quoted = ch != '"'
+            elif ch == "(":
+                depth += 1
+                if depth == 1:
+                    out.append(" ")
+            elif ch == ")" and depth:
+                depth -= 1
+            elif depth == 0:
+                out.append(ch)
+                quoted = ch == '"'
+        text = "".join(out)
+    return _SPACE_AROUND_ADDR_PUNCT_RE.sub(r"\1", _WHITESPACE_RUN_RE.sub(" ", text))
 
 
 def _parse_rule(key: Any, value: Any) -> ToolRule:

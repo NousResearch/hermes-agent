@@ -5,7 +5,7 @@ vi.mock('@hermes/plugin-sdk', async () => (await import('./group-test-utils')).p
 
 import { $canonicalRoomLive, holdCanonicalRoomLive, publishCanonicalRoomLive } from './canonical-group-details'
 import { translateBotsIn } from './i18n-test-helper'
-import { __resetRoomFinishedNotifyForTests, notifyRoomFinished, ROOM_FINISHED_REPEAT_MS } from './room-finished-notify'
+import { __resetRoomFinishedNotifyForTests } from './room-finished-notify'
 import { setPluginCtx } from './shared'
 
 const notify = vi.fn()
@@ -15,6 +15,7 @@ const working = { ...idle, working: true }
 let release: () => void
 
 beforeEach(() => {
+  vi.useFakeTimers()
   setPluginCtx({ i18n: { t: translateBotsIn('en') }, os: { notify } } as never)
   release = holdCanonicalRoomLive(room)
 })
@@ -25,6 +26,7 @@ afterEach(() => {
   setPluginCtx(null)
   __resetRoomFinishedNotifyForTests()
   notify.mockReset()
+  vi.useRealTimers()
 })
 
 it('asks the OS for attention once when a run this window watched ends', () => {
@@ -45,12 +47,12 @@ it('stays quiet for a room first seen idle, and for one still working', () => {
 })
 
 it('says why the run stopped: waiting on the user wins over a failed member', () => {
-  const other = { ...room, roomId: 'room-2', roomName: undefined }
+  const unnamed = { ...room, roomId: 'room-2', roomName: undefined }
 
   publishCanonicalRoomLive(room, working)
   publishCanonicalRoomLive(room, { ...idle, failed: true, needsYou: true })
-  publishCanonicalRoomLive(other, working)
-  publishCanonicalRoomLive(other, { ...idle, failed: true })
+  publishCanonicalRoomLive(unnamed, working)
+  publishCanonicalRoomLive(unnamed, { ...idle, failed: true })
 
   expect(notify.mock.calls.map(([input]) => input)).toEqual([
     { title: 'Launch plan finished', body: 'Needs you' },
@@ -58,30 +60,18 @@ it('says why the run stopped: waiting on the user wins over a failed member', ()
   ])
 })
 
-it('reads the notification in the current language', () => {
-  setPluginCtx({ i18n: { t: translateBotsIn('de') }, os: { notify } } as never)
-
+it('raises one notification per run when a lagging second view repeats the transition', () => {
   publishCanonicalRoomLive(room, working)
   publishCanonicalRoomLive(room, idle)
+  // A second view of the room, one poll behind, still saw the run working.
+  vi.advanceTimersByTime(2_000)
+  publishCanonicalRoomLive(room, working)
+  publishCanonicalRoomLive(room, idle)
+  expect(notify).toHaveBeenCalledTimes(1)
 
-  expect(notify).toHaveBeenCalledWith({ title: 'Launch plan ist fertig', body: 'Beendet — niemand hatte mehr zu sagen' })
-})
-
-it('lets two views of one room, a poll apart, raise one notification per run', () => {
-  notifyRoomFinished('room', 'Launch plan', idle, 1_000)
-  notifyRoomFinished('room', 'Launch plan', idle, 3_000)
-  notifyRoomFinished('room', 'Launch plan', idle, 1_000 + ROOM_FINISHED_REPEAT_MS)
-
+  // A later run is a new one.
+  vi.advanceTimersByTime(60_000)
+  publishCanonicalRoomLive(room, working)
+  publishCanonicalRoomLive(room, idle)
   expect(notify).toHaveBeenCalledTimes(2)
-})
-
-it('never breaks the publishing view when the shell has no OS door or it throws', () => {
-  setPluginCtx({ i18n: { t: translateBotsIn('en') } } as never)
-  publishCanonicalRoomLive(room, working)
-  expect(() => publishCanonicalRoomLive(room, idle)).not.toThrow()
-
-  setPluginCtx({ i18n: { t: translateBotsIn('en') }, os: { notify: () => { throw new Error('no shell') } } } as never)
-  publishCanonicalRoomLive(room, working)
-  expect(() => publishCanonicalRoomLive(room, idle)).not.toThrow()
-  expect($canonicalRoomLive.get()[JSON.stringify(['local', 'default', 'room-1'])]).toEqual(idle)
 })

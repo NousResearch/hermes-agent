@@ -431,6 +431,15 @@ def _update_fenced(homes) -> bool:
     return False
 
 
+def update_fence_active(homes) -> bool:
+    """Public read-only probe for dispatch gates: True while a ``hermes update``
+    owns the install (see ``_update_fenced``). Cron dispatch holds while this is
+    true — the restarted gateway may already report ``ready`` while the updater
+    still fences, and a dispatch into the fence fails pre-turn as
+    ``Gateway draining: update_paused``."""
+    return _update_fenced(homes)
+
+
 def _fenced_verdict(home: Path, timeout: float) -> GatewayDiscovery:
     """What ensure answers while an update owns the install. The update's own drain
     (``pause-for-update``) is a restart's after-turn wait whose owner may hold a turn parked on

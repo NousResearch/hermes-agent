@@ -195,3 +195,49 @@ def test_ladder_reruns_do_not_spend_extra_repeat_budget(tmp_cron_home, monkeypat
     assert held == [True, True, True, False]
     # But a rung whose limit was edited down to the count does retire the job: send its notice.
     assert not ur.will_retry(dict(runs[1], repeat={"times": 1, "completed": 1}))
+
+
+def test_gateway_fence_failure_flags_and_ladder(tmp_cron_home):
+    """An update-fence refusal (``Gateway draining: update_paused``) before any model
+    call flags the short gateway-fence ladder instead of booking a plain failure;
+    a run that reached the model, or a non-fence unavailable state, never flags."""
+    from hermes_cli.gateway_client import GatewayUnavailableError
+
+    class _IdleAgent:
+        session_api_calls = 0
+
+    class _BusyAgent:
+        session_api_calls = 3
+
+    fence = GatewayUnavailableError(
+        "Gateway draining: update_paused", "draining", "update_paused")
+    assert ur.is_gateway_update_fence_failure(fence, _IdleAgent())
+    assert ur.is_gateway_update_fence_failure(
+        RuntimeError("Gateway draining: update_paused"), _IdleAgent())
+    assert not ur.is_gateway_update_fence_failure(fence, _BusyAgent())
+    assert not ur.is_gateway_update_fence_failure(RuntimeError("boom"), _IdleAgent())
+    assert not ur.is_gateway_update_fence_failure(
+        GatewayUnavailableError("Gateway starting: not_ready", "starting", "not_ready"),
+        _IdleAgent())
+
+    job = create_job("frequent check", "every 24h")
+    job_id = job["id"]
+    flagged = dict(get_job(job_id))
+    assert ur.flag_transient_retry_failure(
+        flagged, fence, _IdleAgent()) == ur.GATEWAY_FENCE_CAUSE
+
+    now = datetime.now(UTC)
+    for i, delay in enumerate(ur.GATEWAY_FENCE_RETRY_DELAYS_SECONDS):
+        assert mark_job_run(
+            job_id, False, "Gateway draining: update_paused", gateway_fence=True)
+        j = get_job(job_id)
+        nxt = datetime.fromisoformat(j["next_run_at"])
+        assert timedelta(0) < nxt - now <= timedelta(seconds=delay + 120), (
+            f"rung {i}: expected retry ~{delay}s out, got {nxt - now}")
+        assert j[ur.STATE_KEY]["cause"] == ur.GATEWAY_FENCE_CAUSE
+        assert j[ur.STATE_KEY]["attempt"] == i + 1
+
+    # Ladder exhausted: the next fenced failure keeps the natural schedule.
+    assert mark_job_run(
+        job_id, False, "Gateway draining: update_paused", gateway_fence=True)
+    assert get_job(job_id).get(ur.STATE_KEY) is None

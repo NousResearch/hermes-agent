@@ -170,3 +170,22 @@ def test_no_agent_jobs_still_fire_without_a_gateway(cron_home, monkeypatch):
 
     assert S.tick(verbose=False, headless=True) == 1
     assert counter.read_text(encoding="utf-8").count("fired") == 1
+
+
+def test_headless_gate_holds_agent_jobs_while_update_fenced(cron_home, monkeypatch):
+    """A ready gateway whose install an update still fences is held, not dispatched:
+    ensure would refuse the fire as ``Gateway draining: update_paused`` and book a
+    failure for a tick that provably ran nothing. Unfenced, the same ready owner
+    serves the job."""
+    from cron import scheduler_gateway_gate as gate
+    from hermes_cli import gateway_runtime
+
+    monkeypatch.setattr(
+        gateway_runtime, "discover_gateway_endpoint",
+        lambda home, timeout=None: gateway_runtime.GatewayDiscovery("ready"))
+    monkeypatch.setattr(gateway_runtime, "update_fence_active", lambda homes: True)
+    hint = gate._gateway_unavailable(cron_home)
+    assert hint is not None and "update_paused" in hint
+
+    monkeypatch.setattr(gateway_runtime, "update_fence_active", lambda homes: False)
+    assert gate._gateway_unavailable(cron_home) is None

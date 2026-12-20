@@ -37,6 +37,17 @@ def _gateway_unavailable(home) -> str | None:
         return None  # explicit remote gateway: connect_gateway never spawns for it
     observed = discover_gateway_endpoint(home, timeout=_HEADLESS_PROBE_TIMEOUT_S)
     if observed.state == "ready":
+        # Ready is not dispatchable while an update owns the install: the
+        # restarted gateway reports ready while the updater still fences, and
+        # ensure would refuse the dispatch as Gateway draining: update_paused.
+        try:
+            from hermes_cli.gateway_runtime import update_fence_active
+            if update_fence_active({home}):
+                return ("the gateway is draining (update_paused), so agent jobs cannot "
+                        "fire; they run at the next tick once the update finishes. "
+                        "Check it with `hermes gateway status`.")
+        except Exception:
+            pass
         return None
     if observed.state == "absent":
         return GATEWAY_DOWN_HINT

@@ -520,17 +520,24 @@ async function sendConnectionReport(
 
     // A scope may have withdrawn while the first request was in flight.
     const { day } = params
-    const record = read()
-    const scopes = record.days[day]
-    const registry = $connectionsRegistry.get()
+    const retry: { params?: SharedMetricsDesktopConnectionsParams } = {}
 
-    if (!registry || !scopes || record.sent[day] !== through || !stillGranted(permit)) {
+    // Queue behind pending purges and renames. Never hold the write lock over the network.
+    await serialize(() => {
+      const record = read()
+      const scopes = record.days[day]
+      const registry = $connectionsRegistry.get()
+
+      if (registry && scopes && record.sent[day] === through) {
+        retry.params = { day, ...mergeDay(scopes, registry), inventory: connectionInventory(registry) }
+      }
+    })
+
+    if (!retry.params || !stillGranted(permit)) {
       return undefined
     }
 
-    return request<{ recorded?: boolean }>('shared_metrics.desktop_connections', {
-      day, ...mergeDay(scopes, registry), inventory: connectionInventory(registry)
-    })
+    return request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...retry.params })
   }
 }
 

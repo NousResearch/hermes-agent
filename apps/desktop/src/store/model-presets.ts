@@ -2,15 +2,16 @@ import { atom } from 'nanostores'
 
 import { persistString, storedString } from '@/lib/storage'
 
+import { stageComposerSpeed } from './composer-speed'
 import { notifyError } from './notifications'
 import {
   $activeSessionId,
   $currentFastMode,
   $currentReasoningEffort,
   $currentServiceTier,
-  setCurrentFastMode,
+  setCurrentFastModeTransient,
   setCurrentReasoningEffort,
-  setCurrentServiceTier
+  setCurrentServiceTierTransient
 } from './session'
 import { $sessionStates, sessionTileDelegate } from './session-states'
 
@@ -85,8 +86,8 @@ function rollbackPresetDimension(
     if (dimension === 'effort' && $currentReasoningEffort.get() === attempted.effort) {
       setCurrentReasoningEffort(confirmed.effort ?? '')
     } else if (dimension === 'speed' && $currentServiceTier.get() === attempted.tier) {
-      setCurrentFastMode(confirmed.fast ?? false)
-      setCurrentServiceTier(confirmed.serviceTier ?? '')
+      setCurrentFastModeTransient(confirmed.fast ?? false)
+      setCurrentServiceTierTransient(confirmed.serviceTier ?? '')
     }
   }
 
@@ -121,6 +122,7 @@ export async function applyModelPreset(
     request: RequestGateway
     sessionId: null | string
     isCurrent?: (dimension: 'effort' | 'speed') => boolean
+    isCurrentRoute?: () => boolean
     scope?: string
     onFailure?: (dimension: 'effort' | 'speed', confirmed: ModelPreset) => void
   }
@@ -144,6 +146,7 @@ export async function applyModelPreset(
   const writeKey = (dimension: string) => `${ctx.scope ?? ''}::${ctx.sessionId}::${dimension}`
   const applyEffort = effort !== undefined && ctx.isCurrent?.('effort') !== false
   const applySpeed = fast !== undefined && ctx.isCurrent?.('speed') !== false
+  const commitSpeed = primary && applySpeed ? stageComposerSpeed({ fast, serviceTier: tier! }) : undefined
 
   if (primary) {
     if (applyEffort) {
@@ -151,8 +154,8 @@ export async function applyModelPreset(
     }
 
     if (applySpeed) {
-      setCurrentFastMode(fast)
-      setCurrentServiceTier(tier!)
+      setCurrentFastModeTransient(fast)
+      setCurrentServiceTierTransient(tier!)
     }
   }
 
@@ -167,6 +170,7 @@ export async function applyModelPreset(
   }
 
   if (!ctx.sessionId) {
+    commitSpeed?.()
     return
   }
 
@@ -211,6 +215,12 @@ export async function applyModelPreset(
               value: dimension === 'speed' && value === 'priority' ? 'fast' : value
             })
             confirmedValues.set(key, value)
+
+            // A queued edit can still fail. Keep the last success for this route
+            // without repainting over the newer optimistic choice.
+            if (dimension === 'speed' && $activeSessionId.get() === oldOwner && ctx.isCurrentRoute?.() !== false) {
+              commitSpeed?.()
+            }
           })
 
         pendingWrites.set(key, write)

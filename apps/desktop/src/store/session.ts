@@ -16,17 +16,10 @@ import { hostHas } from '@/lib/host-capabilities'
 import { carrySessionBranchMeta, touchBranchSessionPreview } from '@/lib/session-branch-tree'
 import { isMessagingSource } from '@/lib/session-source'
 import type { TileSessionFocusStamp } from '@/lib/session-timer-since'
-import {
-  arraysEqual,
-  persistBoolean,
-  persistString,
-  readJson,
-  storedBoolean,
-  storedString,
-  writeJson
-} from '@/lib/storage'
+import { arraysEqual, persistString, readJson, storedString, writeJson } from '@/lib/storage'
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
+import { getComposerSpeed, stageComposerSpeed } from './composer-speed'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 import { clearUnreadOnOpen } from './session-unread-remote'
@@ -52,8 +45,6 @@ const COMPOSER_MODEL_KEY = 'hermes.desktop.composer.model'
 const COMPOSER_PROVIDER_KEY = 'hermes.desktop.composer.provider'
 const COMPOSER_MODEL_SOURCE_KEY = 'hermes.desktop.composer.model-source'
 const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
-const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
-const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
 
 // Unlike presentation-oriented $connection, this scope is published from the
 // gateway activation coordinate before profile-change effects can reseed the
@@ -1432,8 +1423,8 @@ export const $resumeExhaustedSessionId = atom<string | null>(null)
 export const $currentModel = atom(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
 export const $currentProvider = atom(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
 export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
-export const $currentServiceTier = atom(storedString(COMPOSER_SERVICE_TIER_KEY) ?? '')
-export const $currentFastMode = atom(storedBoolean(COMPOSER_FAST_KEY, false))
+export const $currentServiceTier = atom(getComposerSpeed().serviceTier)
+export const $currentFastMode = atom(getComposerSpeed().fast)
 // Effective approval-bypass state mirrored from the gateway (session.info).
 // Persistence lives in the backend config (approvals.mode), so this is a plain
 // reflection of the truth the gateway reports rather than its own store.
@@ -1746,16 +1737,11 @@ export const setCurrentProvider = (next: Updater<string>) => {
   }
 }
 
-/** Move the visible model/provider without claiming it as the composer's sticky
- *  selection.
- *
- *  For values that come from the RUNTIME rather than the user: the periodic
- *  `session.info` heartbeat's resolved model/provider (e.g. the generic `custom`
- *  billing class a named provider resolves to). Persisting those through
- *  `setCurrentModel`/`setCurrentProvider` overwrote the user's actual composer
- *  pick in localStorage on every heartbeat, so a later new chat followed the
- *  last-seen runtime class instead of the selection or the Settings default.
- */
+/** Runtime reports paint the visible chat, not the next chat's preferences.
+ *  A resolved provider (e.g. `custom`) or a resumed chat's speed must not
+ *  replace the user's selection on every `session.info` heartbeat. */
+export const setCurrentFastModeTransient = (next: Updater<boolean>) => updateAtom($currentFastMode, next)
+export const setCurrentServiceTierTransient = (next: Updater<string>) => updateAtom($currentServiceTier, next)
 export const setCurrentModelTransient = (next: Updater<string>) => updateAtom($currentModel, next)
 export const setCurrentProviderTransient = (next: Updater<string>) => updateAtom($currentProvider, next)
 
@@ -1785,6 +1771,9 @@ export const restoreComposerModelSelection = (): void => {
 
   setCurrentModelTransient(selection.model)
   setCurrentProviderTransient(selection.provider)
+  const speed = getComposerSpeed()
+  setCurrentFastModeTransient(speed.fast)
+  setCurrentServiceTierTransient(speed.serviceTier)
 }
 
 /** A saved pick that turned out not to apply hands new chats back to the Settings default, rather than
@@ -1863,12 +1852,12 @@ export const setDefaultReasoningEffort = (next: string) => updateAtom($defaultRe
 
 export const setCurrentServiceTier = (next: Updater<string>) => {
   updateAtom($currentServiceTier, next)
-  persistString(COMPOSER_SERVICE_TIER_KEY, $currentServiceTier.get())
+  stageComposerSpeed({ serviceTier: $currentServiceTier.get() })()
 }
 
 export const setCurrentFastMode = (next: Updater<boolean>) => {
   updateAtom($currentFastMode, next)
-  persistBoolean(COMPOSER_FAST_KEY, $currentFastMode.get())
+  stageComposerSpeed({ fast: $currentFastMode.get() })()
 }
 
 export const setYoloActive = (next: Updater<boolean>) => updateAtom($yoloActive, next)

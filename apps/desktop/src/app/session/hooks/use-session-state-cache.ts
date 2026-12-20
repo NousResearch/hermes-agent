@@ -20,13 +20,13 @@ import {
   $messages,
   $yoloActive,
   setActiveSessionStoredIdRotation,
-  setCurrentFastMode,
+  setCurrentFastModeTransient,
   setCurrentModelTransient,
   setCurrentPersonality,
   setCurrentProviderTransient,
   setCurrentReasoningEffort,
   setCurrentReasoningEffortWire,
-  setCurrentServiceTier,
+  setCurrentServiceTierTransient,
   setSessionStartedAt,
   setTurnStartedAt,
   setYoloActive
@@ -131,13 +131,13 @@ function syncRuntimeMetadataToView(state: ClientSessionState) {
   const serviceTier = state.serviceTier ?? ''
 
   if ($currentServiceTier.get() !== serviceTier) {
-    setCurrentServiceTier(serviceTier)
+    setCurrentServiceTierTransient(serviceTier)
   }
 
   const fast = state.fast ?? false
 
   if ($currentFastMode.get() !== fast) {
-    setCurrentFastMode(fast)
+    setCurrentFastModeTransient(fast)
   }
 
   const yolo = state.yolo ?? false

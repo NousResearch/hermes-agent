@@ -160,6 +160,8 @@ export function useModelMenuController({
   ) => {
     const surfaceRoute = guard?.surfaceRoute ?? resolvedSurfaceRoute(row)
     const pickEpoch = guard?.pickEpoch
+    const isCurrentRoute = () =>
+      (pickEpoch === undefined || currentModelPickEpoch(pickLedgerKey) === pickEpoch) && matchesSurface(surfaceRoute)
 
     const dimensions = [
       ...(patch.effort !== undefined ? ['effort' as const] : []),
@@ -200,14 +202,11 @@ export function useModelMenuController({
         return result
       },
       sessionId: activeSessionId,
+      isCurrentRoute,
       isCurrent: dimension => {
         const stamp = stamps.get(dimension)!
 
-        return (
-          optionEdits.get(stamp.ownerKey) === stamp.owner &&
-          (pickEpoch === undefined || currentModelPickEpoch(pickLedgerKey) === pickEpoch) &&
-          matchesSurface(surfaceRoute)
-        )
+        return optionEdits.get(stamp.ownerKey) === stamp.owner && isCurrentRoute()
       },
       onFailure: (dimension, confirmed) => {
         const stamp = stamps.get(dimension)!

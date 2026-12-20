@@ -24,11 +24,11 @@ import {
   setActiveSessionId,
   setCurrentBranch,
   setCurrentCwdTransient,
-  setCurrentFastMode,
+  setCurrentFastModeTransient,
   setCurrentPersonality,
   setCurrentReasoningEffort,
   setCurrentReasoningEffortWire,
-  setCurrentServiceTier,
+  setCurrentServiceTierTransient,
   setCurrentUsage,
   setTerminalBackend,
   setWorkspaceCwdOwner,
@@ -324,11 +324,11 @@ function reconcileSessionInfoPreferences(
   }
 
   if (typeof payload?.service_tier === 'string') {
-    setCurrentServiceTier(payload.service_tier)
+    setCurrentServiceTierTransient(payload.service_tier)
   }
 
   if (typeof payload?.fast === 'boolean') {
-    setCurrentFastMode(payload.fast)
+    setCurrentFastModeTransient(payload.fast)
   }
 }
 

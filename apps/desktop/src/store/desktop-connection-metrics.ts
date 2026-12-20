@@ -481,6 +481,34 @@ function mergeDay(scopes: Record<string, ScopeDay>, registry: DesktopConnections
   }
 }
 
+// Older gateways refuse extra inventory fields before the handler runs. Keep their
+// connection counts, but never retry an ambiguous network failure with a different payload.
+async function sendConnectionReport(request: SharedMetricsRequester, params: SharedMetricsDesktopConnectionsParams) {
+  const send = (inventory: SharedMetricsDesktopConnectionInventory) =>
+    request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...params, inventory })
+  const inventory = params.inventory ?? {}
+
+  try {
+    return await send(inventory)
+  } catch (error) {
+    const refusal = error as { code?: number; data?: { reason?: string } } | null
+    const invalid = refusal?.code === 4000 || (refusal?.code === 4001 && refusal.data?.reason === 'invalid_params')
+
+    if (!invalid || !inventory.sidebar_style) {
+      throw error
+    }
+
+    const legacy = { ...inventory }
+
+    delete legacy.sidebar_style
+    delete legacy.portal_density
+    delete legacy.session_list_density
+    delete legacy.shell
+
+    return send(legacy)
+  }
+}
+
 async function sendFinishedDays(request: SharedMetricsRequester, through: string, now: number): Promise<void> {
   const registry = $connectionsRegistry.get()
 
@@ -513,7 +541,7 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
       continue
     }
 
-    const result = await request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...claim.params })
+    const result = await sendConnectionReport(request, claim.params)
 
     if (result?.recorded !== true) {
       return

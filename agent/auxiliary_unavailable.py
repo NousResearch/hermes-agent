@@ -306,3 +306,19 @@ def nous_credential_failure_detail() -> Optional[str]:
     """The latest recorded Nous credential failure, or None when the last resolution succeeded."""
     with _lock:
         return _last_nous_detail
+
+
+def codex_unavailable_reason() -> str:
+    """Why the Codex client could not be built: distinguish a benched pool from a missing login.
+
+    An access token parked in a 429/quota cooldown yields no client exactly like absent
+    credentials do, so one constant message told operators to re-authenticate — advice that
+    cannot lift a usage-limit cooldown and that hides the only actionable facts (the reset time,
+    or that another credential may be added). ``pool_cooldown_message`` already draws that
+    distinction for the raise sites (#56810); reuse it here, and keep the missing-credential
+    wording when it reports no cooldown.
+    """
+    return (
+        pool_cooldown_message("openai-codex")
+        or "openai-codex requested but no Codex OAuth token found (run: hermes model)"
+    )

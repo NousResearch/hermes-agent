@@ -1149,6 +1149,14 @@ def load_hermes_dotenv(
         loaded.append(user_env)
         _clear_known_keys_missing_from_dotenv(user_env)  # mirrors reload_env(): inherited keys must not leak
 
+    if not elsewhere:
+        from hermes_cli.shared_providers import shared_provider_env_values
+        for shared_key, shared_val in shared_provider_env_values(home_path).items():
+            if not cleaned_credential(shared_key, os.environ.get(shared_key, "")).strip():
+                with _DOTENV_LOCK:
+                    os.environ[shared_key] = shared_val
+                    _LOADED_DOTENV_KEYS.add(shared_key)
+
     # .op.env AFTER .env so .env wins, but the bootstrap OP_SERVICE_ACCOUNT_TOKEN reaches
     # apply_onepassword_secrets() even in cron with no shell state; gitignored so the token never enters
     # the committed .env. override=False lets a systemd `EnvironmentFile=-…/.op.env` token win.

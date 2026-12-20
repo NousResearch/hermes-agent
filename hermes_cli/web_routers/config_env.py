@@ -501,7 +501,11 @@ def _api_key_display(entry: dict[str, Any]) -> tuple[bool, Optional[str]]:
 def _raw_provider_api_key(endpoint_id: str) -> Any:
     """The on-disk (un-expanded) ``api_key`` of a providers entry, or ``None``."""
     _stored, entry = find_provider_entry(read_raw_config().get("providers"), endpoint_id)
-    return entry.get("api_key") if isinstance(entry, dict) else None
+    if isinstance(entry, dict):
+        return entry.get("api_key")
+    from hermes_cli.shared_providers import shared_root_raw_providers_map
+    _shared_key, shared_entry = find_provider_entry(shared_root_raw_providers_map(), endpoint_id)
+    return shared_entry.get("api_key") if isinstance(shared_entry, dict) else None
 
 
 def _config_api_key_is_env_ref(endpoint_id: str) -> bool:
@@ -531,6 +535,7 @@ def _endpoint_api_mode(entry: dict[str, Any]) -> str:
 def _endpoint_row(
     endpoint_id: str, name: str, base_url: str, model: str, models: list[str], context_length,
     discover_models: bool, key_entry: dict[str, Any], is_current: bool, source: str,
+    *, inherited: bool = False,
 ) -> dict[str, Any]:
     has_api_key, api_key_preview = _api_key_display(key_entry)
     return {
@@ -539,6 +544,7 @@ def _endpoint_row(
         "context_length": context_length, "discover_models": discover_models,
         "has_api_key": has_api_key, "api_key_preview": api_key_preview,
         "is_current": is_current, "source": source,
+        "inherited": inherited, "scope": "shared" if inherited else "profile",
     }
 
 
@@ -580,8 +586,10 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
     current_model = str(model_cfg.get("default", model_cfg.get("name", "")) or "")
     current_base_url = str(model_cfg.get("base_url", "") or "")
 
+    from hermes_cli.shared_providers import effective_providers_map, inherited_provider_keys
     endpoints: list[dict[str, Any]] = []
-    providers = cfg.get("providers")
+    providers = effective_providers_map(cfg)
+    inherited_keys = inherited_provider_keys(cfg)
     if isinstance(providers, dict):
         for provider_id, raw_entry in providers.items():
             if not isinstance(raw_entry, dict):
@@ -597,6 +605,7 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
                 models, _endpoint_context_length(cfg, endpoint_id, model, base_url),
                 bool(raw_entry.get("discover_models", True)),
                 raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
+                inherited=endpoint_id in inherited_keys,
             ))
 
     # Legacy ``custom_providers:`` list entries the migration left behind are
@@ -1022,11 +1031,21 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
                 provider_key = _custom_endpoint_id(endpoint_id)
                 legacy = _pop_legacy_custom_provider(cfg, provider_key)
                 entry = _custom_provider_entry_to_provider_config(legacy, provider_key=provider_key) if legacy else None
-                if entry is None:
-                    raise HTTPException(status_code=404, detail="custom endpoint not found")
-                providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
-                providers[provider_key] = entry
-                cfg["providers"] = providers
+                if entry is not None:
+                    providers = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+                    providers[provider_key] = entry
+                    cfg["providers"] = providers
+                else:
+                    # Shared-root custom endpoint: activate model route without materializing
+                    # the provider definition into this profile's config.yaml.
+                    from hermes_cli.shared_providers import shared_root_providers_map
+                    shared_key, shared_entry = _resolve_custom_endpoint_entry(
+                        shared_root_providers_map(), endpoint_id,
+                    )
+                    if shared_entry is None:
+                        raise HTTPException(status_code=404, detail="custom endpoint not found")
+                    provider_key = coerce_provider_id(shared_key)
+                    entry = shared_entry
             else:
                 provider_key = coerce_provider_id(stored_key)
 
@@ -1078,6 +1097,16 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
                 # A legacy ``custom_providers:`` row is addressed by its slug.
                 provider_key = _custom_endpoint_id(endpoint_id)
                 if _pop_legacy_custom_provider(cfg, provider_key) is None:
+                    from hermes_cli.shared_providers import shared_root_providers_map
+                    _shared_key, shared_entry = _resolve_custom_endpoint_entry(
+                        shared_root_providers_map(), endpoint_id,
+                    )
+                    if shared_entry is not None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="This custom endpoint is inherited from the shared default profile; "
+                                   "edit or remove it in the default profile instead.",
+                        )
                     raise HTTPException(status_code=404, detail="custom endpoint not found")
             _detach_main_model_from_provider(cfg, provider_key, entry)
             from hermes_cli.config_secret_refs import dashboard_endpoint_key_env, env_still_referenced

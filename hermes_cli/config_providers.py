@@ -345,6 +345,13 @@ def get_compatible_custom_providers(
         custom_providers = []
     candidates = [_normalize_custom_provider_entry(e) for e in (custom_providers or [])]
     candidates += providers_dict_to_custom_providers(config.get("providers"))
+    from hermes_cli.shared_providers import shared_root_legacy_custom_providers, shared_root_providers_map
+    shared_providers = shared_root_providers_map()
+    if shared_providers:
+        candidates += providers_dict_to_custom_providers(shared_providers)
+    shared_legacy = shared_root_legacy_custom_providers()
+    if shared_legacy:
+        candidates += [_normalize_custom_provider_entry(e) for e in shared_legacy]
 
     def _norm(entry: dict[str, Any], field: str) -> str:
         return str(entry.get(field, "") or "").strip().lower()

@@ -1130,13 +1130,16 @@ class SessionPersistenceMixin(SessionStoreHost):
         prompt pins) without holding ``_lock`` across SQLite I/O.
 
         ``prepare_locked(entry)`` runs under ``_lock`` and returns:
-        - ``("abort", None, None)`` -> return False without writing
+        - ``("abort", None, None)`` -> return False without writing (if a prior iteration already
+          committed an unpublished candidate before a retry, reconcile SQLite to the current live
+          entry first so disk never retains an orphaned candidate)
         - ``("noop", None, None)`` -> already matches; return True without writing
         - ``("write", candidate_dict, token_state)`` -> persist candidate off-lock, then call
           ``publish_locked(current_entry, token_state)`` under ``_lock`` if the entry is unchanged.
         """
         with self._state.key_write_lock(session_key):
             self._ensure_loaded()
+            wrote_candidate = False
             while True:
                 with self._lock:
                     entry = self._entries.get(session_key)
@@ -1144,12 +1147,16 @@ class SessionPersistenceMixin(SessionStoreHost):
                         return False
                     action, candidate, state = prepare_locked(entry)
                     if action == "abort":
-                        return False
-                    if action == "noop":
+                        if not wrote_candidate:
+                            return False
+                        action, candidate, state = "reconcile", entry.to_dict(), None
+                    elif action == "noop":
                         return True
                     observed = entry
                     revision = self._state.bump_key_revision_locked(session_key)
                 saved = self._save_entry(session_key, entry_data=candidate, revision=revision)
+                if saved:
+                    wrote_candidate = action == "write"
                 with self._lock:
                     current = self._entries.get(session_key)
                     if current is not observed:
@@ -1164,4 +1171,6 @@ class SessionPersistenceMixin(SessionStoreHost):
                         # A concurrent write on THIS key, or a whole-index snapshot taken since the
                         # revision (it may lack the candidate and land after it): retry above it.
                         continue
+                    if action == "reconcile":
+                        return False
                     return bool(publish_locked(current, state))

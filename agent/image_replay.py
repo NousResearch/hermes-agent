@@ -181,11 +181,6 @@ def _project_image_hints(api_messages: list[dict[str, Any]]) -> None:
             text = part.get("text")
             if not isinstance(text, str) or "[Image attached at: " not in text:
                 continue
-            from agent.image_routing import _NATIVE_HINTS_RE
-
-            hints = _NATIVE_HINTS_RE.search(text)
-            if not hints:
-                continue
             if pattern is None:
                 from gateway.session_ingress_media import native_inputs_root
                 from terminal_backends.credential_files import to_agent_visible_cache_path
@@ -196,9 +191,11 @@ def _project_image_hints(api_messages: list[dict[str, Any]]) -> None:
                     return
                 pattern = re.compile(r"^\[Image attached at: " + re.escape(root)
                                      + r"[/\\]([0-9a-f]{64})[/\\]([^/\\\n]+)\]$", re.MULTILINE)
-            mapped = text[:hints.start(1)] + pattern.sub(
+            # Match whole hint lines, not just a trailing block: DB replay can join
+            # an image-first caption and the following hook context in one text part.
+            mapped = pattern.sub(
                 lambda m: f"[Image attached at: {visible}/{m[1]}/{m[2]}]" if visible
-                else "[Image attached; file unavailable in this sandbox]", hints[1])
+                else "[Image attached; file unavailable in this sandbox]", text)
             if mapped != text:
                 if msg["content"] is content:
                     msg["content"] = list(content)

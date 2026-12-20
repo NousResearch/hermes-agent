@@ -83,6 +83,25 @@ def test_docker_image_hint_on_live_and_rebuilt_requests(tmp_path, monkeypatch):
     assert _rebuilt_request(tmp_path, [live])[0]["content"] == sent
 
 
+def test_docker_image_first_replay_with_appended_context(tmp_path, monkeypatch):
+    from agent.turn_context import _append_multimodal_context
+
+    _config()
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    live, path = _live_turn(tmp_path, "label.png", "Read this")
+    live["content"].reverse()  # API callers can put the image before its caption.
+    _append_multimodal_context(_Agent(), live, "", "plugin hook context", preflight_compressed=False)
+    request, _ = build_api_messages(
+        _Agent(), [live], current_turn_user_idx=0,
+        ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
+    hint = request[0]["content"][1]["text"]
+    assert str(path) not in hint and path.name in hint
+    rebuilt = _rebuilt_request(tmp_path, [live])[0]["content"]
+    assert rebuilt[0] == live["content"][0]
+    assert rebuilt[1]["text"].startswith(hint)
+    assert rebuilt[1]["text"].endswith("plugin hook context")
+
+
 def test_unmounted_image_hint_keeps_pixels_and_caption_without_replay(tmp_path, monkeypatch):
     from tools import terminal_tool
 

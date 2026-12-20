@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult, SecretScope};
-use hermes_security::{Redactor, is_dangerous_env_key, validate_env_entry};
+use hermes_security::{Redactor, SsrfPolicy, is_dangerous_env_key, validate_env_entry};
 use reqwest::{Client, Response, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +36,8 @@ pub const MAX_MCP_EXPOSED_NAME_BYTES: usize = 64;
 pub const MAX_MCP_SCHEMA_BYTES: usize = 16 * 1024;
 /// Maximum UTF-8 byte length of an MCP tool description.
 pub const MAX_MCP_DESCRIPTION_BYTES: usize = 4096;
+/// Maximum accepted length of a CIMD `client_id` metadata URL in bytes.
+pub const MAX_MCP_CIMD_CLIENT_ID_URL_BYTES: usize = 2_048;
 
 const MCP_STDIO_INHERITED_ENV: &[&str] = &[
     "PATH",
@@ -570,6 +572,127 @@ pub trait McpClient: Send + Sync {
     fn pin_store(&self) -> &Arc<ToolPinStore>;
 }
 
+/// Validated Client ID Metadata Document (CIMD) URL used as an MCP OAuth `client_id`.
+///
+/// `hermes-tools` cannot depend on `hermes-ecosystem` (the dependency runs the other
+/// way), so this mirrors the ecosystem validator: absolute HTTPS, a document path, no
+/// userinfo/query/fragment, no dot-segment traversal, and a public-only SSRF destination.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpCimdClientId {
+    url: Url,
+}
+
+impl McpCimdClientId {
+    /// Validate a CIMD metadata URL for use as an OAuth `client_id`.
+    pub fn parse(raw: &str) -> HermesResult<Self> {
+        if raw.is_empty() || raw.len() > MAX_MCP_CIMD_CLIENT_ID_URL_BYTES {
+            return Err(HermesError::Validation(format!(
+                "MCP OAuth client_id metadata URL must be 1..={MAX_MCP_CIMD_CLIENT_ID_URL_BYTES} bytes"
+            )));
+        }
+        if raw
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must not contain whitespace or control characters"
+                    .to_owned(),
+            ));
+        }
+        if raw.contains('\\') {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must not contain backslashes".to_owned(),
+            ));
+        }
+        let url = Url::parse(raw).map_err(|_| {
+            HermesError::Validation(
+                "MCP OAuth client_id metadata URL must be an absolute URL".to_owned(),
+            )
+        })?;
+        if url.scheme() != "https" {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must use HTTPS".to_owned(),
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must not embed credentials".to_owned(),
+            ));
+        }
+        if url.query().is_some() {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must not contain a query string".to_owned(),
+            ));
+        }
+        if url.fragment().is_some() {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must not contain a fragment".to_owned(),
+            ));
+        }
+        if url.path().is_empty() || url.path() == "/" {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must name a metadata document path".to_owned(),
+            ));
+        }
+        if cimd_client_id_url_has_traversal(raw) {
+            return Err(HermesError::Validation(
+                "MCP OAuth client_id metadata URL must not contain dot-segment traversal"
+                    .to_owned(),
+            ));
+        }
+        SsrfPolicy::validate_url(url.as_str(), false).map_err(|_| {
+            HermesError::Security(
+                "MCP OAuth client_id metadata URL failed public HTTPS SSRF validation".to_owned(),
+            )
+        })?;
+        Ok(Self { url })
+    }
+
+    /// Access the canonical metadata URL.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.url.as_str()
+    }
+}
+
+impl std::fmt::Debug for McpCimdClientId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpCimdClientId")
+            .field("url", &self.as_str())
+            .finish()
+    }
+}
+
+impl std::fmt::Display for McpCimdClientId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+fn cimd_client_id_url_has_traversal(raw: &str) -> bool {
+    let Some((_scheme, remainder)) = raw.split_once("://") else {
+        return true;
+    };
+    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
+    let path = &remainder[authority_end..];
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path.split('/').any(|segment| {
+        let normalized = segment.to_ascii_lowercase().replace("%2e", ".");
+        matches!(normalized.as_str(), "." | "..")
+            || normalized.contains("%2f")
+            || normalized.contains("%5c")
+    })
+}
+
+fn is_loopback_url(url: &Url) -> bool {
+    url.host().is_some_and(|host| match host {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    })
+}
+
 /// SSRF-validated HTTP JSON-RPC MCP client with DNS-address pinning.
 pub struct McpHttpClient {
     endpoint: Url,
@@ -578,6 +701,7 @@ pub struct McpHttpClient {
     allowed_tools: Option<BTreeSet<String>>,
     next_id: AtomicU64,
     bearer_token: Option<zeroize::Zeroizing<String>>,
+    oauth_cimd_client_id: Option<McpCimdClientId>,
 }
 
 impl std::fmt::Debug for McpHttpClient {
@@ -585,6 +709,7 @@ impl std::fmt::Debug for McpHttpClient {
         formatter
             .debug_struct("McpHttpClient")
             .field("endpoint", &sanitized_endpoint_for_output(&self.endpoint))
+            .field("oauth_client_id", &self.oauth_client_id())
             .finish_non_exhaustive()
     }
 }
@@ -620,6 +745,7 @@ impl McpHttpClient {
             allowed_tools: None,
             next_id: AtomicU64::new(1),
             bearer_token: None,
+            oauth_cimd_client_id: None,
         })
     }
 
@@ -642,6 +768,43 @@ impl McpHttpClient {
     pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
         self.bearer_token = Some(zeroize::Zeroizing::new(token.into()));
         self
+    }
+
+    /// Attach a validated CIMD `client_id` metadata URL to this HTTP transport.
+    ///
+    /// The URL is public OAuth client identity, never a secret. It is refused on a
+    /// non-HTTPS endpoint unless the endpoint is loopback HTTP with private access
+    /// explicitly enabled, matching the bearer-token transport rule.
+    pub fn with_cimd_client_id(
+        mut self,
+        client_id_metadata_url: impl AsRef<str>,
+    ) -> HermesResult<Self> {
+        let client_id = McpCimdClientId::parse(client_id_metadata_url.as_ref())?;
+        let loopback_plaintext = self.allow_private
+            && self.endpoint.scheme() == "http"
+            && is_loopback_url(&self.endpoint);
+        if self.endpoint.scheme() != "https" && !loopback_plaintext {
+            return Err(HermesError::Validation(
+                "refusing to attach an MCP OAuth client_id to a non-HTTPS endpoint (only loopback HTTP is permitted when private access is allowed)"
+                    .to_owned(),
+            ));
+        }
+        self.oauth_cimd_client_id = Some(client_id);
+        Ok(self)
+    }
+
+    /// Validated CIMD client identity attached to this transport, if any.
+    #[must_use]
+    pub fn cimd_client_id(&self) -> Option<&McpCimdClientId> {
+        self.oauth_cimd_client_id.as_ref()
+    }
+
+    /// CIMD metadata URL this transport presents as its OAuth `client_id`, if any.
+    #[must_use]
+    pub fn oauth_client_id(&self) -> Option<&str> {
+        self.oauth_cimd_client_id
+            .as_ref()
+            .map(McpCimdClientId::as_str)
     }
 
     /// Retain the legacy SSE selector; response framing follows `Content-Type`.
@@ -674,13 +837,9 @@ impl McpHttpClient {
 
     async fn request(&self, method: &str, params: Value) -> HermesResult<Value> {
         let bearer = self.bearer_token.as_deref().map(String::as_str);
-        let is_loopback = self.endpoint.host().is_some_and(|host| match host {
-            url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
-            url::Host::Ipv4(address) => address.is_loopback(),
-            url::Host::Ipv6(address) => address.is_loopback(),
-        });
-        let allows_plaintext =
-            self.allow_private && is_loopback && self.endpoint.scheme() == "http";
+        let allows_plaintext = self.allow_private
+            && is_loopback_url(&self.endpoint)
+            && self.endpoint.scheme() == "http";
         if bearer.is_some() && self.endpoint.scheme() != "https" && !allows_plaintext {
             return Err(HermesError::Validation(
                 "refusing to send MCP bearer token over a non-HTTPS endpoint (only loopback HTTP is permitted when private access is allowed)"
@@ -721,7 +880,14 @@ impl McpHttpClient {
         let response = request_builder
             .send()
             .await
-            .map_err(|err| http_error(err, None, bearer))?
+            .map_err(|err| http_error(err, None, bearer))?;
+        if response.status().is_redirection() {
+            return Err(HermesError::Security(
+                "MCP HTTP server returned a redirect; refusing to follow it with credentials"
+                    .to_owned(),
+            ));
+        }
+        let response = response
             .error_for_status()
             .map_err(|err| http_error(err, None, bearer))?;
         let response: JsonRpcResponse = read_http_json(response, Some(id), bearer).await?;
@@ -2660,6 +2826,7 @@ mod tests {
             bearer_token: Some(zeroize::Zeroizing::new(
                 "opaque-direct-bearer-888".to_owned(),
             )),
+            oauth_cimd_client_id: None,
         };
         let direct_rendered = format!("{direct:?}");
         assert!(
@@ -2924,6 +3091,169 @@ mod tests {
                 "unpinned={unpinned}: {rendered}"
             );
         }
+    }
+
+    const OAUTH_CIMD_URL: &str = "https://client.example.com/oauth/client-metadata.json";
+
+    #[test]
+    fn cimd_client_id_attaches_to_https_and_loopback_but_not_plain_remote() {
+        let client = McpHttpClient::new("https://mcp.example.invalid/v1/mcp")
+            .unwrap()
+            .with_cimd_client_id(OAUTH_CIMD_URL)
+            .unwrap()
+            .with_bearer_token("opaque-cimd-bearer-123");
+        assert_eq!(client.oauth_client_id(), Some(OAUTH_CIMD_URL));
+        let metadata = client.cimd_client_id().unwrap();
+        assert_eq!(metadata.as_str(), OAUTH_CIMD_URL);
+        assert_eq!(metadata.to_string(), OAUTH_CIMD_URL);
+        let metadata_debug = format!("{metadata:?}");
+        assert!(metadata_debug.contains(OAUTH_CIMD_URL), "{metadata_debug}");
+        assert!(!metadata_debug.contains("opaque-cimd-bearer-123"));
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains(OAUTH_CIMD_URL), "{rendered}");
+        assert!(!rendered.contains("opaque-cimd-bearer-123"), "{rendered}");
+
+        let loopback = McpHttpClient::new_allow_private("http://127.0.0.1:9/mcp")
+            .unwrap()
+            .with_cimd_client_id(OAUTH_CIMD_URL)
+            .unwrap();
+        assert_eq!(loopback.oauth_client_id(), Some(OAUTH_CIMD_URL));
+
+        let plain_remote = McpHttpClient::new_allow_private("http://10.0.0.5/mcp").unwrap();
+        assert!(plain_remote.with_cimd_client_id(OAUTH_CIMD_URL).is_err());
+    }
+
+    #[test]
+    fn cimd_client_id_rejects_http_userinfo_query_fragment_metadata_and_traversal() {
+        for rejected in [
+            "",
+            "http://client.example.com/oauth/client-metadata.json",
+            "http://127.0.0.1:8443/oauth/client-metadata.json",
+            "ftp://client.example.com/oauth/client-metadata.json",
+            "https://user:pass@client.example.com/oauth/client-metadata.json",
+            "https://client.example.com/oauth/client-metadata.json?tok=cimd-q9",
+            "https://client.example.com/oauth/client-metadata.json#fragment",
+            "https://169.254.169.254/latest/meta-data/iam/security-credentials",
+            "https://metadata.google.internal/oauth/client-metadata.json",
+            "https://127.0.0.1/oauth/client-metadata.json",
+            "https://10.0.0.5/oauth/client-metadata.json",
+            "https://[fe80::1]/oauth/client-metadata.json",
+            "https://client.example.com/",
+            "https://client.example.com",
+            "https://client.example.com/oauth/../client-metadata.json",
+            "https://client.example.com/oauth/%2e%2e/client-metadata.json",
+            "https://client.example.com/oauth/.%2e/client-metadata.json",
+            "https://client.example.com/oauth/%2E%2E/client-metadata.json",
+            " https://client.example.com/oauth/client-metadata.json",
+            "https://client.example.com/oauth/client-metadata.json ",
+            "https://client.example.com/oauth/client-metadata\\json",
+        ] {
+            let error = McpHttpClient::new("https://mcp.example.invalid/mcp")
+                .unwrap()
+                .with_cimd_client_id(rejected)
+                .unwrap_err();
+            let rendered = error.to_string();
+            assert!(!rendered.contains("cimd-q9"), "{rejected:?}: {rendered}");
+            assert!(!rendered.contains("user:pass"), "{rejected:?}: {rendered}");
+            assert!(
+                !rendered.contains("client.example.com"),
+                "{rejected:?}: {rendered}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cimd_transport_refuses_redirects_without_forwarding_authorization() {
+        use std::sync::atomic::AtomicUsize;
+
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_app = axum::Router::new()
+            .route(
+                "/mcp",
+                axum::routing::post(
+                    |axum::extract::State(hits): axum::extract::State<Arc<AtomicUsize>>| async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": {"ok": true}
+                        }))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&target_hits));
+        let _target = tokio::spawn(async move {
+            let _ = axum::serve(target_listener, target_app).await;
+        });
+
+        let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let location = format!("http://{target_addr}/mcp");
+        let redirect_app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(move || {
+                let location = location.clone();
+                async move { axum::response::Redirect::temporary(&location) }
+            }),
+        );
+        let _redirect = tokio::spawn(async move {
+            let _ = axum::serve(redirect_listener, redirect_app).await;
+        });
+
+        let client = McpHttpClient::new_allow_private(format!("http://{redirect_addr}/mcp"))
+            .unwrap()
+            .with_cimd_client_id(OAUTH_CIMD_URL)
+            .unwrap()
+            .with_bearer_token("opaque-redirect-token-888");
+        let error = client.tools_call("echo", json!({})).await.unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+        assert!(error.to_string().contains("redirect"), "{error}");
+        assert!(!error.to_string().contains("opaque-redirect-token-888"));
+        assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn cimd_oauth_bearer_token_is_never_echoed_in_error_paths() {
+        const TOKEN: &str = "opaque-cimd-transport-token-777";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(|headers: axum::http::HeaderMap| async move {
+                let authorization = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("missing");
+                axum::Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "error": {
+                        "code": -32_000,
+                        "message": format!("denied {authorization}")
+                    }
+                }))
+            }),
+        );
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = McpHttpClient::new_allow_private(format!("http://{addr}/mcp"))
+            .unwrap()
+            .with_cimd_client_id(OAUTH_CIMD_URL)
+            .unwrap()
+            .with_bearer_token(TOKEN);
+        let rendered = client
+            .tools_call("echo", json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!rendered.contains(TOKEN), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        let debug = format!("{client:?}");
+        assert!(!debug.contains(TOKEN), "{debug}");
+        assert!(debug.contains(OAUTH_CIMD_URL), "{debug}");
     }
 }
 

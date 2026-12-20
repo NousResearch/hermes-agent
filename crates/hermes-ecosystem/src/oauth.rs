@@ -36,6 +36,135 @@ pub fn is_supported_mcp_cimd_url(url: &str) -> bool {
     url == MCP_CIMD_CLIENT_METADATA_URL || url == LEGACY_MCP_CIMD_CLIENT_METADATA_URL
 }
 
+/// Maximum accepted length of a CIMD `client_id` metadata URL in bytes.
+pub const MAX_MCP_CIMD_CLIENT_ID_URL_BYTES: usize = 2_048;
+
+/// Validated Client ID Metadata Document (CIMD) URL usable as an MCP OAuth `client_id`.
+///
+/// Construction enforces an absolute HTTPS URL with a document path, no userinfo,
+/// query string, fragment, dot-segment traversal, or non-public SSRF destination.
+/// The URL is public client identity, so [`fmt::Debug`] and [`fmt::Display`] show it
+/// verbatim; no secret material is ever stored in this type.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpCimdClientId {
+    url: Url,
+}
+
+impl McpCimdClientId {
+    /// Validate a CIMD metadata URL for use as an OAuth `client_id`.
+    ///
+    /// Matching is fail-closed: plain HTTP, embedded credentials, query strings,
+    /// fragments, root-only paths, `.`/`..` traversals (including percent-encoded
+    /// forms), and loopback/private/link-local/metadata destinations are refused.
+    pub fn parse(raw: &str) -> HermesResult<Self> {
+        let url = validate_mcp_cimd_client_id_url(raw)?;
+        Ok(Self { url })
+    }
+
+    /// Access the canonical metadata URL.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.url.as_str()
+    }
+
+    /// Whether this is the current or retained legacy published document URL.
+    #[must_use]
+    pub fn is_supported_document(&self) -> bool {
+        is_supported_mcp_cimd_url(self.as_str())
+    }
+}
+
+impl fmt::Debug for McpCimdClientId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("McpCimdClientId")
+            .field("url", &self.as_str())
+            .finish()
+    }
+}
+
+impl fmt::Display for McpCimdClientId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+fn validate_mcp_cimd_client_id_url(raw: &str) -> HermesResult<Url> {
+    if raw.is_empty() || raw.len() > MAX_MCP_CIMD_CLIENT_ID_URL_BYTES {
+        return Err(HermesError::Validation(format!(
+            "CIMD client_id metadata URL must be 1..={MAX_MCP_CIMD_CLIENT_ID_URL_BYTES} bytes"
+        )));
+    }
+    if raw
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must not contain whitespace or control characters"
+                .to_owned(),
+        ));
+    }
+    if raw.contains('\\') {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must not contain backslashes".to_owned(),
+        ));
+    }
+    let url = Url::parse(raw).map_err(|_| {
+        HermesError::Validation("CIMD client_id metadata URL must be an absolute URL".to_owned())
+    })?;
+    if url.scheme() != "https" {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must use HTTPS".to_owned(),
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must not embed credentials".to_owned(),
+        ));
+    }
+    if url.query().is_some() {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must not contain a query string".to_owned(),
+        ));
+    }
+    if url.fragment().is_some() {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must not contain a fragment".to_owned(),
+        ));
+    }
+    if url.path().is_empty() || url.path() == "/" {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must name a metadata document path".to_owned(),
+        ));
+    }
+    if cimd_url_has_traversal(raw) {
+        return Err(HermesError::Validation(
+            "CIMD client_id metadata URL must not contain dot-segment traversal".to_owned(),
+        ));
+    }
+    SsrfPolicy::validate_url(url.as_str(), false).map_err(|_| {
+        HermesError::Security(
+            "CIMD client_id metadata URL failed public HTTPS SSRF validation".to_owned(),
+        )
+    })?;
+    Ok(url)
+}
+
+fn cimd_url_has_traversal(raw: &str) -> bool {
+    let Some((_scheme, remainder)) = raw.split_once("://") else {
+        return true;
+    };
+    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
+    let path = &remainder[authority_end..];
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path.split('/').any(|segment| {
+        let normalized = segment.to_ascii_lowercase().replace("%2e", ".");
+        matches!(normalized.as_str(), "." | "..")
+            || normalized.contains("%2f")
+            || normalized.contains("%5c")
+    })
+}
+
 /// PKCE code challenge method (always SHA-256 per RFC 7636).
 pub const PKCE_METHOD_S256: &str = "S256";
 
@@ -1055,6 +1184,70 @@ mod tests {
             assert!(
                 !is_supported_mcp_cimd_url(rejected),
                 "{rejected:?} must not be accepted as a CIMD client_id"
+            );
+        }
+    }
+
+    #[test]
+    fn validated_cimd_client_id_renders_without_secret_material() {
+        for raw in [
+            MCP_CIMD_CLIENT_METADATA_URL,
+            LEGACY_MCP_CIMD_CLIENT_METADATA_URL,
+            "https://client.example.com/oauth/client-metadata.json",
+        ] {
+            let client_id = McpCimdClientId::parse(raw).unwrap();
+            assert_eq!(client_id.as_str(), raw);
+            assert_eq!(client_id.to_string(), raw);
+            let debug = format!("{client_id:?}");
+            assert!(debug.contains("McpCimdClientId"), "{debug}");
+            assert!(debug.contains(raw), "{debug}");
+            assert!(!debug.contains("Bearer "), "{debug}");
+            assert!(!format!("{client_id}").contains("Bearer "));
+        }
+        assert!(
+            McpCimdClientId::parse(MCP_CIMD_CLIENT_METADATA_URL)
+                .unwrap()
+                .is_supported_document()
+        );
+        assert!(
+            !McpCimdClientId::parse("https://client.example.com/oauth/client-metadata.json")
+                .unwrap()
+                .is_supported_document()
+        );
+    }
+
+    #[test]
+    fn cimd_client_id_validation_refuses_unsafe_urls_without_echoing_them() {
+        for rejected in [
+            "",
+            "http://client.example.com/oauth/client-metadata.json",
+            "http://127.0.0.1:8443/oauth/client-metadata.json",
+            "ftp://client.example.com/oauth/client-metadata.json",
+            "https://user:pass@client.example.com/oauth/client-metadata.json",
+            "https://client.example.com/oauth/client-metadata.json?tok=cimd-q77",
+            "https://client.example.com/oauth/client-metadata.json#fragment",
+            "https://169.254.169.254/latest/meta-data/iam/security-credentials",
+            "https://metadata.google.internal/oauth/client-metadata.json",
+            "https://127.0.0.1/oauth/client-metadata.json",
+            "https://10.0.0.5/oauth/client-metadata.json",
+            "https://[fe80::1]/oauth/client-metadata.json",
+            "https://client.example.com/",
+            "https://client.example.com",
+            "https://client.example.com/oauth/../client-metadata.json",
+            "https://client.example.com/oauth/%2e%2e/client-metadata.json",
+            "https://client.example.com/oauth/.%2e/client-metadata.json",
+            "https://client.example.com/oauth/%2E%2E/client-metadata.json",
+            " https://client.example.com/oauth/client-metadata.json",
+            "https://client.example.com/oauth/client-metadata.json ",
+            "https://client.example.com/oauth/client-metadata\\json",
+        ] {
+            let error = McpCimdClientId::parse(rejected).unwrap_err();
+            let rendered = error.to_string();
+            assert!(!rendered.contains("cimd-q77"), "{rejected:?}: {rendered}");
+            assert!(!rendered.contains("user:pass"), "{rejected:?}: {rendered}");
+            assert!(
+                !rendered.contains("client.example.com"),
+                "{rejected:?}: {rendered}"
             );
         }
     }

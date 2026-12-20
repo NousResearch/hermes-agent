@@ -21,6 +21,7 @@ use hermes_core::{
 };
 use hermes_cron::{JobDispatchResult, JobExecutor, JobFuture};
 use hermes_ecosystem::KanbanTool;
+use hermes_ecosystem::oauth::{MCP_CIMD_CLIENT_METADATA_URL, McpCimdClientId};
 use hermes_media::{ImageGenerationTool, SpeakTool, TranscribeTool, VideoGenerationTool};
 use hermes_providers::{AuxiliaryTask, ProviderRouter};
 use hermes_sandbox::{
@@ -42,6 +43,9 @@ use crate::Cli;
 
 /// Timeout for one MCP server's tool discovery during agent construction.
 const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Secret-scope key prefix carrying a validated MCP OAuth CIMD `client_id` URL.
+const MCP_OAUTH_CIMD_SECRET_PREFIX: &str = "HERMES_MCP_OAUTH_CIMD_";
 
 /// Environment variable naming the packaged bundled-skills directory.
 const BUNDLED_SKILLS_ENV: &str = "HERMES_BUNDLED_SKILLS";
@@ -653,6 +657,93 @@ where
     false
 }
 
+/// Secret-scope key carrying one server's validated CIMD `client_id` metadata URL.
+fn mcp_oauth_cimd_secret_key(server_name: &str) -> String {
+    let digest = hermes_security::Redactor::sha256_hex(server_name.as_bytes());
+    format!("{MCP_OAUTH_CIMD_SECRET_PREFIX}{}", &digest[..16])
+}
+
+fn clear_mcp_oauth_cimd_settings(secrets: &mut SecretScope) {
+    for key in secrets.keys() {
+        if key.starts_with(MCP_OAUTH_CIMD_SECRET_PREFIX) {
+            secrets.remove(&key);
+        }
+    }
+}
+
+fn mcp_oauth_string(
+    server_name: &str,
+    fields: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> HermesResult<Option<String>> {
+    match fields.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(value)) if !value.trim().is_empty() => {
+            Ok(Some(value.clone()))
+        }
+        Some(serde_json::Value::String(_)) => Err(HermesError::Validation(format!(
+            "MCP server '{server_name}' oauth.{key} must be a nonempty string"
+        ))),
+        Some(_) => Err(HermesError::Validation(format!(
+            "MCP server '{server_name}' oauth.{key} must be a string"
+        ))),
+    }
+}
+
+/// Parse the optional `oauth` object on an MCP server entry.
+///
+/// Only CIMD client identification is supported here: `client_id` or
+/// `client_metadata_url` must be a public HTTPS metadata document URL, `cimd: false`
+/// (or a null `oauth`) disables it, and an empty object selects the published
+/// default document.
+fn parse_mcp_oauth_cimd_url(
+    server_name: &str,
+    value: &serde_json::Value,
+) -> HermesResult<Option<String>> {
+    const ALLOWED: &[&str] = &["cimd", "client_id", "client_metadata_url"];
+    if value.is_null() {
+        return Ok(None);
+    }
+    let fields = value.as_object().ok_or_else(|| {
+        HermesError::Validation(format!(
+            "MCP server '{server_name}' oauth must be an object"
+        ))
+    })?;
+    if let Some(unknown) = fields.keys().find(|key| !ALLOWED.contains(&key.as_str())) {
+        return Err(HermesError::Validation(format!(
+            "MCP server '{server_name}' has unsupported oauth field '{unknown}'"
+        )));
+    }
+    let cimd_enabled = match fields.get("cimd") {
+        None => true,
+        Some(serde_json::Value::Bool(enabled)) => *enabled,
+        Some(_) => {
+            return Err(HermesError::Validation(format!(
+                "MCP server '{server_name}' oauth.cimd must be a boolean"
+            )));
+        }
+    };
+    if !cimd_enabled {
+        return Ok(None);
+    }
+    let client_id = mcp_oauth_string(server_name, fields, "client_id")?;
+    let metadata_url = mcp_oauth_string(server_name, fields, "client_metadata_url")?;
+    if client_id.is_some() && metadata_url.is_some() {
+        return Err(HermesError::Validation(format!(
+            "MCP server '{server_name}' must set only one of oauth.client_id or oauth.client_metadata_url"
+        )));
+    }
+    let raw = client_id
+        .or(metadata_url)
+        .unwrap_or_else(|| MCP_CIMD_CLIENT_METADATA_URL.to_owned());
+    let validated = McpCimdClientId::parse(&raw).map_err(|_| {
+        HermesError::Validation(format!(
+            "MCP server '{server_name}' oauth client_id must be a public HTTPS CIMD metadata URL"
+        ))
+    })?;
+    Ok(Some(validated.as_str().to_owned()))
+}
+
 /// Discover and register tools from enabled stdio or HTTP/SSE MCP servers.
 ///
 /// Unreachable servers, invalid endpoints, and tools that fail pin verification
@@ -724,6 +815,7 @@ pub(crate) async fn register_mcp_tools(
         } else {
             Some(server.allowed_tools.iter().cloned().collect())
         };
+        let oauth_cimd = secrets.get(&mcp_oauth_cimd_secret_key(name));
         let transport = server.transport.trim().to_ascii_lowercase();
         let client_result: HermesResult<Arc<dyn McpClient>> = match transport.as_str() {
             "stdio" => {
@@ -755,6 +847,9 @@ pub(crate) async fn register_mcp_tools(
                         .with_pin_store(pins)
                         .with_allowed_tools(allowed_tools)
                         .with_sse(transport == "sse");
+                    if let Some(cimd) = oauth_cimd.as_ref() {
+                        client = client.with_cimd_client_id(cimd.as_str())?;
+                    }
                     if let Some((_key, token)) = credential {
                         client = client.with_bearer_token(token.as_str());
                     }
@@ -1105,14 +1200,33 @@ pub(crate) fn apply_runtime_overrides(
         .map(|raw| raw.trim().to_owned())
         .filter(|raw| !raw.is_empty())
     {
-        merge_mcp_servers_json(config, &raw)?;
+        merge_mcp_servers_json_with_oauth(config, secrets, &raw)?;
     }
     config.validate()
 }
 
 /// Merge declarative MCP entries from `HERMES_MCP_SERVERS_JSON`, accepting the
 /// same name-keyed object as `config.yaml` or an array with explicit `name` keys.
+#[cfg(test)]
 pub(crate) fn merge_mcp_servers_json(config: &mut HermesConfig, raw: &str) -> HermesResult<()> {
+    merge_mcp_servers_json_entries(config, None, raw)
+}
+
+/// Merge MCP entries and persist each validated CIMD `client_id` URL into the
+/// profile secret scope so registration can attach it without widening core config.
+pub(crate) fn merge_mcp_servers_json_with_oauth(
+    config: &mut HermesConfig,
+    secrets: &mut SecretScope,
+    raw: &str,
+) -> HermesResult<()> {
+    merge_mcp_servers_json_entries(config, Some(secrets), raw)
+}
+
+fn merge_mcp_servers_json_entries(
+    config: &mut HermesConfig,
+    secrets: Option<&mut SecretScope>,
+    raw: &str,
+) -> HermesResult<()> {
     let document: serde_json::Value = serde_json::from_str(raw).map_err(|error| {
         HermesError::Validation(format!("invalid HERMES_MCP_SERVERS_JSON: {error}"))
     })?;
@@ -1150,14 +1264,29 @@ pub(crate) fn merge_mcp_servers_json(config: &mut HermesConfig, raw: &str) -> He
         }
     }
     let mut merged = config.mcp_servers.clone();
+    let mut oauth_cimd = Vec::new();
     for (name, value) in entries {
-        merged.insert(name, parse_mcp_server(value)?);
+        let (server, cimd) = parse_mcp_server(&name, value)?;
+        if let Some(cimd) = cimd {
+            oauth_cimd.push((name.clone(), cimd));
+        }
+        merged.insert(name, server);
     }
     config.mcp_servers = merged;
-    config.validate()
+    config.validate()?;
+    if let Some(secrets) = secrets {
+        clear_mcp_oauth_cimd_settings(secrets);
+        for (name, cimd) in oauth_cimd {
+            secrets.set(&mcp_oauth_cimd_secret_key(&name), cimd)?;
+        }
+    }
+    Ok(())
 }
 
-fn parse_mcp_server(mut value: serde_json::Value) -> HermesResult<hermes_core::McpServerConfig> {
+fn parse_mcp_server(
+    server_name: &str,
+    mut value: serde_json::Value,
+) -> HermesResult<(hermes_core::McpServerConfig, Option<String>)> {
     let allowed = [
         "transport",
         "command",
@@ -1169,7 +1298,9 @@ fn parse_mcp_server(mut value: serde_json::Value) -> HermesResult<hermes_core::M
         "allowed_tools",
         "enabled",
         "allow_private",
+        "oauth",
     ];
+    let mut oauth_cimd = None;
     if let Some(fields) = value.as_object_mut() {
         if let Some(transport) = fields.remove("type") {
             fields.insert("transport".to_owned(), transport);
@@ -1179,9 +1310,24 @@ fn parse_mcp_server(mut value: serde_json::Value) -> HermesResult<hermes_core::M
                 "unknown MCP server field '{unknown}'"
             )));
         }
+        if let Some(oauth) = fields.remove("oauth") {
+            oauth_cimd = parse_mcp_oauth_cimd_url(server_name, &oauth)?;
+        }
     }
-    serde_json::from_value(value)
-        .map_err(|error| HermesError::Validation(format!("invalid MCP server definition: {error}")))
+    let server: hermes_core::McpServerConfig = serde_json::from_value(value).map_err(|error| {
+        HermesError::Validation(format!("invalid MCP server definition: {error}"))
+    })?;
+    if oauth_cimd.is_some()
+        && !matches!(
+            server.transport.trim().to_ascii_lowercase().as_str(),
+            "http" | "https" | "sse"
+        )
+    {
+        return Err(HermesError::Validation(format!(
+            "MCP server '{server_name}' oauth is supported only for HTTP transports"
+        )));
+    }
+    Ok((server, oauth_cimd))
 }
 
 /// Return the canonical environment key name for a provider credential.
@@ -1222,7 +1368,9 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use hermes_core::{HermesHome, SecretScope, SessionId, ThemeName, ToolsetsConfig};
+    use hermes_core::{
+        HermesConfig, HermesHome, SecretScope, SessionId, ThemeName, ToolsetsConfig,
+    };
     use hermes_tui::AppState;
     use tempfile::tempdir;
 
@@ -1467,5 +1615,112 @@ mod tests {
 
         assert_eq!(state.translate("greeting", "fallback"), "Hello");
         assert_eq!(state.translate("missing", "fallback"), "fallback");
+    }
+
+    #[test]
+    fn mcp_oauth_cimd_config_is_validated_and_plumbed_into_secrets() {
+        let url = "https://client.example.com/oauth/client-metadata.json";
+        let raw = format!(
+            r#"{{"oauth-docs":{{"transport":"http","url":"https://mcp.example.invalid/mcp","oauth":{{"client_metadata_url":"{url}"}}}}}}"#
+        );
+        let mut config = HermesConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, &raw).unwrap();
+        let key = super::mcp_oauth_cimd_secret_key("oauth-docs");
+        assert_eq!(secrets.get(&key).unwrap().as_str(), url);
+        assert!(config.mcp_servers.contains_key("oauth-docs"));
+
+        // Removing the oauth block clears the stored CIMD identity.
+        super::merge_mcp_servers_json_with_oauth(
+            &mut config,
+            &mut secrets,
+            r#"{"oauth-docs":{"transport":"http","url":"https://mcp.example.invalid/mcp"}}"#,
+        )
+        .unwrap();
+        assert!(secrets.get(&key).is_none());
+
+        // `cimd: false` disables it; an empty object selects the published default.
+        super::merge_mcp_servers_json_with_oauth(
+            &mut config,
+            &mut secrets,
+            r#"{"oauth-docs":{"transport":"http","url":"https://mcp.example.invalid/mcp","oauth":{"cimd":false}}}"#,
+        )
+        .unwrap();
+        assert!(secrets.get(&key).is_none());
+
+        super::merge_mcp_servers_json_with_oauth(
+            &mut config,
+            &mut secrets,
+            r#"{"oauth-docs":{"transport":"http","url":"https://mcp.example.invalid/mcp","oauth":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            secrets.get(&key).unwrap().as_str(),
+            super::MCP_CIMD_CLIENT_METADATA_URL
+        );
+    }
+
+    #[test]
+    fn runtime_mcp_oauth_override_reaches_registration_scope() {
+        let url = "https://client.example.com/oauth/client-metadata.json";
+        let raw = format!(
+            r#"{{"oauth-docs":{{"transport":"http","url":"https://mcp.example.invalid/mcp","oauth":{{"client_id":"{url}"}}}}}}"#
+        );
+        let mut config = HermesConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("HERMES_MCP_SERVERS_JSON", raw).unwrap();
+        super::apply_runtime_overrides(&mut config, &mut secrets).unwrap();
+        let key = super::mcp_oauth_cimd_secret_key("oauth-docs");
+        assert_eq!(secrets.get(&key).unwrap().as_str(), url);
+    }
+
+    #[test]
+    fn mcp_oauth_cimd_config_refuses_unsafe_urls_and_unknown_fields() {
+        for oauth in [
+            r#"{"client_metadata_url":"http://client.example.com/oauth/client-metadata.json"}"#,
+            r#"{"client_metadata_url":"https://user:pass@client.example.com/oauth/client-metadata.json"}"#,
+            r#"{"client_metadata_url":"https://client.example.com/oauth/client-metadata.json?tok=oauth-q5"}"#,
+            r#"{"client_metadata_url":"https://client.example.com/oauth/client-metadata.json#fragment"}"#,
+            r#"{"client_metadata_url":"https://169.254.169.254/latest/meta-data/iam"}"#,
+            r#"{"client_metadata_url":"https://metadata.google.internal/oauth/client-metadata.json"}"#,
+            r#"{"client_metadata_url":"https://client.example.com/oauth/../client-metadata.json"}"#,
+            r#"{"client_metadata_url":"https://client.example.com/oauth/%2e%2e/client-metadata.json"}"#,
+            r#"{"client_metadata_url":"https://127.0.0.1/oauth/client-metadata.json"}"#,
+            r#"{"client_id":"opaque-registered-client"}"#,
+            r#"{"client_id":"https://client.example.com/oauth/client-metadata.json","client_metadata_url":"https://client.example.com/oauth/other.json"}"#,
+            r#"{"client_secret":"q5"}"#,
+            r#"{"cimd":"yes"}"#,
+            r#"{"client_metadata_url":""}"#,
+        ] {
+            let raw = format!(
+                r#"{{"docs":{{"transport":"http","url":"https://mcp.example.invalid/mcp","oauth":{oauth}}}}}"#
+            );
+            let mut config = HermesConfig::default();
+            let mut secrets = SecretScope::in_memory();
+            let error = super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, &raw)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("oauth-q5"), "{oauth}: {error}");
+            assert!(!error.contains("q5"), "{oauth}: {error}");
+            assert!(!error.contains("user:pass"), "{oauth}: {error}");
+            assert!(!error.contains("client.example.com"), "{oauth}: {error}");
+            assert!(!config.mcp_servers.contains_key("docs"), "{oauth}");
+            assert!(secrets.keys().is_empty(), "{oauth}");
+        }
+
+        let raw = r#"{"docs":{"transport":"http","url":"https://mcp.example.invalid/mcp","oauth":"oauth"}}"#;
+        let mut config = HermesConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        assert!(super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, raw).is_err());
+        assert!(!config.mcp_servers.contains_key("docs"));
+        assert_eq!(secrets.keys(), [] as [String; 0]);
+
+        // OAuth client identity is meaningful only for HTTP transports.
+        let raw = r#"{"docs":{"transport":"stdio","command":"/bin/echo","oauth":{}}}"#;
+        let mut config = HermesConfig::default();
+        let mut secrets = SecretScope::in_memory();
+        assert!(super::merge_mcp_servers_json_with_oauth(&mut config, &mut secrets, raw).is_err());
+        assert!(!config.mcp_servers.contains_key("docs"));
+        assert_eq!(secrets.keys(), [] as [String; 0]);
     }
 }

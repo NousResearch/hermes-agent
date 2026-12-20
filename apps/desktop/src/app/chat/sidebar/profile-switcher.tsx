@@ -20,11 +20,10 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import type { ProfileScope } from '@/api/client'
-import { CodeEditor } from '@/components/chat/code-editor'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ColorSwatches } from '@/components/ui/color-swatches'
@@ -860,15 +859,17 @@ function EditSoulDialog({
         {missing && <p className="text-xs text-muted-foreground">{p.soulMissing}</p>}
         <div className="h-80">
           {!loading && profileName && (
-            <CodeEditor
-              filePath="SOUL.md"
-              framed
-              initialValue={content}
-              key={profileName}
-              onCancel={() => !saving && onClose()}
-              onChange={setContent}
-              onSave={() => void save()}
-            />
+            <Suspense fallback={null}>
+              <LazyCodeEditor
+                filePath="SOUL.md"
+                framed
+                initialValue={content}
+                key={profileName}
+                onCancel={() => !saving && onClose()}
+                onChange={setContent}
+                onSave={() => void save()}
+              />
+            </Suspense>
           )}
         </div>
         <DialogFooter>
@@ -883,6 +884,8 @@ function EditSoulDialog({
     </Dialog>
   )
 }
+
+const LazyCodeEditor = lazy(() => import('@/components/chat/code-editor').then(m => ({ default: m.CodeEditor })))
 
 // The "+" create button, shared by both rail render paths.
 function AddProfileButton({ label, onClick }: { label: string; onClick: () => void }) {

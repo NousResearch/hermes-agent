@@ -7,7 +7,7 @@ import { $composerPopout } from '@/store/composer-popout'
 
 import { $floatingComposerOwner, type FloatingComposerOwner } from './floating-state'
 import { EDIT_COMPOSER_ROOT, focusComposerInput, markActiveComposer } from './focus'
-import { placeCaretEnd } from './rich-editor'
+import { isComposerDomEmpty, placeCaretEnd } from './rich-editor'
 
 const surfaces = new Map<string, Omit<FloatingComposerOwner, 'id'>>()
 const captureOwners = new Set<string>()
@@ -112,7 +112,7 @@ function focusSelectedComposer() {
     if (caret && editor.contains(caret.startContainer) && editor.contains(caret.endContainer) && selection) {
       selection.removeAllRanges()
       selection.addRange(caret)
-    } else {
+    } else if (!isComposerDomEmpty(editor)) {
       placeCaretEnd(editor)
     }
   }

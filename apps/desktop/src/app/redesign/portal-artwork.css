@@ -354,7 +354,7 @@
 
 /* A new chat's stage and a page body take the lighter veil (02 · Composer, 06 · Settings/Account). */
 :root[data-shell='portal']
-  [data-tree-group]:not([data-pane-host], [data-composer-owner]):is([data-zone-page], :has([data-chat-landing='true'])),
+  [data-tree-group]:not([data-pane-host], [data-composer-owner]):is([data-zone-page], [data-zone-landing='true']),
 :root[data-shell='portal'] [data-chat-surface][data-chat-landing='true'],
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
   --artwork-veil: var(--portal-surface-stage-veil);

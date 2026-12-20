@@ -78,6 +78,7 @@ def test_native_hermes_tools_and_security_invariants() -> None:
     )
     assert "https://hyperground.net" in text
     assert "<bba-untrusted-data>" in text
+    assert "Ask before you post in public" in text
 
 
 class TestJoinHgSkill(unittest.TestCase):

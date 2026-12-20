@@ -19,12 +19,14 @@ use hermes_core::{
     ThemeName, validate_profile_name,
 };
 use hermes_cron::{CronExpr, CronScheduler, JobExecutor, MissedRunPolicy, parse_schedule_input};
+use hermes_gateway::telegram_media::DEFAULT_TELEGRAM_MEDIA_CACHE_BYTES;
 use hermes_gateway::{
     A2ARuntimeConfig, DEFAULT_MAX_SLACK_SEEN_ENVELOPES, GatewayApprovalBroker, GatewayState,
-    SessionTurnCoordinator, SlackActionHandler, SlackApprovalActionHandler, SlackClickerAllowlist,
-    SlackSocketDispatcher, SlackSocketRunner, TelegramAdapter, TelegramPoller,
-    TelegramPollerConfig, TurnControls,
+    HermesMediaVoiceTranscriber, SessionTurnCoordinator, SlackActionHandler,
+    SlackApprovalActionHandler, SlackClickerAllowlist, SlackSocketDispatcher, SlackSocketRunner,
+    TelegramAdapter, TelegramMediaCache, TelegramPoller, TelegramPollerConfig, TurnControls,
 };
+use hermes_media::OpenAiSttProvider;
 use hermes_platforms::{SafeProfileExportFile, open_safe_profile_export_files};
 use hermes_providers::{ModelCatalog, ModelInfo};
 use hermes_security::{OutboundSafetyPolicy, PairingGate, Redactor, SsrfPolicy};
@@ -3068,6 +3070,60 @@ pub(crate) fn resolve_gateway_a2a(
     )
 }
 
+/// Directory under the profile home that stores cached inbound Telegram media.
+const TELEGRAM_MEDIA_CACHE_DIR: &str = "telegram_media";
+
+/// Default OpenAI-compatible speech-to-text endpoint.
+const DEFAULT_TELEGRAM_STT_BASE_URL: &str = "https://api.openai.com";
+
+/// Optional override for the OpenAI-compatible speech-to-text base URL.
+const TELEGRAM_STT_BASE_URL_ENV: &str = "STT_OPENAI_BASE_URL";
+
+/// Credential entries consulted, in order, for Telegram voice transcription.
+const TELEGRAM_STT_API_KEY_ENVS: [&str; 2] = ["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"];
+
+/// Concrete voice transcriber attached to the production Telegram poller.
+type GatewayTelegramVoiceTranscriber = Arc<HermesMediaVoiceTranscriber<OpenAiSttProvider>>;
+
+/// Read a trimmed secret value while preserving an explicit empty override.
+fn telegram_stt_setting(secrets: &SecretScope, name: &str) -> Option<String> {
+    secrets
+        .get_respecting_empty(name)
+        .map(|value| value.as_str().trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Open the profile-scoped, quota-bounded cache for inbound Telegram media.
+pub(crate) fn build_gateway_telegram_media_cache(
+    environment: &Environment,
+) -> HermesResult<Arc<TelegramMediaCache>> {
+    let root = environment.home.root().join(TELEGRAM_MEDIA_CACHE_DIR);
+    TelegramMediaCache::new(&root, DEFAULT_TELEGRAM_MEDIA_CACHE_BYTES)
+        .map(Arc::new)
+        .map_err(|error| {
+            HermesError::Config(format!(
+                "failed to open the Telegram media cache at '{}': {error}",
+                root.display()
+            ))
+        })
+}
+
+/// Build the OpenAI-compatible voice transcriber when a credential is configured.
+pub(crate) fn build_gateway_telegram_voice_transcriber(
+    secrets: &SecretScope,
+) -> HermesResult<Option<GatewayTelegramVoiceTranscriber>> {
+    let Some(api_key) = TELEGRAM_STT_API_KEY_ENVS
+        .into_iter()
+        .find_map(|name| telegram_stt_setting(secrets, name))
+    else {
+        return Ok(None);
+    };
+    let base_url = telegram_stt_setting(secrets, TELEGRAM_STT_BASE_URL_ENV)
+        .unwrap_or_else(|| DEFAULT_TELEGRAM_STT_BASE_URL.to_owned());
+    let provider = OpenAiSttProvider::new(api_key, &base_url)?;
+    Ok(Some(Arc::new(HermesMediaVoiceTranscriber::new(provider))))
+}
+
 /// Construct the outbound-only Telegram poller when a bot token is configured.
 async fn build_gateway_telegram_poller(
     environment: &Environment,
@@ -3098,7 +3154,13 @@ async fn build_gateway_telegram_poller(
         build_telegram_poller_config(&allowed_users, &allowed_chats, chat_restriction_configured)?,
         environment.secrets.as_ref(),
     )?
-    .with_offset_path(environment.home.root().join("telegram_offset"));
+    .with_offset_path(environment.home.root().join("telegram_offset"))
+    .with_media_cache(build_gateway_telegram_media_cache(environment)?);
+    let poller_config =
+        match build_gateway_telegram_voice_transcriber(environment.secrets.as_ref())? {
+            Some(transcriber) => poller_config.with_voice_transcriber(transcriber),
+            None => poller_config,
+        };
     let adapter = Arc::new(TelegramAdapter::new(
         token.as_str(),
         build_pairing_gate_from_secret(pairing_secret)?,

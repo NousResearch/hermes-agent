@@ -1166,6 +1166,17 @@ pub struct HermesMediaVoiceTranscriber<P: SttProvider> {
 }
 
 #[cfg(feature = "media-stt")]
+impl<P: SttProvider> fmt::Debug for HermesMediaVoiceTranscriber<P> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HermesMediaVoiceTranscriber")
+            .field("provider", &self.provider.name())
+            .field("language", &self.language)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "media-stt")]
 impl<P: SttProvider> HermesMediaVoiceTranscriber<P> {
     /// Create an adapter that forwards validated requests to `provider`.
     pub fn new(provider: P) -> Self {

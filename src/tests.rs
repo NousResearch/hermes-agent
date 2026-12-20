@@ -1872,6 +1872,233 @@ mod driver_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn telegram_media_cache_attaches_private_root_under_home() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempdir().unwrap();
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        let environment = Environment {
+            home: home.clone(),
+            config: HermesConfig::default(),
+            secrets: Arc::new(SecretScope::in_memory()),
+        };
+
+        let _cache = commands::build_gateway_telegram_media_cache(&environment).unwrap();
+        let root = home.root().join("telegram_media");
+        assert!(root.is_dir(), "cache root missing: {}", root.display());
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "cache root mode was {mode:o}");
+    }
+
+    #[test]
+    fn telegram_voice_transcriber_is_disabled_by_unconfigured_or_emptied_stt() {
+        let unconfigured = SecretScope::in_memory();
+        assert!(
+            commands::build_gateway_telegram_voice_transcriber(&unconfigured)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut emptied = SecretScope::in_memory();
+        emptied.set("VOICE_TOOLS_OPENAI_KEY", "").unwrap();
+        emptied.set("OPENAI_API_KEY", "   ").unwrap();
+        emptied.set("STT_OPENAI_BASE_URL", "").unwrap();
+        assert!(
+            emptied.get_respecting_empty("OPENAI_API_KEY").is_some(),
+            "the explicit empty override must remain visible to callers"
+        );
+        assert!(
+            commands::build_gateway_telegram_voice_transcriber(&emptied)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn telegram_voice_transcriber_builds_with_redacted_debug_when_configured() {
+        let api_key = ["fixture", "voice", "stt", "credential", "0001"].join("-");
+
+        let mut general = SecretScope::in_memory();
+        general.set("OPENAI_API_KEY", api_key.as_str()).unwrap();
+        let transcriber = commands::build_gateway_telegram_voice_transcriber(&general)
+            .unwrap()
+            .unwrap();
+        let debug = format!("{transcriber:?}");
+        assert!(debug.contains("HermesMediaVoiceTranscriber"), "{debug}");
+        assert!(
+            !debug.contains(api_key.as_str()),
+            "debug leaked the credential: {debug}"
+        );
+
+        let mut voice = SecretScope::in_memory();
+        voice
+            .set("VOICE_TOOLS_OPENAI_KEY", api_key.as_str())
+            .unwrap();
+        assert!(
+            commands::build_gateway_telegram_voice_transcriber(&voice)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn telegram_voice_transcriber_rejects_invalid_endpoint_without_leaking_credential() {
+        let api_key = ["fixture", "voice", "stt", "credential", "0002"].join("-");
+        let embedded = format!("http://169.254.169.254/v1?api_key={api_key}");
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("OPENAI_API_KEY", api_key.as_str()).unwrap();
+
+        for base_url in [
+            embedded.as_str(),
+            "http://voice.example.invalid/v1",
+            "not-an-absolute-url",
+        ] {
+            secrets.set("STT_OPENAI_BASE_URL", base_url).unwrap();
+            let error = commands::build_gateway_telegram_voice_transcriber(&secrets).unwrap_err();
+            let rendered = error.to_string();
+            assert!(
+                !rendered.contains(api_key.as_str()),
+                "error leaked the credential: {rendered}"
+            );
+        }
+
+        secrets
+            .set("STT_OPENAI_BASE_URL", "https://voice.example.invalid/v1")
+            .unwrap();
+        assert!(
+            commands::build_gateway_telegram_voice_transcriber(&secrets)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    fn write_private_test_env(path: &std::path::Path, contents: &str) {
+        std::fs::write(path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[test]
+    fn telegram_voice_transcriber_explicit_empty_dotenv_masks_process_environment() {
+        const CHILD: &str = "HERMES_TEST_TELEGRAM_STT_EMPTY_ENV_CHILD";
+        const EMPTY_ENV_PATH: &str = "HERMES_TEST_TELEGRAM_STT_EMPTY_ENV_PATH";
+        const KEY_ENV_PATH: &str = "HERMES_TEST_TELEGRAM_STT_KEY_ENV_PATH";
+        const MARKER: &str = "HERMES_TEST_TELEGRAM_STT_EMPTY_ENV_MARKER";
+
+        if std::env::var_os(CHILD).is_some() {
+            let empty_path = std::path::PathBuf::from(std::env::var_os(EMPTY_ENV_PATH).unwrap());
+            let empty_scope = SecretScope::load(&empty_path, true).unwrap();
+            for key in [
+                "VOICE_TOOLS_OPENAI_KEY",
+                "OPENAI_API_KEY",
+                "STT_OPENAI_BASE_URL",
+            ] {
+                assert!(
+                    empty_scope
+                        .get_respecting_empty(key)
+                        .is_some_and(|value| value.is_empty()),
+                    "{key} did not preserve its explicit empty value"
+                );
+            }
+            assert!(
+                commands::build_gateway_telegram_voice_transcriber(&empty_scope)
+                    .unwrap()
+                    .is_none(),
+                "explicit-empty .env entries must mask populated process environment values"
+            );
+
+            let api_key = ["fixture", "telegram", "voice", "credential", "1001"].join("-");
+            let key_path = std::path::PathBuf::from(std::env::var_os(KEY_ENV_PATH).unwrap());
+            let key_scope = SecretScope::load(&key_path, true).unwrap();
+            assert_eq!(
+                key_scope
+                    .get_respecting_empty("OPENAI_API_KEY")
+                    .unwrap()
+                    .as_str(),
+                api_key.as_str()
+            );
+            for key in ["VOICE_TOOLS_OPENAI_KEY", "STT_OPENAI_BASE_URL"] {
+                assert!(
+                    key_scope
+                        .get_respecting_empty(key)
+                        .is_some_and(|value| value.is_empty()),
+                    "{key} did not mask its populated process value"
+                );
+            }
+            let transcriber = commands::build_gateway_telegram_voice_transcriber(&key_scope)
+                .unwrap()
+                .expect("a configured .env key must build the transcriber");
+            let debug = format!("{transcriber:?}");
+            assert!(
+                !debug.contains(api_key.as_str()),
+                "debug leaked the credential: {debug}"
+            );
+            let poisoned_base_url = std::env::var("STT_OPENAI_BASE_URL").unwrap();
+            assert!(
+                !debug.contains(poisoned_base_url.as_str()),
+                "debug leaked the poisoned process endpoint: {debug}"
+            );
+            let marker = std::path::PathBuf::from(std::env::var_os(MARKER).unwrap());
+            std::fs::write(&marker, b"child-ran").unwrap();
+            return;
+        }
+
+        let directory = tempdir().unwrap();
+        let marker = directory.path().join("child-ran.marker");
+        let empty_path = directory.path().join("empty.env");
+        write_private_test_env(
+            &empty_path,
+            concat!(
+                "VOICE_TOOLS_OPENAI_KEY=\n",
+                "OPENAI_API_KEY=\n",
+                "STT_OPENAI_BASE_URL=\n",
+            ),
+        );
+        let key_path = directory.path().join("key.env");
+        let api_key = ["fixture", "telegram", "voice", "credential", "1001"].join("-");
+        write_private_test_env(
+            &key_path,
+            &format!("VOICE_TOOLS_OPENAI_KEY=\nOPENAI_API_KEY={api_key}\nSTT_OPENAI_BASE_URL=\n"),
+        );
+        let poisoned_process_key =
+            ["fixture", "telegram", "process", "credential", "1002"].join("-");
+        // This endpoint fails SSRF validation, so a successful build proves the
+        // explicit-empty `.env` entry selected the compiled default instead.
+        let poisoned_base_url = format!("http://{}/v1", ["169", "254", "169", "254"].join("."));
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("tests::driver_tests::telegram_voice_transcriber_explicit_empty_dotenv_masks_process_environment")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env(CHILD, "1")
+            .env(MARKER, &marker)
+            .env(EMPTY_ENV_PATH, &empty_path)
+            .env(KEY_ENV_PATH, &key_path)
+            .env("VOICE_TOOLS_OPENAI_KEY", poisoned_process_key.as_str())
+            .env("OPENAI_API_KEY", poisoned_process_key.as_str())
+            .env("STT_OPENAI_BASE_URL", poisoned_base_url.as_str())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "child-ran",
+            "the child process did not execute the regression assertions"
+        );
+    }
+
     #[test]
     fn slack_socket_env_is_optional_and_rejects_invalid_configuration() {
         let broker = Arc::new(hermes_gateway::GatewayApprovalBroker::new());

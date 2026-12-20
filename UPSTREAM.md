@@ -2,9 +2,23 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `02b243a2c00e8240d16df5725d2880018e89a6d1`
+Pinned commit: `98bed1c3bc8191beb32c3b0373f823d86ed593e3`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `98bed1c3bc81`
+
+The interval `02b243a2c00e8240d16df5725d2880018e89a6d1..98bed1c3bc8191beb32c3b0373f823d86ed593e3` contains **18 commits** (**18 non-merge commits** and **0 merge commits**). Individual commits: their diffs touch **47 commit-file entries across 24 distinct files**, summing to **`+1,378/-330`** (**net `+1,048`**). Net tree delta: **24 files**, **`+1,203/-155`** (**net `+1,048`**). All changed paths are confined to `apps/desktop/` TypeScript sources and tests, the Desktop Linux release workflow, one Python turn-preload module, and Python gateway/compaction test harnesses. No `.rs`, `crates/`, `src/`, root `Cargo.toml`, or `Cargo.lock` path changed.
+
+| Upstream group | Commits | Disposition | Rust accounting |
+|---|---:|---|---|
+| Desktop reply-correction recovery, in-flight journal replay, reconnect ordering, and streamed-segment preservation | 10 | N/A | `web/` has no Desktop in-flight turn journal, correction-sequence store, reconnect replay, or resumed-segment reply model. |
+| Desktop presentation, E2E selectors, and Linux build userland (`libxtst6`) | 3 | N/A | The workspace does not implement the Desktop splash/toast layer, those E2E selectors, or the Desktop Linux release workflow. |
+| Desktop markdown image-scan scaling test | 1 | N/A | Test-only TypeScript coverage for a Desktop renderer that `web/` does not implement. |
+| Python lazy-import preloading for post-inference turn modules | 1 | N/A | No Python runtime or import loader exists in the Rust workspace. |
+| Python gateway and compaction test-harness timing and replay-order assertions | 3 | N/A | These are Python test-harness changes only and have no production Rust counterpart. |
+
+No Rust source or regression coverage changed for this interval.
 
 ## Synchronization through `02b243a2c00e`
 

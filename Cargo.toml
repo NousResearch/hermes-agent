@@ -140,7 +140,7 @@ hermes-sandbox.workspace = true
 hermes-ecosystem.workspace = true
 hermes-agent.workspace = true
 hermes-cron.workspace = true
-hermes-gateway.workspace = true
+hermes-gateway = { workspace = true, features = ["media-stt"] }
 hermes-platforms.workspace = true
 hermes-tui.workspace = true
 

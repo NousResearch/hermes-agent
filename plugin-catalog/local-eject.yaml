@@ -1,20 +1,21 @@
 name: local-eject
 title: Local Eject
 repo: https://github.com/johiny/hermes-local-eject
-sha: 85a06927423d308c79e1ef5971779e98e67f1617
+sha: 75f6d23d47863df82b6509f0482e46ac7e052f1d
 version: "1.2.0"
 maintainer: johiny
 tier: community
 category: models
 docs_url: https://github.com/johiny/hermes-local-eject#readme
 screenshots:
-  - https://raw.githubusercontent.com/johiny/hermes-local-eject/85a06927423d308c79e1ef5971779e98e67f1617/docs/local-eject-picker.gif
+  - https://raw.githubusercontent.com/johiny/hermes-local-eject/75f6d23d47863df82b6509f0482e46ac7e052f1d/docs/local-eject-picker.gif
 description: >-
   Manage local llama.cpp and Strata models from the Hermes Desktop status bar.
   View GPU memory, load a local model or release it across chats. Requires
   a local runtime. Disclosure — scans model folders, polls local servers,
-  runs GPU and process utilities, can start and restart the managed llama.cpp
-  router after two failed health checks (30-second intervals), and can create Strata profiles and start or stop local instances.
+  runs GPU and process utilities, can start the managed llama.cpp
+  router, and can create Strata profiles and start or stop local instances.
+  Automatic recovery is off by default. Opting in allows restart after two failed health checks at 30-second intervals.
   Strata and nvidia-smi run as the host user with separate environment allowlists. llama.cpp control requires a supervisor in the current process.
   Settings can remove individual llama.cpp presets after confirmation while keeping GGUF files.
   Clean VRAM unloads local models. Advanced cleanup can stop explicitly

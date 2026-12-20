@@ -111,6 +111,24 @@ def test_approving_staged_background_write_still_scans(skills, monkeypatch):
     assert not (skills / "bg-skill" / "SKILL.md").exists()
 
 
+@pytest.mark.parametrize("origin", [BACKGROUND_REVIEW, "foreground"])
+def test_approved_consolidation_forwards_only_curator_jobs(skills, monkeypatch, origin):
+    from approval import write_approval as wa
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    _seed(skills)
+    calls = []
+    monkeypatch.setattr("cron.jobs.rewrite_skill_refs", lambda **kw: calls.append(kw))
+    payload = {"action": "delete", "name": "bg-skill", "absorbed_into": "guide"}
+    record = wa.stage_write(wa.SKILLS, payload, summary="merge", origin=origin)
+    approve = ["approve", record["id"]]
+    assert handle_pending_subcommand(wa.SKILLS, approve).startswith("Approved 0")
+    assert not calls
+    assert _dispatch({"action": "create", "name": "guide", "content": VALID_SKILL_CONTENT})["success"]
+    assert handle_pending_subcommand(wa.SKILLS, approve).startswith("Approved 1")
+    assert calls == ([{"consolidated": {"bg-skill": "guide"}}] if origin == BACKGROUND_REVIEW else [])
+
+
 def _seed_flagged(skills):
     """A skill that already carries a finding the fork did not write (as bundled skills do)."""
     _seed(skills)

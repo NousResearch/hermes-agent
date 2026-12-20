@@ -1114,14 +1114,20 @@ class Searcher:
         if len(paths) < 2:
             return paths
 
-        # One stat per 100 paths: a process per path takes seconds on a tree of a thousand
-        # directories. Not xargs: Git for Windows' one refuses to run in a large environment.
+        # One stat per 100 paths or 16 KiB of them: a process per path takes seconds on a tree of
+        # a thousand directories, and 16 KiB stays well inside any argument limit. A batch the OS
+        # still refuses to start (126: argument list too long) printed nothing, so it is re-run one
+        # path at a time, stopping if a single path fails the same way (stat itself unusable).
+        # Not xargs: Git for Windows' one refuses to run in a large environment.
         script = (
             "(if stat -c %Y / >/dev/null 2>&1; then format=(-c '%Y %n'); "
-            "else format=(-f '%m %N'); fi; batch=(); "  # else: BSD stat (macOS)
-            'while IFS= read -r item || [ -n "$item" ]; do batch+=("$item"); '
-            'if [ ${#batch[@]} -eq 100 ]; then stat "${format[@]}" -- "${batch[@]}" || :; batch=(); fi; done; '
-            'if [ ${#batch[@]} -gt 0 ]; then stat "${format[@]}" -- "${batch[@]}" || :; fi) 2>/dev/null'
+            "else format=(-f '%m %N'); fi; "  # else: BSD stat (macOS)
+            'flush() { [ ${#batch[@]} -gt 0 ] || return 0; stat "${format[@]}" -- "${batch[@]}"; '
+            'if [ $? -eq 126 ]; then for one in "${batch[@]}"; do stat "${format[@]}" -- "$one"; '
+            '[ $? -ge 126 ] && break; done; fi; '
+            'batch=(); size=0; }; batch=(); size=0; '
+            'while IFS= read -r item || [ -n "$item" ]; do batch+=("$item"); size=$((size + ${#item} + 1)); '
+            'if [ ${#batch[@]} -ge 100 ] || [ $size -ge 16384 ]; then flush; fi; done; flush) 2>/dev/null'
         )
         result = self.shell.run(script, cwd=self.shell.lookup_cwd(), timeout=60, stdin_data="\n".join(paths))
 

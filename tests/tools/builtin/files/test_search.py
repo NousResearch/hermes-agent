@@ -585,6 +585,52 @@ def test_mtime_order_does_not_start_a_process_per_directory(tmp_path):
     assert stat_runs[0] == stat_runs[1]
 
 
+def _dirs_newest_last(root: Path, count: int) -> list[Path]:
+    dirs = [root / f"dir {i:03d}" for i in range(count)]
+    for age, directory in enumerate(dirs):
+        directory.mkdir(parents=True)
+        os.utime(directory, (10_000 + age, 10_000 + age))
+    return dirs
+
+
+@pytest.mark.platforms("posix")
+def test_mtime_order_holds_across_full_batches(tmp_path):
+    """205 directories fill two whole ``stat`` batches and part of a third; the newest
+    sit in the last, partial one, so a full batch that is dropped or never flushed shows."""
+    root = tmp_path / "repo"
+    dirs = _dirs_newest_last(root, 205)
+    ops, _log = _ops_logging_runs_of("stat", tmp_path / "bin")
+
+    ordered = ops.searcher._sort_paths_by_mtime([str(d) for d in dirs])  # oldest first in
+
+    assert ordered == [str(d) for d in reversed(dirs)]
+
+
+@pytest.mark.platforms("posix")
+def test_a_batch_the_os_refuses_to_start_is_rerun_path_by_path(tmp_path):
+    """A ``stat`` that cannot start for a long argument list prints nothing; without a
+    retry every path of that batch sorted as if it had vanished."""
+    real = shutil.which("stat")
+    if real is None:
+        pytest.skip("stat not installed")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "stat"
+    # Format option, format and ``--`` take three words: refuse more than one path, as E2BIG would.
+    shim.write_text(f"#!/bin/sh\n[ $# -gt 4 ] && exit 126\nexec '{real}' \"$@\"\n")
+    shim.chmod(0o755)
+    env = LocalEnvironment("/")
+    execute = env.execute
+    env.execute = lambda command, *args, **kwargs: execute(
+        f"export PATH='{bin_dir}':\"$PATH\"; {command}", *args, **kwargs)
+    root = tmp_path / "repo"
+    dirs = _dirs_newest_last(root, 6)
+
+    ordered = ShellFileOperations(env).searcher._sort_paths_by_mtime([str(d) for d in dirs])  # oldest first in
+
+    assert ordered == [str(d) for d in reversed(dirs)]
+
+
 @pytest.mark.platforms("windows")
 def test_windows_drive_root_breadth_and_native_rg_args(tmp_path, monkeypatch):
     from tools.builtin.files import search as file_search

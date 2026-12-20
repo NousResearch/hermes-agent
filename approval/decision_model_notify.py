@@ -3,7 +3,8 @@
 :func:`notice_calibration` shows a scored command that ran without a prompt, carrying the record
 id a person can look the log up by; :func:`notice_model_down` says the model stopped answering:
 no answer for the last five commands, approvals unchanged, scores missing from the decision log.
-:func:`note_result` is the per-profile streak behind that second notice.
+:func:`note_result` is the per-chat streak behind that second notice, kept per ``session_key`` so
+one profile's failures never notify or reset another profile's chat.
 
 Delivery goes through the session's registered notice callback (``approval.gate``
 ``register_gateway_notice``), which each surface publishes beside its approval callback; a surface
@@ -30,9 +31,25 @@ DOWN_AFTER = 5
 DOWN_EVERY = 50
 
 _lock = threading.Lock()
-_streak = 0
-# The last count at which the down notice fired; 0 before the first one.
-_notified_at = 0
+# A chat's ``[consecutive unanswered calls, the count the last notice fired at]``, keyed by
+# session_key; the empty key is the shared bucket for callers without one. Bounded so a long-lived
+# gateway cannot accumulate a bucket per chat forever: the oldest key is dropped past the cap.
+_STREAKS: dict[str, list[int]] = {}
+_STREAK_LIMIT = 32
+
+
+def _bucket(session_key: str) -> list[int]:
+    """The mutable streak bucket for *session_key*, created on first use (oldest key evicted)."""
+    key = session_key if isinstance(session_key, str) else ""
+    bucket = _STREAKS.get(key)
+    if bucket is not None:
+        _STREAKS[key] = _STREAKS.pop(key)  # re-insert: newest last, so eviction drops the stalest
+        return bucket
+    if len(_STREAKS) >= _STREAK_LIMIT:
+        del _STREAKS[next(iter(_STREAKS))]
+    bucket = [0, 0]
+    _STREAKS[key] = bucket
+    return bucket
 
 
 def _excerpt(command: str) -> str:
@@ -116,35 +133,37 @@ def notice_model_down(session_key: str = "") -> str:
 
 
 def note_result(answered: bool, session_key: str = "") -> bool:
-    """Count one model call; True when the down notice is due.
+    """Count one model call for *session_key*'s chat; True when that chat's down notice is due.
 
-    A score resets the streak. Unanswered calls fire at :data:`DOWN_AFTER` and then every
-    :data:`DOWN_EVERY` more (5, 55, 105, ...), so a long outage says so once in a while without
-    turning every command into a message.
+    Each chat keeps its own streak (the empty key is the shared bucket for callers without one),
+    so one profile's failures never fire another profile's notice and one chat's score never
+    resets another's streak. A score resets that chat's streak. Unanswered calls fire at
+    :data:`DOWN_AFTER` and then every :data:`DOWN_EVERY` more (5, 55, 105, ...), so a long outage
+    says so once in a while without turning every command into a message.
     """
-    global _streak, _notified_at
     with _lock:
+        bucket = _bucket(session_key)
         if answered:
-            _streak, _notified_at = 0, 0
+            bucket[0], bucket[1] = 0, 0
             return False
-        _streak += 1
-        if _streak == DOWN_AFTER or (_streak > DOWN_AFTER and (_streak - DOWN_AFTER) % DOWN_EVERY == 0):
-            _notified_at = _streak
+        bucket[0] += 1
+        if bucket[0] == DOWN_AFTER or (bucket[0] > DOWN_AFTER and (bucket[0] - DOWN_AFTER) % DOWN_EVERY == 0):
+            bucket[1] = bucket[0]
             return True
         return False
 
 
-def streak() -> tuple[int, int]:
-    """``(consecutive unanswered calls, the count the last notice fired at)``."""
+def streak(session_key: str = "") -> tuple[int, int]:
+    """``(consecutive unanswered calls, the count the last notice fired at)`` for *session_key*."""
     with _lock:
-        return _streak, _notified_at
+        bucket = _STREAKS.get(session_key if isinstance(session_key, str) else "")
+        return (bucket[0], bucket[1]) if bucket is not None else (0, 0)
 
 
-def reset_streak() -> None:
-    """Forget the streak (a new profile scope, or a test)."""
-    global _streak, _notified_at
+def reset_streak(session_key: str = "") -> None:
+    """Forget *session_key*'s streak (a new profile scope, or a test)."""
     with _lock:
-        _streak, _notified_at = 0, 0
+        _STREAKS.pop(session_key if isinstance(session_key, str) else "", None)
 
 
 def deliver(session_key: str, text: str) -> bool:

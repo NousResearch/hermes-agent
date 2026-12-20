@@ -20,7 +20,6 @@ import hashlib
 import ipaddress
 import json
 import logging
-import os
 import re
 import secrets
 import threading
@@ -224,18 +223,35 @@ def _auth_mode(config: dict) -> str:
     return value if value in AUTH_MODES else "auto"
 
 
+def _secret_value(name: str) -> str:
+    """*name* resolved through the profile secret scope, or "" when it cannot be read.
+
+    Imported at call time so importing this module stays light. Under multiplexing the routed
+    profile's mapping is authoritative; a fail-closed ``UnscopedSecretError`` (multiplexing on
+    with no scope bound) reads as an absent key, so the process environment never leaks into a
+    profile that must not have it. Without multiplexing the process environment is the fallback.
+    """
+    try:
+        from agent.secret_scope import get_secret
+        return str(get_secret(name) or "")
+    except Exception as exc:
+        logger.debug("decision model secret unavailable (%s: %s)", type(exc).__name__, exc, exc_info=True)
+        return ""
+
+
 def _bearer_token(config: dict, base_url: str) -> str:
     """The bearer token to offer *base_url* under the configured ``auth`` rule, or "".
 
-    The value is read from the environment here, at call time, and only ever returned to the
-    caller's header dictionary: it is never logged, put in a record or written to the log.
+    The token resolves through the profile secret scope here, at call time, with the process
+    environment as the single-profile fallback, and is only ever returned to the caller's header
+    dictionary: it is never logged, put in a record or written to the log.
     """
     mode = _auth_mode(config)
     if mode == "never":
         return ""
-    key = os.environ.get(_api_key_env(config), "").strip()
+    key = _secret_value(_api_key_env(config)).strip()
     if not key:
-        return ""  # a missing variable means no header, under either remaining rule
+        return ""  # a missing secret means no header, under either remaining rule
     if mode == "always" or not is_private_host(base_url):
         return key
     return ""

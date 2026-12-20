@@ -752,11 +752,15 @@ class TestMcpEnvelopeSpillover:
         assert "\\n" not in preview
 
     @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r", "\u2028", "\x85"])
-    def test_archive_read_distinguishes_quoted_trailer(self, newline):
+    @pytest.mark.parametrize("strip_final", [False, True])
+    def test_archive_read_distinguishes_quoted_trailer(self, newline, strip_final):
         from tools.builtin.files.tool import read_file_tool
 
         actual = json.dumps({"result": "row α", "structuredContent": {"status": "pass"}})
-        quote = _pageable_text(actual).content.replace("\n", newline)
+        quote = _pageable_text(actual).content
+        if strip_final:
+            quote = quote.rstrip("\n")
+        quote = quote.replace("\n", newline)
         literal = json.dumps({"result": quote})
         pages = []
         for i, raw in enumerate((actual, literal)):

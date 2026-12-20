@@ -187,8 +187,8 @@ describe('PendingApprovalStack', () => {
     const gone = facts('device', {
       availability: 'unavailable',
       host: 'device',
-      mounts: { scope: 'device', source: 'verified' },
-      network: { policy: 'unrestricted', source: 'verified' }
+      mounts: { scope: 'device', source: 'configured' },
+      network: { policy: 'unrestricted', source: 'configured' }
     })
     expect(gone.list?.getAttribute('data-host')).toBe('device')
     expect(gone.list?.textContent).toContain('Your computer')

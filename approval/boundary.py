@@ -6,10 +6,11 @@ disk, or whether it has network. :func:`boundary_facts` answers those from what 
 knows, and labels each fact by how it knows it:
 
 * ``verified``: checked live for this call (the Desktop device route is connected; the local
-  backend is this very process).
-* ``configured``: read from the terminal configuration, not probed (a Docker volume list, a
-  ``docker_network`` flag, a remote sandbox that has not been contacted yet).
-* ``unknown``: Hermes has no fact to show (a plugin backend's network policy).
+  backend is this very process). Only availability is ever checked live.
+* ``configured``: read from the terminal configuration or implied by the backend, not probed (a
+  Docker volume list, ``docker_network`` / a ``--network`` in ``docker_extra_args``, a local or
+  device command having no sandbox limit, a remote sandbox that has not been contacted yet).
+* ``unknown``: Hermes has no fact to show (a plugin backend's mounts or network policy).
 
 ``unavailable`` is reserved for a backend the call asked for that is not reachable right now (the
 user's computer is not connected). The card then says so; nothing falls back to another backend.
@@ -19,8 +20,6 @@ from __future__ import annotations
 import contextvars
 from contextlib import contextmanager
 
-# Backends whose filesystem and network Hermes configures itself.
-_CONTAINER = frozenset({"docker", "singularity", "podman"})
 _REMOTE_SANDBOX = frozenset({"modal", "managed_modal", "daytona", "vercel_sandbox"})
 
 _availability_override: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -38,20 +37,32 @@ def availability(state: str | None):
         _availability_override.reset(token)
 
 
-def _container_mounts(config: dict) -> list[str]:
-    """Container-side targets only: host paths are the user's, and the card needs the scope."""
+def _docker_mounts(config: dict) -> list[str]:
+    """Container-side targets only (host paths are the user's; the card needs the scope), in the
+    order DockerEnvironment binds them: the cwd, ``docker_volumes``, then the persistent sandbox's
+    ``/root`` and ``/workspace`` (``container_persistent``, on by default)."""
+    # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
+    from terminal_backends.docker import _volume_spec_parts
+    volumes = [p for p in map(_volume_spec_parts, config.get("docker_volumes") or []) if p]
+    taken = {container.rstrip("/") for _, container, _ in volumes}
     targets: list[str] = []
     if config.get("docker_mount_cwd_to_workspace"):
-        targets.append("/workspace")
-    for spec in config.get("docker_volumes") or []:
-        if not isinstance(spec, str) or ":" not in spec:
-            continue
-        parts = spec.split(":")
-        target = parts[1] if len(parts) > 1 else ""
-        mode = " (read-only)" if len(parts) > 2 and "ro" in parts[2].split(",") else ""
-        if target:
-            targets.append(target + mode)
+        targets.append("/host-cwd" if "/workspace" in taken else "/workspace")
+    targets += [container + (" (read-only)" if "ro" in mode.split(",") else "") for _, container, mode in volumes]
+    if config.get("container_persistent", True):
+        taken.update(targets)
+        targets += [d for d in ("/root", "/workspace") if d not in taken]
     return targets
+
+
+def _docker_network(config: dict) -> str:
+    """``off`` under ``docker_network: false`` or a ``--network none`` in ``docker_extra_args`` (the
+    backend refuses any other mode with the former), else ``on``."""
+    # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
+    from terminal_backends.docker import _extra_args_network_mode
+    if not config.get("docker_network", True):
+        return "off"
+    return "off" if _extra_args_network_mode(config.get("docker_extra_args") or []) == "none" else "on"
 
 
 def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access: bool = False) -> dict:
@@ -61,22 +72,22 @@ def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access
     if env_type == "device":
         # Reached only through tools.user_device.dispatch, which refuses unless the route is
         # connected, so a guard running here has just seen it live.
+        # Its files and network are what having no sandbox implies, not something checked.
         return {"host": "device", "availability": pinned or "verified",
-                "mounts": {"scope": "device", "source": "verified"},
-                "network": {"policy": "unrestricted", "source": "verified"}}
+                "mounts": {"scope": "device", "source": "configured"},
+                "network": {"policy": "unrestricted", "source": "configured"}}
     facts: dict = {"host": "tool_host"}
     if env_type in ("", "local"):
         facts.update(availability=pinned or "verified",
-                     mounts={"scope": "host", "source": "verified"},
-                     network={"policy": "unrestricted", "source": "verified"})
-    elif env_type in _CONTAINER:
-        paths = _container_mounts(config)
-        mounts: dict = {"scope": "listed", "source": "configured", "paths": paths}
+                     mounts={"scope": "host", "source": "configured"},
+                     network={"policy": "unrestricted", "source": "configured"})
+    elif env_type == "docker":
+        # The docker_* keys describe this backend only; podman/singularity plugins fall to unknown.
+        mounts: dict = {"scope": "listed", "source": "configured", "paths": _docker_mounts(config)}
         if has_host_access:
             mounts["host_access"] = True
         facts.update(availability=pinned or "configured", mounts=mounts,
-                     network={"policy": "on" if config.get("docker_network", True) else "off",
-                              "source": "configured"})
+                     network={"policy": _docker_network(config), "source": "configured"})
     elif env_type == "ssh":
         facts.update(availability=pinned or "configured",
                      mounts={"scope": "host", "source": "configured"},

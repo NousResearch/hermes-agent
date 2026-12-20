@@ -39,7 +39,9 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
+from tools.context import acting_for_tid
 from tools.registry import tool_error
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -1474,10 +1476,35 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
-def _provision_after_consent(plan: _ExecPlan, task_id: Optional[str]) -> bool:
-    """Non-local and not live yet: create the sandbox only once the command is admitted (local stays eager)."""
+def _env_before_consent(plan: _ExecPlan, task_id: Optional[str]) -> Any:
+    """The env the guards see: local now; a live sandbox from ONE lookup (a separate is-live check can lose
+    it to eviction, then provision before consent); else None, created once the guards admit the command."""
+    if plan.env_type == "local":
+        return _acquire_env(plan, task_id)
     with _env_lock:
-        return plan.env_type != "local" and _lookup_active_env(plan.effective_task_id, task_id, plan.backends) is None
+        return _lookup_active_env(plan.effective_task_id, task_id, plan.backends)
+
+
+def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir: Optional[str], session_key: str,
+                            timeout: float) -> None:
+    """:func:`_pre_exec_block` under the command's deadline: the gateway identity probe's psutil query has
+    wedged for an hour on macOS (#111922). No verdict fails CLOSED (``force`` cannot bypass these); /stop
+    aimed at this tool thread still reaches the chain (a remote script read polls is_interrupted())."""
+    token = acting_for_tid.set(threading.current_thread().ident)
+    try:
+        bounded = run_bounded_sync(
+            lambda: _pre_exec_block(command, env=env, env_type=plan.env_type, cwd=plan.cwd, workdir=workdir,
+                                    session_key=session_key),
+            timeout, label="terminal.pre-exec-guard",
+        )
+    finally:
+        acting_for_tid.reset(token)
+    if bounded.timed_out:
+        raise _Rejected(_error_json(
+            f"Terminal pre-execution guard did not finish within {timeout}s "
+            "(process-identity probe wedged); the command was not run. Retry the call.",
+            status="error",
+        ))
 
 
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
@@ -1730,8 +1757,7 @@ def terminal_tool(
             # From here on this IS a background=true call for the stripped command: every guard
             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
             command, background = auto_bg, True
-        # A sandbox not yet running starts after the approval guards below (_provision_after_consent).
-        env = None if _provision_after_consent(plan, task_id) else _acquire_env(plan, task_id)
+        env = _env_before_consent(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
@@ -1741,44 +1767,18 @@ def terminal_tool(
             # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
-
-            # The supervised-gateway identity probe ends in a kernel process query
-            # (psutil create_time) that has wedged for the better part of an hour on
-            # macOS; ``env.execute`` is already behind ``run_bounded_sync`` but this
-            # chain ran ahead of it, so the tool call never returned and the cron
-            # slot stayed occupied (#111922). Share the command's own deadline. A
-            # guard that never rendered a verdict fails CLOSED: these checks apply
-            # unconditionally (``force`` cannot bypass them), so the command is
-            # refused with a retryable error instead of running unguarded.
-            from agent.deadline import run_bounded_sync
-            from tools.context import acting_for_tid
-
-            # The guard chain runs on the deadline worker; keep it answerable to /stop
-            # aimed at this tool thread (a remote-backend script read polls is_interrupted()).
             guard_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
-            _acting_token = acting_for_tid.set(threading.current_thread().ident)
-            try:
-                guard_env = env if env is not None else SimpleNamespace(cwd=plan.cwd, host_cwd=plan.host_cwd)
-                bounded_guard = run_bounded_sync(
-                    lambda: _pre_exec_block(
-                        command, env=guard_env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key,
-                    ),
-                    guard_timeout,
-                    label="terminal.pre-exec-guard",
-                )
-            finally:
-                acting_for_tid.reset(_acting_token)
-            if bounded_guard.timed_out:
-                raise _Rejected(_error_json(
-                    f"Terminal pre-execution guard did not finish within {guard_timeout}s "
-                    "(process-identity probe wedged); the command was not run. Retry the call.",
-                    status="error",
-                ))
+            stand_in = SimpleNamespace(cwd=plan.cwd, host_cwd=plan.host_cwd)  # a sandbox not started yet
+            _bounded_pre_exec_block(command, env=stand_in if env is None else env, plan=plan, workdir=workdir,
+                                    session_key=cwd_key, timeout=guard_timeout)
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
             if env is None:
                 env = _acquire_env(plan, task_id)
+                # The stand-in had no backend to read a script the command names from; read it now.
+                _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key,
+                                        timeout=guard_timeout)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:

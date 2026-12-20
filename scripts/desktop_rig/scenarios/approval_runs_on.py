@@ -77,8 +77,8 @@ def _remove_rig_containers(leg) -> int:
 
 UNAVAILABLE_FIXTURE = {
     "availability": "unavailable", "host": "device",
-    "mounts": {"scope": "device", "source": "verified"},
-    "network": {"policy": "unrestricted", "source": "verified"},
+    "mounts": {"scope": "device", "source": "configured"},
+    "network": {"policy": "unrestricted", "source": "configured"},
 }
 
 

@@ -1102,13 +1102,14 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
-               boundary: dict | None = None) -> dict:
+               boundary=None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``runs_on`` is the terminal backend the command will execute under (``device`` = the user's own
     computer through the Desktop app); the card names it so an approval never reads as covering the
-    agent's sandbox when it acts outside it. ``boundary`` is :func:`approval.boundary.boundary_facts`
-    for that backend (tool host vs user device, availability, mounts, network, each labelled by source).
+    agent's sandbox when it acts outside it. ``boundary`` is a thunk for :func:`approval.boundary.boundary_facts`
+    on that backend (tool host vs user device, availability, mounts, network, each labelled by source), built
+    only when a gateway card is drawn, so an auto-approved or CLI command never reads the terminal config.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
     owner override reduces every surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is
@@ -1189,7 +1190,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         if notify_cb is not None:
             data = _gateway_command_prompt(
                 display_command, display_description, pattern_key, pattern_keys,
-                one_shot=one_shot, runs_on=runs_on, smart_denied=smart_denied, boundary=boundary,
+                one_shot=one_shot, runs_on=runs_on, smart_denied=smart_denied,
+                boundary=boundary() if boundary and runs_on else None,
             )
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
             if decision.get("notify_failed"):
@@ -1556,14 +1558,14 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
-        runs_on=env_type, boundary=_boundary_for(env_type, has_host_access),
+        runs_on=env_type, boundary=lambda: _boundary_for(env_type, has_host_access),
     )
 
 
 def _boundary_for(env_type: str, has_host_access: bool) -> dict:
     """The card's boundary facts; the terminal config is read only where it holds them (containers)."""
     config = None
-    if env_type in ("docker", "podman", "singularity"):
+    if env_type == "docker":
         # health: allow PLC0415 -- tools.terminal_tool imports approval.gate at module scope
         from tools.terminal_tool import _get_env_config
         try:
@@ -1663,7 +1665,7 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(code)}\n```",
-        runs_on=env_type, boundary=_boundary_for(env_type, has_host_access),
+        runs_on=env_type, boundary=lambda: _boundary_for(env_type, has_host_access),
     )
 
 

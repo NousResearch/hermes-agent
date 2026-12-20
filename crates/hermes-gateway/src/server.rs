@@ -3096,6 +3096,143 @@ fn handle_ws_read_request(value: &Value, state: &Arc<RuntimeState>) -> Option<Va
     })
 }
 
+const PROMPT_SUBMIT_PARAM_KEYS: &[&str] = &[
+    "session_id",
+    "profile",
+    "text",
+    "goal_resume",
+    "display_kind",
+    "interrupted",
+    "queued",
+    "surface",
+    "voice_context",
+    "voice_turn",
+    "voice_aside",
+    "title_preview",
+    "reply_to",
+    "truncate_before_user_ordinal",
+    "truncate_before_row_id",
+    "truncate_before_message_id",
+    "confirm_truncate",
+    "confirm_empty_truncate",
+    "confirm_deep_truncate",
+    "rebind_survivor_row_ids",
+];
+const SESSION_INTERRUPT_PARAM_KEYS: &[&str] =
+    &["session_id", "profile", "expected_hosted_task_id", "resume"];
+const SESSION_STEER_PARAM_KEYS: &[&str] = &[
+    "session_id",
+    "profile",
+    "text",
+    "voice_aside",
+    "attachments",
+];
+const SESSION_TEXT_PARAM_KEYS: &[&str] = &["session_id", "text"];
+const SESSION_ONLY_PARAM_KEYS: &[&str] = &["session_id"];
+
+fn validate_upstream_params(
+    params: &Value,
+    method: &str,
+    contract_keys: &[&str],
+    implemented_keys: &[&str],
+) -> Result<(), (i64, String)> {
+    let Some(object) = params.as_object() else {
+        return Err((-32602, format!("{method} params must be an object")));
+    };
+    for (key, value) in object {
+        if implemented_keys.contains(&key.as_str())
+            || (value.is_null() && contract_keys.contains(&key.as_str()))
+        {
+            continue;
+        }
+        return Err((
+            -32602,
+            format!("{method} rejects unsupported parameter '{key}'"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_upstream_text_params(
+    params: &Value,
+    method: &str,
+    contract_keys: &[&str],
+) -> Result<(SessionId, String), (i64, String)> {
+    validate_upstream_params(params, method, contract_keys, SESSION_TEXT_PARAM_KEYS)?;
+    let session_id = required_ws_session(params)?;
+    match params.get("text").and_then(Value::as_str) {
+        Some(text) if !text.trim().is_empty() => Ok((session_id, text.to_owned())),
+        _ => Err((-32602, format!("{method} requires non-empty string text"))),
+    }
+}
+
+fn parse_upstream_session_params(
+    params: &Value,
+    method: &str,
+    contract_keys: &[&str],
+) -> Result<SessionId, (i64, String)> {
+    validate_upstream_params(params, method, contract_keys, SESSION_ONLY_PARAM_KEYS)?;
+    required_ws_session(params)
+}
+
+fn queue_ws_steering(state: &RuntimeState, session_id: &SessionId, text: &str) -> HermesResult<()> {
+    if state.agent.streams_events() {
+        state.agent.steer(session_id, text)
+    } else {
+        state
+            .agent
+            .steer(session_id, text)
+            .and_then(|()| state.controls.steer(session_id.clone(), text.to_owned()))
+    }
+}
+
+async fn ws_session_is_stored(state: &RuntimeState, session_id: &SessionId) -> HermesResult<bool> {
+    let store = Arc::clone(&state.store);
+    let session_id = session_id.clone();
+    run_blocking_storage(&state.storage_permits, move || {
+        store
+            .get_session(&session_id)
+            .map(|session| session.is_some())
+    })
+    .await
+}
+
+async fn handle_session_steer(
+    state: &RuntimeState,
+    session_id: &SessionId,
+    text: &str,
+) -> Result<Value, (i64, String)> {
+    let stored = ws_session_is_stored(state, session_id)
+        .await
+        .map_err(|error| (-32603, sanitize_hermes_error_message(&error)))?;
+    let active = state.controls.has_active_turn(session_id);
+    if !stored && !active {
+        return Err((-32004, "Session not found".to_owned()));
+    }
+    if shutdown_requested(state.shutdown.as_ref()) || !active {
+        return Ok(json!({ "status": "rejected", "text": text }));
+    }
+    match queue_ws_steering(state, session_id, text) {
+        Ok(()) => Ok(json!({ "status": "queued", "text": text })),
+        Err(HermesError::Validation(_)) => Ok(json!({ "status": "rejected", "text": text })),
+        Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+    }
+}
+
+async fn cancel_ws_turn(
+    state: &Arc<RuntimeState>,
+    session_id: &SessionId,
+) -> Result<bool, (i64, String)> {
+    cancel_session_blocking(
+        Arc::clone(&state.agent),
+        Arc::clone(&state.controls),
+        session_id.clone(),
+        &CONTROL_DB_SEMAPHORE,
+    )
+    .await
+    .map_err(|error| (-32603, sanitize_hermes_error_message(&error)))
+}
+
 #[allow(clippy::too_many_lines)]
 async fn handle_ws_request(
     value: &Value,
@@ -3187,6 +3324,7 @@ async fn handle_ws_request(
                         session_id.clone(),
                         prompt.to_owned(),
                         response_id.clone(),
+                        WsTurnMode::Native,
                     )
                     .await;
                 }
@@ -3197,6 +3335,25 @@ async fn handle_ws_request(
             },
             Err(error) => Err(error),
         },
+        "prompt.submit" => {
+            match parse_upstream_text_params(&params, "prompt.submit", PROMPT_SUBMIT_PARAM_KEYS) {
+                Ok((session_id, text)) => {
+                    return spawn_ws_turn(
+                        state,
+                        outgoing,
+                        conn_turn_permits,
+                        conn_control_permits,
+                        tasks,
+                        session_id,
+                        text,
+                        response_id.clone(),
+                        WsTurnMode::PromptSubmit,
+                    )
+                    .await;
+                }
+                Err(error) => Err(error),
+            }
+        }
         "turn.steer" => match required_ws_session(&params) {
             Ok(session_id) => match params
                 .get("prompt")
@@ -3204,14 +3361,7 @@ async fn handle_ws_request(
                 .and_then(Value::as_str)
             {
                 Some(text) if !text.trim().is_empty() => {
-                    let steer_result = if state.agent.streams_events() {
-                        state.agent.steer(&session_id, text)
-                    } else {
-                        state.agent.steer(&session_id, text).and_then(|()| {
-                            state.controls.steer(session_id.clone(), text.to_owned())
-                        })
-                    };
-                    match steer_result {
+                    match queue_ws_steering(state, &session_id, text) {
                         Ok(()) => Ok(json!({ "session_id": session_id, "queued": true })),
                         Err(error @ HermesError::Validation(_)) => {
                             Err((-32602, sanitize_hermes_error_message(&error)))
@@ -3226,17 +3376,28 @@ async fn handle_ws_request(
             },
             Err(error) => Err(error),
         },
+        "session.steer" => {
+            match parse_upstream_text_params(&params, "session.steer", SESSION_STEER_PARAM_KEYS) {
+                Ok((session_id, text)) => handle_session_steer(state, &session_id, &text).await,
+                Err(error) => Err(error),
+            }
+        }
         "turn.cancel" => match required_ws_session(&params) {
-            Ok(session_id) => match cancel_session_blocking(
-                Arc::clone(&state.agent),
-                Arc::clone(&state.controls),
-                session_id.clone(),
-                &CONTROL_DB_SEMAPHORE,
-            )
-            .await
-            {
+            Ok(session_id) => match cancel_ws_turn(state, &session_id).await {
                 Ok(cancelled) => Ok(json!({ "session_id": session_id, "cancelled": cancelled })),
-                Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        },
+        "session.interrupt" => match parse_upstream_session_params(
+            &params,
+            "session.interrupt",
+            SESSION_INTERRUPT_PARAM_KEYS,
+        ) {
+            Ok(session_id) => match cancel_ws_turn(state, &session_id).await {
+                Ok(true) => Ok(json!({ "status": "interrupted" })),
+                Ok(false) => Ok(json!({ "status": "not_interrupted" })),
+                Err(error) => Err(error),
             },
             Err(error) => Err(error),
         },
@@ -3437,6 +3598,12 @@ impl Drop for WsTurnGuard {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WsTurnMode {
+    Native,
+    PromptSubmit,
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn spawn_ws_turn(
     state: &Arc<RuntimeState>,
@@ -3447,6 +3614,7 @@ async fn spawn_ws_turn(
     session_id: SessionId,
     prompt: String,
     response_id: Value,
+    mode: WsTurnMode,
 ) -> Option<Value> {
     let immediate_control = matches!(
         control_action(&prompt),
@@ -3505,16 +3673,23 @@ async fn spawn_ws_turn(
         ));
     }
     // Pre-book the active-turn slot synchronously so an immediately following
-    // `turn.cancel` frame can never race the spawned `begin()` call.
+    // cancellation frame can never race the spawned `begin()` call.
     let prebooked = if immediate_control {
         None
     } else {
         match state.controls.begin(session_id.clone()) {
             Ok(pair) => Some(pair),
             Err(error) => {
+                let code = if mode == WsTurnMode::PromptSubmit
+                    && matches!(&error, HermesError::Validation(_))
+                {
+                    -32029
+                } else {
+                    -32603
+                };
                 return Some(ws_rpc_error(
                     response_id,
-                    -32603,
+                    code,
                     &sanitize_hermes_error_message(&error),
                     None,
                     state.secrets(),
@@ -3529,15 +3704,26 @@ async fn spawn_ws_turn(
         let (events_tx, events_rx) = mpsc::channel::<AgentEvent>(TURN_EVENT_CHANNEL_CAPACITY);
         let cancel_target =
             generation.map(|gen_id| (Arc::clone(&state.controls), session_id.clone(), gen_id));
-        let forwarder = spawn_ws_event_forwarder_inner(
-            events_rx,
-            &outgoing,
-            session_id.clone(),
-            state.approval_broker.clone(),
-            state.shutdown.clone(),
-            state.stream_send_timeout,
-            cancel_target,
-        );
+        let forwarder = match mode {
+            WsTurnMode::Native => spawn_ws_event_forwarder_inner(
+                events_rx,
+                &outgoing,
+                session_id.clone(),
+                state.approval_broker.clone(),
+                state.shutdown.clone(),
+                state.stream_send_timeout,
+                cancel_target.clone(),
+            ),
+            WsTurnMode::PromptSubmit => spawn_upstream_ws_event_forwarder(
+                events_rx,
+                &outgoing,
+                session_id.clone(),
+                state.approval_broker.clone(),
+                state.shutdown.clone(),
+                state.stream_send_timeout,
+                cancel_target.clone(),
+            ),
+        };
         let mut guard = WsTurnGuard {
             controls: Arc::clone(&state.controls),
             session_id: session_id.clone(),
@@ -3546,6 +3732,34 @@ async fn spawn_ws_turn(
             _permits: permits,
             completed: false,
         };
+        let mut shutdown = state.shutdown.clone();
+        if mode == WsTurnMode::PromptSubmit {
+            let acknowledgement =
+                ws_rpc_result(response_id.clone(), json!({ "status": "streaming" }));
+            if !send_bounded(
+                &outgoing,
+                ws_text(&acknowledgement),
+                &mut shutdown,
+                state.stream_send_timeout,
+            )
+            .await
+            {
+                return;
+            }
+            if !send_upstream_ws_event(
+                &outgoing,
+                &session_id,
+                "message.start",
+                json!({}),
+                &mut shutdown,
+                state.stream_send_timeout,
+            )
+            .await
+            {
+                cancel_turn_target(cancel_target.as_ref());
+                return;
+            }
+        }
         let result = if let Some(prebooked) = prebooked {
             run_controlled_turn_prebooked_with_broker(
                 state.agent.clone(),
@@ -3570,6 +3784,36 @@ async fn spawn_ws_turn(
         };
         guard.completed = true;
         let _ = forwarder.await;
+        if mode == WsTurnMode::PromptSubmit {
+            let payload = match result {
+                Ok(output) => json!({
+                    "text": output.content,
+                    "usage": upstream_usage(output.usage),
+                    "status": "complete"
+                }),
+                Err(HermesError::Cancelled(_)) => {
+                    json!({ "text": "", "status": "interrupted" })
+                }
+                Err(error) => json!({
+                    "text": "",
+                    "status": "error",
+                    "error": Redactor::redact_text(
+                        &sanitize_hermes_error_message(&error),
+                        state.secrets()
+                    )
+                }),
+            };
+            let _ = send_upstream_ws_event(
+                &outgoing,
+                &session_id,
+                "message.complete",
+                payload,
+                &mut shutdown,
+                state.stream_send_timeout,
+            )
+            .await;
+            return;
+        }
         let response = match result {
             Ok(output) => ws_rpc_result(
                 response_id,
@@ -3587,7 +3831,6 @@ async fn spawn_ws_turn(
                 state.secrets(),
             ),
         };
-        let mut shutdown = state.shutdown.clone();
         let _ = send_bounded(
             &outgoing,
             ws_text(&response),
@@ -3597,6 +3840,81 @@ async fn spawn_ws_turn(
         .await;
     });
     None
+}
+
+fn upstream_usage(usage: TokenUsage) -> Value {
+    json!({
+        "input": usage.input_tokens,
+        "output": usage.output_tokens,
+        "reasoning": usage.reasoning_tokens,
+        "prompt": usage.input_tokens,
+        "completion": usage.output_tokens,
+        "total": usage.total(),
+        "cache_read": usage.cache_read_tokens,
+        "cache_write": usage.cache_write_tokens
+    })
+}
+
+async fn send_upstream_ws_event(
+    outgoing: &SharedSender,
+    session_id: &SessionId,
+    event: &str,
+    payload: Value,
+    shutdown: &mut Option<watch::Receiver<bool>>,
+    send_timeout: Duration,
+) -> bool {
+    let notification = json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": event,
+            "session_id": session_id,
+            "payload": payload
+        }
+    });
+    send_bounded(outgoing, ws_text(&notification), shutdown, send_timeout).await
+}
+
+fn spawn_upstream_ws_event_forwarder(
+    mut events: mpsc::Receiver<AgentEvent>,
+    outgoing: &SharedSender,
+    session_id: SessionId,
+    approval_broker: Option<Arc<GatewayApprovalBroker>>,
+    mut shutdown: Option<watch::Receiver<bool>>,
+    send_timeout: Duration,
+    cancel_target: Option<TurnCancelTarget>,
+) -> tokio::task::JoinHandle<()> {
+    let outgoing = outgoing.clone();
+    tokio::spawn(async move {
+        while let Some(event) = tokio::select! {
+            () = wait_for_optional_shutdown(&mut shutdown), if shutdown.is_some() => None,
+            event = events.recv() => event,
+        } {
+            if let AgentEvent::ApprovalRequested { ref call_id, .. } = event
+                && let Some(broker) = approval_broker.as_ref()
+            {
+                broker.associate_call_id(call_id.clone(), session_id.as_str());
+            }
+            let payload = match event {
+                AgentEvent::TextDelta { delta } => json!({ "text": delta }),
+                AgentEvent::ReplySegmentSealed { .. } => json!({ "text": Value::Null }),
+                _ => continue,
+            };
+            if !send_upstream_ws_event(
+                &outgoing,
+                &session_id,
+                "message.delta",
+                payload,
+                &mut shutdown,
+                send_timeout,
+            )
+            .await
+            {
+                cancel_turn_target(cancel_target.as_ref());
+                break;
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -8137,6 +8455,7 @@ mod hs16_35_tests {
                 SessionId(format!("ws-stop-{i}")),
                 "/stop".to_owned(),
                 json!(i),
+                WsTurnMode::Native,
             )
             .await;
             assert!(
@@ -8163,6 +8482,7 @@ mod hs16_35_tests {
             SessionId("ws-stop-3".to_owned()),
             "/stop".to_owned(),
             json!(3),
+            WsTurnMode::Native,
         )
         .await
         .unwrap();
@@ -8187,6 +8507,7 @@ mod hs16_35_tests {
             SessionId("ws-stop-4".to_owned()),
             "/stop".to_owned(),
             json!(4),
+            WsTurnMode::Native,
         )
         .await;
         assert!(recovered.is_none());

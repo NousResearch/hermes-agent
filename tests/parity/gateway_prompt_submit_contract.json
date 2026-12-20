@@ -1,0 +1,77 @@
+{
+  "upstream_sha": "37ed0a66f956e69c7d05689d7cdaa23feedd1cee",
+  "upstream_paths": [
+    "tui_gateway/contracts/prompt_voice.py",
+    "tui_gateway/contracts/sessions.py",
+    "tui_gateway/contracts/events.py"
+  ],
+  "family": "gateway_prompt_submit_contract",
+  "description": "A scripted submission with an immediate streaming result and ordered message events.",
+  "session_id": "golden-session",
+  "reply": "Golden reply",
+  "requests": [
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "prompt.submit",
+      "params": {
+        "session_id": "golden-session",
+        "text": "Golden input"
+      }
+    }
+  ],
+  "results": [
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "protocol": "hermes-gateway-v1",
+      "result": {
+        "status": "streaming"
+      }
+    }
+  ],
+  "events": [
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "type": "message.start",
+        "session_id": "golden-session",
+        "payload": {}
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "type": "message.delta",
+        "session_id": "golden-session",
+        "payload": {
+          "text": "Golden reply"
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "type": "message.complete",
+        "session_id": "golden-session",
+        "payload": {
+          "text": "Golden reply",
+          "usage": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "prompt": 0,
+            "completion": 0,
+            "total": 0,
+            "cache_read": 0,
+            "cache_write": 0
+          },
+          "status": "complete"
+        }
+      }
+    }
+  ]
+}

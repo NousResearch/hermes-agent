@@ -273,6 +273,9 @@ class _CaptureMixin:
         # Cua >= 0.35 defaults to compact Markdown without tokens or frames.
         if self._session.supports_input_value("get_window_state", "tree_format", "elements"):
             args["tree_format"] = "elements"
+            # Windows UI Automation can time out before the first node, even on a small window.
+            if sys.platform == "win32" and self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
+                args["timeout_ms"] = 4000
         return args
 
     def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
@@ -328,6 +331,7 @@ class _CaptureMixin:
         png_b64, image_mime_type, window_title = None, None, ""
         args = self._gws_args()
         args.pop("tree_format", None)
+        args.pop("timeout_ms", None)
         if self._session._has_tool("screenshot") or not self._session.capabilities_discovered:
             png_b64, image_mime_type = _image_from_tool_result(self._call_capture_tool("screenshot", {
                 "window_id": self._active_window_id, "format": "jpeg", "quality": 85, "session": self._session_id}))

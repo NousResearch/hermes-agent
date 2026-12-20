@@ -719,6 +719,12 @@ def _search_response(cap: CaptureResult, query: str) -> str:
     Redact BEFORE slicing (a partial secret might not be recognised). Keep the
     driver's snapshot intact: input resolves original indices to opaque tokens.
     """
+    if not cap.elements:
+        reason = cap.note or (cap.window_title if not cap.app else "")
+        return json.dumps({
+            "error": redact_derived_text(reason) if reason else "No accessibility elements to search; try a window screenshot.",
+            "walk_truncated": cap.ax_truncated,
+        })
     needle = query.casefold()
     matches = []
     count = 0

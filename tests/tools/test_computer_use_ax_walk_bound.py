@@ -72,9 +72,46 @@ def test_search_walk_is_opt_in_and_respects_explicit_limits(tmp_path, monkeypatc
     focused = stub._gws_args(focused=True)
     assert focused["timeout_ms"] == 8000 and focused["include_screenshot"] is False
     assert stub._gws_args() == normal
-    for limit in (200, 135, 0):
+    for limit in (135, 0, 200):
         _write_config(tmp_path, f"computer_use:\n  ax_max_elements: {limit}\n")
         assert stub._gws_args(focused=True).get("max_elements") == (limit or None)
+    # A torn config edit must not silently widen a recovered explicit 200.
+    _write_config(tmp_path, "computer_use: [\n")
+    assert stub._gws_args(focused=True)["max_elements"] == 200
+
+
+def test_search_distinguishes_unavailable_from_no_match(tmp_path, monkeypatch):
+    from tools.computer_use.backend import CaptureResult
+    from tools.computer_use.tool import _do_capture, _search_response
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for args in ({"query": ""}, {"query": "   "}, {"query": 123}, {"query": "name", "mode": "vision"}):
+        assert "error" in json.loads(_do_capture(None, "capture", args))
+    reason = "No window: " + "x" * 145 + "; try list_apps"
+    for cap in (CaptureResult("ax", 0, 0, window_title=reason), CaptureResult("vision", 4, 4, app="Browser")):
+        result = json.loads(_search_response(cap, "name"))
+        assert "error" in result and "match_count" not in result
+        if not cap.app:
+            assert result["error"].endswith("try list_apps")
+
+
+def test_search_respects_driver_truncation_below_requested_bound(tmp_path, monkeypatch):
+    from tools.computer_use.tool import _do_capture
+
+    class Window(_StubCapture):
+        def _fetch_or_refetch(self, name, args, *rest):
+            assert name == "get_window_state" and args["max_elements"] == 2000
+            return {"structuredContent": {"truncated": True, "elements": [
+                {"element_index": 701, "role": "AXButton", "label": "Details", "element_token": "s:701"},
+            ]}}
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    backend = Window()
+    result = json.loads(_do_capture(backend, "capture", {"query": "details"}))
+    assert result["elements"][0]["index"] == 701 and backend._snapshot_tokens == {701: "s:701"}
+    assert result["walk_truncated"] and result["total_elements"] == 1
+    empty = json.loads(_do_capture(backend, "capture", {"query": "unrelated"}))
+    assert empty["match_count"] == 0 and empty["walk_truncated"]
 
 
 def test_search_filters_safe_snapshot_without_renumbering(tmp_path, monkeypatch):

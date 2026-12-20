@@ -1,14 +1,14 @@
 name: hermes-toolbox
 title: Hermes Toolbox
 repo: https://github.com/medking82/hermes-toolbox
-sha: 4595996aa92c180acbe0b5b5ef510abd5175b082
-version: "5.6.0"
+sha: e9f763344d62e5ca9cd11c860cfb7dae83209887
+version: "5.6.1"
 requires_hermes: ">=1.0.7"
 maintainer: medking82
 tier: community
 category: desktop
-description: "Adds one tool, subscription_team, and per-chat switches (off by default) so the main model can ask the tier above for advice or hand team_role subtasks to cheaper models on the same Codex or local Magpie subscription. Advice goes through ctx.llm (operator grants allow_model_override, allow_provider_override, allowed_providers: [openai-codex]); delegation is a delegation backend (set delegation.backend: subscription_team) whose routes carry only a model, so children keep the parent's account. The Codex model list and allowance are read through Hermes (credentialed_provider_request, fetch_account_usage read_only); the plugin never handles a credential and does not touch compression. Optional Jev gate via local Magpie. Calls use your subscription quota."
-image: https://raw.githubusercontent.com/medking82/hermes-toolbox/4595996aa92c180acbe0b5b5ef510abd5175b082/docs/hero.jpg
+description: "Adds one tool, subscription_team, and per-chat switches (off by default) so the main model can ask the tier above for advice or hand team_role subtasks to cheaper models on the same Codex or local Magpie subscription. Advice goes through ctx.llm (operator grants allow_model_override, allow_provider_override, allowed_providers: [openai-codex]); delegation is a delegation backend (set delegation.backend: subscription_team) whose routes carry only a model, so children keep the parent's account. The Codex model list and allowance are read through Hermes (credentialed_provider_request, fetch_account_usage read_only); the plugin never handles a credential and does not touch compression. Optional Jev gate (off by default): through the local Magpie gateway, or, when a TypeSafe key is entered in the plugin settings, directly to api.typesafe.ai, which receives the redacted, truncated user message. Both keys are declared in config_schema and read with agent.secret_scope.get_secret. Calls use your subscription quota."
+image: https://raw.githubusercontent.com/medking82/hermes-toolbox/e9f763344d62e5ca9cd11c860cfb7dae83209887/docs/hero.jpg
 known_issues:
   - "Tested on Linux x64 with Hermes 1.0.7 and a Codex subscription. Magpie and AGY routes have unit tests only; direct Claude has no team roles (no plugin route to its model list)."
   - "Runs in-process only: under plugins.isolation: host the plugin cannot see the live session and collaboration is refused. Gateway auto-resumed team-role children are refused."

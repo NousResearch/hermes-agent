@@ -175,3 +175,51 @@ def test_a_multiplier_row_carries_its_chip_as_the_option_description():
                if str(getattr(child, "custom_id", "")).startswith("model_model_select")
                for opt in getattr(child, "options", [])}
     assert options == {"example/model-b": "15×", "example/model-free:free": None}
+
+
+def _paged_view(models, *, total=None):
+    view = ModelPickerView(
+        providers=[{
+            "slug": "experientiallabs", "name": "Experiential Labs", "models": list(models),
+            "total_models": total if total is not None else len(models), "is_current": False,
+        }],
+        current_model="", current_provider="experientiallabs", session_key="session-1",
+        on_model_selected=lambda *a, **k: None, allowed_user_ids={"123"},
+    )
+    view._selected_provider = "experientiallabs"
+    return view
+
+
+def _page_buttons(view):
+    return {c.custom_id: c for c in view.children
+            if str(getattr(c, "custom_id", "")).startswith("model_page_")}
+
+
+def test_models_past_the_page_get_prev_next_buttons_and_pages_cover_everything():
+    """A 242-model provider (Experiential Labs) must stay reachable: pages of 75, tail never lost."""
+    models = [f"model/{i}" for i in range(242)]
+    view = _paged_view(models)
+
+    seen = []
+    for page in range(4):
+        view._build_model_select("experientiallabs", page)
+        seen.extend(v for _label, v in _all_options(view))
+        buttons = _page_buttons(view)
+        assert set(buttons) == {"model_page_prev", "model_page_next"}
+        assert buttons["model_page_prev"].disabled is (page == 0)
+        assert buttons["model_page_next"].disabled is (page == 3)
+        for sel in view.children:
+            if str(getattr(sel, "custom_id", "")).startswith("model_model_select"):
+                assert len(sel.options) <= 25
+
+    assert seen == models  # every model exactly once, in order
+
+    view._build_model_select("experientiallabs", 99)  # out-of-range page clamps to the last
+    assert view._model_page == 3
+    assert len(_all_options(view)) == 242 - 3 * 75
+
+
+def test_a_provider_within_one_page_has_no_page_buttons():
+    view = _paged_view([f"model/{i}" for i in range(75)])
+    view._build_model_select("experientiallabs")
+    assert _page_buttons(view) == {}

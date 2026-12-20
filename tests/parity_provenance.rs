@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-const MIN_FIXTURES: usize = 27;
+const MIN_FIXTURES: usize = 28;
 const EXACT_UPSTREAM_SHA_CHARS: usize = 40;
 const MIN_DISTINCT_SHA_HEX_DIGITS: usize = 4;
 const MIN_DERIVATION_CHARS: usize = 10;

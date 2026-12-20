@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, client_async_with_config};
 use url::{Host, Url};
 
+pub use crate::dialog::{DialogQueue, MAX_DIALOG_TEXT_BYTES, MAX_PENDING_DIALOGS, PendingDialog};
 use crate::{BrowserUrlPolicy, ValidatedBrowserUrl};
 
 /// Default maximum inbound or outbound CDP message size (4 MiB).
@@ -39,9 +40,6 @@ pub(crate) const CDP_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Upper bound applied to validating a paused `Fetch.requestPaused` URL.
 const FETCH_POLICY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Maximum `Fetch.requestPaused` events processed while awaiting one command.
-const MAX_FETCH_INTERCEPTIONS_PER_COMMAND: usize = 4_096;
 
 /// Largest DOM snapshot accepted by the high-level page helpers.
 pub const MAX_DOM_SNAPSHOT_CHARS: usize = 1024 * 1024;
@@ -194,6 +192,15 @@ pub struct CdpTarget {
 }
 
 type CdpSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type CdpSocketSink = futures_util::stream::SplitSink<CdpSocket, Message>;
+type CdpSocketStream = futures_util::stream::SplitStream<CdpSocket>;
+type PendingCommands = HashMap<u64, tokio::sync::oneshot::Sender<CdpCommandResult<Value>>>;
+
+const MAX_IN_FLIGHT_COMMANDS: usize = 128;
+const MAX_CHILD_SESSIONS_PER_TARGET: usize = 128;
+const MAX_ATTACHED_PARENTS: usize = 128;
+const MAX_AUTO_DISMISSED_TARGETS: usize = 128;
+const MAX_CONCURRENT_EVENT_TASKS: usize = 64;
 
 #[derive(Debug)]
 struct OwnedTarget {
@@ -201,22 +208,39 @@ struct OwnedTarget {
     browser_context_id: String,
 }
 
-/// A real CDP client backed by one bounded, sequential WebSocket connection.
-///
-/// Commands are serialized through an asynchronous mutex. This preserves
-/// request/response correlation while intercepting `Fetch.requestPaused`
-/// events and skipping unrelated protocol events, and avoids interleaved
-/// frames from concurrent callers.
-pub struct CdpClient {
+struct DialogRegistryBinding {
+    session_id: String,
+    registry: Weak<crate::dialog::DialogRegistry>,
+}
+
+struct CdpShared {
     config: CdpConfig,
-    socket: Mutex<Option<CdpSocket>>,
+    writer: Mutex<Option<CdpSocketSink>>,
+    pending: StdMutex<PendingCommands>,
     next_id: AtomicU64,
     closed: AtomicBool,
     browser_fetch_enabled: AtomicBool,
     browser_fetch_lock: Mutex<()>,
+    default_session_id: StdMutex<Option<String>>,
+    url_policy: StdMutex<Option<BrowserUrlPolicy>>,
+    dialog_queue: StdMutex<DialogQueue>,
+    auto_dismissed_dialogs: StdMutex<HashMap<String, u64>>,
+    attached_sessions: StdMutex<HashMap<String, BTreeSet<String>>>,
+    dialog_registry: StdMutex<Option<DialogRegistryBinding>>,
+    next_dialog_id: AtomicU64,
+    event_task_permits: Arc<tokio::sync::Semaphore>,
+}
+
+/// A concurrent CDP client with one locked write half and one background reader.
+///
+/// The writer mutex is held only while encoding and sending a frame. A background
+/// reader routes responses by request ID through bounded one-shot channels and
+/// dispatches events without awaiting another command's response, so dialog
+/// supervision can unblock a suspended `Runtime.evaluate` call.
+pub struct CdpClient {
+    shared: Arc<CdpShared>,
     default_session_id: Option<String>,
     owned_target: Mutex<Option<OwnedTarget>>,
-    url_policy: Option<BrowserUrlPolicy>,
 }
 
 #[derive(Debug)]
@@ -262,9 +286,9 @@ impl std::fmt::Debug for CdpClient {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("CdpClient")
-            .field("config", &self.config)
-            .field("next_id", &self.next_id.load(Ordering::Relaxed))
-            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .field("config", &self.shared.config)
+            .field("next_id", &self.shared.next_id.load(Ordering::Relaxed))
+            .field("closed", &self.shared.closed.load(Ordering::Relaxed))
             .finish_non_exhaustive()
     }
 }
@@ -300,6 +324,10 @@ impl CdpClient {
                     return Err(error);
                 }
             };
+        *match client.shared.default_session_id.lock() {
+            Ok(session) => session,
+            Err(poisoned) => poisoned.into_inner(),
+        } = Some(session_id.clone());
         client.default_session_id = Some(session_id);
         client.owned_target = Mutex::new(Some(OwnedTarget {
             target_id,
@@ -346,8 +374,13 @@ impl CdpClient {
     /// Attach a [`BrowserUrlPolicy`] used to adjudicate `Fetch.requestPaused`
     /// events arriving on this socket (failing closed when violated).
     #[must_use]
-    pub fn with_url_policy(mut self, policy: BrowserUrlPolicy) -> Self {
-        self.url_policy = Some(policy);
+    pub fn with_url_policy(self, policy: BrowserUrlPolicy) -> Self {
+        let mut current = match self.shared.url_policy.lock() {
+            Ok(current) => current,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *current = Some(policy);
+        drop(current);
         self
     }
 
@@ -409,37 +442,50 @@ impl CdpClient {
         let socket = timeout(config.timeout, connect)
             .await
             .map_err(|_| HermesError::Timeout("CDP WebSocket connection".to_owned()))??;
-        Ok(Self {
+        let (writer, reader) = socket.split();
+        let shared = Arc::new(CdpShared {
             config,
-            socket: Mutex::new(Some(socket)),
+            writer: Mutex::new(Some(writer)),
+            pending: StdMutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             browser_fetch_enabled: AtomicBool::new(false),
             browser_fetch_lock: Mutex::new(()),
+            default_session_id: StdMutex::new(None),
+            url_policy: StdMutex::new(url_policy),
+            dialog_queue: StdMutex::new(DialogQueue::new()),
+            auto_dismissed_dialogs: StdMutex::new(HashMap::new()),
+            attached_sessions: StdMutex::new(HashMap::new()),
+            dialog_registry: StdMutex::new(None),
+            next_dialog_id: AtomicU64::new(1),
+            event_task_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_EVENT_TASKS)),
+        });
+        drop(tokio::spawn(read_socket(reader, Arc::downgrade(&shared))));
+        Ok(Self {
+            shared,
             default_session_id: None,
             owned_target: Mutex::new(None),
-            url_policy,
         })
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.shared.closed.load(Ordering::SeqCst)
     }
 
     /// Return the immutable client configuration.
     #[must_use]
-    pub const fn config(&self) -> &CdpConfig {
-        &self.config
+    pub fn config(&self) -> &CdpConfig {
+        &self.shared.config
     }
 
     /// Query `/json/version` using this client's endpoint policy.
     pub async fn discover_version(&self) -> HermesResult<CdpVersion> {
-        discover_version(&self.config).await
+        discover_version(&self.shared.config).await
     }
 
     /// Query `/json/list` using this client's endpoint policy.
     pub async fn list_targets(&self) -> HermesResult<Vec<CdpTarget>> {
-        list_targets(&self.config).await
+        list_targets(&self.shared.config).await
     }
 
     /// Send one correlated CDP JSON-RPC command.
@@ -487,6 +533,46 @@ impl CdpClient {
         <Self as CdpTransport>::handle_dialog(self, accept, prompt_text).await
     }
 
+    /// Clone every CDP-reported dialog currently waiting in this client's queue.
+    #[must_use]
+    pub fn pending_dialogs(&self) -> Vec<PendingDialog> {
+        self.shared.pending_dialogs()
+    }
+
+    /// Drain every CDP-reported dialog currently waiting in this client's queue.
+    pub fn take_pending_dialogs(&self) -> Vec<PendingDialog> {
+        self.take_pending_dialogs_for_target(None)
+    }
+
+    /// Queue a dialog captured by an out-of-band event source.
+    pub fn enqueue_dialog(&self, dialog: PendingDialog) -> HermesResult<()> {
+        self.shared.enqueue_dialog(dialog)
+    }
+
+    /// Drain dialogs for an owning tab and all of its auto-attached child sessions.
+    pub(crate) fn take_pending_dialogs_for_target(
+        &self,
+        target_id: Option<&str>,
+    ) -> Vec<PendingDialog> {
+        self.shared.take_pending_dialogs_for_target(target_id)
+    }
+
+    pub(crate) fn owns_dialog_target(&self, root: &str, target: &str) -> bool {
+        self.shared.owns_dialog_target(root, target)
+    }
+
+    pub(crate) fn attach_dialog_registry(
+        &self,
+        session_id: &str,
+        registry: &Arc<crate::dialog::DialogRegistry>,
+    ) {
+        self.shared.attach_dialog_registry(session_id, registry);
+    }
+
+    pub(crate) fn reap_target(&self, root: &str) {
+        self.shared.reap_target(root);
+    }
+
     /// Close the WebSocket without terminating other browser targets.
     pub async fn close(&self) -> HermesResult<()> {
         <Self as CdpTransport>::close(self).await
@@ -498,7 +584,7 @@ impl CdpClient {
         method: &str,
         params: Value,
     ) -> HermesResult<Value> {
-        self.command_with_session_timeout(session_id, method, params, self.config.timeout)
+        self.command_with_session_timeout(session_id, method, params, self.shared.config.timeout)
             .await
     }
 
@@ -516,17 +602,100 @@ impl CdpClient {
         .map_err(CdpCommandError::into_error)
     }
 
-    /// Execute one CDP command under `budget`, acquiring `self.socket` before
-    /// considering the transport desynchronized.
+    /// Execute one command without holding the writer lock while awaiting its response.
     ///
-    /// If acquiring the mutex times out (or the budget expires before anything
-    /// is written to the wire), this returns [`HermesError::Timeout`] without
-    /// dropping the shared WebSocket so a sibling tab's long-running valid CDP
-    /// command and shared browser context stay intact. Only a timeout after the
-    /// send/receive phase begins drops the locked socket. Transport failures
-    /// similarly mark the client closed and discard the unusable socket, while
-    /// ordinary CDP JSON-RPC errors leave a healthy transport available.
+    /// A writer-acquisition timeout occurs before anything is sent and leaves the
+    /// shared socket intact. A send or response timeout closes the connection so
+    /// no later caller can observe a response whose outcome was uncertain.
     async fn command_with_session_timeout_no_drop_on_lock_timeout(
+        &self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+        budget: Duration,
+    ) -> CdpCommandResult<Value> {
+        self.shared
+            .command_with_session_timeout(session_id, method, params, budget)
+            .await
+    }
+
+    async fn close_socket_by(&self, deadline: Instant) -> HermesResult<()> {
+        self.shared.close_socket_by(deadline).await
+    }
+
+    /// Enable browser-level `Fetch` interception (`sessionId` omitted) at most
+    /// once per WebSocket connection so targets outside an already-attached page
+    /// session cannot issue uninspected requests.
+    async fn ensure_browser_fetch_enabled(&self) -> HermesResult<()> {
+        if self.shared.browser_fetch_enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Ok(_guard) = timeout(
+            self.shared.config.timeout,
+            self.shared.browser_fetch_lock.lock(),
+        )
+        .await
+        else {
+            return Err(HermesError::Timeout(
+                "CDP command 'Fetch.enable'".to_owned(),
+            ));
+        };
+        if self.shared.browser_fetch_enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.command_with_session(None, "Fetch.enable", fetch_enable_params())
+            .await?;
+        self.shared
+            .browser_fetch_enabled
+            .store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl CdpShared {
+    fn remove_pending(&self, id: u64) {
+        let mut pending = match self.pending.lock() {
+            Ok(pending) => pending,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        pending.remove(&id);
+    }
+
+    fn fail_pending(&self, error: &CdpCommandError) {
+        let senders = {
+            let mut pending = match self.pending.lock() {
+                Ok(pending) => pending,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            std::mem::take(&mut *pending)
+                .into_values()
+                .collect::<Vec<_>>()
+        };
+        for sender in senders {
+            let _ = sender.send(Err(clone_command_error(error)));
+        }
+    }
+
+    fn terminate(&self, error: HermesError) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.fail_pending(&CdpCommandError::transport(error));
+        drop(self.take_pending_dialogs_for_target(None));
+        let binding = match self.dialog_registry.lock() {
+            Ok(binding) => binding,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(binding) = binding.as_ref()
+            && let Some(registry) = binding.registry.upgrade()
+        {
+            registry.clear(&binding.session_id);
+        }
+        drop(binding);
+        if let Ok(mut writer) = self.writer.try_lock() {
+            writer.take();
+        }
+    }
+
+    async fn command_with_session_timeout(
         &self,
         session_id: Option<&str>,
         method: &str,
@@ -543,18 +712,10 @@ impl CdpClient {
                 "CDP method must contain between 1 and 256 bytes".to_owned(),
             )));
         }
-        let deadline = Instant::now()
-            .checked_add(budget)
-            .unwrap_or_else(Instant::now);
-        let Ok(mut guard) = timeout_at(deadline, self.socket.lock()).await else {
-            return Err(CdpCommandError::before_send(HermesError::Timeout(format!(
-                "CDP command '{method}'"
-            ))));
-        };
-        if remaining_until(deadline).is_zero() {
-            return Err(CdpCommandError::before_send(HermesError::Timeout(format!(
-                "CDP command '{method}'"
-            ))));
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(CdpCommandError::before_send(HermesError::Cancelled(
+                "CDP WebSocket is already closed".to_owned(),
+            )));
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let mut request = json!({"id": id, "method": method, "params": params});
@@ -570,30 +731,91 @@ impl CdpClient {
                 ),
             )));
         }
+        let deadline = Instant::now()
+            .checked_add(budget)
+            .unwrap_or_else(Instant::now);
+        let (sender, response) = tokio::sync::oneshot::channel();
+        {
+            let mut pending = match self.pending.lock() {
+                Ok(pending) => pending,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(CdpCommandError::before_send(HermesError::Cancelled(
+                    "CDP WebSocket is already closed".to_owned(),
+                )));
+            }
+            if pending.len() >= MAX_IN_FLIGHT_COMMANDS {
+                return Err(CdpCommandError::before_send(HermesError::Conflict(
+                    "too many concurrent CDP commands".to_owned(),
+                )));
+            }
+            pending.insert(id, sender);
+        }
+
+        let Ok(mut guard) = timeout_at(deadline, self.writer.lock()).await else {
+            self.remove_pending(id);
+            return Err(CdpCommandError::before_send(HermesError::Timeout(format!(
+                "CDP command '{method}'"
+            ))));
+        };
+        if remaining_until(deadline).is_zero() {
+            self.remove_pending(id);
+            return Err(CdpCommandError::before_send(HermesError::Timeout(format!(
+                "CDP command '{method}'"
+            ))));
+        }
         let Some(socket) = guard.as_mut() else {
+            self.remove_pending(id);
             return Err(CdpCommandError::before_send(HermesError::Cancelled(
                 "CDP WebSocket is already closed".to_owned(),
             )));
         };
-        let Ok(result) = timeout_at(deadline, self.command_inner(socket, id, encoded)).await else {
-            // The outstanding request may still be answered after the
-            // deadline, so no later command may share this stream.
-            self.closed.store(true, Ordering::SeqCst);
-            drop(guard.take());
-            return Err(CdpCommandError::sent(HermesError::Timeout(format!(
-                "CDP command '{method}'"
-            ))));
-        };
-        if result.as_ref().is_err_and(|error| error.transport_closed) {
-            self.closed.store(true, Ordering::SeqCst);
-            drop(guard.take());
+        match timeout_at(deadline, socket.send(Message::Text(encoded.into()))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.remove_pending(id);
+                drop(guard);
+                let error = websocket_error(error);
+                self.terminate(clone_hermes_error(&error));
+                return Err(CdpCommandError::transport(error));
+            }
+            Err(_) => {
+                self.remove_pending(id);
+                drop(guard);
+                self.terminate(HermesError::Cancelled(
+                    "CDP WebSocket closed after a send timeout".to_owned(),
+                ));
+                return Err(CdpCommandError::sent(HermesError::Timeout(format!(
+                    "CDP command '{method}'"
+                ))));
+            }
         }
-        result
+        drop(guard);
+
+        match timeout_at(deadline, response).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(CdpCommandError::transport(HermesError::Protocol(
+                "CDP response channel ended before a response arrived".to_owned(),
+            ))),
+            Err(_) => {
+                self.remove_pending(id);
+                self.terminate(HermesError::Cancelled(
+                    "CDP WebSocket closed after a command timeout".to_owned(),
+                ));
+                Err(CdpCommandError::sent(HermesError::Timeout(format!(
+                    "CDP command '{method}'"
+                ))))
+            }
+        }
     }
 
     async fn close_socket_by(&self, deadline: Instant) -> HermesResult<()> {
         self.closed.store(true, Ordering::SeqCst);
-        let socket = match timeout_at(deadline, self.socket.lock()).await {
+        self.fail_pending(&CdpCommandError::transport(HermesError::Cancelled(
+            "CDP WebSocket is closed".to_owned(),
+        )));
+        let socket = match timeout_at(deadline, self.writer.lock()).await {
             Ok(mut guard) => guard.take(),
             Err(_) => {
                 return Err(HermesError::Timeout("CDP WebSocket close lock".to_owned()));
@@ -602,251 +824,547 @@ impl CdpClient {
         let Some(mut socket) = socket else {
             return Ok(());
         };
-        match timeout_at(deadline, socket.close(None)).await {
+        match timeout_at(deadline, socket.close()).await {
             Ok(result) => result.map_err(websocket_error),
             Err(_) => Err(HermesError::Timeout("CDP WebSocket close".to_owned())),
         }
     }
+}
 
-    async fn command_inner(
-        &self,
-        socket: &mut CdpSocket,
-        id: u64,
-        encoded: String,
-    ) -> CdpCommandResult<Value> {
-        socket
-            .send(Message::Text(encoded.into()))
-            .await
-            .map_err(|error| CdpCommandError::transport(websocket_error(error)))?;
-        let mut fetch_reply_ids = BTreeSet::new();
-        let mut fetch_interceptions = 0_usize;
-        loop {
-            let message = socket
-                .next()
-                .await
-                .ok_or_else(|| {
-                    CdpCommandError::transport(HermesError::Protocol(
-                        "CDP WebSocket ended before a response arrived".to_owned(),
-                    ))
-                })?
-                .map_err(|error| CdpCommandError::transport(websocket_error(error)))?;
-            let text_payload = match message {
-                Message::Text(text) => {
-                    ensure_bounded(text.len(), self.config.max_payload_bytes)
-                        .map_err(CdpCommandError::sent)?;
-                    text.to_string()
-                }
-                Message::Binary(bytes) => {
-                    ensure_bounded(bytes.len(), self.config.max_payload_bytes)
-                        .map_err(CdpCommandError::sent)?;
-                    std::str::from_utf8(&bytes)
-                        .map_err(|error| {
-                            CdpCommandError::sent(HermesError::Protocol(format!(
-                                "CDP binary response is not UTF-8: {error}"
-                            )))
-                        })?
-                        .to_owned()
-                }
-                Message::Ping(payload) => {
-                    socket
-                        .send(Message::Pong(payload))
-                        .await
-                        .map_err(|error| CdpCommandError::transport(websocket_error(error)))?;
-                    continue;
-                }
-                Message::Pong(_) | Message::Frame(_) => continue,
-                Message::Close(frame) => {
-                    return Err(CdpCommandError::transport(websocket_close_error(
-                        frame.as_ref(),
-                    )));
+fn clone_command_error(error: &CdpCommandError) -> CdpCommandError {
+    CdpCommandError {
+        error: clone_hermes_error(&error.error),
+        request_may_have_been_sent: error.request_may_have_been_sent,
+        transport_closed: error.transport_closed,
+    }
+}
+
+fn clone_hermes_error(error: &HermesError) -> HermesError {
+    match error {
+        HermesError::Config(message) => HermesError::Config(message.clone()),
+        HermesError::Io(error) => {
+            HermesError::Io(std::io::Error::new(error.kind(), error.to_string()))
+        }
+        HermesError::Serialization(message) => HermesError::Serialization(message.clone()),
+        HermesError::NotFound(message) => HermesError::NotFound(message.clone()),
+        HermesError::Security(message) => HermesError::Security(message.clone()),
+        HermesError::Provider(message) => HermesError::Provider(message.clone()),
+        HermesError::Tool(message) => HermesError::Tool(message.clone()),
+        HermesError::Storage(message) => HermesError::Storage(message.clone()),
+        HermesError::Conflict(message) => HermesError::Conflict(message.clone()),
+        HermesError::Protocol(message) => HermesError::Protocol(message.clone()),
+        HermesError::Validation(message) => HermesError::Validation(message.clone()),
+        HermesError::Cancelled(message) => HermesError::Cancelled(message.clone()),
+        HermesError::Timeout(message) => HermesError::Timeout(message.clone()),
+    }
+}
+
+impl CdpShared {
+    fn pending_dialogs(&self) -> Vec<PendingDialog> {
+        match self.dialog_queue.lock() {
+            Ok(queue) => queue.snapshot(),
+            Err(poisoned) => poisoned.into_inner().snapshot(),
+        }
+    }
+
+    fn enqueue_dialog(&self, dialog: PendingDialog) -> HermesResult<()> {
+        let mut queue = match self.dialog_queue.lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        queue.push(dialog)
+    }
+
+    fn dialog_targets(&self, root: &str) -> BTreeSet<String> {
+        let sessions = match self.attached_sessions.lock() {
+            Ok(sessions) => sessions,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut targets = BTreeSet::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(target) = pending.pop() {
+            if targets.insert(target.clone())
+                && let Some(children) = sessions.get(&target)
+            {
+                pending.extend(children.iter().cloned());
+            }
+        }
+        targets
+    }
+
+    fn owns_dialog_target(&self, root: &str, target: &str) -> bool {
+        self.dialog_targets(root).contains(target)
+    }
+
+    fn take_pending_dialogs_for_target(&self, target_id: Option<&str>) -> Vec<PendingDialog> {
+        let targets = target_id.map(|target| self.dialog_targets(target));
+        let mut queue = match self.dialog_queue.lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let all = queue.drain();
+        let mut selected = Vec::new();
+        for dialog in all {
+            if targets
+                .as_ref()
+                .is_none_or(|targets| targets.contains(&dialog.target_id))
+            {
+                selected.push(dialog);
+            } else if let Err(error) = queue.push(dialog) {
+                tracing::warn!(%error, "dropping CDP dialog while restoring a sibling target");
+            }
+        }
+        selected
+    }
+
+    fn note_auto_dismissed(&self, target_id: &str) {
+        let mut dismissed = match self.auto_dismissed_dialogs.lock() {
+            Ok(dismissed) => dismissed,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        increment_auto_dismissed(&mut dismissed, target_id);
+    }
+
+    fn spawn_event_task<F>(&self, task: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let Ok(permit) = Arc::clone(&self.event_task_permits).try_acquire_owned() else {
+            tracing::warn!("CDP event task limit reached; failing closed by dropping the event");
+            return;
+        };
+        drop(tokio::spawn(async move {
+            let _permit = permit;
+            task.await;
+        }));
+    }
+
+    fn record_dialog_opening(&self, opened: DialogOpenedEvent) -> Option<String> {
+        let DialogOpenedEvent {
+            dialog_type,
+            message,
+            default_prompt,
+            url,
+            session_id,
+        } = opened;
+        let default_session = match self.default_session_id.lock() {
+            Ok(session) => session.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        let target_id = session_id
+            .filter(|session_id| !session_id.trim().is_empty())
+            .or(default_session)
+            .unwrap_or_default();
+        let sequence = self.next_dialog_id.fetch_add(1, Ordering::SeqCst);
+        let dialog = PendingDialog::new(
+            format!("d-{sequence}"),
+            dialog_type,
+            message,
+            default_prompt,
+            url,
+            target_id.clone(),
+        );
+        let result = {
+            let mut queue = match self.dialog_queue.lock() {
+                Ok(queue) => queue,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            queue.push(dialog)
+        };
+        if let Err(error) = result {
+            if target_id.is_empty() {
+                tracing::warn!(
+                    %error,
+                    "ignoring an unqueueable CDP JavaScript dialog with no session"
+                );
+                return None;
+            }
+            tracing::warn!(%error, "auto-dismissing an unqueueable CDP JavaScript dialog");
+            let mut dismissed = match self.auto_dismissed_dialogs.lock() {
+                Ok(dismissed) => dismissed,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            increment_auto_dismissed(&mut dismissed, &target_id);
+            return Some(target_id);
+        }
+        None
+    }
+
+    fn record_dialog_closed(&self, session_id: Option<&str>) {
+        if let Some(target_id) = session_id {
+            let auto_dismissed = {
+                let mut dismissed = match self.auto_dismissed_dialogs.lock() {
+                    Ok(dismissed) => dismissed,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if let Some(count) = dismissed.get_mut(target_id)
+                    && *count > 0
+                {
+                    *count -= 1;
+                    if *count == 0 {
+                        dismissed.remove(target_id);
+                    }
+                    true
+                } else {
+                    false
                 }
             };
-            match parse_inbound_message(&text_payload, id, &mut fetch_reply_ids)
-                .map_err(CdpCommandError::sent)?
-            {
-                InboundMessage::Response(result) => return Ok(result),
-                InboundMessage::FetchPaused(paused) => {
-                    if fetch_interceptions >= MAX_FETCH_INTERCEPTIONS_PER_COMMAND {
-                        return Err(CdpCommandError::sent(HermesError::Protocol(format!(
-                            "CDP Fetch.requestPaused exceeded {MAX_FETCH_INTERCEPTIONS_PER_COMMAND} events in one command"
-                        ))));
-                    }
-                    fetch_interceptions += 1;
-                    self.handle_fetch_paused(socket, paused, &mut fetch_reply_ids)
-                        .await?;
+            if auto_dismissed {
+                return;
+            }
+        }
+        let default_session = if session_id.is_none() {
+            match self.default_session_id.lock() {
+                Ok(session) => session.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        } else {
+            None
+        };
+        let removed = {
+            let mut queue = match self.dialog_queue.lock() {
+                Ok(queue) => queue,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            queue.remove_first_matching(|dialog| match session_id {
+                Some(session) => dialog.target_id == session,
+                None => {
+                    dialog.target_id.is_empty()
+                        || default_session
+                            .as_deref()
+                            .is_some_and(|session| dialog.target_id == session)
                 }
-                InboundMessage::TargetAttached {
-                    session_id: child_session_id,
-                } => {
-                    if fetch_interceptions >= MAX_FETCH_INTERCEPTIONS_PER_COMMAND {
-                        return Err(CdpCommandError::sent(HermesError::Protocol(format!(
-                            "CDP Target.attachedToTarget exceeded {MAX_FETCH_INTERCEPTIONS_PER_COMMAND} events in one command"
-                        ))));
-                    }
-                    fetch_interceptions += 1;
-                    self.handle_target_attached(socket, &child_session_id, &mut fetch_reply_ids)
-                        .await?;
-                }
-                InboundMessage::Ignored => {}
+            })
+        };
+        if let Some(dialog) = removed {
+            self.close_registered_dialog(&dialog.target_id);
+        } else {
+            tracing::debug!(
+                session_id = session_id.unwrap_or_default(),
+                "CDP dialog closed event matched no queued dialog"
+            );
+            if let Some(target_id) = session_id {
+                self.close_registered_dialog(target_id);
             }
         }
     }
 
-    async fn send_mid_command(
+    fn attach_dialog_registry(
         &self,
-        socket: &mut CdpSocket,
-        session_id: Option<&str>,
-        method: &str,
-        params: Value,
-        fetch_reply_ids: &mut BTreeSet<u64>,
-    ) -> CdpCommandResult<()> {
-        let reply_id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        fetch_reply_ids.insert(reply_id);
-        let mut request = json!({
-            "id": reply_id,
-            "method": method,
-            "params": params,
-        });
-        if let Some(session_id) = session_id {
-            request["sessionId"] = Value::String(session_id.to_owned());
-        }
-        let encoded = serde_json::to_string(&request).map_err(CdpCommandError::sent)?;
-        ensure_bounded(encoded.len(), self.config.max_payload_bytes)
-            .map_err(CdpCommandError::sent)?;
-        socket
-            .send(Message::Text(encoded.into()))
-            .await
-            .map_err(|error| CdpCommandError::transport(websocket_error(error)))
-    }
-
-    /// Enable browser-level `Fetch` interception (`sessionId` omitted) at most
-    /// once per WebSocket connection so targets outside an already-attached page
-    /// session (ServiceWorkers, SharedWorkers, popups, downloads) cannot issue
-    /// uninspected requests.
-    async fn ensure_browser_fetch_enabled(&self) -> HermesResult<()> {
-        if self.browser_fetch_enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let Ok(_guard) = timeout(self.config.timeout, self.browser_fetch_lock.lock()).await else {
-            return Err(HermesError::Timeout(
-                "CDP command 'Fetch.enable'".to_owned(),
-            ));
+        session_id: &str,
+        registry: &Arc<crate::dialog::DialogRegistry>,
+    ) {
+        let mut binding = match self.dialog_registry.lock() {
+            Ok(binding) => binding,
+            Err(poisoned) => poisoned.into_inner(),
         };
-        if self.browser_fetch_enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        self.command_with_session(None, "Fetch.enable", fetch_enable_params())
-            .await?;
-        self.browser_fetch_enabled.store(true, Ordering::Release);
-        Ok(())
+        *binding = Some(DialogRegistryBinding {
+            session_id: session_id.to_owned(),
+            registry: Arc::downgrade(registry),
+        });
     }
 
-    async fn handle_target_attached(
-        &self,
-        socket: &mut CdpSocket,
-        child_session_id: &str,
-        fetch_reply_ids: &mut BTreeSet<u64>,
-    ) -> CdpCommandResult<()> {
-        self.send_mid_command(
-            socket,
-            Some(child_session_id),
-            "Fetch.enable",
-            fetch_enable_params(),
-            fetch_reply_ids,
-        )
-        .await?;
-        self.send_mid_command(
-            socket,
-            Some(child_session_id),
+    fn close_registered_dialog(&self, target_id: &str) {
+        let binding = match self.dialog_registry.lock() {
+            Ok(binding) => binding,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(binding) = binding.as_ref()
+            && let Some(registry) = binding.registry.upgrade()
+        {
+            registry.close_target(&binding.session_id, target_id);
+        }
+    }
+
+    fn record_attached_session(&self, parent: Option<&str>, child: &str) {
+        let Some(parent) = parent else {
+            return;
+        };
+        let mut sessions = match self.attached_sessions.lock() {
+            Ok(sessions) => sessions,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !sessions.contains_key(parent) && sessions.len() >= MAX_ATTACHED_PARENTS {
+            tracing::warn!(parent, "auto-attached CDP parent target limit reached");
+            return;
+        }
+        let children = sessions.entry(parent.to_owned()).or_default();
+        if children.contains(child) || children.len() < MAX_CHILD_SESSIONS_PER_TARGET {
+            children.insert(child.to_owned());
+        } else {
+            tracing::warn!(parent, "auto-attached CDP child session limit reached");
+        }
+    }
+
+    fn reap_target(&self, root: &str) {
+        let targets = self.dialog_targets(root);
+        drop(self.take_pending_dialogs_for_target(Some(root)));
+        let mut sessions = match self.attached_sessions.lock() {
+            Ok(sessions) => sessions,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for target in &targets {
+            sessions.remove(target);
+        }
+        drop(sessions);
+        for target in targets {
+            self.close_registered_dialog(&target);
+        }
+    }
+}
+
+fn increment_auto_dismissed(dismissed: &mut HashMap<String, u64>, target_id: &str) {
+    if let Some(count) = dismissed.get_mut(target_id) {
+        *count = count.saturating_add(1);
+        return;
+    }
+    dismissed.retain(|_, count| *count > 0);
+    if dismissed.len() >= MAX_AUTO_DISMISSED_TARGETS {
+        tracing::warn!(
+            target_id,
+            "auto-dismissed CDP dialog tracking limit reached"
+        );
+        return;
+    }
+    dismissed.insert(target_id.to_owned(), 1);
+}
+
+async fn configure_attached_target(
+    shared: Arc<CdpShared>,
+    parent_session_id: Option<String>,
+    child_session_id: String,
+) {
+    shared.record_attached_session(parent_session_id.as_deref(), &child_session_id);
+    for (method, params) in [
+        ("Page.enable", json!({})),
+        ("Fetch.enable", fetch_enable_params()),
+        (
             "Target.setAutoAttach",
             json!({
                 "autoAttach": true,
                 "waitForDebuggerOnStart": true,
                 "flatten": true,
             }),
-            fetch_reply_ids,
-        )
-        .await?;
-        self.send_mid_command(
-            socket,
-            Some(child_session_id),
+        ),
+    ] {
+        let result = shared
+            .command_with_session_timeout(
+                Some(&child_session_id),
+                method,
+                params,
+                shared.config.timeout,
+            )
+            .await
+            .map_err(CdpCommandError::into_error);
+        if let Err(error) = result {
+            tracing::warn!(%error, method, child_session_id, "failed to initialize auto-attached CDP session");
+            return;
+        }
+    }
+    // Sent only after Fetch interception is armed on the child session: any
+    // earlier failure must leave the child target paused (fail closed) rather
+    // than letting it run without URL-policy request interception.
+    let result = shared
+        .command_with_session_timeout(
+            Some(&child_session_id),
             "Runtime.runIfWaitingForDebugger",
             json!({}),
-            fetch_reply_ids,
+            shared.config.timeout,
         )
         .await
+        .map_err(CdpCommandError::into_error);
+    if let Err(error) = result {
+        tracing::warn!(%error, method = "Runtime.runIfWaitingForDebugger", child_session_id, "failed to initialize auto-attached CDP session");
     }
+}
 
-    async fn validate_fetch_url(&self, policy: &BrowserUrlPolicy, url: &str) -> bool {
-        if policy.validate_url(url).is_err() {
-            return false;
-        }
-        let budget = self.config.timeout.min(FETCH_POLICY_TIMEOUT);
-        matches!(
-            timeout(budget, policy.resolve_and_validate_url(url)).await,
-            Ok(Ok(_))
+async fn dismiss_untracked_dialog(shared: Arc<CdpShared>, target_id: String) {
+    let result = shared
+        .command_with_session_timeout(
+            (!target_id.is_empty()).then_some(target_id.as_str()),
+            "Page.handleJavaScriptDialog",
+            json!({"accept": false}),
+            shared.config.timeout,
         )
+        .await
+        .map_err(CdpCommandError::into_error);
+    if let Err(error) = result {
+        tracing::warn!(%error, "failed to auto-dismiss an unqueueable CDP JavaScript dialog");
     }
+}
 
-    /// Adjudicate one `Fetch.requestPaused` event (either browser-level with
-    /// `session_id == None` or scoped to an attached target session) and echo
-    /// its exact `sessionId` on the reply.
-    ///
-    /// Both `request.url` (which carries the destination URL on `Request`-stage
-    /// redirects with `redirectedRequestId`) and any 3xx `Location` header
-    /// resolved against `request.url` are validated synchronously (including DNS
-    /// resolution) against `self.url_policy`. Any missing URL, missing policy,
-    /// policy refusal, DNS error, or timeout fails closed with
-    /// `Fetch.failRequest` (`BlockedByClient`).
-    ///
-    /// # Protocol limitation
-    ///
-    /// CDP's `Fetch.continueRequest` cannot pin Chromium's outbound TCP socket
-    /// to the IP address validated here, so a TOCTOU DNS-rebinding window remains
-    /// between `Fetch.requestPaused` and Chromium's connect unless Chromium is
-    /// launched with `--host-resolver-rules` or routed through a pinned proxy.
-    /// Fulfilling requests via `Fetch.fulfillRequest` is intentionally avoided
-    /// because it breaks browser cookies, CORS, TLS client certs, and streaming.
-    async fn handle_fetch_paused(
-        &self,
-        socket: &mut CdpSocket,
-        paused: FetchPausedEvent,
-        fetch_reply_ids: &mut BTreeSet<u64>,
-    ) -> CdpCommandResult<()> {
-        let mut allowed = false;
-        if let (Some(policy), Some(url)) = (&self.url_policy, paused.url.as_deref())
-            && self.validate_fetch_url(policy, url).await
-        {
-            allowed = true;
-            for redirect_url in &paused.redirect_urls {
-                if !self.validate_fetch_url(policy, redirect_url).await {
-                    allowed = false;
-                    break;
-                }
+async fn validate_fetch_url(shared: &CdpShared, policy: &BrowserUrlPolicy, url: &str) -> bool {
+    if policy.validate_url(url).is_err() {
+        return false;
+    }
+    let budget = shared.config.timeout.min(FETCH_POLICY_TIMEOUT);
+    matches!(
+        timeout(budget, policy.resolve_and_validate_url(url)).await,
+        Ok(Ok(_))
+    )
+}
+
+async fn handle_fetch_event(shared: Arc<CdpShared>, paused: FetchPausedEvent) {
+    let policy = match shared.url_policy.lock() {
+        Ok(policy) => policy.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    let mut allowed = false;
+    if let (Some(policy), Some(url)) = (policy.as_ref(), paused.url.as_deref())
+        && validate_fetch_url(&shared, policy, url).await
+    {
+        allowed = true;
+        for redirect_url in &paused.redirect_urls {
+            if !validate_fetch_url(&shared, policy, redirect_url).await {
+                allowed = false;
+                break;
             }
         }
-        let (method, params) = if allowed {
-            (
-                "Fetch.continueRequest",
-                json!({"requestId": paused.request_id}),
-            )
-        } else {
-            (
-                "Fetch.failRequest",
-                json!({
-                    "requestId": paused.request_id,
-                    "errorReason": "BlockedByClient",
-                }),
-            )
-        };
-        self.send_mid_command(
-            socket,
+    }
+    let (method, params) = if allowed {
+        (
+            "Fetch.continueRequest",
+            json!({"requestId": paused.request_id}),
+        )
+    } else {
+        (
+            "Fetch.failRequest",
+            json!({
+                "requestId": paused.request_id,
+                "errorReason": "BlockedByClient",
+            }),
+        )
+    };
+    let result = shared
+        .command_with_session_timeout(
             paused.session_id.as_deref(),
             method,
             params,
-            fetch_reply_ids,
+            shared.config.timeout,
         )
         .await
+        .map_err(CdpCommandError::into_error);
+    if let Err(error) = result {
+        tracing::warn!(%error, method, "failed to settle a paused CDP request");
+    }
+}
+
+async fn read_socket(mut reader: CdpSocketStream, shared: Weak<CdpShared>) {
+    loop {
+        let inbound = reader.next().await;
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let message = match inbound {
+            Some(Ok(message)) => message,
+            Some(Err(error)) => {
+                shared.terminate(websocket_error(error));
+                return;
+            }
+            None => {
+                shared.terminate(HermesError::Protocol(
+                    "CDP WebSocket ended before a response arrived".to_owned(),
+                ));
+                return;
+            }
+        };
+        let text = match message {
+            Message::Text(text) => {
+                if let Err(error) = ensure_bounded(text.len(), shared.config.max_payload_bytes) {
+                    shared.fail_pending(&CdpCommandError::sent(error));
+                    continue;
+                }
+                text.to_string()
+            }
+            Message::Binary(bytes) => {
+                if let Err(error) = ensure_bounded(bytes.len(), shared.config.max_payload_bytes) {
+                    shared.fail_pending(&CdpCommandError::sent(error));
+                    continue;
+                }
+                match std::str::from_utf8(&bytes) {
+                    Ok(text) => text.to_owned(),
+                    Err(error) => {
+                        shared.fail_pending(&CdpCommandError::sent(HermesError::Protocol(
+                            format!("CDP binary response is not UTF-8: {error}"),
+                        )));
+                        continue;
+                    }
+                }
+            }
+            Message::Ping(payload) => {
+                let pong = async {
+                    let mut guard = shared.writer.lock().await;
+                    let Some(socket) = guard.as_mut() else {
+                        return Ok(());
+                    };
+                    socket
+                        .send(Message::Pong(payload))
+                        .await
+                        .map_err(websocket_error)
+                };
+                match timeout(shared.config.timeout, pong).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => shared.terminate(error),
+                    Err(_) => {
+                        shared.terminate(HermesError::Timeout("CDP WebSocket pong".to_owned()));
+                    }
+                }
+                return;
+            }
+            Message::Pong(_) | Message::Frame(_) => continue,
+            Message::Close(frame) => {
+                shared.terminate(websocket_close_error(frame.as_ref()));
+                return;
+            }
+        };
+        match parse_socket_message(&text) {
+            Ok(SocketMessage::Response { id, result }) => {
+                let sender = {
+                    let mut pending = match shared.pending.lock() {
+                        Ok(pending) => pending,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    pending.remove(&id)
+                };
+                if let Some(sender) = sender {
+                    let _ = sender.send(result.map_err(CdpCommandError::sent));
+                } else if id >= shared.next_id.load(Ordering::SeqCst) {
+                    shared.fail_pending(&CdpCommandError::sent(HermesError::Protocol(format!(
+                        "CDP response id {id} does not match any outstanding request"
+                    ))));
+                }
+            }
+            Ok(SocketMessage::Event(InboundMessage::FetchPaused(paused))) => {
+                shared.spawn_event_task(handle_fetch_event(Arc::clone(&shared), paused));
+            }
+            Ok(SocketMessage::Event(InboundMessage::TargetAttached {
+                session_id,
+                parent_session_id,
+            })) => {
+                let parent_session_id =
+                    parent_session_id.or_else(|| match shared.default_session_id.lock() {
+                        Ok(session) => session.clone(),
+                        Err(poisoned) => poisoned.into_inner().clone(),
+                    });
+                shared.record_attached_session(parent_session_id.as_deref(), &session_id);
+                shared.spawn_event_task(configure_attached_target(
+                    Arc::clone(&shared),
+                    parent_session_id,
+                    session_id,
+                ));
+            }
+            Ok(SocketMessage::Event(InboundMessage::DialogOpened(opened))) => {
+                if let Some(target_id) = shared.record_dialog_opening(opened) {
+                    shared
+                        .spawn_event_task(dismiss_untracked_dialog(Arc::clone(&shared), target_id));
+                }
+            }
+            Ok(SocketMessage::Event(InboundMessage::DialogClosed { session_id })) => {
+                shared.record_dialog_closed(session_id.as_deref());
+            }
+            Ok(SocketMessage::Event(InboundMessage::Ignored | InboundMessage::Response(_))) => {}
+            Err(error) => shared.fail_pending(&CdpCommandError::sent(error)),
+        }
     }
 }
 
@@ -865,6 +1383,45 @@ pub trait CdpTransport: Send + Sync {
 
     /// Close this transport. Implementations should make repeated closes harmless.
     async fn close(&self) -> HermesResult<()>;
+
+    /// Drain dialogs captured by native `Page.javascriptDialogOpening` events.
+    ///
+    /// Scripted transports default to an empty queue; real CDP clients retain
+    /// at most [`MAX_PENDING_DIALOGS`] entries per connection.
+    fn take_pending_dialogs(&self) -> Vec<PendingDialog> {
+        Vec::new()
+    }
+
+    /// Return the attached CDP target/session identifier for dialog routing.
+    fn dialog_target_id(&self) -> Option<&str> {
+        None
+    }
+
+    /// Whether this transport owns the root or auto-attached child dialog target.
+    fn owns_dialog_target(&self, target_id: &str) -> bool {
+        self.dialog_target_id()
+            .is_some_and(|owner| owner == target_id)
+    }
+
+    /// Respond on the exact root or child session that opened the dialog.
+    async fn handle_dialog_for_target(
+        &self,
+        target_id: &str,
+        accept: bool,
+        prompt_text: Option<&str>,
+    ) -> HermesResult<()> {
+        if !self.owns_dialog_target(target_id) {
+            return Err(HermesError::NotFound(
+                "dialog does not belong to this CDP target".to_owned(),
+            ));
+        }
+        self.handle_dialog(accept, prompt_text).await
+    }
+
+    /// Dismiss a dialog rejected by a bounded queue and track its eventual close event.
+    async fn dismiss_overflow_dialog(&self, target_id: &str) -> HermesResult<()> {
+        self.handle_dialog_for_target(target_id, false, None).await
+    }
 
     /// Navigate the current page to `url`.
     async fn navigate(&self, url: &str) -> HermesResult<Value> {
@@ -1005,7 +1562,46 @@ impl CdpTransport for CdpClient {
     }
 
     fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.shared.closed.load(Ordering::SeqCst)
+    }
+
+    fn take_pending_dialogs(&self) -> Vec<PendingDialog> {
+        self.take_pending_dialogs_for_target(None)
+    }
+
+    fn dialog_target_id(&self) -> Option<&str> {
+        self.default_session_id.as_deref()
+    }
+
+    fn owns_dialog_target(&self, target_id: &str) -> bool {
+        self.default_session_id
+            .as_deref()
+            .is_some_and(|root| self.shared.owns_dialog_target(root, target_id))
+    }
+
+    async fn handle_dialog_for_target(
+        &self,
+        target_id: &str,
+        accept: bool,
+        prompt_text: Option<&str>,
+    ) -> HermesResult<()> {
+        if self.is_closed() || !<Self as CdpTransport>::owns_dialog_target(self, target_id) {
+            return Err(HermesError::NotFound(
+                "dialog does not belong to this CDP target".to_owned(),
+            ));
+        }
+        let mut params = json!({"accept": accept});
+        if accept && let Some(text) = prompt_text {
+            params["promptText"] = Value::String(text.to_owned());
+        }
+        self.command_with_session(Some(target_id), "Page.handleJavaScriptDialog", params)
+            .await?;
+        Ok(())
+    }
+
+    async fn dismiss_overflow_dialog(&self, target_id: &str) -> HermesResult<()> {
+        self.shared.note_auto_dismissed(target_id);
+        self.handle_dialog_for_target(target_id, false, None).await
     }
 
     async fn close(&self) -> HermesResult<()> {
@@ -1105,6 +1701,13 @@ async fn create_and_attach_target(
             return Err(error);
         }
     };
+    if let Err(error) = client
+        .command_with_session(Some(&session_id), "Page.enable", json!({}))
+        .await
+    {
+        close_target_best_effort(client, &target_id, close_deadline()).await;
+        return Err(error);
+    }
     if enable_fetch {
         if let Err(error) = client
             .command_with_session(Some(&session_id), "Fetch.enable", fetch_enable_params())
@@ -1150,7 +1753,7 @@ async fn create_target_outcome(
                 "url": "about:blank",
                 "browserContextId": browser_context_id,
             }),
-            client.config.timeout,
+            client.shared.config.timeout,
         )
         .await
     {
@@ -1247,8 +1850,12 @@ async fn reconnect_cleanup_connection(client: &CdpClient, deadline: Instant) -> 
     if remaining_until(deadline).is_zero() {
         return None;
     }
+    let url_policy = match client.shared.url_policy.lock() {
+        Ok(policy) => policy.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
     let reconnect =
-        CdpClient::connect_browser_with_policy(client.config.clone(), client.url_policy.clone());
+        CdpClient::connect_browser_with_policy(client.shared.config.clone(), url_policy);
     match timeout_at(deadline, reconnect).await {
         Ok(Ok(reconnected)) => Some(reconnected),
         Ok(Err(error)) => {
@@ -1502,10 +2109,54 @@ impl CdpTransport for CdpTargetTransport {
         self.closed.load(Ordering::SeqCst) || self.context.client.is_closed()
     }
 
+    fn take_pending_dialogs(&self) -> Vec<PendingDialog> {
+        self.context
+            .client
+            .take_pending_dialogs_for_target(Some(&self.cdp_session_id))
+    }
+
+    fn dialog_target_id(&self) -> Option<&str> {
+        Some(&self.cdp_session_id)
+    }
+
+    fn owns_dialog_target(&self, target_id: &str) -> bool {
+        self.context
+            .client
+            .owns_dialog_target(&self.cdp_session_id, target_id)
+    }
+
+    async fn handle_dialog_for_target(
+        &self,
+        target_id: &str,
+        accept: bool,
+        prompt_text: Option<&str>,
+    ) -> HermesResult<()> {
+        if self.is_closed() || !<Self as CdpTransport>::owns_dialog_target(self, target_id) {
+            return Err(HermesError::NotFound(
+                "dialog does not belong to this CDP target".to_owned(),
+            ));
+        }
+        let mut params = json!({"accept": accept});
+        if accept && let Some(text) = prompt_text {
+            params["promptText"] = Value::String(text.to_owned());
+        }
+        self.context
+            .client
+            .command_with_session(Some(target_id), "Page.handleJavaScriptDialog", params)
+            .await?;
+        Ok(())
+    }
+
+    async fn dismiss_overflow_dialog(&self, target_id: &str) -> HermesResult<()> {
+        self.context.client.shared.note_auto_dismissed(target_id);
+        self.handle_dialog_for_target(target_id, false, None).await
+    }
+
     async fn close(&self) -> HermesResult<()> {
         if self.closed.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
+        self.context.client.reap_target(&self.cdp_session_id);
         // Release the tab reference synchronously before awaiting so a
         // cancelled or timed-out close cannot leak the context entry.
         let dispose_context = self.context.release_tab();
@@ -1622,8 +2273,12 @@ impl BrowserContextRegistry {
         session_id: &str,
         config: &CdpConfig,
         policy: &BrowserUrlPolicy,
+        dialogs: Option<Arc<crate::dialog::DialogRegistry>>,
     ) -> HermesResult<Arc<dyn CdpTransport>> {
         let (context, _) = self.acquire_context(session_id, config, policy).await?;
+        if let Some(dialogs) = dialogs {
+            context.client.attach_dialog_registry(session_id, &dialogs);
+        }
         let created = {
             let _open_guard = context.target_open_lock.lock().await;
             create_and_attach_target(&context.client, &context.browser_context_id, true, true).await
@@ -1724,7 +2379,15 @@ async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
 }
 
 fn sanitize_cdp_error_text(input: &str) -> String {
-    Redactor::redact_text(input, None)
+    sanitize_cdp_error_text_with_secrets(input, None)
+}
+
+fn sanitize_cdp_error_text_with_secrets(
+    input: &str,
+    secrets: Option<&hermes_core::SecretScope>,
+) -> String {
+    let redacted = Redactor::redact_text(input, secrets);
+    redacted
         .chars()
         .filter_map(|character| match character {
             '\r' | '\n' => Some(' '),
@@ -1933,11 +2596,37 @@ struct FetchPausedEvent {
 }
 
 #[derive(Debug)]
+struct DialogOpenedEvent {
+    dialog_type: String,
+    message: String,
+    default_prompt: String,
+    url: String,
+    session_id: Option<String>,
+}
+
+#[derive(Debug)]
 enum InboundMessage {
+    #[cfg_attr(not(test), allow(dead_code))]
     Response(Value),
     FetchPaused(FetchPausedEvent),
-    TargetAttached { session_id: String },
+    TargetAttached {
+        session_id: String,
+        parent_session_id: Option<String>,
+    },
+    DialogOpened(DialogOpenedEvent),
+    DialogClosed {
+        session_id: Option<String>,
+    },
     Ignored,
+}
+
+#[derive(Debug)]
+enum SocketMessage {
+    Response {
+        id: u64,
+        result: HermesResult<Value>,
+    },
+    Event(InboundMessage),
 }
 
 #[derive(Debug, Deserialize)]
@@ -1948,70 +2637,125 @@ struct RawCdpError {
     data: Option<Value>,
 }
 
+fn parse_socket_message(text: &str) -> HermesResult<SocketMessage> {
+    let message: RawCdpMessage = serde_json::from_str(text).map_err(|error| {
+        let detail = sanitize_cdp_error_text(&error.to_string());
+        HermesError::Protocol(format!("invalid CDP JSON response: {detail}"))
+    })?;
+    if let Some(id) = message.id {
+        if let Some(error) = message.error {
+            let details = error
+                .data
+                .map_or_else(|| "no details".to_owned(), |data| data.to_string());
+            let rendered = format!("CDP error {}: {} ({details})", error.code, error.message);
+            return Ok(SocketMessage::Response {
+                id,
+                result: Err(HermesError::Protocol(sanitize_cdp_error_text(&rendered))),
+            });
+        }
+        let result = message.result.ok_or_else(|| {
+            HermesError::Protocol(format!(
+                "CDP response {id} contains neither result nor error"
+            ))
+        });
+        return Ok(SocketMessage::Response { id, result });
+    }
+    if message.method.as_deref() == Some("Fetch.requestPaused")
+        && let Some(params) = message.params.as_ref()
+        && let Some(request_id) = params.get("requestId").and_then(Value::as_str)
+    {
+        let url = params
+            .get("request")
+            .and_then(|request| request.get("url"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let redirect_urls = extract_redirect_urls(params, url.as_deref());
+        let session_id = message.session_id.filter(|sid| !sid.trim().is_empty());
+        return Ok(SocketMessage::Event(InboundMessage::FetchPaused(
+            FetchPausedEvent {
+                request_id: request_id.to_owned(),
+                url,
+                redirect_urls,
+                session_id,
+            },
+        )));
+    }
+    if message.method.as_deref() == Some("Page.javascriptDialogOpening") {
+        let params = message.params.as_ref();
+        let session_id = message
+            .session_id
+            .filter(|session_id| !session_id.trim().is_empty());
+        return Ok(SocketMessage::Event(InboundMessage::DialogOpened(
+            DialogOpenedEvent {
+                dialog_type: params
+                    .and_then(|params| params.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                message: params
+                    .and_then(|params| params.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                default_prompt: params
+                    .and_then(|params| params.get("defaultPrompt"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                url: params
+                    .and_then(|params| params.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                session_id,
+            },
+        )));
+    }
+    if message.method.as_deref() == Some("Page.javascriptDialogClosed") {
+        return Ok(SocketMessage::Event(InboundMessage::DialogClosed {
+            session_id: message
+                .session_id
+                .filter(|session_id| !session_id.trim().is_empty()),
+        }));
+    }
+    if message.method.as_deref() == Some("Target.attachedToTarget")
+        && let Some(child_session_id) = message
+            .params
+            .as_ref()
+            .and_then(|params| params.get("sessionId"))
+            .and_then(Value::as_str)
+            .filter(|sid| !sid.trim().is_empty())
+    {
+        return Ok(SocketMessage::Event(InboundMessage::TargetAttached {
+            session_id: child_session_id.to_owned(),
+            parent_session_id: message
+                .session_id
+                .filter(|session_id| !session_id.trim().is_empty()),
+        }));
+    }
+    Ok(SocketMessage::Event(InboundMessage::Ignored))
+}
+
+#[cfg(test)]
 fn parse_inbound_message(
     text: &str,
     expected_id: u64,
     ignored_ids: &mut BTreeSet<u64>,
 ) -> HermesResult<InboundMessage> {
-    let message: RawCdpMessage = serde_json::from_str(text).map_err(|error| {
-        let detail = sanitize_cdp_error_text(&error.to_string());
-        HermesError::Protocol(format!("invalid CDP JSON response: {detail}"))
-    })?;
-    let Some(id) = message.id else {
-        if message.method.as_deref() == Some("Fetch.requestPaused")
-            && let Some(params) = message.params.as_ref()
-            && let Some(request_id) = params.get("requestId").and_then(Value::as_str)
-        {
-            let url = params
-                .get("request")
-                .and_then(|request| request.get("url"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let redirect_urls = extract_redirect_urls(params, url.as_deref());
-            let session_id = message.session_id.filter(|sid| !sid.trim().is_empty());
-            return Ok(InboundMessage::FetchPaused(FetchPausedEvent {
-                request_id: request_id.to_owned(),
-                url,
-                redirect_urls,
-                session_id,
-            }));
+    match parse_socket_message(text)? {
+        SocketMessage::Response { id, result } => {
+            if id < expected_id || ignored_ids.remove(&id) {
+                return Ok(InboundMessage::Ignored);
+            }
+            if id != expected_id {
+                return Err(HermesError::Protocol(format!(
+                    "CDP response id {id} does not match outstanding request {expected_id}"
+                )));
+            }
+            result.map(InboundMessage::Response)
         }
-        if message.method.as_deref() == Some("Target.attachedToTarget")
-            && let Some(child_session_id) = message
-                .params
-                .as_ref()
-                .and_then(|params| params.get("sessionId"))
-                .and_then(Value::as_str)
-                .filter(|sid| !sid.trim().is_empty())
-        {
-            return Ok(InboundMessage::TargetAttached {
-                session_id: child_session_id.to_owned(),
-            });
-        }
-        return Ok(InboundMessage::Ignored);
-    };
-    if id < expected_id || ignored_ids.remove(&id) {
-        // Late answer to an abandoned command or an acknowledgement for a
-        // mid-command Fetch/Target reply (continueRequest/failRequest/enable/resume).
-        return Ok(InboundMessage::Ignored);
+        SocketMessage::Event(event) => Ok(event),
     }
-    if id != expected_id {
-        return Err(HermesError::Protocol(format!(
-            "CDP response id {id} does not match outstanding request {expected_id}"
-        )));
-    }
-    if let Some(error) = message.error {
-        let details = error
-            .data
-            .map_or_else(|| "no details".to_owned(), |data| data.to_string());
-        let rendered = format!("CDP error {}: {} ({details})", error.code, error.message);
-        return Err(HermesError::Protocol(sanitize_cdp_error_text(&rendered)));
-    }
-    message.result.map(InboundMessage::Response).ok_or_else(|| {
-        HermesError::Protocol(format!(
-            "CDP response {id} contains neither result nor error"
-        ))
-    })
 }
 
 fn extract_redirect_urls(params: &Value, request_url: Option<&str>) -> Vec<String> {
@@ -2058,6 +2802,8 @@ fn parse_response(text: &str, expected_id: u64) -> HermesResult<Option<Value>> {
         InboundMessage::Response(value) => Ok(Some(value)),
         InboundMessage::FetchPaused(_)
         | InboundMessage::TargetAttached { .. }
+        | InboundMessage::DialogOpened(_)
+        | InboundMessage::DialogClosed { .. }
         | InboundMessage::Ignored => Ok(None),
     }
 }
@@ -2392,7 +3138,10 @@ mod tests {
         .unwrap();
         assert!(matches!(
             attached,
-            InboundMessage::TargetAttached { session_id } if session_id == "child-1"
+            InboundMessage::TargetAttached {
+                session_id,
+                parent_session_id: Some(parent_session_id),
+            } if session_id == "child-1" && parent_session_id == "parent-1"
         ));
 
         for malformed in [
@@ -2406,6 +3155,203 @@ mod tests {
                 "{malformed}: {parsed:?}"
             );
         }
+    }
+
+    #[test]
+    fn javascript_dialog_events_parse_with_session_and_optional_text() {
+        let mut ignored = BTreeSet::new();
+        let opened = parse_inbound_message(
+            r#"{"method":"Page.javascriptDialogOpening","sessionId":"child-1","params":{"type":"prompt","message":"Name?","defaultPrompt":"Ada","url":"https://example.test/","targetId":"target-1"}}"#,
+            7,
+            &mut ignored,
+        )
+        .unwrap();
+        assert!(matches!(
+            opened,
+            InboundMessage::DialogOpened(DialogOpenedEvent {
+                dialog_type,
+                message,
+                default_prompt,
+                url,
+                session_id: Some(session_id),
+            }) if dialog_type == "prompt"
+                && message == "Name?"
+                && default_prompt == "Ada"
+                && url == "https://example.test/"
+                && session_id == "child-1"
+        ));
+
+        let opened = parse_inbound_message(
+            r#"{"method":"Page.javascriptDialogOpening","params":{"type":"alert","targetId":"target-1"}}"#,
+            7,
+            &mut ignored,
+        )
+        .unwrap();
+        assert!(matches!(
+            opened,
+            InboundMessage::DialogOpened(DialogOpenedEvent {
+                dialog_type,
+                message,
+                default_prompt,
+                url,
+                session_id: None,
+            }) if dialog_type == "alert"
+                && message.is_empty()
+                && default_prompt.is_empty()
+                && url.is_empty()
+        ));
+
+        let closed = parse_inbound_message(
+            r#"{"method":"Page.javascriptDialogClosed","sessionId":"child-1","params":{"result":true,"userInput":""}}"#,
+            7,
+            &mut ignored,
+        )
+        .unwrap();
+        assert!(matches!(
+            closed,
+            InboundMessage::DialogClosed {
+                session_id: Some(session_id)
+            } if session_id == "child-1"
+        ));
+    }
+
+    fn shared_for_dialog_routing() -> CdpShared {
+        CdpShared {
+            config: CdpConfig::default(),
+            writer: Mutex::new(None),
+            pending: StdMutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
+            browser_fetch_enabled: AtomicBool::new(false),
+            browser_fetch_lock: Mutex::new(()),
+            default_session_id: StdMutex::new(None),
+            url_policy: StdMutex::new(None),
+            dialog_queue: StdMutex::new(DialogQueue::new()),
+            auto_dismissed_dialogs: StdMutex::new(HashMap::new()),
+            attached_sessions: StdMutex::new(HashMap::new()),
+            dialog_registry: StdMutex::new(None),
+            next_dialog_id: AtomicU64::new(1),
+            event_task_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_EVENT_TASKS)),
+        }
+    }
+
+    fn queue_dialog(shared: &CdpShared, id: &str, target_id: &str) {
+        let mut queue = match shared.dialog_queue.lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        queue
+            .push(PendingDialog::new(
+                id,
+                "alert",
+                "Queued",
+                "",
+                "https://example.test/",
+                target_id,
+            ))
+            .unwrap();
+    }
+
+    fn dialog_opened_event(session_id: Option<&str>) -> DialogOpenedEvent {
+        DialogOpenedEvent {
+            dialog_type: "alert".to_owned(),
+            message: "Dialog".to_owned(),
+            default_prompt: String::new(),
+            url: "https://example.test/".to_owned(),
+            session_id: session_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn dialog_closed_without_session_spares_attached_tab_dialogs() {
+        let shared = shared_for_dialog_routing();
+        shared.record_attached_session(Some("tab-1"), "child-1");
+        queue_dialog(&shared, "d-tab", "child-1");
+        queue_dialog(&shared, "d-unattributed", "");
+        shared.record_dialog_closed(None);
+        let remaining = shared.pending_dialogs();
+        assert_eq!(remaining.len(), 1, "{remaining:?}");
+        assert_eq!(remaining[0].id, "d-tab");
+
+        let direct = shared_for_dialog_routing();
+        *direct.default_session_id.lock().unwrap() = Some("session-direct".to_owned());
+        queue_dialog(&direct, "d-default", "session-direct");
+        direct.record_dialog_closed(None);
+        assert_eq!(direct.pending_dialogs(), Vec::<PendingDialog>::new());
+    }
+
+    #[test]
+    fn dialog_opening_adopts_session_ids_only_never_target_ids() {
+        let shared = shared_for_dialog_routing();
+        let unattributed = shared.record_dialog_opening(dialog_opened_event(None));
+        assert_eq!(unattributed, None);
+        let pending = shared.pending_dialogs();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].target_id, "");
+
+        let direct = shared_for_dialog_routing();
+        *direct.default_session_id.lock().unwrap() = Some("session-direct".to_owned());
+        let attributed = direct.record_dialog_opening(dialog_opened_event(None));
+        assert_eq!(attributed, None);
+        let pending = direct.pending_dialogs();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].target_id, "session-direct");
+
+        let overflow = shared_for_dialog_routing();
+        *overflow.default_session_id.lock().unwrap() = Some("session-direct".to_owned());
+        for index in 0..MAX_PENDING_DIALOGS {
+            queue_dialog(&overflow, &format!("d-{index}"), "session-direct");
+        }
+        let dismissed = overflow.record_dialog_opening(dialog_opened_event(None));
+        assert_eq!(dismissed, Some("session-direct".to_owned()));
+
+        let untracked = shared_for_dialog_routing();
+        for index in 0..MAX_PENDING_DIALOGS {
+            queue_dialog(&untracked, &format!("d-{index}"), "");
+        }
+        let sessionless = untracked.record_dialog_opening(dialog_opened_event(None));
+        assert_eq!(sessionless, None);
+    }
+
+    #[test]
+    fn attached_sessions_parent_cap_refuses_only_new_parents() {
+        let shared = shared_for_dialog_routing();
+        for index in 0..MAX_ATTACHED_PARENTS {
+            shared.record_attached_session(Some(&format!("parent-{index}")), "child");
+        }
+        shared.record_attached_session(Some("parent-overflow"), "child");
+        {
+            let sessions = shared.attached_sessions.lock().unwrap();
+            assert_eq!(sessions.len(), MAX_ATTACHED_PARENTS);
+            assert!(!sessions.contains_key("parent-overflow"));
+        }
+        shared.record_attached_session(Some("parent-0"), "child-extra");
+        let sessions = shared.attached_sessions.lock().unwrap();
+        assert!(
+            sessions
+                .get("parent-0")
+                .is_some_and(|children| children.contains("child-extra"))
+        );
+    }
+
+    #[test]
+    fn auto_dismissed_tracking_is_capped_and_prunes_zero_counts() {
+        let shared = shared_for_dialog_routing();
+        for index in 0..MAX_AUTO_DISMISSED_TARGETS {
+            shared.note_auto_dismissed(&format!("target-{index}"));
+        }
+        shared.note_auto_dismissed("target-overflow");
+        {
+            let dismissed = shared.auto_dismissed_dialogs.lock().unwrap();
+            assert_eq!(dismissed.len(), MAX_AUTO_DISMISSED_TARGETS);
+            assert!(!dismissed.contains_key("target-overflow"));
+        }
+        shared.record_dialog_closed(Some("target-0"));
+        shared.note_auto_dismissed("target-new");
+        let dismissed = shared.auto_dismissed_dialogs.lock().unwrap();
+        assert!(dismissed.contains_key("target-new"));
+        assert!(!dismissed.contains_key("target-0"));
+        assert_eq!(dismissed.get("target-1").copied(), Some(1), "{dismissed:?}");
     }
 
     #[tokio::test]
@@ -2493,8 +3439,9 @@ mod tests {
         };
         state.slow_started.notified().await;
 
-        // Tab B releases its reservation and attempts to close its target with a
-        // short deadline while Tab A holds the socket mutex.
+        // Pin only the write half while Tab A awaits its response. Both timed-out
+        // operations below must expire before sending without closing the reader.
+        let write_guard = client.shared.writer.lock().await;
         let dispose_on_b = context.release_tab();
         assert!(!dispose_on_b);
         close_target_best_effort(
@@ -2518,6 +3465,8 @@ mod tests {
             !client.is_closed(),
             "lock-acquisition timeout must not drop the shared multi-tab socket"
         );
+
+        drop(write_guard);
 
         // Release Tab A's slow command; it succeeds and Tab A's close disposes the context.
         state.release_slow.notify_one();
@@ -2588,7 +3537,7 @@ mod tests {
             .await
             .unwrap();
         let error = {
-            let _socket_guard = client.socket.lock().await;
+            let _socket_guard = client.shared.writer.lock().await;
             create_target_outcome(&client, "ctx-1", Some(&BTreeSet::new()))
                 .await
                 .unwrap_err()
@@ -2763,7 +3712,11 @@ mod tests {
             let registry = Arc::clone(&registry);
             let config = server.config();
             let policy = BrowserUrlPolicy::new();
-            tokio::spawn(async move { registry.open_tab("fresh-session", &config, &policy).await })
+            tokio::spawn(async move {
+                registry
+                    .open_tab("fresh-session", &config, &policy, None)
+                    .await
+            })
         };
         server.state.create_target_seen.notified().await;
 
@@ -2771,7 +3724,11 @@ mod tests {
             let registry = Arc::clone(&registry);
             let config = server.config();
             let policy = BrowserUrlPolicy::new();
-            tokio::spawn(async move { registry.open_tab("fresh-session", &config, &policy).await })
+            tokio::spawn(async move {
+                registry
+                    .open_tab("fresh-session", &config, &policy, None)
+                    .await
+            })
         };
         timeout(Duration::from_millis(500), async {
             loop {

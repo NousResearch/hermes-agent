@@ -267,6 +267,7 @@ pub const UPSTREAM_TOOLSETS: &[(&str, &[&str])] = &[
             "browser_vault",
         ],
     ),
+    ("browser-cdp", &["browser_cdp", "browser_dialog"]),
     ("cronjob", &["cronjob_manage"]),
     (
         "file",
@@ -691,7 +692,7 @@ fn toolset_matches(configured: &str, tool_name: &str, actual: &str) -> bool {
     upstream_toolset_members(configured).is_some_and(|members| {
         members
             .iter()
-            .any(|member| canonical_tool_name(member) == tool_name)
+            .any(|member| *member == tool_name || canonical_tool_name(member) == tool_name)
     })
 }
 

@@ -1339,6 +1339,7 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
             "Target.getTargets",
             "Target.createTarget",
             "Target.attachToTarget",
+            "Page.enable",
             "Fetch.enable",
             "Target.setAutoAttach",
             "Page.navigate",
@@ -1348,16 +1349,17 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
     assert_eq!(commands[4].params["flatten"], true);
     assert!(commands[5].session_id.is_some());
     assert_eq!(commands[6].session_id, commands[5].session_id);
+    assert_eq!(commands[7].session_id, commands[5].session_id);
     assert_eq!(
-        commands[6].params,
+        commands[7].params,
         json!({
             "autoAttach": true,
             "waitForDebuggerOnStart": true,
             "flatten": true,
         })
     );
-    assert_eq!(commands[7].session_id, commands[5].session_id);
-    assert_eq!(commands[7].params["url"], target);
+    assert_eq!(commands[8].session_id, commands[5].session_id);
+    assert_eq!(commands[8].params["url"], target);
     let info = sessions
         .info(ctx.session_id.as_str(), "main")
         .await

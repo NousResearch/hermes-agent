@@ -1,0 +1,288 @@
+{
+  "family": "browser_dialog_contract",
+  "upstream_sha": "89d051cef4283d8006fb52186e751282c05f9d42",
+  "upstream_paths": [
+    "tools/browser_dialog_tool.py",
+    "browser/supervisor.py",
+    "browser/supervisor_dialogs.py"
+  ],
+  "derivation": "Derived from upstream dialog queue, selection, and action semantics across the cited files; Rust adds bounded IDs, strict target ownership, structured errors, and secret redaction (not claimed as upstream response fields).",
+  "description": "Native JavaScript dialog acceptance, dismissal, prompt text handling, queue disambiguation, fail-closed errors, and secret redaction.",
+  "cases": [
+    {
+      "name": "single_alert_accept",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "alert",
+          "message": "Hello from the page",
+          "default_prompt": "",
+          "url": "https://example.test/start",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "accept"},
+      "expected": {
+        "success": true,
+        "action": "accept",
+        "dialog": {
+          "id": "d-1",
+          "dialog_type": "alert",
+          "message": "Hello from the page",
+          "default_prompt": "",
+          "url": "https://example.test/start",
+          "target_id": "target-1"
+        }
+      }
+    },
+    {
+      "name": "single_confirm_dismiss",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "confirm",
+          "message": "Continue?",
+          "default_prompt": "",
+          "url": "https://example.test/confirm",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "dismiss"},
+      "expected": {
+        "success": true,
+        "action": "dismiss",
+        "dialog": {
+          "id": "d-1",
+          "dialog_type": "confirm",
+          "message": "Continue?",
+          "default_prompt": "",
+          "url": "https://example.test/confirm",
+          "target_id": "target-1"
+        }
+      }
+    },
+    {
+      "name": "single_prompt_accept_with_text",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "prompt",
+          "message": "Name?",
+          "default_prompt": "Ada",
+          "url": "https://example.test/prompt",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "accept", "prompt_text": "Ada Lovelace"},
+      "expected": {
+        "success": true,
+        "action": "accept",
+        "dialog": {
+          "id": "d-1",
+          "dialog_type": "prompt",
+          "message": "Name?",
+          "default_prompt": "Ada",
+          "url": "https://example.test/prompt",
+          "target_id": "target-1"
+        }
+      }
+    },
+    {
+      "name": "single_beforeunload_accept_ignores_prompt_text",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "beforeunload",
+          "message": "Leave site?",
+          "default_prompt": "",
+          "url": "https://example.test/leave",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "accept", "prompt_text": "ignored"},
+      "expected": {
+        "success": true,
+        "action": "accept",
+        "dialog": {
+          "id": "d-1",
+          "dialog_type": "beforeunload",
+          "message": "Leave site?",
+          "default_prompt": "",
+          "url": "https://example.test/leave",
+          "target_id": "target-1"
+        }
+      }
+    },
+    {
+      "name": "multiple_dialogs_require_dialog_id",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "alert",
+          "message": "First",
+          "default_prompt": "",
+          "url": "https://example.test/one",
+          "target_id": "target-1"
+        },
+        {
+          "id": "d-2",
+          "dialog_type": "confirm",
+          "message": "Second",
+          "default_prompt": "",
+          "url": "https://example.test/two",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "accept"},
+      "expected": {
+        "success": false,
+        "error": "2 pending JavaScript dialogs; specify dialog_id. Candidates: [\"d-1\", \"d-2\"]"
+      }
+    },
+    {
+      "name": "multiple_dialogs_explicit_id",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "alert",
+          "message": "First",
+          "default_prompt": "",
+          "url": "https://example.test/one",
+          "target_id": "target-1"
+        },
+        {
+          "id": "d-2",
+          "dialog_type": "confirm",
+          "message": "Second",
+          "default_prompt": "",
+          "url": "https://example.test/two",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "dismiss", "dialog_id": "d-2"},
+      "expected": {
+        "success": true,
+        "action": "dismiss",
+        "dialog": {
+          "id": "d-2",
+          "dialog_type": "confirm",
+          "message": "Second",
+          "default_prompt": "",
+          "url": "https://example.test/two",
+          "target_id": "target-1"
+        }
+      }
+    },
+    {
+      "name": "unknown_dialog_id",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "alert",
+          "message": "Only",
+          "default_prompt": "",
+          "url": "https://example.test/only",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "accept", "dialog_id": "d-9"},
+      "expected": {
+        "success": false,
+        "error": "dialog_id 'd-9' not found; known: [\"d-1\"]"
+      }
+    },
+    {
+      "name": "invalid_dialog_id",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "alert",
+          "message": "Only",
+          "default_prompt": "",
+          "url": "https://example.test/only",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "accept", "dialog_id": "d 1"},
+      "expected": {
+        "success": false,
+        "error": "'dialog_id' must be a bounded ASCII identifier"
+      }
+    },
+    {
+      "name": "empty_queue",
+      "attached": true,
+      "dialogs": [],
+      "args": {"action": "accept"},
+      "expected": {
+        "success": false,
+        "error": "no pending JavaScript dialog"
+      }
+    },
+    {
+      "name": "unattached_session",
+      "attached": false,
+      "dialogs": [],
+      "args": {"action": "dismiss"},
+      "expected": {
+        "success": false,
+        "error": "No CDP supervisor is attached to this session: no browser session has been started yet."
+      }
+    },
+    {
+      "name": "unknown_action",
+      "attached": true,
+      "dialogs": [],
+      "args": {"action": "explode"},
+      "expected": {
+        "success": false,
+        "error": "action must be 'accept' or 'dismiss'"
+      }
+    },
+    {
+      "name": "nul_prompt_text",
+      "attached": true,
+      "dialogs": [],
+      "args": {"action": "accept", "prompt_text": "a\u0000b"},
+      "expected": {
+        "success": false,
+        "error": "'prompt_text' must not contain NUL"
+      }
+    },
+    {
+      "name": "redacted_dialog_metadata",
+      "attached": true,
+      "dialogs": [
+        {
+          "id": "d-1",
+          "dialog_type": "prompt",
+          "message": "api_key=supersecret123",
+          "default_prompt": "sk-abcdefghijklmnop",
+          "url": "https://example.test/?token=secret123456",
+          "target_id": "target-1"
+        }
+      ],
+      "args": {"action": "accept", "prompt_text": "response"},
+      "expected": {
+        "success": true,
+        "action": "accept",
+        "dialog": {
+          "id": "d-1",
+          "dialog_type": "prompt",
+          "message": "api_key=[REDACTED]",
+          "default_prompt": "[REDACTED]",
+          "url": "https://example.test/?token=[REDACTED]",
+          "target_id": "target-1"
+        }
+      }
+    }
+  ]
+}

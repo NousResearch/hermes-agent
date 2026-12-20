@@ -419,12 +419,13 @@ mod cli_tests {
     async fn tools_list_exposes_native_tools_and_toolsets() {
         let home = tempdir().unwrap();
         let result = decoded(&invoke(&home, &["tools", "list"]).await);
-        assert_eq!(result["count"], 26);
+        assert_eq!(result["count"], 27);
         let tools = result["tools"].as_array().unwrap();
         for expected in [
             ("read_file", "filesystem"),
             ("skill_view", "skills"),
             ("browser", "browser"),
+            ("browser_dialog", "browser-cdp"),
             ("browser_exec", "browser"),
             ("computer_use", "computer_use"),
             ("speak", "speech"),
@@ -2646,16 +2647,30 @@ mod driver_tests {
             ]
         );
 
-        // Default config registers all 26 native tools across all toolsets.
+        let mut config = HermesConfig::default();
+        config.toolsets.enabled = vec!["browser-cdp".to_owned()];
+        config
+            .save_atomic(&home.path().join("config.yaml"))
+            .unwrap();
+        let names = Environment::load(&cli)
+            .unwrap()
+            .build_agent(&cli)
+            .await
+            .unwrap()
+            .tool_names;
+        assert_eq!(names, vec!["browser", "browser_dialog"]);
+
+        // Default config registers all 27 native tools across all toolsets.
         let default_cfg = HermesConfig::default();
         default_cfg
             .save_atomic(&home.path().join("config.yaml"))
             .unwrap();
         let environment = Environment::load(&cli).unwrap();
         let runtime = environment.build_agent(&cli).await.unwrap();
-        assert_eq!(runtime.tool_names.len(), 26);
+        assert_eq!(runtime.tool_names.len(), 27);
         for expected in [
             "browser",
+            "browser_dialog",
             "browser_exec",
             "computer_use",
             "speak",

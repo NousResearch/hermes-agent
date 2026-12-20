@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -14,9 +15,17 @@ use axum::routing::get;
 use axum::{Json, Router};
 use base64::Engine as _;
 use futures_util::StreamExt;
-use hermes_browser::{BrowserUrlPolicy, CdpClient, CdpConfig};
-use hermes_core::HermesError;
+use hermes_browser::{
+    BrowserDialogTool, BrowserSessionManager, BrowserUrlPolicy, CdpClient, CdpConfig, CdpTransport,
+};
+use hermes_core::{ApprovalConfig, ApprovalMode, HermesError, HermesHome, SecretScope, SessionId};
+use hermes_security::PathPolicy;
+use hermes_skills::SkillManager;
+use hermes_storage::StateStore;
+use hermes_terminal::{BackgroundProcessRegistry, LocalTerminal, TerminalBackend};
+use hermes_tools::{Tool, ToolContext};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 
@@ -36,6 +45,8 @@ type SharedSocketUrl = Arc<RwLock<String>>;
 type PausedQueue = Arc<Mutex<Vec<(Option<String>, String, String)>>>;
 type AttachedQueue = Arc<Mutex<Vec<Option<String>>>>;
 type RawEventQueue = Arc<Mutex<Vec<Value>>>;
+type DialogEventQueue = Arc<Mutex<Vec<Value>>>;
+type PendingEvaluation = Arc<Mutex<Option<(u64, Option<String>)>>>;
 
 #[derive(Clone)]
 struct MockCdpState {
@@ -45,6 +56,9 @@ struct MockCdpState {
     paused_fetches: PausedQueue,
     attached_targets: AttachedQueue,
     raw_navigate_events: RawEventQueue,
+    dialog_navigate_events: DialogEventQueue,
+    pending_evaluation: PendingEvaluation,
+    close_after_auto_dismiss: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct MockCdpServer {
@@ -54,6 +68,8 @@ struct MockCdpServer {
     paused_fetches: PausedQueue,
     attached_targets: AttachedQueue,
     raw_navigate_events: RawEventQueue,
+    dialog_navigate_events: DialogEventQueue,
+    close_after_auto_dismiss: Arc<std::sync::atomic::AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -69,6 +85,9 @@ impl MockCdpServer {
         let paused_fetches = PausedQueue::default();
         let attached_targets = AttachedQueue::default();
         let raw_navigate_events = RawEventQueue::default();
+        let dialog_navigate_events = DialogEventQueue::default();
+        let pending_evaluation = PendingEvaluation::default();
+        let close_after_auto_dismiss = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let state = MockCdpState {
             socket_url: Arc::clone(&socket_url),
             commands: Arc::clone(&commands),
@@ -76,6 +95,9 @@ impl MockCdpServer {
             paused_fetches: Arc::clone(&paused_fetches),
             attached_targets: Arc::clone(&attached_targets),
             raw_navigate_events: Arc::clone(&raw_navigate_events),
+            dialog_navigate_events: Arc::clone(&dialog_navigate_events),
+            pending_evaluation,
+            close_after_auto_dismiss: Arc::clone(&close_after_auto_dismiss),
         };
         let app = Router::new()
             .route("/json/version", get(version))
@@ -92,6 +114,8 @@ impl MockCdpServer {
             paused_fetches,
             attached_targets,
             raw_navigate_events,
+            dialog_navigate_events,
+            close_after_auto_dismiss,
             task,
         }
     }
@@ -104,6 +128,10 @@ impl MockCdpServer {
 
     async fn commands(&self) -> Vec<RecordedCommand> {
         self.commands.lock().await.clone()
+    }
+
+    async fn queue_dialog_opening(&self, params: Value) {
+        self.dialog_navigate_events.lock().await.push(params);
     }
 
     /// Point the advertised `webSocketDebuggerUrl` at an arbitrary origin,
@@ -157,6 +185,7 @@ async fn send_json_frame(socket: &mut WebSocket, value: &Value) -> bool {
         .is_ok()
 }
 
+#[allow(clippy::too_many_lines)]
 async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
     while let Some(Ok(message)) = socket.next().await {
         let Message::Text(text) = message else {
@@ -234,11 +263,95 @@ async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
                     return;
                 }
             }
+            let dialog_events = std::mem::take(&mut *state.dialog_navigate_events.lock().await);
+            for mut params in dialog_events {
+                let override_sid = params
+                    .get("_sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(fields) = params.as_object_mut() {
+                    fields.remove("_sessionId");
+                }
+                let mut opening = json!({
+                    "method": "Page.javascriptDialogOpening",
+                    "params": params.take(),
+                });
+                if let Some(sid) = override_sid.as_deref().or(session_id.as_deref()) {
+                    opening["sessionId"] = Value::String(sid.to_owned());
+                }
+                if !send_json_frame(&mut socket, &opening).await {
+                    return;
+                }
+            }
             let raw_events = std::mem::take(&mut *state.raw_navigate_events.lock().await);
             for raw_event in raw_events {
                 if !send_json_frame(&mut socket, &raw_event).await {
                     return;
                 }
+            }
+        }
+
+        if method == "Runtime.evaluate"
+            && params
+                .get("expression")
+                .and_then(Value::as_str)
+                .is_some_and(|expression| expression.contains("alert("))
+        {
+            let mut opening = json!({
+                "method": "Page.javascriptDialogOpening",
+                "params": {"type": "alert", "message": "Blocking alert"},
+            });
+            if let Some(sid) = session_id.as_deref() {
+                opening["sessionId"] = Value::String(sid.to_owned());
+            }
+            if !send_json_frame(&mut socket, &opening).await {
+                return;
+            }
+            *state.pending_evaluation.lock().await = Some((id, session_id.clone()));
+            continue;
+        }
+
+        if method == "Page.handleJavaScriptDialog"
+            && params["accept"] == false
+            && state.close_after_auto_dismiss.load(Ordering::SeqCst)
+        {
+            if !send_json_frame(&mut socket, &json!({"id": id, "result": {}})).await {
+                return;
+            }
+            let mut closed = json!({"method": "Page.javascriptDialogClosed", "params": {}});
+            if let Some(sid) = session_id.as_deref() {
+                closed["sessionId"] = Value::String(sid.to_owned());
+            }
+            if !send_json_frame(&mut socket, &closed).await {
+                return;
+            }
+            continue;
+        }
+
+        if method == "Page.handleJavaScriptDialog" {
+            let pending = state.pending_evaluation.lock().await.take();
+            if let Some((evaluation_id, evaluation_session)) = pending {
+                if !send_json_frame(&mut socket, &json!({"id": id, "result": {}})).await {
+                    return;
+                }
+                let mut closed = json!({"method": "Page.javascriptDialogClosed", "params": {}});
+                if let Some(sid) = session_id.as_deref() {
+                    closed["sessionId"] = Value::String(sid.to_owned());
+                }
+                if !send_json_frame(&mut socket, &closed).await {
+                    return;
+                }
+                let mut evaluation = json!({
+                    "id": evaluation_id,
+                    "result": {"result": {"type": "undefined"}},
+                });
+                if let Some(sid) = evaluation_session {
+                    evaluation["sessionId"] = Value::String(sid);
+                }
+                if !send_json_frame(&mut socket, &evaluation).await {
+                    return;
+                }
+                continue;
             }
         }
 
@@ -328,6 +441,7 @@ async fn discovery_and_websocket_navigation_roundtrip() {
             "Fetch.enable",
             "Target.createTarget",
             "Target.attachToTarget",
+            "Page.enable",
             "Fetch.enable",
             "Target.setAutoAttach",
             "Page.navigate",
@@ -339,18 +453,21 @@ async fn discovery_and_websocket_navigation_roundtrip() {
         json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
     );
     assert_eq!(commands[3].params["flatten"], true);
+    assert_eq!(commands[4].method, "Page.enable");
     assert!(commands[4].session_id.is_some());
+    assert_eq!(commands[4].params, json!({}));
     assert_eq!(commands[5].session_id, commands[4].session_id);
+    assert_eq!(commands[6].session_id, commands[4].session_id);
     assert_eq!(
-        commands[5].params,
+        commands[6].params,
         json!({
             "autoAttach": true,
             "waitForDebuggerOnStart": true,
             "flatten": true,
         })
     );
-    assert_eq!(commands[6].session_id, commands[4].session_id);
-    assert_eq!(commands[6].params["url"], "http://example.test/start");
+    assert_eq!(commands[7].session_id, commands[4].session_id);
+    assert_eq!(commands[7].params["url"], "http://example.test/start");
     client.close().await.unwrap();
     let after_close = server.commands().await;
     assert!(after_close.iter().any(|c| c.method == "Target.closeTarget"));
@@ -382,7 +499,11 @@ async fn evaluation_snapshot_and_screenshot_roundtrip() {
     let commands = server.commands().await;
     let non_setup: Vec<_> = commands
         .iter()
-        .filter(|c| !c.method.starts_with("Target.") && c.method != "Fetch.enable")
+        .filter(|c| {
+            !c.method.starts_with("Target.")
+                && c.method != "Fetch.enable"
+                && c.method != "Page.enable"
+        })
         .collect();
     assert_eq!(non_setup.len(), 4);
     assert_eq!(non_setup[3].method, "Page.captureScreenshot");
@@ -406,7 +527,11 @@ async fn click_type_and_dialog_commands_roundtrip() {
     let commands = server.commands().await;
     let non_setup: Vec<_> = commands
         .iter()
-        .filter(|c| !c.method.starts_with("Target.") && c.method != "Fetch.enable")
+        .filter(|c| {
+            !c.method.starts_with("Target.")
+                && c.method != "Fetch.enable"
+                && c.method != "Page.enable"
+        })
         .collect();
     assert_eq!(non_setup.len(), 7);
     let click = commands
@@ -587,11 +712,15 @@ async fn command_timeouts_close_socket_for_clean_subsequent_failures() {
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
-    // Only the hung command (after the 7 isolated target setup commands) reached the server.
+    // Only the hung command (after the 8 isolated target setup commands) reached the server.
     let commands = server.commands().await;
     let non_setup: Vec<_> = commands
         .iter()
-        .filter(|c| !c.method.starts_with("Target.") && c.method != "Fetch.enable")
+        .filter(|c| {
+            !c.method.starts_with("Target.")
+                && c.method != "Fetch.enable"
+                && c.method != "Page.enable"
+        })
         .collect();
     assert_eq!(non_setup.len(), 1);
 }
@@ -692,13 +821,30 @@ async fn target_attached_enables_fetch_resumes_and_blocks_denied_child_requests(
 
     let response = client.navigate("https://8.8.8.8/start").await.unwrap();
     assert_eq!(response["frameId"], "main");
-    // Flush one round trip so the mock records every mid-command message before assertions.
     client
         .command("Runtime.evaluate", json!({"expression": "1"}))
         .await
         .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if server.commands().await.iter().any(|command| {
+                command.method == "Runtime.runIfWaitingForDebugger"
+                    && command.session_id.as_deref() == Some("child-sid-1")
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
 
     let commands = server.commands().await;
+    let child_page_enable_pos = commands
+        .iter()
+        .position(|c| c.method == "Page.enable" && c.session_id.as_deref() == Some("child-sid-1"))
+        .unwrap_or_else(|| panic!("missing Page.enable for child-sid-1: {commands:?}"));
+    assert_eq!(commands[child_page_enable_pos].params, json!({}));
     let child_fetch_enable_pos = commands
         .iter()
         .position(|c| c.method == "Fetch.enable" && c.session_id.as_deref() == Some("child-sid-1"))
@@ -727,8 +873,10 @@ async fn target_attached_enables_fetch_resumes_and_blocks_denied_child_requests(
             panic!("missing Runtime.runIfWaitingForDebugger for child-sid-1: {commands:?}")
         });
     assert!(
-        child_auto_attach_pos > child_fetch_enable_pos && child_resume_pos > child_auto_attach_pos,
-        "Fetch.enable -> Target.setAutoAttach -> Runtime.runIfWaitingForDebugger order required on child session"
+        child_fetch_enable_pos > child_page_enable_pos
+            && child_auto_attach_pos > child_fetch_enable_pos
+            && child_resume_pos > child_auto_attach_pos,
+        "Page.enable -> Fetch.enable -> Target.setAutoAttach -> Runtime.runIfWaitingForDebugger order required on child session"
     );
 
     let denied = commands
@@ -899,4 +1047,244 @@ async fn cdp_client_close_times_out_when_peer_stalls_close_handshake() {
     // Subsequent close is idempotent and returns immediately.
     client.close().await.unwrap();
     server.abort();
+}
+
+fn dialog_context(root: &Path) -> ToolContext {
+    let home = HermesHome::new(root, "default").unwrap();
+    let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(root.to_path_buf()));
+    ToolContext {
+        call_id: Some("dialog-loopback-call".to_owned()),
+        workspace_root: root.to_path_buf(),
+        path_policy: PathPolicy::new(root).unwrap(),
+        approval: hermes_security::ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Yolo,
+            ..ApprovalConfig::default()
+        })
+        .unwrap(),
+        store: Arc::new(StateStore::open_in_memory().unwrap()),
+        skills: Arc::new(SkillManager::new(&home, Vec::new())),
+        hermes_home: home,
+        terminal,
+        bg_processes: Arc::new(BackgroundProcessRegistry::new(root.to_path_buf())),
+        session_id: SessionId("dialog-session".to_owned()),
+        secrets: Arc::new(SecretScope::default()),
+        delegation_depth: 0,
+        max_delegation_depth: 2,
+        subagent_runner: None,
+    }
+}
+
+#[tokio::test]
+async fn native_dialog_event_is_captured_and_answered_over_loopback_cdp() {
+    let directory = TempDir::new().unwrap();
+    let ctx = dialog_context(directory.path());
+    let server = MockCdpServer::start().await;
+    let client = Arc::new(CdpClient::connect(server.config()).await.unwrap());
+    server
+        .queue_dialog_opening(json!({
+            "type": "prompt",
+            "message": "Name?",
+            "defaultPrompt": "Ada",
+            "url": "https://example.test/start",
+        }))
+        .await;
+    client.navigate("http://example.test/start").await.unwrap();
+
+    let pending = client.pending_dialogs();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].dialog_type, "prompt");
+    assert_eq!(pending[0].message, "Name?");
+    assert_eq!(pending[0].default_prompt, "Ada");
+    assert_eq!(pending[0].url, "https://example.test/start");
+
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let transport: Arc<dyn CdpTransport> = client.clone();
+    sessions
+        .open_session(ctx.session_id.as_str(), "main", transport)
+        .await
+        .unwrap();
+    let tool = BrowserDialogTool::new(Arc::clone(&sessions));
+    let result = tool
+        .execute(
+            json!({"action": "accept", "prompt_text": "Ada Lovelace"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(value["success"], true, "{value}");
+    assert_eq!(value["dialog"]["dialog_type"], "prompt");
+    assert_eq!(client.pending_dialogs().len(), 0);
+
+    let commands = server.commands().await;
+    let handled = commands
+        .iter()
+        .find(|command| command.method == "Page.handleJavaScriptDialog")
+        .unwrap_or_else(|| panic!("missing Page.handleJavaScriptDialog: {commands:?}"));
+    assert_eq!(handled.params["accept"], true);
+    assert_eq!(handled.params["promptText"], "Ada Lovelace");
+    assert!(handled.session_id.is_some());
+
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn dialog_response_unblocks_concurrent_runtime_evaluation() {
+    let directory = TempDir::new().unwrap();
+    let ctx = dialog_context(directory.path());
+    let server = MockCdpServer::start().await;
+    let client = Arc::new(CdpClient::connect(server.config()).await.unwrap());
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let transport: Arc<dyn CdpTransport> = client.clone();
+    sessions
+        .open_session(ctx.session_id.as_str(), "main", transport)
+        .await
+        .unwrap();
+    let tool = BrowserDialogTool::new(Arc::clone(&sessions));
+
+    let evaluating = {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { client.evaluate_js("alert('blocked')").await })
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if client.pending_dialogs().len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        tool.execute(json!({"action": "accept"}), &ctx),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let value: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(value["success"], true, "{value}");
+    let evaluation = tokio::time::timeout(Duration::from_secs(2), evaluating)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(evaluation["result"]["type"], "undefined");
+
+    let commands = server.commands().await;
+    let handled = commands
+        .iter()
+        .find(|command| command.method == "Page.handleJavaScriptDialog")
+        .unwrap_or_else(|| panic!("evaluation remained blocked: {commands:?}"));
+    assert_eq!(handled.params["accept"], true);
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_attached_child_dialog_uses_the_exact_child_session() {
+    let directory = TempDir::new().unwrap();
+    let ctx = dialog_context(directory.path());
+    let server = MockCdpServer::start().await;
+    let client = Arc::new(CdpClient::connect(server.config()).await.unwrap());
+    *server.attached_targets.lock().await = vec![Some("child-dialog-sid".to_owned())];
+    server
+        .queue_dialog_opening(json!({
+            "_sessionId": "child-dialog-sid",
+            "type": "confirm",
+            "message": "Child dialog",
+            "url": "https://example.test/child",
+        }))
+        .await;
+    client.navigate("https://example.test/child").await.unwrap();
+    let pending = client.pending_dialogs();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].target_id, "child-dialog-sid");
+
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let transport: Arc<dyn CdpTransport> = client.clone();
+    sessions
+        .open_session(ctx.session_id.as_str(), "main", transport)
+        .await
+        .unwrap();
+    let tool = BrowserDialogTool::new(Arc::clone(&sessions));
+    let result = tool
+        .execute(json!({"action": "dismiss"}), &ctx)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(value["success"], true, "{value}");
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if server.commands().await.iter().any(|command| {
+                command.method == "Page.enable"
+                    && command.session_id.as_deref() == Some("child-dialog-sid")
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let commands = server.commands().await;
+    let handled = commands
+        .iter()
+        .find(|command| command.method == "Page.handleJavaScriptDialog")
+        .unwrap_or_else(|| panic!("missing child dialog response: {commands:?}"));
+    assert_eq!(handled.session_id.as_deref(), Some("child-dialog-sid"));
+    assert_eq!(handled.params["accept"], false);
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn overflow_dialog_is_dismissed_without_evicting_queued_dialogs() {
+    let server = MockCdpServer::start().await;
+    server
+        .close_after_auto_dismiss
+        .store(true, Ordering::SeqCst);
+    let client = CdpClient::connect(server.config()).await.unwrap();
+    for index in 0..=hermes_browser::MAX_PENDING_DIALOGS {
+        server
+            .queue_dialog_opening(json!({
+                "type": "alert",
+                "message": format!("Dialog {index}"),
+            }))
+            .await;
+    }
+    client
+        .navigate("https://example.test/overflow")
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if server.commands().await.iter().any(|command| {
+                command.method == "Page.handleJavaScriptDialog" && command.params["accept"] == false
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client
+        .command("Runtime.evaluate", json!({"expression": "1"}))
+        .await
+        .unwrap();
+
+    let pending = client.pending_dialogs();
+    assert_eq!(pending.len(), hermes_browser::MAX_PENDING_DIALOGS);
+    let commands = server.commands().await;
+    let dismissals = commands
+        .iter()
+        .filter(|command| {
+            command.method == "Page.handleJavaScriptDialog" && command.params["accept"] == false
+        })
+        .count();
+    assert_eq!(dismissals, 1, "{commands:?}");
+    client.close().await.unwrap();
 }

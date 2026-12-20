@@ -115,7 +115,12 @@ impl BrowserTool {
         };
         let transport = self
             .contexts
-            .open_tab(session_id, &config, &self.policy)
+            .open_tab(
+                session_id,
+                &config,
+                &self.policy,
+                Some(self.sessions.dialog_registry()),
+            )
             .await?;
         match self
             .sessions
@@ -190,7 +195,12 @@ impl BrowserTool {
         let endpoint = config.endpoint.clone();
         let transport = self
             .contexts
-            .open_tab(session_id, &config, &self.policy)
+            .open_tab(
+                session_id,
+                &config,
+                &self.policy,
+                Some(self.sessions.dialog_registry()),
+            )
             .await?;
         let opened = match self
             .sessions

@@ -1,7 +1,7 @@
 //! Named, session-scoped browser tab tracking and transport lifecycle.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::sync::RwLock;
 
-use crate::CdpTransport;
 use crate::cdp::CDP_CLOSE_TIMEOUT;
+use crate::{CdpTransport, DialogRegistry};
 
 /// Smallest accepted viewport width or height.
 pub const MIN_VIEWPORT_DIMENSION: u32 = 1;
@@ -161,6 +161,7 @@ impl BrowserSession {
 pub struct BrowserSessionManager {
     sessions: RwLock<BTreeMap<SessionKey, BrowserSession>>,
     config: SessionConfig,
+    dialogs: StdMutex<Arc<DialogRegistry>>,
 }
 
 impl std::fmt::Debug for BrowserSessionManager {
@@ -176,6 +177,7 @@ impl Default for BrowserSessionManager {
     fn default() -> Self {
         Self {
             sessions: RwLock::new(BTreeMap::new()),
+            dialogs: StdMutex::new(Arc::new(DialogRegistry::new())),
             config: SessionConfig::default(),
         }
     }
@@ -199,6 +201,7 @@ impl BrowserSessionManager {
     pub fn with_config(config: SessionConfig) -> Self {
         Self {
             sessions: RwLock::new(BTreeMap::new()),
+            dialogs: StdMutex::new(Arc::new(DialogRegistry::new())),
             config: SessionConfig {
                 idle_ttl: config.idle_ttl.max(Duration::from_millis(1)),
                 max_sessions: config.max_sessions.max(1),
@@ -207,6 +210,27 @@ impl BrowserSessionManager {
                 ..config
             },
         }
+    }
+
+    pub(crate) fn dialog_registry(&self) -> Arc<DialogRegistry> {
+        let dialogs = match self.dialogs.lock() {
+            Ok(dialogs) => dialogs,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        Arc::clone(&dialogs)
+    }
+
+    pub(crate) fn set_dialog_registry(&self, dialogs: Arc<DialogRegistry>) {
+        let mut current = match self.dialogs.lock() {
+            Ok(current) => current,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *current = dialogs;
+    }
+
+    fn remove_dialog_transport(&self, session_id: &str, transport: &Arc<dyn CdpTransport>) {
+        self.dialog_registry()
+            .remove_transport(session_id, transport);
     }
 
     /// Open a uniquely named tab with an injected real or mock transport.
@@ -290,6 +314,7 @@ impl BrowserSessionManager {
             reason.and_then(|reason| sessions.remove(&key).map(|session| (session, reason)))
         };
         if let Some((session, reason)) = unavailable {
+            self.remove_dialog_transport(session_id, &session.transport);
             close_transport_best_effort(session.transport).await;
             return Err(HermesError::NotFound(format!(
                 "browser tab '{tab}' {reason} in session '{session_id}'"
@@ -394,11 +419,28 @@ impl BrowserSessionManager {
             .collect()
     }
 
+    /// Return every live transport in one session namespace in tab-name order.
+    ///
+    /// The returned clones let dialog supervision drain CDP events and route a
+    /// response through the exact target that reported the dialog without
+    /// exposing session metadata mutation.
+    pub async fn transports_for_session(&self, session_id: &str) -> Vec<Arc<dyn CdpTransport>> {
+        self.sweep_unavailable().await;
+        self.sessions
+            .read()
+            .await
+            .iter()
+            .filter(|(key, _)| key.session_id == session_id)
+            .map(|(_, session)| Arc::clone(&session.transport))
+            .collect()
+    }
+
     /// Close and remove one tab, returning whether it existed.
     pub async fn close_session(&self, session_id: &str, tab: &str) -> HermesResult<bool> {
         let removed = self.sessions.write().await.remove(&key(session_id, tab));
         match removed {
             Some(session) => {
+                self.remove_dialog_transport(session_id, &session.transport);
                 close_transport_checked(session.transport).await?;
                 Ok(true)
             }
@@ -426,6 +468,9 @@ impl BrowserSessionManager {
                 .collect::<Vec<_>>()
         };
         let count = unavailable.len();
+        for session in &unavailable {
+            self.remove_dialog_transport(&session.info.session_id, &session.transport);
+        }
         if count > 0 {
             join_all(
                 unavailable
@@ -437,17 +482,22 @@ impl BrowserSessionManager {
         count
     }
 
-    /// Close every managed transport and clear all metadata.
+    /// Close every managed transport and clear all metadata and queued dialogs.
     pub async fn close_all(&self) -> HermesResult<usize> {
         let removed = {
             let mut sessions = self.sessions.write().await;
             std::mem::take(&mut *sessions)
                 .into_values()
-                .map(|session| session.transport)
+                .map(|session| (session.info.session_id, session.transport))
                 .collect::<Vec<_>>()
         };
         let count = removed.len();
-        close_transports(removed).await?;
+        let dialogs = self.dialog_registry();
+        for (session_id, transport) in &removed {
+            dialogs.remove_transport(session_id, transport);
+            dialogs.clear(session_id);
+        }
+        close_transports(removed.into_iter().map(|(_, transport)| transport)).await?;
         Ok(count)
     }
 
@@ -479,6 +529,7 @@ impl BrowserSessionManager {
             reason.and_then(|reason| sessions.remove(&key).map(|session| (session, reason)))
         };
         if let Some((session, reason)) = unavailable {
+            self.remove_dialog_transport(session_id, &session.transport);
             close_transport_best_effort(session.transport).await;
             return Err(HermesError::NotFound(format!(
                 "browser tab '{tab}' {reason} in session '{session_id}'"

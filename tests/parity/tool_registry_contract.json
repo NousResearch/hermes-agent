@@ -1,7 +1,11 @@
 {
   "family": "tool_registry_contract",
   "upstream_sha": "37ed0a66f956e69c7d05689d7cdaa23feedd1cee",
-  "upstream_paths": ["tools/toolsets.py"],
+  "upstream_paths": [
+    "tools/toolsets.py",
+    "tools/browser_cdp_tool.py",
+    "tools/browser_dialog_tool.py"
+  ],
   "derivation": "Derived from upstream registry and alias normalization contracts.",
   "description": "Canonical tool alias resolution, exact alias detection, toolset name trim, lowercase, and legacy alias normalization, and upstream toolset member selection.",
   "cases": [
@@ -201,6 +205,14 @@
       "input": "search",
       "expected": {
         "tools": ["web_search"]
+      }
+    },
+    {
+      "name": "upstream_toolset_browser_members",
+      "mode": "upstream_toolset",
+      "input": "browser",
+      "expected": {
+        "tools": ["browser_cdp", "browser_dialog", "browser_exec", "browser_vault"]
       }
     }
   ]

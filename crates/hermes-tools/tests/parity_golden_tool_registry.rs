@@ -15,7 +15,11 @@ use hermes_tools::{
 use serde::{Deserialize, Serialize};
 
 const UPSTREAM_SHA: &str = "37ed0a66f956e69c7d05689d7cdaa23feedd1cee";
-const UPSTREAM_PATHS: &[&str] = &["tools/toolsets.py"];
+const UPSTREAM_PATHS: &[&str] = &[
+    "tools/toolsets.py",
+    "tools/browser_cdp_tool.py",
+    "tools/browser_dialog_tool.py",
+];
 
 const UPSTREAM_SELECTION_CASES: &[(&str, &[&str])] = &[
     ("cronjob", &["cronjob"]),
@@ -107,7 +111,7 @@ fn tool_registry_contract_matches_every_golden_case_twice() -> Result<(), Box<dy
     assert_eq!(fixture.upstream_sha, UPSTREAM_SHA);
     assert_eq!(fixture.upstream_paths, owned_names(UPSTREAM_PATHS));
     assert_ne!(fixture.description.trim(), "");
-    assert_eq!(fixture.cases.len(), 23);
+    assert_eq!(fixture.cases.len(), 24);
     assert_ne!(fixture.cases.len(), 0);
 
     let unique_names: BTreeSet<&str> = fixture
@@ -212,7 +216,9 @@ fn selection_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for (name, toolset) in [
         ("browser", "browser"),
+        ("browser_dialog", "browser-cdp"),
         ("browser_exec", "browser"),
+        ("browser_vault", "browser"),
         ("clarify", "core"),
         ("code_execution", "code_execution"),
         ("computer_use", "computer_use"),
@@ -283,6 +289,36 @@ fn upstream_toolset_name_in_disabled_list_disables_only_its_members() {
             "{configured} disables only its members"
         );
     }
+}
+
+#[test]
+fn browser_cdp_enables_only_browser_and_dialog() {
+    let Some(browser_cdp_members) = upstream_toolset_members("browser-cdp") else {
+        panic!("browser-cdp members are required");
+    };
+    assert_eq!(browser_cdp_members, &["browser_cdp", "browser_dialog"]);
+    let registry = selection_registry();
+    let cfg = ToolsetsConfig {
+        enabled: vec!["browser-cdp".to_owned()],
+        disabled: Vec::new(),
+    };
+    assert_eq!(
+        registry.filtered(&cfg).names(),
+        vec!["browser".to_owned(), "browser_dialog".to_owned()]
+    );
+
+    let cfg = ToolsetsConfig {
+        enabled: Vec::new(),
+        disabled: vec!["browser".to_owned()],
+    };
+    let names = registry.filtered(&cfg).names();
+    for absent in ["browser", "browser_dialog", "browser_exec"] {
+        assert!(
+            !names.iter().any(|name| name == absent),
+            "'{absent}' survived disabled browser toolset: {names:?}"
+        );
+    }
+    assert!(names.iter().any(|name| name == "clarify"));
 }
 
 #[test]

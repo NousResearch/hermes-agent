@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cdp;
+pub mod dialog;
 pub mod exec_harness;
 pub mod session;
 pub mod tools;
@@ -16,6 +17,10 @@ pub use cdp::{
     BrowserBinary, CdpClient, CdpConfig, CdpTarget, CdpTransport, CdpVersion, DEFAULT_CDP_TIMEOUT,
     DEFAULT_MAX_PAYLOAD_BYTES, MAX_DOM_SNAPSHOT_CHARS, discover_version, list_targets,
     shared_transport,
+};
+pub use dialog::{
+    BrowserDialogTool, DialogQueue, DialogRegistry, MAX_DIALOG_ID_BYTES, MAX_DIALOG_TEXT_BYTES,
+    MAX_PENDING_DIALOGS, PendingDialog, validate_dialog_id,
 };
 pub use session::{
     BrowserSessionInfo, BrowserSessionManager, DialogState, SessionConfig, Viewport,

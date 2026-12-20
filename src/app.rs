@@ -11,8 +11,8 @@ use hermes_agent::{
 };
 use hermes_browser::exec_harness::{BrowserExecTool, ExecApprovalGate};
 use hermes_browser::{
-    BrowserDesktopBackend, BrowserSessionManager, BrowserTool, BrowserUrlPolicy, CdpClient,
-    CdpConfig, ComputerUseTool, DesktopBackend, MouseButton, Viewport,
+    BrowserDesktopBackend, BrowserDialogTool, BrowserSessionManager, BrowserTool, BrowserUrlPolicy,
+    CdpClient, CdpConfig, ComputerUseTool, DesktopBackend, DialogRegistry, MouseButton, Viewport,
 };
 use hermes_core::{
     AgentEvent, ApprovalMode, DEFAULT_PROFILE, HermesConfig, HermesError, HermesHome, HermesResult,
@@ -430,7 +430,7 @@ impl Tool for NativeToolPlaceholder {
     }
 }
 
-/// Build the full 26-tool native registry, optionally filtered by `toolsets`.
+/// Build the full 27-tool native registry, optionally filtered by `toolsets`.
 pub(crate) fn build_full_native_registry(
     kernel_root: &Path,
     kanban_path: &Path,
@@ -460,10 +460,15 @@ fn build_full_native_registry_with_vision(
         .map_or_else(CdpConfig::default, |endpoint| {
             CdpConfig::new(endpoint.as_str())
         });
+    let browser_sessions = Arc::new(BrowserSessionManager::default());
     registry.register(Arc::new(BrowserTool::with_cdp_config(
-        Arc::new(BrowserSessionManager::default()),
+        Arc::clone(&browser_sessions),
         BrowserUrlPolicy::default(),
         browser_cdp_config,
+    )));
+    registry.register(Arc::new(BrowserDialogTool::with_registry(
+        Arc::clone(&browser_sessions),
+        Arc::new(DialogRegistry::new()),
     )));
     registry.register(Arc::new(BrowserExecTool::with_tokio_runner(Arc::new(
         ExecApprovalGate::default(),
@@ -1336,6 +1341,7 @@ mod tests {
         for absent in [
             "code_execution",
             "browser",
+            "browser_dialog",
             "browser_exec",
             "terminal",
             "read_file",
@@ -1367,6 +1373,7 @@ mod tests {
         for absent in [
             "code_execution",
             "browser",
+            "browser_dialog",
             "browser_exec",
             "kanban",
             "computer_use",
@@ -1393,7 +1400,13 @@ mod tests {
         )
         .unwrap()
         .names();
-        for present in ["code_execution", "browser", "browser_exec", "kanban"] {
+        for present in [
+            "code_execution",
+            "browser",
+            "browser_dialog",
+            "browser_exec",
+            "kanban",
+        ] {
             assert!(
                 names.iter().any(|name| name == present),
                 "'{present}' missing from the enabled bundle: {names:?}"
@@ -1410,7 +1423,13 @@ mod tests {
         )
         .unwrap()
         .names();
-        for present in ["code_execution", "kanban", "browser", "browser_exec"] {
+        for present in [
+            "code_execution",
+            "kanban",
+            "browser",
+            "browser_dialog",
+            "browser_exec",
+        ] {
             assert!(
                 names.iter().any(|name| name == present),
                 "'{present}' missing from the full registry: {names:?}"

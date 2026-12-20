@@ -518,7 +518,7 @@ _ConnectionKind = Literal["cloud", "local", "remote", "ssh"]
 
 
 class SharedMetricsDesktopConnectionInventory(Params):
-    """Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."""
+    """Saved connection counts and optional layout at report time; no label, host, URL or id."""
 
     saved_ssh: int = 0
     saved_remote: int = 0
@@ -531,6 +531,11 @@ class SharedMetricsDesktopConnectionInventory(Params):
     cloud_synced: int = 0
     cloud_manual: int = 0
     access_headers: int = 0
+    # Older renderers send no layout. Never infer their preferences from current defaults.
+    sidebar_style: Literal["cards", "slim", "rows"] | None = None
+    portal_density: Literal["comfortable", "compact"] | None = None
+    session_list_density: Literal["compact", "comfortable", "detailed"] | None = None
+    shell: Literal["redesign", "classic"] | None = None
 
 
 class SharedMetricsDesktopConnectionSwitch(Params):

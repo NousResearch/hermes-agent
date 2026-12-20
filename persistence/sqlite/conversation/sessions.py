@@ -932,6 +932,7 @@ class SQLiteSessionRepository:
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
                 include_preview=include_preview,
                 keep_empty_end_reasons=query.keep_empty_end_reasons,
+                keep_empty_drafts_from=query.keep_empty_drafts_from,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
 

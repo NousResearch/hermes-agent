@@ -542,6 +542,9 @@ class SessionQuery:
     #: resumes from something other than its transcript (a finished cron run
     #: resumes from its job), so an empty transcript does not make it a husk.
     keep_empty_end_reasons: tuple[str, ...] = ()
+    #: At the one-message floor, keep pinned or user-titled drafts from these
+    #: sources. An exact session id in a last-active search also finds a draft.
+    keep_empty_drafts_from: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,5 +1,6 @@
 export { sameAttachmentTurn } from './attachment-turn'
 export { retireSupersededErrorCards } from './error-cards'
+export { hiddenTurnMark, opensHiddenTurn } from './hidden-turn'
 export { toChatMessages } from './hydration'
 export {
   appendAssistantTextPart,

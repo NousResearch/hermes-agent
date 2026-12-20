@@ -624,6 +624,8 @@ def test_busy_image_prompts_keep_b_and_c_attachments_in_submission_order(monkeyp
     finally:
         server._sessions.pop("sid", None)
 
+    replies = dispatched[0][3].pop("goal_reply")
+    assert [text for _, text in replies] == ["B", "C"]
     assert dispatched == [
         (
             "drain-b",

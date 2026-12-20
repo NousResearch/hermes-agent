@@ -35,7 +35,7 @@ from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
-from hermes_cli.cli_loops_mixin import CLILoopsMixin
+from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
@@ -1179,7 +1179,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     # Shared-metrics surface for user-typed commands; None where another process owns the count
     # (the TUI slash worker: tui_gateway records the command it forwards).
     _slash_metrics_surface: str | None = "cli"
-
+    @preserve_slash_origin
     def process_command(self, command: str, *, redispatch: bool = False) -> bool:
         """Dispatch a slash command; returns False to exit the REPL. ``redispatch`` marks an internal
         re-entry (quick-command alias, prefix expansion) so the user's command is counted once."""

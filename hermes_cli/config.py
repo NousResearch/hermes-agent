@@ -50,7 +50,7 @@ from hermes_cli.config_env_refs import _env_ref_lookup, env_snapshot_current, on
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
-    ConfigWriteError, config_cache_version, config_destination, config_exists,
+    ConfigWriteError, config_cache_version, config_destination, config_exists, file_mode_manager,
     get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, versioned_cache_entry, versioned_cache_value,
     write_config_document)
@@ -486,7 +486,7 @@ def _secure_dir(path):
 def _secure_file(path):
     """chmod a file 0600. Skipped when managed (activation sets 0640 group-readable) or in a
     container (mounts often need broader permissions)."""
-    if is_managed() or _container_or_chmod_skipped():
+    if file_mode_manager(Path(path)) or _container_or_chmod_skipped():
         return
     try:
         if os.path.exists(str(path)):
@@ -587,7 +587,7 @@ from hermes_cli.personality import (
 # because callers and tests import these from hermes_cli.config)
 
 from hermes_cli.config_version_stamp import (
-    check_config_version, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config)
+    check_config_version, edit_for_config_set, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config)
 from hermes_cli.config_secret_display import _maskable_secret_text, redact_config_value
 
 
@@ -935,7 +935,7 @@ _EXTRA_KNOWN_ROOT_KEYS = {
     "known_builtin_toolsets",  # ditto — builtin toolsets a platform's checklist has offered
     "tool_gateway_declined_tools",  # per-tool Tool Gateway offer declines
     # Top-level forms read/bridged by gateway/config.py:
-    "group_sessions_per_user", "thread_sessions_per_user",
+    "group_sessions_per_user", "thread_sessions_per_user", "group_sessions",
     "stt_echo_transcripts", "reset_triggers", "always_log_local", "filter_silence_narration",
     "multiplex_profiles", "profile_routes", "platforms", "require_mention",
     "unauthorized_dm_behavior", "signal", "allow_all_users",
@@ -2085,12 +2085,12 @@ def _commented_sections_for_save(normalized: dict[str, Any]) -> Optional[str]:
 
 def save_config(
     config: dict[str, Any], *, strip_defaults: bool = True,
-    preserve_keys: Optional[set[tuple[str, ...]]] = None, merge_existing: bool = False):
+    preserve_keys: Optional[set[tuple[str, ...]]] = None, merge_existing: bool = False, edit_base: Optional[dict] = None):
     """Save configuration to ~/.hermes/config.yaml.
     Schema defaults are not written unless the user explicitly set them (the path exists in the
     raw config before normalisation), so config.yaml is never contaminated with defaults that
     would hide future default changes. ``merge_existing`` deep-merges the on-disk raw config
-    under *config* so partial callers cannot drop sections they omitted."""
+    under *config* so partial callers cannot drop sections they omitted; ``edit_base``: ``rebase_for_save``."""
     with _CONFIG_LOCK:
         if is_managed():
             managed_error("save configuration")
@@ -2107,7 +2107,7 @@ def save_config(
             from hermes_cli.config_backend import keeping_read_base
             _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
             from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
-            config = rebase_for_save(config, _raw_for_paths, merge_existing)
+            config = rebase_for_save(config, _raw_for_paths, merge_existing, edit_base)
             normalized = current_normalized = _canonicalize_config(config)
             canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
             if _raw_for_paths:
@@ -3010,7 +3010,7 @@ def set_config_value(key: str, value: str, force: bool = False):
 
     from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()
-    with user_config_edit(config_path) as user_config:
+    with edit_for_config_set(config_path, key, value, force) as user_config:
         key, value, _route_notice = _set_user_key(config_path, user_config, key, value, legacy_key, force)
 
     # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.

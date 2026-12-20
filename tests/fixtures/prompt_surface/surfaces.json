@@ -3,7 +3,7 @@
     "prompt_tokens": {
       "context": 134,
       "stable": 1836,
-      "volatile": 1247
+      "volatile": 1246
     },
     "tool_tokens": 10323,
     "tools": [
@@ -35,7 +35,7 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1225,
-      "volatile": 1247
+      "volatile": 1246
     },
     "tool_tokens": 10323,
     "tools": [
@@ -131,7 +131,7 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1225,
-      "volatile": 1247
+      "volatile": 1246
     },
     "tool_tokens": 10323,
     "tools": [
@@ -195,7 +195,7 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1532,
-      "volatile": 1248
+      "volatile": 1247
     },
     "tool_tokens": 10979,
     "tools": [
@@ -228,7 +228,7 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1244,
-      "volatile": 1248
+      "volatile": 1247
     },
     "tool_tokens": 10323,
     "tools": [

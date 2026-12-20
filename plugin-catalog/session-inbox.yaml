@@ -1,23 +1,40 @@
 name: session-inbox
 title: Session Inbox
 repo: https://github.com/didiermortier/hermes-session-inbox
-sha: 5de6f46260327d67f830be3b14f94f48b71f24e4
-description: "One flat list of sessions from every Hermes profile, like the inbox of a mail app. \"Ready for you\" (needs you, done, due, pinned) stays on top; Working, Scheduled, Earlier and Archived sit at the foot. Archive, pin, or park a session with Later until a date, start a new session in any folder, and show a project's own folder-icon.png on its rows. Disclosure — reads the session list of every Hermes profile through the Desktop SDK; pin and new session write to Hermes, Archive and Later are marks kept in plugin storage, and un-archiving a session an older version archived calls Hermes' own archive action. Folder pictures are read only as folder-icon files inside folders the user grants; no third-party network, credentials, shell, background process or telemetry."
+sha: 0e8231178f5c38186992340834c784475cab071a
+description: |
+  Every session from every Hermes agent, in one inbox. What needs you sits on top; the rest waits at the foot.
+
+  - Ready for you: questions, approvals, finished work, due reminders and pins
+  - Scheduled-job results from Hermes' Inbox, from every agent, in their own group
+  - Archive (in Hermes too, so Chats agree), Pin, or Later: park a session until the date it should come back
+  - Select several sessions and act on them at once, with Undo
+  - Search every group, Archived too, and see where each match is
+  - Filter by agent or project; a project can show its own folder picture
+  - Start a new chat in any folder, with the agent you pick
+
+  Disclosure — reads the session list and the scheduled-job Inbox of every Hermes profile through the Desktop SDK; pin, new session, archive and unarchive (Hermes' own archive action) and marking an Inbox item read write to Hermes; Later is a mark kept in plugin storage. Folder pictures are read only as folder-icon files inside folders the user grants; no third-party network, credentials, shell, background process or telemetry.
 maintainer: didiermortier
 tier: community
 category: desktop
 requires_hermes: ">=0.23.6"
-version: "1.0.8"
+version: "1.0.12"
 docs_url: https://github.com/didiermortier/hermes-session-inbox#readme
+image: https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/0e8231178f5c38186992340834c784475cab071a/assets/catalog/banner.png
 readme: true
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/5de6f46260327d67f830be3b14f94f48b71f24e4/assets/screenshot.png
+  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/0e8231178f5c38186992340834c784475cab071a/assets/catalog/01-overview.png
+  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/0e8231178f5c38186992340834c784475cab071a/assets/catalog/02-ready.png
+  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/0e8231178f5c38186992340834c784475cab071a/assets/catalog/03-later.png
+  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/0e8231178f5c38186992340834c784475cab071a/assets/catalog/04-select.png
+  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/0e8231178f5c38186992340834c784475cab071a/assets/catalog/05-filter.png
+  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/0e8231178f5c38186992340834c784475cab071a/assets/catalog/06-new.png
 known_issues:
   - Requires Hermes Desktop; enable the plugin after installation.
-  - Archive is kept by the Inbox only, so an archived session stays in the Hermes Chats list until the SDK offers an archive call for stored sessions.
+  - Archiving a session that is not open opens it for a moment and returns to the open chat, until the SDK offers an archive call for stored sessions.
   - Folder pictures need a one-time folder grant (New session, Project pictures) and are not shown in the web app.
-  - The screenshot is a layout preview drawn with sample data.
+  - Screenshots show the plugin's own code drawn with sample sessions, not a real user's data.
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -208,6 +208,28 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 })
 
 
+class ApprovalBoundaryMounts(OpenModel):
+    """What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed``
+    (``paths``: container-side targets only) or ``unknown``."""
+    scope: Literal["host", "device", "listed", "unknown"]
+    source: Literal["verified", "configured", "unknown"]
+    paths: list[str] | None = None
+    host_access: bool | None = None
+
+
+class ApprovalBoundaryNetwork(OpenModel):
+    policy: Literal["unrestricted", "on", "off", "unknown"]
+    source: Literal["verified", "configured", "unknown"]
+
+
+class ApprovalBoundary(OpenModel):
+    """``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it."""
+    host: Literal["tool_host", "device"]
+    availability: Literal["verified", "configured", "unavailable", "unknown"]
+    mounts: ApprovalBoundaryMounts
+    network: ApprovalBoundaryNetwork
+
+
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
@@ -222,6 +244,8 @@ class PendingApproval(OpenModel):
     smart_denied: bool | None = None
     choices: list[str] | None = None
     tool_name: str | None = None
+    runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
+    boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
 
 
 class MessageReaction(OpenModel):

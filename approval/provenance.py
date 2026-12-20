@@ -30,8 +30,6 @@ def allowlisted_result(rule: str, description: str) -> dict:
 _SCOPE_PHRASES = {
     "allowlist": "the command_allowlist entry `{rule}` in config.yaml",
     "permanent": "an 'always' approval the user saved earlier",
-    # Both a 'session' and an 'always' answer session-approve their keys, so a session-only grant may
-    # be what is left of an 'always' answer whose command_allowlist entry the operator removed.
     "session": "an approval the user gave earlier in this session",
 }
 

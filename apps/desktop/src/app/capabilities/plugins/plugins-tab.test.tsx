@@ -809,6 +809,29 @@ describe('PluginsTab catalog UX', () => {
     expect(fetchCatalog).toHaveBeenCalledTimes(2)
   })
 
+  it('hides an installed default and its feed card but offers it again after removal', async () => {
+    seedCatalog([weatherEntry, { ...weatherEntry, name: 'other-plugin', repo: 'https://github.com/example/other-plugin' }])
+    $agentPlugins.set([
+      {
+        catalog_default: true,
+        catalog_name: weatherEntry.name,
+        description: '',
+        key: 'local-weather',
+        name: 'local-weather',
+        source: 'git',
+        status: 'disabled',
+        version: '1.0.0'
+      }
+    ])
+    renderPlugins({ profile: null })
+    expect(await screen.findByRole('heading', { name: 'other-plugin' })).toBeTruthy()
+    expect(screen.queryByText(weatherEntry.name)).toBeNull()
+    expect(screen.queryByText('local-weather')).toBeNull()
+
+    act(() => $agentPlugins.set([]))
+    expect((await screen.findAllByRole('button', { name: weatherEntry.name })).length).toBeGreaterThan(0)
+  })
+
   it('shows an Update chip when the catalog pin moved past the installed SHA', () => {
     $agentPlugins.set([
       {
@@ -938,7 +961,7 @@ describe('PluginsTab catalog UX', () => {
       vi.stubGlobal('fetch', fetchCatalog)
       // Another page may already hold the library: it is still not this page's to show.
       seedCatalog()
-      $agentPlugins.set([installed('git')])
+      $agentPlugins.set([{ ...installed('git'), catalog_default: true, catalog_name: weatherEntry.name }])
       requestGateway.mockImplementation(async () => ({ plugins: $agentPlugins.get() }))
 
       await act(async () => {

@@ -614,7 +614,7 @@ export function useComposerActions({
         kind: 'file',
         label: pathLabel(filePath),
         detail: rel,
-        refText: `@file:${formatRefValue(rel)}`,
+        refText: `@file:${formatRefValue(rel, 'file')}`,
         path: filePath
       })
 
@@ -855,7 +855,7 @@ export function useComposerActions({
           kind: 'file',
           label: `${copy.pastedContent} (${pasteSizeLabel(text)})`,
           detail: contextPath(savedPath, currentCwd),
-          refText: `@file:${formatRefValue(savedPath)}`,
+          refText: `@file:${formatRefValue(savedPath, 'file')}`,
           path: savedPath,
           titlePreview: text.slice(0, LARGE_PASTE_TITLE_PREVIEW_CHARS)
         })
@@ -885,7 +885,7 @@ export function useComposerActions({
         kind: 'folder',
         label: pathLabel(folderPath),
         detail: rel,
-        refText: `@folder:${formatRefValue(rel)}`,
+        refText: `@folder:${formatRefValue(rel, 'folder')}`,
         path: folderPath
       })
 

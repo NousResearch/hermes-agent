@@ -51,6 +51,7 @@ import {
   isPrimaryRegistryRoute,
   isPrimaryRider,
   notePrimaryRider,
+  pinStopBeforeLookup,
   primaryBackendRoute,
   primaryIdentity,
   ridesPrimaryBackend,
@@ -963,11 +964,8 @@ async function gatewayForProfile(
   return { gateway: entry.gateway, key, release, scopeProfile: false }
 }
 
-/**
- * Send a gateway RPC through a named Desktop profile without foregrounding it.
- * Global-remote routes share the primary socket and need an explicit profile
- * param; dedicated pooled backends are already scoped by their descriptor.
- */
+/** Send a gateway RPC through a named Desktop profile without foregrounding it. A global-remote route
+ *  shares the primary socket and needs an explicit profile; a pooled backend is already scoped. */
 export async function requestGatewayForProfile<T>(
   profile: string,
   method: string,
@@ -976,6 +974,7 @@ export async function requestGatewayForProfile<T>(
   signal?: AbortSignal,
   { spawnPriority = 'background', onServed }: GatewayRequestOptions = {}
 ): Promise<T> {
+  params = pinStopBeforeLookup(method, params, normKey(profile))
   const route = primaryProfileRoute(normKey(profile)) ?? (await gatewayForProfile(profile, true, spawnPriority))
 
   try {
@@ -1053,6 +1052,7 @@ export async function requestGatewayForAgent<T>(
     return requestGatewayForProfile<T>(key, method, params, timeoutMs, signal, { spawnPriority, onServed })
   }
 
+  params = pinStopBeforeLookup(method, params, key, scope)
   await refreshServedAgent(connectionId, key, spawnPriority)
 
   if (await probePrimaryRider(connectionId, key, scope, spawnPriority)) {

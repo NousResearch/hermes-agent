@@ -29,6 +29,9 @@ class _ClarifyEntry:
     awaiting_text: bool = False  # set when user picked "Other" or clarify is open-ended
     # Who may answer it from a chat (``gateway.approval_actor.clarify_refusal``).
     authority: Optional[dict] = None
+    # Wall-clock (start, deadline or None) of the running wait: a send acknowledged after the wait
+    # began must not give viewers or the prompt ledger a fresh window.
+    wait_window: Optional[tuple[float, Optional[float]]] = None
 
 
 _lock = threading.RLock()
@@ -75,7 +78,9 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     except Exception:  # pragma: no cover - optional
         touch_activity_if_due = None
     from tools.context import is_interrupted
+    started_at = time.time()
     deadline = None if timeout is None or float(timeout) <= 0.0 else time.monotonic() + float(timeout)
+    entry.wait_window = (started_at, None if deadline is None else started_at + float(timeout))
     activity_state = {"last_touch": time.monotonic(), "start": time.monotonic()}
     while True:
         remaining = 1.0 if deadline is None else deadline - time.monotonic()

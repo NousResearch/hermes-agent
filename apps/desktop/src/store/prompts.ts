@@ -104,6 +104,8 @@ export interface ApprovalRequest extends KeyedPrompt {
   smartDenied?: boolean
   /** The folder (`access`) or site (`network`) the card names. */
   target?: ApprovalTarget
+  /** Command cards: which policy asked and what saved choices already cover (`approval.why.*`). */
+  why?: string
 }
 
 // A sandbox asks for a folder (`access`) or a site (`network`) through the same
@@ -236,6 +238,7 @@ interface PendingApprovalPayload {
   request_id?: unknown
   risk?: unknown
   smart_denied?: boolean
+  why?: unknown
 }
 
 export interface SudoRequest extends KeyedPrompt {
@@ -490,6 +493,7 @@ export async function replayPendingApproval(gateway: ApprovalGateway | null, ses
         requestId: pending.request_id,
         sessionId,
         smartDenied: pending.smart_denied === true,
+        why: typeof pending.why === 'string' && pending.why ? pending.why : undefined,
         ...approvalKindFields(pending as Record<string, unknown>)
       })
     })

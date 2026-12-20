@@ -1214,8 +1214,11 @@ class CLIModalMixin:
     def _approval_callback(self, command: str, description: str,
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,
-                           smart_denied: bool = False) -> str:
+                           smart_denied: bool = False, why: str | None = None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
+
+        ``why`` (which policy asked, what saved choices already cover) is shown under the
+        description, the panel's truncatable tail, so it never pushes the command or choices off.
 
         Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
         commands. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
@@ -1228,7 +1231,7 @@ class CLIModalMixin:
             response_queue = queue.Queue()
             self._approval_state = {
                 "command": command,
-                "description": description,
+                "description": f"{description}\n{why}" if why else description,
                 "choices": self._approval_choices(
                     command,
                     allow_permanent=allow_permanent,

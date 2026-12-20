@@ -145,6 +145,8 @@ class CanonicalPendingPrompt(Result):
     # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
     # person's next input. Absent from an owner that predates it.
     restored: bool | None = None
+    # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
+    why: str | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):

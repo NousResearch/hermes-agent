@@ -20,6 +20,8 @@ def test_batch_refuses_per_step_targeting_delivery_and_blocked_input():
         "bad scroll amount": [{"action": "scroll", "direction": "down", "amount": "lots"}],
         "null text": [{"action": "type", "text": None}],
         "list keys": [{"action": "key", "keys": ["ctrl", "s"]}],
+        "modifier only": [{"action": "type", "text": "first"}, {"action": "key", "keys": "ctrl"}],
+        "negative index": [{"action": "click", "element": -1}],
         "missing keys": [{"action": "key"}],
         "missing click target later": [{"action": "type", "text": "ok"}, {"action": "click"}],
         "missing control": [{"action": "set_value", "value": "x"}],

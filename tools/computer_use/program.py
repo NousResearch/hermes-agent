@@ -5,8 +5,10 @@ clock deadline. It is not an OS sandbox. No host bindings enter the JS context.
 """
 
 import json
+import os
 import subprocess
 import sys
+from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
@@ -22,8 +24,17 @@ def _engine_dir() -> Path | None:
         return None
 
 
+@lru_cache(maxsize=4)
+def _can_start(engine: Path) -> bool:
+    try:
+        return evaluate("emit(1)", [], {}) == ([], {}, [1])
+    except ValueError:
+        return False
+
+
 def available() -> bool:
-    return _engine_dir() is not None
+    engine = _engine_dir()
+    return engine is not None and _can_start(engine)
 
 
 # Indirect eval runs as a global script, outside the closure holding the queue.
@@ -149,7 +160,8 @@ def evaluate(code: str, elements: list[dict], state: dict) -> tuple[list[dict], 
             input=request,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env={},
+            env={k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR")
+                 if sys.platform == "win32" and k in os.environ},
             check=False,
             timeout=2,
         )

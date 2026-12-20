@@ -135,7 +135,9 @@ function orphanKeys(scope?: string): string[] {
 
     // A denied read is not evidence that an interrupted draft expired.
     const raw = submissionJournal.read(key)
-    if (raw === null) { continue }
+    if (raw === null) {
+      continue
+    }
     const entry = read(key, raw)
 
     if (!entry) {

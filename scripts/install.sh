@@ -766,7 +766,8 @@ stable_target() {
 
 # Fetch tag $release into checkout $1 (releases can be cut off main, on release/* branches).
 fetch_release() {
-    run_logged --may-fail "Fetching $release" git -C "$1" fetch origin "+refs/tags/$release:refs/tags/$release"
+    run_logged --may-fail "Fetching $release" \
+        git -C "$1" fetch ${progress:+"$progress"} origin "+refs/tags/$release:refs/tags/$release"
 }
 
 # Stable applies but cannot be reached. A fresh install stops (installing main instead would be
@@ -781,7 +782,12 @@ stable_unreachable() {
 }
 
 stage_repository() {
-    local pinned=false channel="" release="" origin
+    local pinned=false channel="" release="" origin progress=""
+    # Both display modes pipe Git's stderr. Request progress explicitly
+    # for the status line or an interactive verbose stream.
+    if quiet_output || { terminal_output && [ -t 2 ]; }; then
+        progress=--progress
+    fi
     drop_git_location_env
     # An interrupted clone from an older installer can leave a .git with no
     # initial commit, where stash/checkout abort ("You do not have the
@@ -855,7 +861,7 @@ stage_repository() {
             # new filter is recorded only after that succeeds, so `hermes update` retries otherwise.
             if [ "$(git -C "$INSTALL_DIR" config --get remote.origin.partialclonefilter)" = tree:0 ]; then
                 if run_logged --may-fail "Fetching directory history once (treeless checkout)" \
-                    git -C "$INSTALL_DIR" -c gc.auto=0 -c maintenance.auto=false fetch --refetch \
+                    git -C "$INSTALL_DIR" -c gc.auto=0 -c maintenance.auto=false fetch ${progress:+"$progress"} --refetch \
                     --filter=blob:none origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; then
                     git -C "$INSTALL_DIR" config remote.origin.partialclonefilter blob:none \
                         || log_warn "could not record the blobless filter in $INSTALL_DIR"
@@ -886,7 +892,8 @@ stage_repository() {
                 return 0
             fi
         else
-            run_logged "Fetching origin/$BRANCH" git -C "$INSTALL_DIR" fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
+            run_logged "Fetching origin/$BRANCH" \
+                git -C "$INSTALL_DIR" fetch ${progress:+"$progress"} origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
                 || fail "git fetch failed$(native_detail)" git_fetch_failed
         fi
         local stamp
@@ -911,7 +918,7 @@ stage_repository() {
         if [ -n "$release" ]; then
             # Detached at the release commit, the way `hermes update` places a stable checkout;
             # branches (and any commits on them) stay where they are.
-            run_logged "Checking out $release" git -C "$INSTALL_DIR" checkout --detach "$release" \
+            run_logged "Checking out $release" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} --detach "$release" \
                 || fail "git checkout failed$(native_detail)" git_checkout_failed
             return 0
         fi
@@ -919,9 +926,10 @@ stage_repository() {
         # narrow checkout (detached at its tag, no local branch) gets the branch
         # created at the fetched tip.
         if git -C "$INSTALL_DIR" show-ref --verify --quiet "refs/heads/$BRANCH"; then
-            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout "$BRANCH" || fail "git checkout failed$(native_detail)" git_checkout_failed
+            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} "$BRANCH" \
+                || fail "git checkout failed$(native_detail)" git_checkout_failed
         else
-            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout -b "$BRANCH" "origin/$BRANCH" \
+            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} -b "$BRANCH" "origin/$BRANCH" \
                 || fail "git checkout failed$(native_detail)" git_checkout_failed
         fi
         if ! run_logged --may-fail "Fast-forwarding to origin/$BRANCH" \
@@ -964,16 +972,11 @@ stage_repository() {
             fi
         fi
         mkdir -p "$(dirname "$INSTALL_DIR")"
-        local staged attempt label cloned=false progress=() materialize=(reset --hard HEAD) no_checkout=""
+        local staged attempt label cloned=false materialize=(reset --hard HEAD) no_checkout=""
         release="$(stable_target "$REPO_URL")"
         [ "$release" != - ] || stable_unreachable "could not look up the latest stable release"
         [ -z "$INSTALL_COMMIT$release" ] || no_checkout=--no-checkout
         [ -z "$release" ] || log "Installing the latest stable release ($release); --channel main follows every commit"
-        # Both display modes pipe Git's stderr. Request progress explicitly
-        # for the status line or an interactive verbose stream.
-        if quiet_output || { terminal_output && [ -t 2 ]; }; then
-            progress=(--progress)
-        fi
         staged="$(mktemp -d "$(dirname "$INSTALL_DIR")/.hermes-clone-XXXXXX")" || fail "cannot stage clone" filesystem_error
         for attempt in 1 2 3; do
             # Blobless: every commit, tree and release tag (runtime identity is
@@ -985,7 +988,7 @@ stage_repository() {
             [ "$attempt" = 1 ] || label="$label (attempt $attempt of 3)"
             # A pinned install materializes only the pin (below): checking out the
             # branch tip first fetches and rewrites every file the two differ in.
-            if run_logged "$label" git clone ${progress[@]+"${progress[@]}"} \
+            if run_logged "$label" git clone ${progress:+"$progress"} \
                 --filter=blob:none ${no_checkout:+"$no_checkout"} --branch "$BRANCH" "$REPO_URL" "$staged/tree"; then
                 cloned=true
                 break
@@ -997,7 +1000,7 @@ stage_repository() {
             # The checkout step is where throttled downloads die: clone the
             # graph alone, then retry materializing the tree separately.
             log_warn "direct clone failed; trying deferred checkout"
-            if run_logged "Cloning history" git clone ${progress[@]+"${progress[@]}"} \
+            if run_logged "Cloning history" git clone ${progress:+"$progress"} \
                 --filter=blob:none --no-checkout --branch "$BRANCH" "$REPO_URL" "$staged/tree"; then
                 cloned=deferred
             fi
@@ -1014,12 +1017,13 @@ stage_repository() {
         fi
         if [ -n "$release" ]; then
             fetch_release "$staged/tree" || { rm -rf "$staged"; stable_unreachable "could not fetch $release"; }
-            materialize=(checkout --force --detach "$release")
         fi
         if [ -n "$INSTALL_COMMIT$release" ] || [ "$cloned" = deferred ]; then
             # The checkout step is where throttled downloads die: retry it alone.
             # A pin detaches HEAD and leaves the branch at its tip, as the published pin did.
-            [ -z "$INSTALL_COMMIT" ] || materialize=(checkout --force --detach "$INSTALL_COMMIT")
+            if [ -n "$INSTALL_COMMIT$release" ]; then
+                materialize=(checkout ${progress:+"$progress"} --force --detach "${INSTALL_COMMIT:-$release}")
+            fi
             cloned=false
             for attempt in 1 2; do
                 if run_logged "Checking out ${INSTALL_COMMIT:-${release:-files}} (attempt $attempt of 2)" \
@@ -1059,7 +1063,7 @@ stage_repository() {
         # make the next plain rerun "update" onto a different line.
         git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "origin/$BRANCH" 2>/dev/null \
             || fail "commit $INSTALL_COMMIT is not on branch $BRANCH" commit_not_on_branch
-        run_logged "Pinning $INSTALL_COMMIT" git -C "$INSTALL_DIR" checkout "$INSTALL_COMMIT" \
+        run_logged "Pinning $INSTALL_COMMIT" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} "$INSTALL_COMMIT" \
             || fail "could not pin commit $INSTALL_COMMIT$(native_detail)" git_checkout_failed
     fi
 }

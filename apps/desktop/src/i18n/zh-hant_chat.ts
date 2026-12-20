@@ -10,6 +10,7 @@ export const zhHantChat = {
     placeholderStarting: '正在啟動 Hermes...',
     placeholderReconnecting: '正在重新連線至 Hermes…',
     placeholderFollowUp: '傳送後續訊息',
+    useSuggestion: '使用建議',
     browseAllSessions: '瀏覽所有工作階段…',
     newSessionPlaceholders: [
       '我們要建立什麼？',
@@ -477,9 +478,8 @@ export const zhHantChat = {
     promptFailed: '提示詞傳送失敗',
     providerCredentialRequired: '傳送第一則訊息前請先新增提供方憑證。',
     emptySlashCommand: '空的斜線指令',
-    slashCommandIgnoredTitle: '指令未傳送',
-    slashCommandIgnoredBody: '斜線指令不能與附件同時使用。請移除附件或單獨傳送指令。',
-    steerAttachmentsIgnoredBody: '引導訊息無法攜帶附件；請使用 /queue，或在本輪結束後傳送。',
+    slashCommandIgnoredTitle: '附件未傳送',
+    slashCommandIgnoredBody: '此指令未傳送附件。附件仍在輸入框中。',
     desktopCommands: '桌面端指令',
     skillCommandsAvailable: count => `${count} 個技能指令可用。`,
     warningLine: message => `警告：${message}`,
@@ -497,6 +497,7 @@ export const zhHantChat = {
     sttCheckFailed: '無法確認此代理是否已啟用語音轉文字。請再試一次。',
     stopFailed: '停止失敗',
     stopRetry: '重試',
+    stopHoldNotStored: '已停止，但無法儲存佇列的暫停狀態：重新啟動 Hermes 將執行佇列中的訊息。',
     regenerateFailed: '重新生成失敗',
     editFailed: '編輯失敗',
     editTurnUnavailable: '此回合已不在伺服器歷史中（可能已被壓縮移除）。',
@@ -505,6 +506,8 @@ export const zhHantChat = {
     readOnlyTranscriptBody:
       '尚無已連線的後端認領這個較早的對話，因此它以唯讀逐字稿方式開啟。歷史紀錄完好；在有後端認領之前無法傳送訊息。',
     readOnlyTranscriptSendBlocked: '此對話目前以唯讀逐字稿方式開啟——傳送已停用。',
+    machineUnreachable: machine => (machine ? `無法連線至 ${machine}` : '無法連線至機器'),
+    sessionReconnectFailed: '無法重新連線至此工作階段',
     resumeStrandedTitle: '無法載入此工作階段',
     resumeStrandedBody: '與此工作階段的連線失敗，自動重試已停止。請確認閘道正在執行，然後重試。',
     poolSlotTimeoutBody:

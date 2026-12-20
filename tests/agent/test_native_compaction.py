@@ -320,6 +320,7 @@ class TestWirePlumbing:
         items = _preflight_codex_input_items(
             [
                 {"type": "compaction", "encrypted_content": ""},
+                {"type": "compaction", "encrypted_content": "  "},
                 {"role": "user", "content": "hi"},
             ]
         )
@@ -338,6 +339,7 @@ class TestResponseCapture:
                     encrypted_content="blob123",
                     status="completed",
                 ),
+                SimpleNamespace(type="compaction", encrypted_content="  ", status="completed"),
                 SimpleNamespace(
                     type="message",
                     status="completed",
@@ -359,6 +361,19 @@ class TestResponseCapture:
         assert len(compaction_items) == 1
         assert compaction_items[0]["encrypted_content"] == "blob123"
         assert compaction_items[0]["_issuer_kind"] == "other:https://api.openai.com/v1"
+
+    def test_blank_checkpoint_does_not_shadow_replayable_context(self):
+        from agent.codex_responses_adapter import _chat_messages_to_responses_input
+
+        items = _chat_messages_to_responses_input([
+            {"role": "assistant", "content": "ok", "codex_reasoning_items": [
+                {"type": "compaction", "encrypted_content": "keep"}]},
+            {"role": "user", "content": "between"},
+            {"role": "assistant", "content": "ok", "codex_reasoning_items": [
+                {"type": "compaction", "encrypted_content": "  "}]},
+            {"role": "user", "content": "next"},
+        ], current_issuer_kind="codex_backend", native_compaction_eligible=True)
+        assert [item["encrypted_content"] for item in items if item.get("type") == "compaction"] == ["keep"]
 
     def test_compaction_item_replayed_on_next_turn(self):
         from agent.codex_responses_adapter import _chat_messages_to_responses_input

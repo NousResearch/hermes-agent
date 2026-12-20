@@ -241,15 +241,19 @@ ESSENTIAL_SKILLS: frozenset = frozenset({"hermes-agent"})
 
 
 def get_disabled_skill_names(platform: str | None = None) -> set[str]:
-    """Disabled skill names from config.yaml: global list ∪ platform list
-    (*platform* defaults to ``HERMES_PLATFORM`` / ``HERMES_SESSION_PLATFORM``)."""
-    skills_cfg = _skills_cfg()
-    if skills_cfg is None:
+    """Disabled skill names from config.yaml with managed-scope pins on top: global list ∪ platform
+    list (*platform* defaults to ``HERMES_PLATFORM`` / ``HERMES_SESSION_PLATFORM``)."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import cfg_get
+    # The raw read leaves the managed layer out for the external-dirs cache; disabled names take
+    # managed pins per key, as load_config() and the skill_view gate (_is_skill_disabled) do.
+    skills_cfg = managed_scope.apply_managed_overlay({"skills": _skills_cfg() or {}}).get("skills")
+    if not isinstance(skills_cfg, dict):
         return set()
     from gateway.session_context import get_session_env
     resolved_platform = platform or os.getenv("HERMES_PLATFORM") or get_session_env("HERMES_SESSION_PLATFORM")
     disabled = _normalize_string_set(skills_cfg.get("disabled"))
-    platform_disabled = (skills_cfg.get("platform_disabled") or {}).get(resolved_platform) if resolved_platform else None
+    platform_disabled = cfg_get(skills_cfg, "platform_disabled", resolved_platform) if resolved_platform else None
     if platform_disabled is not None:
         disabled |= _normalize_string_set(platform_disabled)
     return disabled - ESSENTIAL_SKILLS
@@ -807,7 +811,7 @@ def resolve_skill_config_values(config_vars: list[dict[str, Any]]) -> dict[str, 
 SKILL_PROMPT_DESC_LIMIT = 60
 # Frontmatter descriptions are capped at 1024 (tools/skill_manager_tool.py::MAX_DESCRIPTION_LENGTH).
 _SKILL_PROMPT_DESC_LIMIT_MAX = 1024
-_LAST_WHITESPACE_RE = re.compile(r"\s\S*$")
+_LAST_WHITESPACE_RE = re.compile(r"\s\S*\Z")
 _CLIP_TRAIL_RE = re.compile(r"[\s.,;:\-\u2013\u2014(/]+$")
 
 

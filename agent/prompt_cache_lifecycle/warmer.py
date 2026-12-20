@@ -1203,10 +1203,15 @@ def fold_reply(agent: Any, fold: Callable[[], Any]) -> Any:
 
 def start_in_flight_prompt_cache_warming(agent: Any, api_kwargs: Any) -> None:
     """Called as a turn-loop request goes out (after its attempt is stamped on the clock)."""
+    from agent.prompt_cache_clock import request_out_end
+
     if not isinstance(api_kwargs, dict):
         return
     try:
-        get_prompt_cache_warmer(agent).start_in_flight(api_kwargs)
+        warmer = get_prompt_cache_warmer(agent)
+        if request_out_end(agent) is not None:
+            warmer._announce()  # the indicator's end moved with this send, and nothing publishes until the reply
+        warmer.start_in_flight(api_kwargs)
     except Exception:
         logger.debug("prompt cache warming did not arm for the request in flight", exc_info=True)
 

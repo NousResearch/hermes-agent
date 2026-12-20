@@ -17,6 +17,18 @@ def gated_home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def test_explicit_empty_replacement_is_not_a_full_rewrite(gated_home):
+    from approval import write_approval as wa
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.skill_manager_tool import skill_manage
+
+    record = json.loads(skill_manage(action="patch", name="probe", content=NEW, new_string=""))
+    preview = handle_pending_subcommand(wa.SKILLS, ["diff", record["pending_id"]])
+    assert "would fail" in preview and "rewrite 'probe'" not in preview
+    assert handle_pending_subcommand(wa.SKILLS, ["approve", record["pending_id"]]).startswith("Approved 0")
+    assert (gated_home / "skills" / "probe" / "SKILL.md").read_text(encoding="utf-8") == OLD
+
+
 @pytest.mark.parametrize("batched", [False, True])
 def test_full_rewrite_preview_matches_what_approval_writes(gated_home, batched):
     from hermes_cli.write_approval_commands import handle_pending_subcommand

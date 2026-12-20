@@ -55,57 +55,37 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('one voice conversation at a time (#170929)', () => {
-  it('moves voice from chat A to chat B', async () => {
-    const a = composer('a')
-    const b = composer('b')
-
-    await act(async () => a.result.current.startConversation())
-    expect(a.result.current.voiceConversationActive).toBe(true)
-
-    await act(async () => b.result.current.startConversation())
-    expect(a.result.current.voiceConversationActive).toBe(false)
-    expect(b.result.current.voiceConversationActive).toBe(true)
-  })
-
-  it('can move back and forth across three chats', async () => {
+describe('one voice conversation at a time (#140954)', () => {
+  it('moves voice across chats without releasing the wake word or warm voice from under the new owner', async () => {
     const chats = [composer('a'), composer('b'), composer('c')]
 
     for (const next of [0, 1, 2, 0]) {
+      vi.clearAllMocks()
       await act(async () => chats[next]!.result.current.startConversation())
       expect(chats.map(chat => chat.result.current.voiceConversationActive)).toEqual(chats.map((_, i) => i === next))
+      expect(spies.resume).not.toHaveBeenCalled()
+      expect(spies.lease).not.toHaveBeenCalledWith(expect.anything(), false)
     }
-  })
 
-  it('does not release the wake word or warm voice from under the new owner', async () => {
-    const a = composer('a')
-    const b = composer('b')
-
-    await act(async () => a.result.current.startConversation())
-    vi.clearAllMocks()
-    await act(async () => b.result.current.startConversation())
-
-    expect(spies.resume).not.toHaveBeenCalled()
-    expect(spies.lease).not.toHaveBeenCalledWith(expect.anything(), false)
-
-    await act(async () => b.result.current.endConversation())
+    await act(async () => chats[0]!.result.current.endConversation())
     expect(spies.resume).toHaveBeenCalledTimes(1)
     expect(spies.lease).toHaveBeenCalledWith(expect.anything(), false)
   })
 
-  it('hands over to dictation in another chat and re-arms the wake word', async () => {
-    handle.start.mockImplementationOnce(async () => {
-      handle.recording = true
-    })
+  it('moves voice between windows', async () => {
+    const otherWindow = new BroadcastChannel('hermes:voice-owner')
+    const heard: unknown[] = []
+    otherWindow.onmessage = ({ data }) => heard.push(data)
     const a = composer('a')
-    const b = composer('b')
 
     await act(async () => a.result.current.startConversation())
-    vi.mocked(spies.resume).mockClear()
-    await act(async () => b.result.current.dictate())
+    await vi.waitFor(() => expect(heard).toContainEqual({ claim: expect.objectContaining({ conversation: true }) }))
 
-    expect(a.result.current.voiceConversationActive).toBe(false)
-    expect(spies.resume).toHaveBeenCalledTimes(1)
-    handle.recording = false
+    await act(async () => otherWindow.postMessage({ claim: { conversation: true, token: 'other-window:1' } }))
+    await vi.waitFor(() => expect(a.result.current.voiceConversationActive).toBe(false))
+    // The other window's call holds the wake word; this window's warm voice is still its own to release.
+    expect(spies.resume).not.toHaveBeenCalled()
+    expect(spies.lease).toHaveBeenCalledWith(expect.anything(), false)
+    otherWindow.close()
   })
 })

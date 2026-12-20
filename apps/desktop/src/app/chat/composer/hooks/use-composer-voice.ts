@@ -42,7 +42,7 @@ import {
   setLiveEngineAuth,
   signInForLiveEngine
 } from '@/store/voice-live'
-import { $voiceOwner } from '@/store/voice-owner'
+import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
@@ -188,34 +188,19 @@ export function useComposerVoice({
   const surfaceId = useComposerSurfaceId()
   const capturing = voiceConversationActive || voiceStatus !== 'idle'
 
-  const voiceTokenRef = useRef(Symbol('voice-owner'))
-
-  // Another chat's conversation is live: the wake word and warm voice are now its to release.
-  const conversationElsewhere = () => {
-    const owner = $voiceOwner.get()
-
-    return Boolean(owner?.conversation && owner.token !== voiceTokenRef.current)
-  }
+  // Voice input belongs to one composer at a time; while another chat's conversation is live, the
+  // wake word (and, in this window, warm voice) are that conversation's to release.
+  const [voiceToken] = useState(mintVoiceToken)
 
   useLayoutEffect(() => {
-    const token = voiceTokenRef.current
-
     if (capturing) {
-      $voiceOwner.set({ conversation: voiceConversationActive, token })
-    } else if ($voiceOwner.get()?.token === token) {
-      $voiceOwner.set(null)
+      claimVoice(voiceToken, voiceConversationActive)
+    } else {
+      releaseVoice(voiceToken)
     }
-  }, [capturing, voiceConversationActive])
+  }, [capturing, voiceConversationActive, voiceToken])
 
-  useLayoutEffect(() => {
-    const token = voiceTokenRef.current
-
-    return () => {
-      if ($voiceOwner.get()?.token === token) {
-        $voiceOwner.set(null)
-      }
-    }
-  }, [])
+  useLayoutEffect(() => () => releaseVoice(voiceToken), [voiceToken])
 
   useLayoutEffect(() => {
     if (surfaceId && capturing) {
@@ -695,10 +680,10 @@ export function useComposerVoice({
     // Reconcile, don't just resume: the wake word is a persistent setting, so
     // ending a voice chat must re-arm the listener whenever config says
     // enabled — including when the raw resume loses the mic-release race.
-    if (!conversationElsewhere()) {
+    if (!conversationElsewhere(voiceToken)) {
       void resumeWakeAfterVoice()
     }
-  }, [])
+  }, [voiceToken])
 
   // The ref is a request token (did WE issue wake.pause?), not an atom mirror —
   // it guards resumeWakeIfPaused from resuming a detector another surface owns.
@@ -756,18 +741,18 @@ export function useComposerVoice({
   useEffect(() => {
     const wanted = voiceConversationActive && !liveEngineActive
 
-    if (wanted || !conversationElsewhere()) {
+    if (wanted || !conversationElsewhere(voiceToken, true)) {
       void syncTtsLease(CONVERSATION_LEASE, wanted)
     }
-  }, [liveEngineActive, voiceConversationActive])
+  }, [liveEngineActive, voiceConversationActive, voiceToken])
 
   useEffect(
     () => () => {
-      if (!conversationElsewhere()) {
+      if (!conversationElsewhere(voiceToken, true)) {
         void syncTtsLease(CONVERSATION_LEASE, false)
       }
     },
-    []
+    [voiceToken]
   )
 
   // "Read replies aloud" is the same signal, held for as long as the toggle is
@@ -826,7 +811,7 @@ export function useComposerVoice({
   useEffect(
     () =>
       $voiceOwner.listen(owner => {
-        if (!owner || owner.token === voiceTokenRef.current) {
+        if (!owner || owner.token === voiceToken) {
           return
         }
 
@@ -838,7 +823,7 @@ export function useComposerVoice({
           void conversationEndRef.current()
         }
       }),
-    []
+    [voiceToken]
   )
 
   const handleToggleAutoSpeak = useCallback(() => {

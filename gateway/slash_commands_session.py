@@ -16,6 +16,7 @@ import shlex
 from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
+from approval import preapproved
 from agent.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
@@ -1509,7 +1510,11 @@ class GatewaySessionCommandsMixin:
                 return str(refused)
         if not new_entry:
             return t("gateway.branch.switch_failed")
+        # A branch continues this conversation, so a preapproved-only chat stays one (in place or in the
+        # new thread); the boundary clear below would otherwise drop it with the rest of the session state.
+        carried = preapproved.held(session_key)
         self._clear_session_boundary_security_state(dest_key)
+        preapproved.resume(dest_key, carried)
         self._evict_cached_agent(dest_key)
         if in_place:
             from agent.shell_hooks import cancel_session

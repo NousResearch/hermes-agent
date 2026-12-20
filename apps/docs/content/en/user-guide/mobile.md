@@ -2,16 +2,48 @@
 sidebar_position: 4
 title: "Hermes Mobile"
 sidebar_label: "Hermes Mobile"
-description: "Connect the Hermes Mobile app to your self-hosted Hermes gateway over Tailscale Serve or Cloudflare Tunnel with Nous Portal OAuth and end-to-end encrypted push notifications."
+description: "What Hermes Mobile is (a remote control for a Hermes Cloud or self-hosted gateway), and how to connect it to your self-hosted Hermes gateway over Tailscale Serve or Cloudflare Tunnel with Nous Portal OAuth and end-to-end encrypted push notifications."
 ---
 
 # Hermes Mobile
 
-The **Hermes Mobile** app connects directly to the same **Hermes gateway** (`hermes gateway`, Webapp listener on default port `9120`) that powers the **Hermes Desktop** app, the browser Webapp, CLI, TUI, and your messaging channels — sharing the same sessions, memory, skills, and routines.
+**Hermes Mobile is a remote control for a Hermes agent that runs somewhere else.** The app does not run an agent on your phone. It connects to a **Hermes gateway** (`hermes gateway`, Webapp listener on default port `9120`), either on a computer you run yourself or on a **Hermes Cloud** machine, and shares that gateway's sessions, memory, skills, and routines with the **Hermes Desktop** app, the browser Webapp, CLI, TUI, and your messaging channels.
 
-:::tip[Want a turnkey setup without self-hosting?]
-If you don't want to self-host, configure a tunnel, or keep a computer awake as a background service, **[Hermes Cloud](https://portal.nousresearch.com/cloud)** in Nous Portal gives you a turnkey one-click managed Hermes instance you can connect to directly from the **Hermes Mobile** app, the **Hermes Desktop** app, and browsers.
-:::
+Installing Hermes Mobile next to Hermes Desktop does not connect the two: there is no automatic pairing, QR code, or pairing code between them. Signing in with your Nous account on the app's welcome screen shows your Hermes Cloud agents, not your own computer. To reach a computer you run yourself, you give the app that computer's HTTPS address (Steps 3–5 below).
+
+## Choose where your agent runs
+
+| | Hermes Cloud | Self-hosted (your computer or server) |
+|---|---|---|
+| Where the agent runs | A managed machine in [Nous Portal](https://portal.nousresearch.com/cloud) | A computer or server you run |
+| When the phone can reach it | Any time: the machine stays on | Only while that machine is on, awake, and running the gateway |
+| What you set up | Sign in with your Nous account in the app | Steps 1–5 below: background gateway, an HTTPS tunnel (Tailscale Serve or Cloudflare Tunnel), Web access, then **Connect to a Self-Hosted Server** in the app |
+| Cost | A Hermes Cloud plan or credits | No subscription needed (see the [FAQ](#do-i-need-a-subscription-to-use-hermes-mobile-with-a-self-hosted-hermes-agent)) |
+
+Already using Hermes Desktop? **Settings → Backup & Transfer → Transfer to Hermes Cloud** copies your agents to a Hermes Cloud machine, so they stay on and show up in the app.
+
+### Does my computer have to stay on?
+
+With a self-hosted gateway, yes. The phone talks to the gateway on that machine, so while it sleeps, shuts down, or (on macOS and Windows, where the gateway starts at sign-in) sits at the login screen after a reboot, the app cannot reach your agent. Your options:
+
+- **Keep the host awake.** For example, on a Mac that stays plugged in, `sudo pmset -c sleep 0` stops it sleeping on the charger (the display can still turn off).
+- **Run the gateway on an always-on machine**, such as a home server or a small Linux VPS, and follow the same steps there. On Linux, the systemd linger described in Step 2 keeps the gateway running after you log out.
+- **Use Hermes Cloud**, which needs no machine of your own.
+
+Hermes Mobile cannot run the agent on the phone itself. Hermes can be installed on Android through [Termux](../getting-started/termux.md), but that package is currently marked broken, and Android may stop background processes when the screen is off.
+
+### Hermes Mobile or a messaging channel?
+
+[Messaging channels](./messaging/index.md) such as Telegram, Discord, Slack, and WhatsApp talk to the same gateway and agent. They need no tunnel or VPN because the gateway connects out to the chat platform, but they still only answer while the gateway's machine is running. They cover chatting with your agent and answering approval prompts in the chat.
+
+Hermes Mobile connects to the gateway directly, which is why a self-hosted setup needs an HTTPS address. In return you get a full app:
+
+- Your agent's chats, routines, connections, and model providers on their own screens.
+- Several machines in one app: Hermes Cloud, your PC, your laptop.
+- Push notifications for replies, approvals and questions, automations, and gateway status, with end-to-end encrypted previews (Step 6).
+- Your Nous Portal account, plan, and credits.
+
+If you only want to chat with your agent from your phone and it already answers on Telegram or WhatsApp, you don't need Hermes Mobile.
 
 ## 1. Update Hermes on your host machine
 
@@ -137,7 +169,7 @@ Authenticate with **Nous Portal OAuth** (strongly recommended over basic usernam
 
 ## 6. Set up push notifications
 
-Once connected, pair your phone with the `hermes-mobile-app-connector` plugin for push notifications:
+Once connected, pair your phone with the `hermes-mobile-app-connector` plugin for push notifications. This pairing happens inside the app after Step 5 and only sets up notifications; it does not connect the app to your gateway or to Hermes Desktop.
 
 1. In Hermes Mobile, open **Settings → Notifications**, scroll to **Instances**, tap your server, allow notifications if prompted by your phone, and tap **Set up notifications**.
    Once paired, the status card shows **Paired on this device.** (`THIS DEVICE: Paired`, `PLUGIN: Up to date`, `SERVER PLATFORM: Connected`).

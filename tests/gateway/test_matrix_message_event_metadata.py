@@ -23,6 +23,7 @@ reply-targeted messages must carry the replied-to message's text and author.
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import asyncio
 import time
 
 import pytest
@@ -306,3 +307,135 @@ async def test_plain_blockquote_without_reply_is_stripped_whole(monkeypatch):
     assert msg.reply_to_message_id is None
     assert "@hermes:example.org" not in msg.text
     assert "thanks" in msg.text
+
+
+def _gallery(monkeypatch, items, allowed=True):
+    adapter = _make_adapter(monkeypatch=monkeypatch)
+    adapter._startup_ts = time.time() - 10
+    adapter.set_authorization_check(lambda *args, **kwargs: allowed)
+    adapter.send = AsyncMock()
+    event = _make_event("Compare", thread_id="$root", in_reply_to_event_id="$selected")
+    event.content.update(msgtype="dm.filament.gallery", itemtypes=items)
+    download = AsyncMock(return_value=b"data")
+    monkeypatch.setattr("plugins.platforms.matrix.adapter.download_mxc_capped", download)
+    monkeypatch.setattr("gateway.platforms.base.cache_image_from_bytes_async",
+                        AsyncMock(side_effect=lambda data, ext: data.decode() + ext))
+    return adapter, event, download
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sdk", [False, True])
+async def test_gallery_one_ordered_turn(monkeypatch, sdk):
+    items = [{"itemtype": "m.image", "url": f"mxc://example.org/{i}", "body": f"{i}.png",
+              "info": {"mimetype": "image/png"}} for i in range(6)]
+    items[2].update(body="A landscape", info={"mimetype": "image/jpeg"})
+    adapter, event, download = _gallery(monkeypatch, items)
+    if sdk:
+        types = pytest.importorskip("mautrix.types")
+        event.content = types.MessageEvent.deserialize_content(event.content)
+    download.side_effect = [str(i).encode() for i in range(6)]
+    await adapter._on_room_message(event)
+    adapter.handle_message.assert_awaited_once()
+    msg = adapter.handle_message.await_args.args[0]
+    assert msg.message_type.value == "photo"
+    assert msg.source.thread_id == "$root"
+    assert msg.reply_to_message_id == "$selected"
+    assert msg.message_id == event.event_id
+    assert msg.media_urls == ["0.png", "1.png", "2.jpg", "3.png", "4.png", "5.png"]
+    assert msg.media_types == [item["info"]["mimetype"] for item in items]
+    assert msg.text == "Compare\nImage 3: A landscape"
+    adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denial", ["sender", "route", "owner", "mention"])
+async def test_rejected_gallery_has_no_media_side_effects(monkeypatch, denial):
+    items = [{"itemtype": "m.image", "url": "mxc://example.org/image"}]
+    adapter, event, download = _gallery(monkeypatch, items, allowed=denial != "sender")
+    if denial == "route":
+        def reject(source):
+            source.profile_route_rejected = True
+
+        adapter._canonicalize = reject
+    if denial == "owner":
+        adapter._canonicalize = lambda source: SimpleNamespace(adapter=object)
+    if denial == "mention":
+        adapter._resolve_message_context = AsyncMock(return_value=None)
+    await adapter._on_room_message(event)
+    download.assert_not_awaited()
+    adapter.send.assert_not_awaited()
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_encrypted_gallery_charges_bad_hash_without_plaintext_fallback(monkeypatch):
+    crypto = pytest.importorskip("mautrix.crypto.attachments")
+    encrypted, descriptor = crypto.encrypt_attachment(b"good")
+    file = dict(descriptor.serialize(), url="mxc://example.org/original")
+    item = {"itemtype": "m.image", "file": file, "url": "mxc://example.org/plain",
+            "info": {"thumbnail_url": "mxc://example.org/thumb", "mimetype": "image/png"}}
+    items = [dict(item, file=None), item, dict(item, body="Caption"), item]
+    adapter, event, download = _gallery(monkeypatch, items)
+    adapter._max_media_bytes = 8
+    download.side_effect = [b"oops", encrypted]
+    await adapter._on_room_message(event)
+    assert [call.args[1:] for call in download.await_args_list] == [(file["url"], 8), (file["url"], 4)]
+    msg = adapter.handle_message.await_args.args[0]
+    assert msg.media_urls == ["good.png"]
+    assert "Image 1: Caption" in msg.text
+    assert "1/4" in adapter.send.await_args.args[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("items", [None, [], [None, {"itemtype": "m.video"}]])
+async def test_unusable_gallery_gives_one_notice_without_turn(monkeypatch, items):
+    adapter, event, download = _gallery(monkeypatch, items)
+    await adapter._on_room_message(event)
+    adapter.send.assert_awaited_once()
+    assert "resend" in adapter.send.await_args.args[1]
+    download.assert_not_awaited()
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gallery_count_limit(monkeypatch):
+    item = {"itemtype": "m.image", "url": "mxc://example.org/image", "info": {"size": 0}}
+    adapter, event, download = _gallery(monkeypatch, [item] * 11)
+    await adapter._on_room_message(event)
+    assert download.await_count == 10
+    assert "10/11" in adapter.send.await_args.args[1]
+    adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_gallery_failed_read_stops_fetching(monkeypatch):
+    item = {"itemtype": "m.image", "url": "mxc://example.org/image"}
+    adapter, event, download = _gallery(monkeypatch, [item] * 3)
+    download.side_effect = [b"ok", OSError("private URL")]
+    await adapter._on_room_message(event)
+    assert download.await_count == 2
+    assert "1/3" in adapter.send.await_args.args[1]
+    assert "private URL" not in adapter.send.await_args.args[1]
+    adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [True, False])
+async def test_gallery_timeout_and_cancellation(monkeypatch, timeout):
+    adapter, event, download = _gallery(monkeypatch, [{"itemtype": "m.image", "url": "mxc://example.org/a"}])
+    adapter._canonicalize = lambda source: SimpleNamespace(adapter=lambda: adapter)
+    if timeout:
+        monkeypatch.setattr("plugins.platforms.matrix.adapter._GALLERY_TIMEOUT_SECONDS", 0)
+
+        async def stalled(*args):
+            await asyncio.Event().wait()
+
+        download.side_effect = stalled
+        await asyncio.wait_for(adapter._on_room_message(event), 2)
+        adapter.send.assert_awaited_once()
+    else:
+        download.side_effect = asyncio.CancelledError
+        with pytest.raises(asyncio.CancelledError):
+            await adapter._on_room_message(event)
+        adapter.send.assert_not_awaited()
+    adapter.handle_message.assert_not_awaited()

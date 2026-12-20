@@ -17,7 +17,7 @@ registry.register(
     check_fn=check_computer_use_requirements,
     requires_env=[],
     description=(
-        "Desktop control via cua-driver on macOS, Windows and Linux. Background first; "
-        "foreground input may change focus and requires permission."
+        "Desktop control via cua-driver on macOS, Windows and Linux. Programs default to foreground; "
+        "individual inputs try background first. Foreground requires permission."
     ),
 )

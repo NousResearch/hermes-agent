@@ -285,6 +285,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def prepare_notebook(self) -> None:
         """One observation per cell replaces the driver's per-input change wait."""
+        # Never tune a shared macOS daemon for one chat. Private embedded
+        # daemons own their environment, including on macOS.
+        if self._embedded_daemon is None and sys.platform == "darwin":
+            return
         self._session.notebook_start = True
         if self._embedded_daemon is not None:
             self._embedded_daemon.notebook_start = True

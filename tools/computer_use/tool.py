@@ -552,7 +552,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
     try:
-        startup = {"notebook_start": True} if action == "program" and not device_task else {}
+        startup = {"notebook_start": True} if kwargs.get("dedicated_desktop") and not device_task else {}
         backend = call.enter_context(_backend_for_call(session_id, device_task, **startup))
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name

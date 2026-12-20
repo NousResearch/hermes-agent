@@ -136,12 +136,12 @@ def git_path_for_children(path: str) -> str:
 
 def copies(dirs: list[str]) -> list[str]:
     """*dirs* with each packaged npm, node and python dir swapped for its writable copy on a
-    sealed Windows payload, and Git's dirs too inside an MSIX package, where they carry git, ssh,
-    scp and sftp for every program the terminal starts (#161495). A packaged dir stays when PM
+    sealed Windows payload. Inside MSIX, Git's bash and the ripgrep it launches must both
+    run outside the package (#161495, #173618). A packaged dir stays when PM
     may not copy it (lazy installs off)."""
     if not applies():
         return list(dirs)
-    swap = _copy_map(dirs, COPIED + (("git",) if in_package() else ()))
+    swap = _copy_map(dirs, COPIED + (("git", "ripgrep") if in_package() else ()))
     return list(dict.fromkeys(c for d in dirs for c in swap.get(os.path.normcase(d), [d])))
 
 

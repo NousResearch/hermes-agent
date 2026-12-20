@@ -119,6 +119,72 @@ def test_unmounted_image_hint_keeps_pixels_and_caption_without_replay(tmp_path, 
     assert str(path) in live["content"][0]["text"]
 
 
+def _mounted(path):
+    from terminal_backends.credential_files import get_cache_directory_mounts
+
+    mounts = {Path(m["host_path"]).resolve(): m["container_path"] for m in get_cache_directory_mounts()}
+    return f"{mounts[path.parents[2]]}/native-inputs/{path.parent.name}/{path.name}"
+
+
+def _text(content):
+    if isinstance(content, str):
+        return content
+    return "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+
+
+def test_docker_hint_on_rebuilt_row_without_replayed_image(tmp_path, monkeypatch):
+    _config(replay_recent_images=0)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    live, path = _live_turn(tmp_path, "label.png", "Read this")
+    sent = _rebuilt_request(tmp_path, [live])[0]["content"]
+    assert isinstance(sent, str)  # replay off leaves the DB row as text
+    assert f"[Image attached at: {_mounted(path)}]" in sent
+    assert str(path) not in sent
+
+
+def test_docker_hint_on_every_rebuilt_row_across_the_replay_window(tmp_path, monkeypatch):
+    _config()
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    turns = [_live_turn(tmp_path, f"label{i}.png", f"Read {i}", _PNG + bytes([i])) for i in range(6)]
+    request = _rebuilt_request(tmp_path, [turn for turn, _ in turns])
+    rows = request[:-1]
+    # The newest rows are replayed as lists, the older ones stay text: both must use one path form.
+    assert any(isinstance(m["content"], list) for m in rows)
+    assert any(isinstance(m["content"], str) for m in rows)
+    for row, (_, path) in zip(rows, turns):
+        text = _text(row["content"])
+        assert f"[Image attached at: {_mounted(path)}]" in text
+        assert str(path) not in text
+
+
+def test_unmounted_hint_on_rebuilt_row_without_replayed_image(tmp_path, monkeypatch):
+    from tools import terminal_tool
+
+    _config(replay_recent_images=0)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setattr(terminal_tool, "_docker_session_isolation_enabled", lambda: True)
+    live, path = _live_turn(tmp_path, "label.png", "Read this")
+    sent = _rebuilt_request(tmp_path, [live])[0]["content"]
+    assert "[Image attached; file unavailable in this sandbox]" in sent
+    assert str(path) not in sent
+
+
+def test_typed_look_alike_hints_stay_unchanged_in_rebuilt_rows(tmp_path, monkeypatch):
+    _config(replay_recent_images=0)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    live, path = _live_turn(tmp_path, "label.png", "Read this")
+    digest = path.parent.name
+    typed = [
+        f"see [Image attached at: {path}] inline",                      # mid-line
+        f"[Image attached at: /elsewhere/native-inputs/{digest}/{path.name}]",  # another root
+        f"[Image attached at: {path.parents[1]}/{digest[:8]}/{path.name}]",     # short digest
+        f"[Image attached at: {path.parent}/extra/{path.name}]",        # extra directory
+    ]
+    turn = {"role": "user", "content": [{"type": "text", "text": "\n".join(typed)}]}
+    sent = _rebuilt_request(tmp_path, [turn])[0]["content"]
+    assert sent == "\n".join(typed)
+
+
 def test_replay_window_is_resolved_once_per_turn(tmp_path):
     """Every request of one turn (each tool-loop iteration) sends the same bytes, even if the config
     changes mid-turn; the next turn picks the change up."""

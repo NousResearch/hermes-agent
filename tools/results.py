@@ -820,12 +820,19 @@ def _quotes_mcp_boundary(text: str) -> bool:
     lines = text.splitlines()
     # Wrapping can introduce a blank line before a quoted opener. Match
     # the terminal block even in that case, before the view is wrapped.
-    # A matching XML element name alone is not a trailer. The writer always
-    # emits an object (including {}), never XML children or arbitrary text.
-    return (len(lines) >= 3 and lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG
-            and lines[-2].endswith("}")
-            and any(lines[i] == _ENVELOPE_METADATA_TAG and lines[i + 1].startswith("{")
-                    for i in range(len(lines) - 2)))
+    # Match the writer's object header, not arbitrary brace-delimited XML
+    # content. Check every opener: field strings can themselves quote tags.
+    if lines[-1] != _ENVELOPE_METADATA_CLOSING_TAG:
+        return False
+    for i in range(len(lines) - 2):
+        if lines[i] != _ENVELOPE_METADATA_TAG:
+            continue
+        if lines[i + 1] == "{}" and i + 3 == len(lines):
+            return True
+        if (lines[i + 1] == "{" and lines[-2] == "}"
+                and lines[i + 2].startswith((' "_meta": ', ' "structuredContent": '))):
+            return True
+    return False
 
 
 def _pageable_text(content: str) -> _Pageable:

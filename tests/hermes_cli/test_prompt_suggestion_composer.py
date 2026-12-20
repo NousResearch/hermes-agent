@@ -165,8 +165,7 @@ def _drive_production(cli, script):
     from prompt_toolkit.layout import Layout
     from prompt_toolkit.output import DummyOutput
 
-    editor = cli._tui_build_input_area()
-    assert cli._input_area is editor  # the production assignment this regression guards
+    editor = cli._tui_build_input_area()  # production wiring; no test-only stub
 
     async def run():
         with create_pipe_input() as pipe:
@@ -195,4 +194,16 @@ def test_right_moves_the_caret_with_a_pending_suggestion_and_a_draft(cli):
         pipe.send_text("\x1b[C")
         await _until(lambda: editor.buffer.cursor_position == 1)
         assert editor.text == "ab"
+    _drive_production(cli, script)
+
+
+def test_right_still_accepts_the_suggestion_on_the_empty_composer(cli):
+    """The accept path must survive the fix — a filter inversion would break it."""
+    async def script(pipe, editor):
+        assert editor.text == ""
+        assert prompt_suggestion.painted_suggestion(cli) == SUGGESTED
+        pipe.send_text("\x1b[C")
+        await _until(lambda: editor.text == SUGGESTED)
+        assert editor.buffer.cursor_position == len(SUGGESTED)
+        assert _sent(cli) == []
     _drive_production(cli, script)

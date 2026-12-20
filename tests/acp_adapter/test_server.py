@@ -512,6 +512,70 @@ class TestPrompt:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("executor_raises", [False, True])
+    async def test_prompt_exception_surfaces_error_and_refuses(self, agent, mock_manager, executor_raises):
+        """An exception raised by the turn must not look like a completed turn.
+
+        ``run_conversation`` raising is caught inside ``_run_agent_turn`` and
+        returned as ``{"final_response": "Error: ..."}``; an exception escaping
+        the executor body lands in ``prompt()``'s executor ``except``. Both
+        must emit the error text and return refusal, like a result with
+        ``failed`` set.
+        """
+        resp = await agent.new_session(cwd=".")
+        state = mock_manager.get_session(resp.session_id)
+        state.agent.model, state.agent.provider = "test-model", "openrouter"
+        mock_conn = MagicMock(spec=acp.Client)
+        mock_conn.session_update = AsyncMock()
+        agent._conn = mock_conn
+
+        error = RuntimeError("provider returned HTTP 429")
+        if executor_raises:
+            turn = patch.object(HermesACPAgent, "_run_agent_turn", side_effect=error)
+        else:
+            state.agent.run_conversation = MagicMock(side_effect=error)
+            turn = patch.object(HermesACPAgent, "_run_agent_turn", wraps=agent._run_agent_turn)
+
+        with turn:
+            response = await agent.prompt(
+                prompt=[TextContentBlock(type="text", text="hi")], session_id=resp.session_id,
+            )
+
+        assert response.stop_reason == "refusal"
+        updates = [
+            call.kwargs.get("update", call.args[1] if len(call.args) > 1 else None)
+            for call in mock_conn.session_update.await_args_list
+        ]
+        assert any(
+            isinstance(update, AgentMessageChunk)
+            and "Error: provider returned HTTP 429" in (update.content.text or "")
+            for update in updates
+        )
+        assert state.is_running is False
+
+    @pytest.mark.asyncio
+    async def test_prompt_executor_exception_preserves_cancelled_precedence(self, agent, mock_manager):
+        """A cancelled turn whose executor body raises still reports cancelled."""
+        resp = await agent.new_session(cwd=".")
+        state = mock_manager.get_session(resp.session_id)
+        state.agent.model, state.agent.provider = "test-model", "openrouter"
+        mock_conn = MagicMock(spec=acp.Client)
+        mock_conn.session_update = AsyncMock()
+        agent._conn = mock_conn
+
+        def _turn(*args, **kwargs):
+            state.cancel_event.set()
+            raise RuntimeError("executor blew up")
+
+        with patch.object(HermesACPAgent, "_run_agent_turn", side_effect=_turn):
+            response = await agent.prompt(
+                prompt=[TextContentBlock(type="text", text="hi")], session_id=resp.session_id,
+            )
+
+        assert response.stop_reason == "cancelled"
+        assert state.is_running is False
+
+    @pytest.mark.asyncio
     async def test_prompt_binds_session_id_into_subprocess_env(self, agent, mock_manager):
         """The ACP prompt path must bridge the session id into child subprocesses.
 

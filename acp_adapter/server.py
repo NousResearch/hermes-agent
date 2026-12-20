@@ -916,7 +916,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 )
             except Exception as e:
                 logger.exception("Agent error in session %s", session_id)
-                return {"final_response": f"Error: {e}", "messages": state.history}
+                # Mark the turn failed so _finish_turn emits the error and returns refusal.
+                return {"final_response": f"Error: {e}", "messages": state.history, "failed": True}
 
     async def prompt(self, prompt: list[PromptBlock], session_id: str, **kwargs: Any) -> PromptResponse:
         """Run Hermes on the user's prompt and stream events back to the editor."""
@@ -984,14 +985,16 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             # Fresh context copy: concurrent sessions on the shared executor must not share ContextVars.
             ctx = contextvars.copy_context()
             result = await loop.run_in_executor(_executor, ctx.run, _run_agent)
-        except Exception:
+        except Exception as e:
             logger.exception("Executor error for session %s", session_id)
-            with state.runtime_lock:
-                state.current_prompt_text = ""
-                run_deferred = state.release(clear_running=True)
-            if run_deferred:
-                await self._run_memory_shutdown(state, session_id, loop)
-            return PromptResponse(stop_reason="end_turn")
+            # Finish the turn as failed (refusal, or cancelled if the user stopped it) instead of
+            # reporting end_turn; _finish_turn also releases the session (running any deferred
+            # memory shutdown) and drains queued prompts.
+            return await self._finish_turn(
+                state, session_id, conn,
+                {"final_response": f"Error: {e}", "messages": state.history, "failed": True},
+                pre_turn_hermes_id, cbs.streamed,
+            )
 
         return await self._finish_turn(state, session_id, conn, result, pre_turn_hermes_id, cbs.streamed)
 

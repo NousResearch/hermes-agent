@@ -878,12 +878,19 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state)
 
 
+_WINDOW_IDENTITY = ("pid", "window_id", "app")
+
+
 def _run_bound_press(backend, args, target, step, fence, session_id):
     """Resolve only after approval. Never redirect a saved binding to another window."""
     anchor = lookup(backend.notebook.windows, target)
     label, role = step.get("label"), step.get("role")
     result = {"ok": False, "completed": 0, "binding": "live_ax"}
-    if (not anchor or step.get("window") != anchor or not isinstance(label, str) or not label.strip()
+    # bindApp() froze its observed window. Titles drift (unsaved markers, page titles), so compare only the
+    # verified identity; the fresh title is still checked against the capture and again before dispatch.
+    saved = step.get("window")
+    if (not anchor or not isinstance(saved, dict) or any(saved.get(k) != anchor[k] for k in _WINDOW_IDENTITY)
+            or not isinstance(label, str) or not label.strip()
             or (role is not None and (not isinstance(role, str) or not role.strip()))):
         return {**result, "error": "Expected the current bound window, exact label and optional role."}
     click = {**target, "delivery_mode": args.get("delivery_mode")}
@@ -908,13 +915,12 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     if (backend._last_target != target or len(cap.elements) >= cap.ax_max_elements > 0
             or (cap.window_title and anchor["title"] and cap.window_title[:160] != anchor["title"])):
         return {**result, "error": "Window changed or AX capture capped; cannot confirm a unique control."}
-    hits = [e for e in cap.elements if e.label == label and (role is None or e.role == role)]
-    if (len(hits) != 1 or not hits[0].element_token
-            or sum(e.index == hits[0].index for e in cap.elements) != 1):
-        return {**result, "matches": len(hits), "error": "Need one exact control with a fresh AX token."}
-    batch = {**click, "steps": [{"action": "click", "element": hits[0].index}]}
+    index, matches = observation.resolve_press(cap, label, role)
+    if index is None:
+        return {**result, "matches": matches, "error": "Need one exact control with a fresh AX token."}
+    batch = {**click, "steps": [{"action": "click", "element": index}]}
     receipt = _do_run_steps(backend, batch, fence, session_id, expected_target=target, anchor=anchor)
-    return {**json.loads(receipt), "binding": "live_ax", "resolved_index": hits[0].index}
+    return {**json.loads(receipt), "binding": "live_ax", "resolved_index": index}
 
 
 def _execute_plan(backend, args, target, steps, state, output, fence, session_id):
@@ -1082,6 +1088,14 @@ def _send_step(backend, step, fence, session_id, capture_after):
                      fence=fence, session_id=session_id)
 
 
+def _step_receipt(payload):
+    # Retain partial delivery counts on failure without repeating successful input metadata.
+    keys = ("ok", "action", "effect", "code", "error", "message")
+    if _step_stops(payload):
+        keys += ("meta",)
+    return {key: payload[key] for key in keys if key in payload}
+
+
 def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None):
     """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
     land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
@@ -1119,15 +1133,16 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
             return stopped_at(i, error=f"step {i + 1} raised {type(e).__name__}; re-capture before continuing")
         text = res.get("text_summary", "") if isinstance(res, dict) else res
         payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}
-        if last and not _step_stops(payload):
+        if _step_stops(payload):
+            done.append(_step_receipt(payload))
+            return stopped_at(i, verdict=payload.get("verdict"))
+        if last:
             batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
             if isinstance(res, dict):
                 res["content"][0]["text"] = res["text_summary"] = json.dumps(batch, separators=(",", ":")) + "\n\n" + res["text_summary"]
                 return res
             return json.dumps({**json.loads(res), **batch, "last_step": step["action"]})
-        done.append({k: payload[k] for k in ("ok", "action", "effect", "code", "error", "message") if k in payload})
-        if _step_stops(payload):
-            return stopped_at(i, verdict=payload.get("verdict"))
+        done.append(_step_receipt(payload))
     return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
 
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:

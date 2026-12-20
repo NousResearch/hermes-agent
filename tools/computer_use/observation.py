@@ -3,10 +3,19 @@
 import json
 
 from tools.computer_use import program
-from tools.computer_use.backend import ComputerUseBackend
+from tools.computer_use.backend import CaptureResult, ComputerUseBackend
 from tools.computer_use.cua_backend_parse import _positive_int
 
 _MAX_WINDOWS = 32
+
+
+def resolve_press(cap: CaptureResult, label: str, role: str | None) -> tuple[int | None, int]:
+    """Return a dispatchable index only for one unambiguous token-bearing control."""
+    hits = [e for e in cap.elements if e.label == label and (role is None or e.role == role)]
+    if (len(hits) != 1 or not hits[0].element_token
+            or sum(e.index == hits[0].index for e in cap.elements) != 1):
+        return None, len(hits)
+    return hits[0].index, 1
 
 
 def inventory(backend: ComputerUseBackend) -> list[dict]:

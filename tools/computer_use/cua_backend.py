@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.host.runtime import is_wsl
 from tools.computer_use.backend import ActionResult, ComputerUseBackend
-from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id
+from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id, _x11_probe_env
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
 from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
@@ -306,10 +306,7 @@ def _win_dialog(parent: dict[str, int]) -> dict[str, int] | None:
     return None
 
 
-def _x11_probe(*args: str) -> str:
-    # Xlib falls back to $HOME/.Xauthority when XAUTHORITY is unset.
-    env = {key: os.environ[key] for key in ("PATH", "DISPLAY", "XAUTHORITY", "HOME") if key in os.environ}
-    env["LC_ALL"] = "C"
+def _x11_probe(env: dict[str, str], *args: str) -> str:
     return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, check=True,
                           text=True, encoding="utf-8", timeout=0.5, env=env).stdout
 
@@ -462,10 +459,16 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
-    def _local_x11(self) -> bool:
-        return (sys.platform == "linux" and bool(os.environ.get("DISPLAY")) and not os.environ.get("WAYLAND_DISPLAY")
-                and os.environ.get("XDG_SESSION_TYPE", "x11") == "x11"
-                and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None)
+    def _local_x11(self) -> Optional[dict[str, str]]:
+        """Probe env for the local X11 screen the driver acts on (a running Bot Desktop wins over this
+        process's DISPLAY), or None when focus there cannot be read from this machine."""
+        if sys.platform != "linux" or type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+            return None
+        env = cua_driver_child_env()
+        if (not env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+                or env.get("XDG_SESSION_TYPE", "x11") != "x11"):
+            return None
+        return _x11_probe_env(env)
 
     def _local_windows(self) -> bool:
         return _HAS_WIN32 and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None
@@ -482,7 +485,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                 return True
         # Foreground keys can land in a different window even within the same PID.
         if foreground:
-            return self._local_x11() and _linux_x11_active_window_id() != target["window_id"]
+            return (env := self._local_x11()) is not None and _linux_x11_active_window_id(env) != target["window_id"]
         return self.focused_dialog(target) is not None
 
     def dialog_returned(self, child: dict[str, int], parent: dict[str, int]) -> bool:
@@ -491,14 +494,14 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             return (child["pid"] == parent["pid"] and not win32gui.IsWindow(child["window_id"])
                     and win32gui.IsWindowEnabled(parent["window_id"]) and win32gui.IsWindowVisible(parent["window_id"])
                     and _win_active(parent) == parent["window_id"])
-        if (not self._local_x11() or child["pid"] != parent["pid"]
-                or _linux_x11_active_window_id() != parent["window_id"]):
+        if ((env := self._local_x11()) is None or child["pid"] != parent["pid"]
+                or _linux_x11_active_window_id(env) != parent["window_id"]):
             return False
         try:
-            clients = _x11_probe("xprop", "-root", "_NET_CLIENT_LIST")
+            clients = _x11_probe(env, "xprop", "-root", "_NET_CLIENT_LIST")
             ids = {int(w, 16) for w in re.findall(r"0x[0-9a-fA-F]+", clients)}
             return (parent["window_id"] in ids and child["window_id"] not in ids
-                    and int(_x11_probe("xdotool", "getwindowfocus")) == parent["window_id"])
+                    and int(_x11_probe(env, "xdotool", "getwindowfocus")) == parent["window_id"])
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
 
@@ -506,19 +509,19 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         """Return only a local, keyboard-focused direct transient of this exact window."""
         if self._local_windows():
             return _win_dialog(target)
-        if not self._local_x11():
+        if (env := self._local_x11()) is None:
             return None
-        child = _linux_x11_active_window_id()
+        child = _linux_x11_active_window_id(env)
         if not child or child == target["window_id"]:
             return None
 
         try:
-            props = _x11_probe("xprop", "-id", str(child), "WM_TRANSIENT_FOR", "_NET_WM_PID")
+            props = _x11_probe(env, "xprop", "-id", str(child), "WM_TRANSIENT_FOR", "_NET_WM_PID")
             parent = re.fullmatch(r"WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)\n"
                                   r"_NET_WM_PID\(CARDINAL\) = ([0-9]+)\n?", props)
             # getwindowfocus resolves a toolkit's focus proxy to its WM_CLASS ancestor.
             if (parent and int(parent[1], 16) == target["window_id"] and int(parent[2]) == target["pid"]
-                    and int(_x11_probe("xdotool", "getwindowfocus")) == child):
+                    and int(_x11_probe(env, "xdotool", "getwindowfocus")) == child):
                 return {"pid": target["pid"], "window_id": child}
         except (OSError, ValueError, subprocess.SubprocessError):
             return None

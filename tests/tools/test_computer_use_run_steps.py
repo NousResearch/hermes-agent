@@ -7,6 +7,13 @@ from bots.desktop import lease
 from tools.computer_use import tool
 
 
+def test_stopped_step_retains_partial_delivery_counts():
+    counts = {"delivered_chars": 3, "requested_chars": 5}
+    result = {"ok": False, "action": "type_text", "code": "type_text_incomplete", "meta": counts}
+    assert tool._step_receipt(result)["meta"] == counts
+    assert "meta" not in tool._step_receipt({"ok": True, "action": "type_text", "meta": counts})
+
+
 def test_batch_refuses_per_step_targeting_delivery_and_blocked_input():
     refused = {
         "foreground step": [{"action": "type", "text": "x", "delivery_mode": "foreground"}],

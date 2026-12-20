@@ -133,3 +133,69 @@ def test_selection_is_scoped_and_preserves_worker_and_deny_boundaries(legacy, tm
     with delegated_child_context():
         assert not _names(["kanban"])
     assert "kanban_complete" in _names(["file"])
+
+
+def test_kanban_deferral_keeps_worker_tools_direct_without_extending_scope(tmp_path, monkeypatch):
+    """#156320: chat opt-in must not cost a claimed worker its direct handoff tools."""
+    from agent.delegation_context import delegated_child_context, non_dispatcher_owned_context
+    from hermes_cli.config import save_config
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.calls import handle_function_call
+    from tools.schemas import get_tool_definitions
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    selection = ["kanban", "file"]
+    defer = ["kanban_complete", "kanban_block", "kanban_heartbeat", "kanban_list", "read_file"]
+
+    def names(**scope):
+        return {row["function"]["name"] for row in get_tool_definitions(selection, quiet_mode=True, **scope)}
+
+    def call(name, args, **scope):
+        return json.loads(handle_function_call(name, args, enabled_toolsets=selection, **scope))
+
+    def use_bridge(name, arguments=None, **scope):
+        return call("tool_call", {"calls": [{"name": name, "arguments": arguments or {}}]}, **scope)
+
+    save_config({"tools": {"tool_search": {"defer": []}}})
+    chat_control = names()
+    assert set(defer) <= chat_control
+    save_config({"tools": {"tool_search": {"defer": defer}}})
+    chat = names()
+    assert chat == (chat_control - set(defer)) | {"tool_search", "tool_describe", "tool_call"}
+    assert "kanban_list" in call("tool_search", {"queries": ["kanban_list"]})["tools"]
+    assert "kanban_list" in call("tool_describe", {"names": ["kanban_list"]})["tools"]
+    created = call("kanban_create", {"title": "deferral probe", "assignee": "default"})
+    assert created.get("ok"), created
+    listed = use_bridge("kanban_list")
+    assert [task["id"] for task in listed["tasks"]] == [created["task_id"]], listed
+
+    token = set_hermes_home_override(tmp_path / "profiles" / "observer")
+    try:
+        assert "kanban_complete" in names()
+    finally:
+        reset_hermes_home_override(token)
+    assert names() == chat
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_worker")
+    worker = names()
+    assert {"kanban_complete", "kanban_block", "kanban_heartbeat"} <= worker
+    assert {"kanban_list", "kanban_unblock", "read_file"}.isdisjoint(worker)
+    search = call("tool_search", {"queries": ["kanban_complete", "read_file", "kanban_list"]})
+    assert search["results"][0]["loaded"] == ["kanban_complete"]
+    assert "read_file" in search["tools"] and "kanban_list" not in search["tools"]
+    described = call("tool_describe", {"names": ["kanban_complete", "kanban_list", "read_file"]})
+    assert set(described["tools"]) == {"read_file"}
+    assert "Call it directly" in described["errors"]["kanban_complete"]
+    assert "not available" in described["errors"]["kanban_list"]
+    assert "Call it directly" in use_bridge("kanban_complete", {"summary": "wrong door"})["error"]
+
+    with non_dispatcher_owned_context():
+        assert names() == chat
+    with delegated_child_context():
+        assert not any(name.startswith("kanban_") for name in names())
+        assert "not available" in use_bridge("kanban_complete")["error"]
+    disabled = {"disabled_toolsets": ["kanban"]}
+    assert not any(name.startswith("kanban_") for name in names(**disabled))
+    assert "not available" in use_bridge("kanban_complete", **disabled)["error"]
+    assert names() == worker

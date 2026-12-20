@@ -22,6 +22,20 @@ describe('PaneTab close gestures', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('middle-click close cancels the release default so no primary-selection paste hits the composer', () => {
+    const onClose = vi.fn()
+    render(
+      <PaneTab onClose={onClose}>
+        <PaneTabLabel>tab</PaneTabLabel>
+      </PaneTab>
+    )
+
+    const tab = screen.getByText('tab')
+    fireEvent.pointerDown(tab, { button: 1 })
+    expect(fireEvent.pointerUp(tab, { button: 1 })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('⌘-click preempts the shell drag/activate pointerdown handler', () => {
     const onClose = vi.fn()
     const onPointerDown = vi.fn()

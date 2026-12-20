@@ -28,6 +28,7 @@ pub mod approval;
 pub mod boundary;
 pub mod connector_effects;
 pub mod environment;
+pub mod expired_rules;
 pub mod outbound_safety;
 pub mod pairing;
 pub mod path;

@@ -127,7 +127,8 @@ def aux_probe_mode():
 
 from agent.credential_pool import _declared_alias_owner, _runtime_owner, load_pool, runtime_pool_owner
 from agent.credential_pool_model_cooldowns import pool_failure_reason
-from agent.credential_pool_plugin import external_process_client_credentials, main_pool_row
+from agent.credential_pool.runtime import PoolRouteRefused
+from agent.credential_pool_plugin import aux_pool_key, external_process_client_credentials, main_pool_row, pool_row_key
 from agent.custom_entry_pool import builtin_pool_address, custom_header_name, entry_scoped_pool, pool_for_aux_provider, runtime_header_name
 from agent.message_metadata import data_use_requirement, without_data_use
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
@@ -2094,12 +2095,10 @@ def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
         model = _get_aux_model_for_provider(provider_id) or None
         if model is None:
             continue  # skip provider if we don't know a valid aux model
-        pool_present, entry = _select_pool_entry(provider_id, model)
-        if pool_present:
-            api_key = _pool_runtime_api_key(entry)
+        pool_present, api_key, raw_base_url = pool_row_key(provider_id, model, default=pconfig.inference_base_url)
+        if pool_present:  # a hooked row's key only through the producer, where its route goes (#154360)
             if not api_key:
                 continue
-            raw_base_url = _pool_runtime_base_url(entry, pconfig.inference_base_url) or pconfig.inference_base_url
             via = " via pool"
         else:
             creds = resolve_api_key_provider_credentials(provider_id)
@@ -5777,13 +5776,10 @@ def _get_cached_client(
     # and retry an exhausted key. A custom entry peeks only its rows bound to the address called.
     effective_api_key = api_key
     if not separate and not effective_api_key and _normalize_aux_provider(provider) != "anthropic":  # it picks its own (#154242)
-        from hermes_cli.runtime_provider import choose_pool_key
-        _pool = pool_for_aux_provider(provider, owner, lambda k: _load_pool_with_credentials(k, " (peek)"), base_url)
-        with contextlib.suppress(Exception):  # an unreadable pool leaves the resolver's own key, as before
-            if (_row := main_pool_row(provider, runtime, _pool)) is not None:  # the main turn's row, as the cache key
-                effective_api_key = _pool_runtime_api_key(_row) or api_key
-            elif (_pk := choose_pool_key(_pool, provider, model=_normalize_resolved_model(model, provider) if model else None, mode="peek")):
-                effective_api_key = _pk.api_key.strip() or api_key
+        try:  # the main turn's row (the cache key), else the pool's pick; an unreadable pool leaves the resolver's own
+            effective_api_key, base_url = aux_pool_key(provider, runtime, owner, model, base_url, api_key)
+        except PoolRouteRefused:  # a hooked row's key may not go here, nor any other credential (#154360)
+            return None, model
     client, default_model = resolve_provider_client(
         provider, build_model, async_mode, explicit_base_url=base_url, explicit_api_key=effective_api_key,
         api_mode=api_mode, main_runtime=runtime, is_vision=is_vision, task=task,

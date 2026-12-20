@@ -113,6 +113,8 @@ def raise_remote(error: dict[str, Any]) -> None:
 class Record(dict):
     """A dataclass that crossed the boundary: item AND attribute access, like the original fields."""
 
+    wire_type: str
+
     def __getattr__(self, name: str) -> Any:
         try:
             return self[name]
@@ -193,7 +195,9 @@ def decode(value: Any, resolve: Optional[Callable[[dict], Any]] = None) -> Any:
     if set(value) == {_PLAIN_DICT} and isinstance(value[_PLAIN_DICT], dict):
         return {k: decode(v, resolve) for k, v in value[_PLAIN_DICT].items()}
     if "__record__" in value:
-        return Record(decode(value.get("fields") or {}, resolve))
+        record = Record(decode(value.get("fields") or {}, resolve))
+        record.wire_type = str(value["__record__"])
+        return record
     if "__bytes__" in value:
         return base64.b64decode(value["__bytes__"])
     if "__opaque__" in value:
@@ -213,7 +217,14 @@ def restore(value: Any, hint: Any) -> Any:
     origin = typing.get_origin(hint)
     if origin in (typing.Union, types.UnionType):
         arms = [arm for arm in typing.get_args(hint) if arm is not type(None)]
-        return restore(value, arms[0]) if len(arms) == 1 else value
+        if len(arms) == 1:
+            return restore(value, arms[0])
+        if isinstance(value, Record):
+            # A wire record can select an unambiguous dataclass arm. Never infer one from a plain map.
+            dataclass_arms = [arm for arm in arms if isinstance(arm, type) and dataclasses.is_dataclass(arm)]
+            if len(dataclass_arms) == 1:
+                return restore(value, dataclass_arms[0])
+        return value
     if origin is not None:
         return _restore_container(value, origin, typing.get_args(hint))
     if not isinstance(hint, type) or isinstance(value, hint):

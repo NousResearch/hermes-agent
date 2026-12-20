@@ -352,7 +352,9 @@ meaning says otherwise.
 | `ambient_credentials` | Credentials are ambient: never auto-detected; aux fallback skips unless configured | `False` |
 | `resolve_api_key_secret()` | Provider-owned `(runtime_api_key, source)` | `None` (env/pool ladder) |
 | `runtime_base_url()` | Base URL derived from the credential | `None` (bundled profile, then env or default) |
-| `prepare_pool_entry()` | Turns the selected pool row's secret into the runtime key | the secret as-is |
+| `credential_pool_base_urls` | Keyword-only `tuple[str, ...]` of exact HTTPS origins a derived pool credential may name | `()` |
+| `prepare_pool_entry(entry, api_key)` | Derives the key a request sends from the selected row's stored secret: a string, or `PoolRuntimeCredential(api_key, base_url=None)`; see [Derived pool credentials](#derived-pool-credentials) | the secret as-is |
+| `refresh_pool_runtime_credentials(entry, *, reason)` | Renews the derived credential of the row whose main request failed (`unauthorized` or `stale`) | `None` (decline) |
 | `seed_pool_credentials(suppressed_sources, explicitly_configured)` | Pool rows `{source, access_token, base_url, label}` the provider seeds itself, skipping sources in `suppressed_sources` (plain values, so it works under `plugins.isolation: host`); overriding it replaces generic env seeding (return `[]` for none) | not overridden = generic env seeding |
 | `remove_credential_source()` | `hermes auth remove`: `(sources_to_suppress, hints)` | `None` (generic removal) |
 | `refresh_runtime_credentials()` | Re-mints `(api_key, base_url)` on `unauthorized` \| `stale` \| `auxiliary_unauthorized`; error path only | `None` |
@@ -412,6 +414,56 @@ output budget.
 | `agent.reasoning_effort.gemini_thinking_config(model, reasoning_config)` | Native camelCase `thinkingConfig` for a Hermes reasoning config (`{"enabled": False}` gives the lowest level the model allows, with thoughts hidden; `xhigh` and above reach `xhigh` on the models that take it), or `None` for a non-Gemini model or no reasoning config. |
 | `agent.reasoning_effort.clamp_effort(effort, supported, overrides=None)` | Clamps an effort onto a declared level tuple: unchanged when supported, else the nearest weaker level (the weakest one when nothing is weaker). |
 | `agent.reasoning_effort.bare_gemini_model_id(model)` | The model id the native Gemini client sends (`gemini/` and `google/` prefixes stripped). `gemini_thinking_config` already applies it; it imports no HTTP stack. |
+
+## Derived pool credentials
+
+When your provider exchanges a stored login for a short-lived key, return
+`PoolRuntimeCredential(api_key, base_url=None)` (from `providers.base`) from
+`prepare_pool_entry(entry, api_key)`. Hermes keeps the pair in memory for the process and never
+writes it over the stored login, so the login stays available for renewal. `entry` is a copy of the
+row and `api_key` its stored secret: edits to `entry` are discarded. A string return keeps working:
+the main session sends it to the endpoint the hook set on its copy, and auxiliary tasks without
+their own `base_url` now do the same. The main session now sends the returned key even when your
+hook leaves the row unchanged; it used to send the row's stored secret unless the hook also wrote
+the key onto the row. Neither result is saved, and a hook that raises sends nothing.
+
+`base_url=None` keeps the row's endpoint. To name another endpoint, list it, and the row's own
+endpoint, in the keyword-only `credential_pool_base_urls` tuple as exact HTTPS origins, for example
+`("https://api.example.com", "https://business.example.com")`. A named endpoint must match an entry
+exactly: no trailing slash, path, query, userinfo or non-default port. Hermes sends the derived key
+only to its pair's endpoint, inside those origins, whether for the main session, an auxiliary task,
+a fallback or voice route, or the setup flow. A `model.base_url` or `auxiliary.<task>.base_url` relay
+outside them, a named endpoint outside them, or a hook error sends nothing. Once you list endpoints,
+a hook that returns no key sends nothing too. Hermes does not fall back to the stored login or to an
+ambient key.
+
+If your rows need preparation, also implement `resolve_api_key_secret()`. Otherwise Hermes's generic
+API-key lookup reads a row's stored secret and sends it unprepared. That lookup answers when none of
+your rows is in rotation, when a hook that lists no endpoints returns no key or its row is signed in
+again while it runs (unless another session already prepared the new login: that result is used),
+for an explicit `--base-url` without a key, and for model catalogs. In your provider's own pool, a
+fallback or voice route bound to an endpoint sends nothing, where it used to fall back to that
+lookup, when none of your rows in rotation serves the endpoint or the row serving it yields no key,
+unless you implement `resolve_api_key_secret()`, which answers there as before. An alias that holds
+another account in its own pool never asks that lookup or your resolver. When none of its rows
+serves the endpoint, or the serving row's string hook returns no key, its own order answers as
+before: a `providers:` entry that owns the endpoint, else that account's saved key, which is no pool
+row's secret. Any other refusal of its serving row sends nothing.
+
+When a main request carrying the derived key fails with 401 (`reason="unauthorized"`), or with an
+error your `is_stale_credential_error` recognizes (`reason="stale"`, with or without
+`refresh_runtime_credentials`), Hermes calls `refresh_pool_runtime_credentials(entry, *, reason)` for
+that request's row only. Return a new `PoolRuntimeCredential`, or `None` to decline: a declined 401
+benches that row, a declined stale repair benches nothing, and neither falls back to
+`refresh_runtime_credentials`. A row signed in again since the request is prepared from its new login
+instead, and benched only if that fails. Each 401 recovery (a renewal, a route another session
+installed, a new login) counts toward the row's auth episode as an OAuth refresh does: a 401 that
+keeps failing benches its row after two recoveries, a new login resets that count for the row, and a
+served response ends the episode; an entitlement 403 does not renew or bench the row. Sessions
+that prepare or renew the same row at once all use the result installed first, also when the row was
+signed in again meanwhile and another session already prepared the new login. Under
+`plugins.isolation: host` both results keep their type across the host boundary; return the
+dataclass, not a dictionary with the same keys.
 
 ## Account usage
 
@@ -758,7 +810,7 @@ register_provider(ProviderProfile(name="example-oauth", auth_type="oauth_externa
 | Contract | |
 |---|---|
 | `classify_api_error(error, *, status_code, error_code, message, body, model)` | Consulted by `agent.error_classifier.classify_api_error` for failures of **this provider only**, after any generic `transform_api_error_classification` hooks and before the built-in pipeline. `message` is the lower-cased error text, `body` the parsed JSON body (may be empty). Return `{"reason": <FailoverReason name>}` plus optional `retryable` / `should_compress` / `should_rotate_credential` / `should_fallback` / `error_context` to override (for terminal reasons — billing, auth, model_not_found … — `should_fallback: True` implies `retryable: False` unless you set it, because the fallback chain only runs for non-retryable verdicts; rate-limit reasons keep the built-in retry-then-fallback shape); `None` (or an unknown reason) leaves the built-in verdict. Exceptions are swallowed and logged at DEBUG. The verdict drives the same recovery as for built-ins — e.g. `billing` benches the credential for the billing TTL instead of the transient 403 cooldown. |
-| 401 on a plugin credential | Handled by the credential pool, no core edit: the failing pooled row is refreshed through `refresh_credential` once per attempt (capped at two refreshes per row per session), the client is rebuilt with the rotated token and the request retried. A `None`/empty return or an exception benches the row — the request then rotates or falls to the generic "sign in again: `hermes auth add <name>`" copy, never to a built-in provider's guidance. |
+| 401 on a plugin credential | A derived key renews through `refresh_pool_runtime_credentials` for the failed request's row ([Derived pool credentials](#derived-pool-credentials)). Otherwise handled by the credential pool, no core edit: the failing pooled row is refreshed through `refresh_credential` once per attempt (capped at two refreshes per row per session), the client is rebuilt with the rotated token and the request retried. A `None`/empty return or an exception benches the row — the request then rotates or falls to the generic "sign in again: `hermes auth add <name>`" copy, never to a built-in provider's guidance. |
 | Auxiliary calls | An `oauth_external` / `oauth_device_code` plugin that ships `create_client` serves auxiliary tasks on its pooled row (an expiring row is rotated first); auxiliary 401s take the same pool refresh (`try_refresh_current` → `refresh_credential`). |
 
 Recovery that remains name-keyed in core is behaviour with no safe generic shape (a provider-specific

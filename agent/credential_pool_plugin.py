@@ -130,6 +130,53 @@ def main_pool_row(provider: str, main_runtime: Optional[Mapping[str, Any]], pool
         pool, (main_runtime or {}).get("api_key"), model)
 
 
+def aux_pool_key(provider: str, main_runtime: Any, owner: str, model: Optional[str], base_url: Optional[str],
+                 api_key: Any) -> tuple[Any, Optional[str]]:
+    """The key an auxiliary client takes from ``owner``'s pool and where it sends it: the main turn's row,
+    else the pool's own pick. A hooked provider's row goes only through the producer, where its route goes
+    (``pool_send``); ``PoolRouteRefused`` when nothing may be sent: no client is built (#154360)."""
+    from agent import auxiliary_client as aux
+    from agent.credential_pool.runtime import PoolRouteRefused, hooked, pool_send
+    from agent.custom_entry_pool import pool_for_aux_provider
+    from hermes_cli.runtime_provider import choose_pool_key
+    pool = pool_for_aux_provider(provider, owner, lambda key: aux._load_pool_with_credentials(key, " (peek)"), base_url)
+    try:
+        row = main_pool_row(provider, main_runtime, pool)
+        if row is not None and not hooked(provider):  # the main turn's row, as the cache key
+            return aux._pool_runtime_api_key(row) or api_key, base_url
+        model = aux._normalize_resolved_model(model, provider) if model else None
+        if hooked(provider):
+            sent = pool_send(provider, pool, url=base_url, model=model, mode="choose" if row else "peek",
+                             prefer=getattr(row, "id", None))
+            return (sent.key, sent.base_url) if sent is not None else (api_key, base_url)
+        if (picked := choose_pool_key(pool, provider, model=model, mode="peek")) is not None:
+            return picked.api_key.strip() or api_key, base_url
+    except PoolRouteRefused:
+        raise
+    except Exception:  # health: allow BLE001 -- an unreadable pool leaves the resolver's own key, as before
+        logger.debug("Auxiliary client: could not read the %s pool", provider)
+    return api_key, base_url
+
+
+def pool_row_key(provider: str, model: Optional[str] = None, url: Optional[str] = None, *,
+                 default: str = "") -> tuple[bool, str, str]:
+    """``(pool_present, key, base_url)`` a send of ``provider``'s selected pool row uses (``url``: the caller's
+    endpoint). A hooked provider's row comes only through the producer, where its route goes (``pool_send``; no
+    key when nothing may be sent); any other is read as stored (``runtime_api_key`` / ``runtime_base_url``)."""
+    from agent import auxiliary_client as aux
+    from agent.credential_pool.runtime import PoolRouteRefused, hooked, pool_send
+    if not hooked(provider):
+        present, entry = aux._select_pool_entry(provider, model)
+        return present, aux._pool_runtime_api_key(entry), url or aux._pool_runtime_base_url(entry, default) or default
+    if (pool := aux._load_pool_with_credentials(provider)) is None:
+        return False, "", url or default
+    try:
+        sent = pool_send(provider, pool, url=url, model=aux._normalize_resolved_model(model, provider) if model else None)
+    except PoolRouteRefused:
+        sent = None
+    return True, sent.key if sent is not None else "", (sent.base_url if sent is not None else url) or default
+
+
 def runtime_row(pool: CredentialPool, api_key: Any, model: Optional[str] = None) -> Optional[PooledCredential]:
     """The row of *pool* still in rotation that sends *api_key* (the main runtime's key), else None. With *model*, a
     cooldown for another model leaves the row in rotation; without one, any active rate window takes it out."""

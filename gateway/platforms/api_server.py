@@ -242,7 +242,7 @@ _REQUEST_OPTION_MISSING = object()
 # vocabulary clamping happens downstream in agent.reasoning_effort.
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"})
 _RUNTIME_AGENT_OVERRIDE_KEYS = (
-    "api_key", "base_url", "provider", "api_mode", "command", "args", "credential_pool",
+    "api_key", "base_url", "provider", "api_mode", "command", "args", "credential_pool", "credential_route",
     "capabilities", "request_overrides")
 
 
@@ -279,13 +279,13 @@ def _resolve_request_runtime_agent_kwargs(provider: str, target_model: Optional[
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
-    return {
+    from hermes_cli.route_identity import carry_credential_route
+    return carry_credential_route(runtime, {  # the key's route travels with it (#154360)
         **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode", "command")},
-        "args": list(runtime.get("args") or []),
-        "credential_pool": runtime.get("credential_pool"),
+        "args": list(runtime.get("args") or []), "credential_pool": runtime.get("credential_pool"),
         # The selected provider's own: a selected turn no longer inherits the default's.
         "capabilities": dict(runtime.get("capabilities") or {}),
-        "request_overrides": dict(runtime.get("request_overrides") or {})}
+        "request_overrides": dict(runtime.get("request_overrides") or {})})
 
 
 def _request_relay_metadata(body: Any) -> dict[str, Any]:

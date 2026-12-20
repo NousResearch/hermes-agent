@@ -736,7 +736,7 @@ def recover_after_classification(
     from agent.turn_api_error import recover_with_pool_unless_declined
     recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
         agent, classified, _retry.has_retried_429, status_code=status_code,
-        error_context=_pool_error_context(agent, classified, error_context))
+        error_context=_pool_error_context(agent, classified, error_context), api_error=api_error)
     if recovered_with_pool:
         return True, recovered_with_pool
 

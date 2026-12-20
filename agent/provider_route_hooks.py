@@ -32,8 +32,9 @@ _MISSING = object()
 _WARNED: set[tuple] = set()
 
 
-def _overrides(profile: Any, hook: str) -> bool:
-    return getattr(type(profile), hook, None) is not getattr(ProviderProfile, hook)
+def overrides_hook(profile: Any, hook: str) -> bool:
+    """Whether *profile* (None: no profile) replaces the base ``ProviderProfile`` implementation of *hook*."""
+    return profile is not None and getattr(type(profile), hook, None) is not getattr(ProviderProfile, hook)
 
 
 def route_profiles(hook: str, provider: str = "", base_url: str = "") -> list[Any]:
@@ -41,9 +42,9 @@ def route_profiles(hook: str, provider: str = "", base_url: str = "") -> list[An
     from providers import get_provider_profile, profile_for_host
 
     named = get_provider_profile(provider) if provider else None
-    ordered = [named] if named is not None and _overrides(named, hook) else []
+    ordered = [named] if overrides_hook(named, hook) else []
     hosted = profile_for_host(base_url) if base_url else None
-    if hosted is not None and hosted is not named and _overrides(hosted, hook):
+    if hosted is not None and hosted is not named and overrides_hook(hosted, hook):
         ordered.append(hosted)
     return ordered
 

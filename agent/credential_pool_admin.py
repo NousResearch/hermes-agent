@@ -77,6 +77,8 @@ class CredentialPoolAdminMixin:
             removed = self._entries.pop(index - 1)
             self._entries = [replace(e, priority=p) for p, e in enumerate(self._entries)]
             self._persist(removed_ids=[removed.id], preserve_disk_order=False)
+            from agent.credential_pool.runtime import retire_routes
+            retire_routes(getattr(self, "provider", ""), [removed.id])  # a recreated row never inherits its derived key
             if self._current_id == removed.id:
                 self._current_id = None
             return removed

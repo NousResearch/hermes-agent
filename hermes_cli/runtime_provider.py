@@ -712,7 +712,7 @@ _POOL_ENTRY_SIMPLE_MODES: dict[str, tuple] = {
 }
 
 
-def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_url) -> tuple:
+def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_url, *, api_key: Optional[str] = None) -> tuple:
     """(api_mode, base_url) for a pool entry of ``provider``."""
     if provider == "actual" and str(getattr(entry, "source", "")).startswith("env:"):
         base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
@@ -742,8 +742,8 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
     if provider == "nous":
         return nous_api_mode(effective_model), (_nous_inference_env_override() or "") or base_url
     if _per_model_profile(provider) is not None:
-        api_mode = _profile_runtime_api_mode(provider, model_cfg, getattr(entry, "runtime_api_key", ""),
-                                             target_model=effective_model)
+        key = api_key if api_key is not None else getattr(entry, "runtime_api_key", "")
+        api_mode = _profile_runtime_api_mode(provider, model_cfg, key, target_model=effective_model)
         return api_mode, base_url or PROVIDER_REGISTRY[provider].inference_base_url
     if provider == "azure-foundry":
         api_mode = "chat_completions"
@@ -762,16 +762,29 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
 
 def _resolve_runtime_from_pool_entry(*, provider: str, entry: PooledCredential, requested_provider: str,
                                      model_cfg: Optional[dict[str, Any]] = None, pool: Optional[CredentialPool] = None,
-                                     target_model: Optional[str] = None) -> dict[str, Any]:
+                                     target_model: Optional[str] = None, route: Optional[CredentialRoute] = None) -> dict[str, Any]:
     model_cfg = model_cfg or _get_model_config()
+    route_key = route.key if route is not None else _pool_entry_api_key(entry)
+    route_url = (route.base_url if route is not None else _pool_entry_base_url(entry)).rstrip("/")
     api_mode, base_url = _pool_entry_mode_and_url(provider, entry, model_cfg, _effective_model(model_cfg, target_model),
-                                                  _pool_entry_base_url(entry).rstrip("/"))
+                                                  route_url, api_key=route_key)
+    if route is not None and route.provenance == "pool_derived":  # never past an operator relay, nor around it (#154360)
+        from agent.credential_pool.runtime import derived_url
+        base_url = derived_url(route, provider, model_cfg=model_cfg)
     declared, entry_key = _owned_url_credential(base_url, model_cfg, provider)
     base_url = _finalize_base_url(provider, api_mode, base_url)
     if declared:  # the URL's owner supplies the key; the built-in's pool rows are another account's
         return _runtime(provider, api_mode, base_url, entry_key, source="config:providers", requested_provider=requested_provider)
-    return _runtime(provider, api_mode, base_url, _pool_entry_api_key(entry), source=getattr(entry, "source", "pool"),
-                    credential_pool=pool, requested_provider=requested_provider)
+    return _runtime(provider, api_mode, base_url, route_key, source=getattr(entry, "source", "pool"),
+                    requested_provider=requested_provider, **_pool_extra(pool, route))
+
+
+def _pool_extra(pool: Optional[CredentialPool], route: Optional[CredentialRoute]) -> dict[str, Any]:
+    """A pool-bound runtime's pool and, for a derived key, its route."""
+    extra: dict[str, Any] = {"credential_pool": pool}
+    if route is not None and route.provenance == "pool_derived":
+        extra["credential_route"] = route
+    return extra
 
 
 def _owned_url_credential(base_url: str, model_cfg: dict[str, Any], provider: str) -> tuple[bool, Any]:
@@ -823,18 +836,19 @@ class PoolKey:
     pool: CredentialPool
     entry: PooledCredential
     api_key: str
+    route: Optional[CredentialRoute] = None  # the key's route: where it may go (credential_pool.runtime)
 
 
 def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Optional[str] = None,
                     endpoint_url: Optional[str] = None, as_called: Any = None,
-                    mode: str = "select", prefer: Optional[str] = None) -> Optional[PoolKey]:
+                    mode: str = "select", prefer: Optional[str] = None, fail_closed: bool = False) -> Optional[PoolKey]:
     """The key ``pool`` serves for ``provider``, taken the way a direct pick of the provider takes it:
     the pool's choice among the entries for ``endpoint_url`` (compared through ``as_called``, see
     ``credential_pool_selection.AsCalled``), the provider profile's preparation of its secret, and a
     usable-secret check. ``mode``: ``select`` counts and rotates as the pick is made; ``choose`` makes
     the same pick without touching the pool (the caller ``pool.commit``s it once the key is sent), and
     takes the entry id ``prefer`` while it qualifies; ``peek`` reads the entry the pool is already on.
-    None when no entry qualifies."""
+    None when no entry qualifies; a refused derived credential raises with ``fail_closed``."""
     if pool is None or not pool.has_credentials():
         return None
     model = model or None
@@ -851,11 +865,16 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     if provider == "nous":
         if mode == "select":  # a refresh writes the pool; the read-only modes leave it alone
             entry, api_key = _refresh_nous_pool_entry(pool, entry, api_key)
-    else:
-        from providers import get_provider_profile
-        if (profile := get_provider_profile(provider)) is not None:
-            api_key = profile.prepare_pool_entry(entry, api_key)
-    return PoolKey(pool, entry, api_key) if has_usable_secret(api_key) else None
+        return PoolKey(pool, entry, api_key) if has_usable_secret(api_key) else None
+    from agent.credential_pool.runtime import PoolRouteRefused, prepare_route, route_row
+    from providers import get_provider_profile
+    try:  # the one producer: a hook sees a copy of the row and its durable grant (#154360)
+        route = prepare_route(entry, provider=provider, pool=pool, profile=get_provider_profile(provider))
+    except PoolRouteRefused:
+        if fail_closed:
+            raise
+        return None
+    return PoolKey(pool, route_row(pool, entry, route), route.key, route) if route is not None and has_usable_secret(route.key) else None
 
 
 class PoolChoice:
@@ -868,6 +887,7 @@ class PoolChoice:
 
     def __init__(self, model: Optional[str] = None, main_runtime: Optional[dict[str, Any]] = None):
         self.model, self.picked, self._endpoint_url, self._main_runtime = model or None, None, None, main_runtime
+        self.sent_url: Optional[str] = None  # where a hooked row's chosen key goes (credential_pool.runtime.pool_send)
 
     @property
     def pool(self) -> Optional[CredentialPool]:
@@ -876,8 +896,13 @@ class PoolChoice:
     def choose(self, route: CredentialRoute, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
         """The entry of the pool ``route`` owns (``credential_route``) that a direct pick would send to
         ``endpoint_url``; recovery after a 429 matches against the same owner. The provider's own key
-        resolver wins on its own pool and is never probed for a spelling with a pool of its own."""
+        resolver wins on its own pool and is never probed for a spelling with a pool of its own. A hooked
+        row comes only from the producer, for where its route goes (``sent_url``); ``PoolRouteRefused``
+        when nothing may be sent (#154360). A separate account whose rows yield no key for ``endpoint_url`` (none
+        serves it, or the serving row's string hook returns none) gets None: its own ladder answers there
+        (``separate_account_key``), as before; any other refusal of its serving row still raises."""
         from agent.auxiliary_client import _normalize_resolved_model, _to_openai_base_url
+        from agent.credential_pool.runtime import hooked, pool_send
         from agent.credential_pool_plugin import main_pool_row
         from providers import get_provider_profile
         provider = route.provider
@@ -893,8 +918,14 @@ class PoolChoice:
             return None
         self.model = _normalize_resolved_model(model or self.model, provider)  # the model recovery benches under
         main_row = main_pool_row(provider, self._main_runtime, pool, self.model)  # while it may serve that model
-        self.picked = choose_pool_key(pool, provider, model=self.model, endpoint_url=endpoint_url,
-                                      as_called=_to_openai_base_url, mode="choose", prefer=getattr(main_row, "id", None))
+        if hooked(provider):  # the same pick among the rows serving endpoint_url (#68237), through the producer
+            sent = pool_send(provider, pool, url=endpoint_url or None, model=self.model, mode="choose",
+                             prefer=getattr(main_row, "id", None), endpoint_url=endpoint_url, as_called=_to_openai_base_url,
+                             own_fallback=route.separate)  # a separate account's own ladder, as before (#160726)
+            self.picked, self.sent_url = (sent.picked, sent.base_url) if sent else (None, None)
+        else:
+            self.picked = choose_pool_key(pool, provider, model=self.model, endpoint_url=endpoint_url,
+                                          as_called=_to_openai_base_url, mode="choose", prefer=getattr(main_row, "id", None))
         self._endpoint_url = endpoint_url
         return self.picked
 
@@ -951,7 +982,7 @@ def separate_account_key(route: CredentialRoute, url: str, choice: Optional[Pool
     url = _endpoint_as_called(route.provider, url)
     picked = choice.choose(route, model, url) if choice is not None else None
     if picked is not None:
-        return picked.api_key, f"credential_pool:{route.owner}", url, picked
+        return picked.api_key, f"credential_pool:{route.owner}", getattr(choice, "sent_url", None) or url, picked
     declared, entry_key = owned_endpoint_credential(url, route.provider)
     if declared:
         return entry_key, "config:providers", url, None
@@ -969,11 +1000,21 @@ def registry_route_key(provider: str, requested: Optional[str], pconfig: Any, re
     if api_key and url:
         return api_key, url
     route = credential_route(provider, requested, pconfig)
-    if route.separate:  # a caller's own key goes as given; else the one decision at the URL called
-        if api_key:
-            return api_key, route.base_url
-        key, _source, url, _picked = separate_account_key(route, url or route.base_url, choice, model)
-        return key, url
+    from agent.credential_pool.runtime import PoolRouteRefused, hooked
+    try:
+        if route.separate:  # a caller's own key goes as given; else the one decision at the URL called
+            if api_key:
+                return api_key, route.base_url
+            key, _source, url, _picked = separate_account_key(route, url or route.base_url, choice, model)
+            return key, url
+        if not api_key and hooked(provider):  # its rows go out only through the producer, where their route goes (#154360)
+            choice = choice or PoolChoice(model)
+            if (picked := choice.choose(route, model, url)) is not None:
+                return picked.api_key, (choice.sent_url or url or provider_env_base_url(pconfig).rstrip("/")
+                                        or pconfig.inference_base_url)
+            choice = None  # no row in rotation, or the provider's own resolver answers: as before
+    except PoolRouteRefused:  # nothing may be sent: neither the stored grant nor an ambient key
+        return "", url
     creds = resolve(provider)
     url = url or str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
     picked = choice.choose(route, model, url) if choice is not None else None
@@ -1021,13 +1062,14 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
     pool = _optional_runtime_pool(owner) if should_use_pool else None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
-    picked = choose_pool_key(pool, provider, model=target_model)
+    picked = choose_pool_key(pool, provider, model=target_model, fail_closed=True)
     if picked is None:
         return None
-    pool, entry = picked.pool, picked.entry
-    if credential_pool_matches_provider(pool, owner, base_url=_pool_entry_base_url(entry)):
+    pool, entry, route = picked.pool, picked.entry, picked.route
+    entry_url = route.base_url if route is not None else _pool_entry_base_url(entry)
+    if credential_pool_matches_provider(pool, owner, base_url=entry_url):
         return _resolve_runtime_from_pool_entry(provider=provider, entry=entry, requested_provider=requested_provider,
-                                                model_cfg=model_cfg, pool=pool, target_model=target_model)
+                                                model_cfg=model_cfg, pool=pool, target_model=target_model, route=route)
     return None
 
 
@@ -1115,7 +1157,7 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
     base_url = _finalize_base_url(provider, api_mode, base_url)
     api_key = _actual_local_key(provider, api_key or "", base_url)
     return _runtime(provider, api_mode, base_url.rstrip("/"), api_key, source="explicit", requested_provider=requested_provider,
-                    **({"credential_pool": picked.pool} if picked is not None else {}))
+                    **(_pool_extra(picked.pool, picked.route) if picked is not None else {}))
 
 
 # Providers with a dedicated explicit-credential builder; everything else goes through the
@@ -1240,17 +1282,19 @@ def anthropic_foundry_pool(pool: Optional[CredentialPool], base_url: str) -> Opt
     return view
 
 
-def anthropic_foundry_key(model_cfg: Any, base_url: str, model: Optional[str] = None) -> str:
+def anthropic_foundry_key(model_cfg: Any, base_url: str, model: Optional[str] = None, *, catalog: bool = False) -> str:
     """Key for a native-anthropic client at an Azure Foundry ``base_url``; never an OAuth token (#154242):
     a pool row bound to that origin, else the ``model`` section's key/key_env when ``model`` configures
     anthropic at this very URL (another provider's inline key, or one meant for another resource,
-    stays put), else the fixed Azure env names."""
+    stays put), else the fixed Azure env names. ``catalog``: the pool key only where its route admits
+    ``base_url`` (origin and path: a tenant's key never reads another tenant's models)."""
     try:
         picked = choose_pool_key(anthropic_foundry_pool(load_pool("anthropic"), base_url), "anthropic", model=model)
     except Exception as exc:  # health: allow BLE001 -- an unreadable pool leaves the env/config key
         logger.debug("Could not read the anthropic pool for a Foundry key: %s", exc)
         picked = None
-    if picked is not None and (key := str(picked.api_key or "").strip()):
+    if picked is not None and (key := str(picked.api_key or "").strip()) and not (
+            catalog and not (picked.route and picked.route.admits(base_url))):
         return key
     cfg = model_cfg if isinstance(model_cfg, dict) else {}
     if not (_cfg_provider(cfg) == "anthropic" and _anthropic_cfg_base_url(cfg) == (base_url or "").strip().rstrip("/")):
@@ -1264,7 +1308,7 @@ def anthropic_discovery_token(api_key: Optional[str], base_url: Optional[str]) -
     if (key := str(api_key or "").strip()) or not base_url_host_matches(str(base_url or ""), "azure.com"):
         from agent.anthropic_credentials import resolve_anthropic_token
         return key or resolve_anthropic_token() or ""
-    return anthropic_foundry_key(_get_model_config(), str(base_url)) or None
+    return anthropic_foundry_key(_get_model_config(), str(base_url), catalog=True) or None
 
 
 def anthropic_catalog_route(model_cfg: dict[str, Any]) -> dict[str, Optional[str]]:
@@ -1338,7 +1382,7 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
     base_url = _finalize_base_url(provider, api_mode, base_url)
     api_key = _actual_local_key(provider, creds.get("api_key", ""), base_url)
     return _runtime(provider, api_mode, base_url, api_key, source=creds.get("source", "env"), requested_provider=requested_provider,
-                    **({"credential_pool": picked.pool} if picked is not None else {}))
+                    **(_pool_extra(picked.pool, picked.route) if picked is not None else {}))
 
 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────

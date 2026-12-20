@@ -186,7 +186,8 @@ def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_pat
     home and a cloned profile put one name into the workspace twice and every ``uv lock``
     failed with "Two workspace members are both named" (#142712). Copies that differ only in
     their install records build the same package and fold into the first; a copy whose code
-    differs stays its own member."""
+    differs joins demoted — renamed and non-package, since one venv cannot install two
+    versions of one package."""
     import sys
     import tomllib
     from pathlib import Path
@@ -223,7 +224,19 @@ def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_pat
     assert kept["project"]["name"] == "hermes-custodian-plugin"  # still buildable, not renamed
 
     (profile / "__init__.py").write_text("VALUE = 2\n", encoding="utf-8")  # the copies diverge
-    assert len(members(tmp_path / "gen2")) == 2
+    diverged = members(tmp_path / "gen2")
+    assert len(diverged) == 2
+    # uv identifies members by [project].name: the second copy cannot keep the
+    # declared name, so it joins demoted — renamed, non-package, deps intact.
+    documents = [tomllib.loads((tmp_path / "gen2" / member / "pyproject.toml").read_text(encoding="utf-8"))
+                 for member in diverged]
+    names = [document["project"]["name"] for document in documents]
+    assert len(set(names)) == 2, names
+    demoted = next(document for document in documents if document["project"]["name"] != "hermes-custodian-plugin")
+    assert demoted["project"]["name"].startswith("hermes-plugin-")
+    assert demoted["tool"]["uv"]["package"] is False
+    assert "build-system" not in demoted
+    assert demoted["project"]["dependencies"] == ["httpx"]
 
 
 # Packs every entry of the tree with its mode, as a backend packaging a root dotfile or a script
@@ -314,6 +327,10 @@ def test_buildable_copies_fold_exactly_when_their_real_builds_match(tmp_path, di
     same_build = wheel(trees[0]) == wheel(trees[1])
     assert same_build is (diverge is _diverge_install_record)
     assert (len(members) == 1) is same_build, members
+    # Diverging copies still must not put one [project].name into the workspace twice.
+    names = [tomllib.loads((tmp_path / "gen" / member / "pyproject.toml").read_text(encoding="utf-8"))["project"]["name"]
+             for member in members]
+    assert len(set(names)) == len(names), names
 
 
 def test_folding_never_loads_a_plugin_file_into_memory(tmp_path):
@@ -339,7 +356,7 @@ def test_folding_never_loads_a_plugin_file_into_memory(tmp_path):
     for trees, expected in (([solo], 1), ([twin_a, twin_b], 1)):
         tracemalloc.start()
         try:
-            kept = _fold_identical_copies({tree: tree for tree in trees}, (), None)
+            kept, _demoted = _fold_identical_copies({tree: tree for tree in trees}, (), None)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()

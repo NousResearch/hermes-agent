@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use hermes_core::{HermesResult, Message, Role, TokenUsage, ToolCall};
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
@@ -25,9 +24,11 @@ use crate::types::{
     ToolDefinition, normalized_reasoning_effort,
 };
 use crate::{
-    MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES, StreamBudget,
-    build_hardened_client, exhausted_pool_error, protocol_error, read_bounded_json,
-    read_error_body, resolve_and_pin_provider_client, transport_error, validate_provider_base_url,
+    MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES,
+    PROVIDER_STREAM_IDLE_TIMEOUT, StreamBudget, build_hardened_client,
+    build_hardened_streaming_client, exhausted_pool_error, next_chunk_with_timeout, protocol_error,
+    read_bounded_json, read_error_body, resolve_and_pin_provider_client, send_request_with_timeout,
+    transport_error, validate_provider_base_url,
 };
 
 /// A provider implementing OpenAI-compatible `/responses` JSON and SSE protocols.
@@ -37,6 +38,7 @@ pub struct OpenAiResponsesProvider {
     endpoint: String,
     allow_private: bool,
     client: Client,
+    streaming_client: Client,
     pool: Arc<CredentialPool>,
     retry: RetryConfig,
     credential_reload: Option<Arc<dyn CredentialReload>>,
@@ -63,6 +65,7 @@ impl OpenAiResponsesProvider {
             endpoint,
             allow_private,
             client: build_hardened_client()?,
+            streaming_client: build_hardened_streaming_client()?,
             pool: Arc::new(pool),
             retry,
             credential_reload: None,
@@ -127,24 +130,28 @@ impl OpenAiResponsesProvider {
         timing: &ApiAttemptTiming,
     ) -> Result<ChatResponse, ProviderError> {
         let active_credential = credential.filter(|value| !value.is_empty());
+        let streaming = body.get("stream").and_then(Value::as_bool) == Some(true);
         let (validated_url, client) = resolve_and_pin_provider_client(
             &self.endpoint,
             self.allow_private,
             active_credential.is_some(),
             &self.client,
+            &self.streaming_client,
             active_credential,
+            streaming,
         )
         .await?;
         let mut request = client.post(validated_url).json(body);
         if let Some(credential) = active_credential {
             request = request.bearer_auth(credential);
         }
-        let response = request.send().await.map_err(|error| {
+        let response = send_request_with_timeout(request, |error| {
             transport_error(
                 &format!("OpenAI Responses request failed: {}", error.without_url()),
                 active_credential,
             )
-        })?;
+        })
+        .await?;
         timing.headers();
         let status = response.status();
         if !status.is_success() {
@@ -159,7 +166,7 @@ impl OpenAiResponsesProvider {
             let err_body = read_error_body(response, active_credential, timing).await;
             return Err(status_error(status, &err_body, retry_after));
         }
-        if body.get("stream").and_then(Value::as_bool) == Some(true) {
+        if streaming {
             parse_stream(model, response, stream_tx, active_credential, timing).await
         } else {
             let value =
@@ -771,7 +778,8 @@ async fn parse_stream(
         budget: StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS),
     };
     let mut declared_event = None;
-    while let Some(item) = bytes.next().await {
+    while let Some(item) = next_chunk_with_timeout(&mut bytes, PROVIDER_STREAM_IDLE_TIMEOUT).await?
+    {
         let incoming = item.map_err(|error| {
             transport_error(
                 &format!("OpenAI Responses stream failed: {}", error.without_url()),

@@ -54,6 +54,32 @@ pub use types::{
 const PROVIDER_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const PROVIDER_TCP_KEEPALIVE: Duration = Duration::from_secs(20);
 const PROVIDER_POOL_MAX_IDLE_PER_HOST: usize = 20;
+const PROVIDER_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Hard wall-clock cap covering request construction, connection setup, and
+/// upload up to receipt of response headers.
+///
+/// Non-streaming clients apply it to the whole exchange. Streaming clients
+/// replace the whole-request bound with `PROVIDER_STREAM_IDLE_TIMEOUT` and rely
+/// on [`send_request_with_timeout`] to bound the upload/write phase.
+pub(crate) const PROVIDER_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Sanitized message surfaced when the request deadline elapses before
+/// response headers arrive.
+///
+/// Deliberately static: it never includes the URL, credentials, or request
+/// body.
+pub(crate) const PROVIDER_REQUEST_TIMEOUT_MESSAGE: &str =
+    "provider request timed out before response headers";
+
+/// Maximum quiet interval tolerated between provider stream chunks.
+///
+/// The bound resets after every received chunk, so a healthy long-lived SSE
+/// stream is never cut off by its total duration while a stalled stream fails
+/// promptly.
+pub(crate) const PROVIDER_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const PROVIDER_STREAM_IDLE_TIMEOUT_MESSAGE: &str =
+    "provider stream timed out after idle period";
 
 /// Maximum buffered bytes permitted for one newline-delimited SSE frame.
 pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
@@ -76,18 +102,34 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 static DNS_LOOKUP_SEMAPHORE: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(DNS_LOOKUP_CONCURRENCY)));
 
-fn hardened_client_builder() -> ClientBuilder {
+fn hardened_client_builder_base() -> ClientBuilder {
     hermes_security::reqwest_client_builder_with_extra_ca()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(PROVIDER_CONNECT_TIMEOUT)
         .pool_idle_timeout(PROVIDER_POOL_IDLE_TIMEOUT)
         .pool_max_idle_per_host(PROVIDER_POOL_MAX_IDLE_PER_HOST)
         .tcp_keepalive(PROVIDER_TCP_KEEPALIVE)
 }
 
-/// Build the hardened HTTP client shared by provider transports.
+fn hardened_client_builder() -> ClientBuilder {
+    hardened_client_builder_base().timeout(PROVIDER_REQUEST_TIMEOUT)
+}
+
+fn hardened_streaming_client_builder() -> ClientBuilder {
+    hardened_client_builder_base().read_timeout(PROVIDER_STREAM_IDLE_TIMEOUT)
+}
+
+fn build_client(builder: ClientBuilder) -> HermesResult<Client> {
+    builder.build().map_err(|error| {
+        HermesError::Provider(format!(
+            "failed to build hardened HTTP client: {}",
+            error.without_url()
+        ))
+    })
+}
+
+/// Build the hardened HTTP client shared by non-streaming provider transports.
 ///
 /// Redirects and ambient proxies are disabled (preserving DNS-pinning guarantees),
 /// connections time out after 30 seconds, and whole requests time out after five
@@ -96,25 +138,58 @@ fn hardened_client_builder() -> ClientBuilder {
 /// sockets retained per host. Client construction never panics; a builder failure
 /// is surfaced as [`HermesError::Provider`].
 pub(crate) fn build_hardened_client() -> HermesResult<Client> {
-    hardened_client_builder().build().map_err(|error| {
-        HermesError::Provider(format!(
-            "failed to build hardened HTTP client: {}",
-            error.without_url()
-        ))
-    })
+    build_client(hardened_client_builder())
 }
 
-pub(crate) fn build_pinned_client(url: &Url, addrs: &[SocketAddr]) -> HermesResult<Client> {
-    let mut builder = hardened_client_builder();
+/// Build the hardened HTTP client shared by streaming provider transports.
+///
+/// The connect bound stays at 30 seconds, but the whole-request timeout is
+/// replaced by [`PROVIDER_STREAM_IDLE_TIMEOUT`] applied to each socket read and
+/// reset after every received chunk. Healthy SSE streams may therefore outlive
+/// the five-minute non-streaming cap while stalled streams fail promptly.
+pub(crate) fn build_hardened_streaming_client() -> HermesResult<Client> {
+    build_client(hardened_streaming_client_builder())
+}
+
+fn build_pinned(
+    mut builder: ClientBuilder,
+    url: &Url,
+    addrs: &[SocketAddr],
+) -> HermesResult<Client> {
     if let Some(domain) = url.domain() {
         builder = builder.resolve_to_addrs(domain, addrs);
     }
-    builder.build().map_err(|error| {
-        HermesError::Provider(format!(
-            "failed to build hardened HTTP client: {}",
-            error.without_url()
-        ))
-    })
+    build_client(builder)
+}
+
+pub(crate) fn build_pinned_client(url: &Url, addrs: &[SocketAddr]) -> HermesResult<Client> {
+    build_pinned(hardened_client_builder(), url, addrs)
+}
+
+pub(crate) fn build_pinned_streaming_client(
+    url: &Url,
+    addrs: &[SocketAddr],
+) -> HermesResult<Client> {
+    build_pinned(hardened_streaming_client_builder(), url, addrs)
+}
+
+/// Send one provider request with a hard deadline on the upload/write phase.
+///
+/// The deadline covers everything up to receipt of response headers. Transport
+/// failures are handed to `map_transport` so every provider keeps its existing
+/// label and credential scrubbing; an elapsed deadline yields a static
+/// sanitized [`ProviderError::Http`] that never contains the URL, credentials,
+/// or request body.
+pub(crate) async fn send_request_with_timeout(
+    request: reqwest::RequestBuilder,
+    map_transport: impl FnOnce(reqwest::Error) -> ProviderError,
+) -> Result<reqwest::Response, ProviderError> {
+    match tokio::time::timeout(PROVIDER_REQUEST_TIMEOUT, request.send()).await {
+        Ok(result) => result.map_err(map_transport),
+        Err(_) => Err(ProviderError::Http(
+            PROVIDER_REQUEST_TIMEOUT_MESSAGE.to_owned(),
+        )),
+    }
 }
 
 pub(crate) fn is_loopback_url(url: &Url) -> bool {
@@ -271,12 +346,17 @@ where
 
 /// Resolve and validate `endpoint`, returning the validated URL and a client
 /// pinned to its resolved addresses (reusing `fallback_client` for IP literals).
+///
+/// `streaming` selects the idle-read-bounded client and its matching fallback
+/// so SSE bodies are not capped by the non-streaming whole-request timeout.
 pub(crate) async fn resolve_and_pin_provider_client(
     endpoint: &str,
     allow_private: bool,
     has_credential: bool,
     fallback_client: &Client,
+    fallback_streaming_client: &Client,
     credential: Option<&str>,
+    streaming: bool,
 ) -> Result<(Url, Client), ProviderError> {
     let parsed = Url::parse(endpoint)
         .map_err(|error| ProviderError::Ssrf(scrub_text(&error.to_string(), credential)))?;
@@ -315,8 +395,14 @@ pub(crate) async fn resolve_and_pin_provider_client(
     }
 
     let client = if validated_url.domain().is_some() {
-        build_pinned_client(&validated_url, &addrs)
-            .map_err(|error| map_resolution_error(error, endpoint, credential))?
+        let built = if streaming {
+            build_pinned_streaming_client(&validated_url, &addrs)
+        } else {
+            build_pinned_client(&validated_url, &addrs)
+        };
+        built.map_err(|error| map_resolution_error(error, endpoint, credential))?
+    } else if streaming {
+        fallback_streaming_client.clone()
     } else {
         fallback_client.clone()
     };
@@ -403,6 +489,23 @@ pub(crate) fn protocol_error(
     ))
 }
 
+/// Await the next item from a provider body stream with an idle deadline.
+///
+/// The deadline resets after every received item, so a healthy long-lived
+/// stream is never cut off by its total duration while a stream that stops
+/// producing bytes fails with a sanitized [`ProviderError::Http`] timeout.
+pub(crate) async fn next_chunk_with_timeout<S, T, E>(
+    stream: &mut S,
+    idle_timeout: Duration,
+) -> Result<Option<Result<T, E>>, ProviderError>
+where
+    S: futures_util::Stream<Item = Result<T, E>> + Unpin,
+{
+    tokio::time::timeout(idle_timeout, stream.next())
+        .await
+        .map_err(|_| ProviderError::Http(PROVIDER_STREAM_IDLE_TIMEOUT_MESSAGE.to_owned()))
+}
+
 pub(crate) async fn read_bounded_bytes(
     response: reqwest::Response,
     max_bytes: usize,
@@ -425,7 +528,9 @@ pub(crate) async fn read_bounded_bytes(
         .map_or(0, |declared| declared.min(64 * 1024));
     let mut collected = Vec::with_capacity(initial_cap);
     let mut stream = response.bytes_stream();
-    while let Some(item) = stream.next().await {
+    while let Some(item) =
+        next_chunk_with_timeout(&mut stream, PROVIDER_STREAM_IDLE_TIMEOUT).await?
+    {
         let chunk = item.map_err(|error| {
             transport_error(
                 &format!(
@@ -477,33 +582,47 @@ pub(crate) async fn read_error_body(
 ) -> String {
     let mut collected = Vec::new();
     let mut stream = response.bytes_stream();
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(chunk) => {
-                if !chunk.is_empty() {
-                    timing.first_chunk();
+    let drain = async {
+        loop {
+            match next_chunk_with_timeout(&mut stream, PROVIDER_STREAM_IDLE_TIMEOUT).await {
+                Ok(Some(Ok(chunk))) => {
+                    if !chunk.is_empty() {
+                        timing.first_chunk();
+                    }
+                    let remaining = MAX_PROVIDER_ERROR_BYTES.saturating_sub(collected.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    let take = chunk.len().min(remaining);
+                    collected.extend_from_slice(&chunk[..take]);
+                    if collected.len() >= MAX_PROVIDER_ERROR_BYTES {
+                        break;
+                    }
                 }
-                let remaining = MAX_PROVIDER_ERROR_BYTES.saturating_sub(collected.len());
-                if remaining == 0 {
-                    break;
+                Ok(Some(Err(error))) => {
+                    return scrub_and_truncate(
+                        &error.without_url().to_string(),
+                        credential,
+                        MAX_ERROR_DISPLAY_CHARS,
+                    );
                 }
-                let take = chunk.len().min(remaining);
-                collected.extend_from_slice(&chunk[..take]);
-                if collected.len() >= MAX_PROVIDER_ERROR_BYTES {
-                    break;
+                Err(error) => {
+                    return scrub_and_truncate(
+                        &error.to_string(),
+                        credential,
+                        MAX_ERROR_DISPLAY_CHARS,
+                    );
                 }
-            }
-            Err(error) => {
-                return scrub_and_truncate(
-                    &error.without_url().to_string(),
-                    credential,
-                    MAX_ERROR_DISPLAY_CHARS,
-                );
+                Ok(None) => break,
             }
         }
+        let body = String::from_utf8_lossy(&collected);
+        scrub_and_truncate(&body, credential, MAX_ERROR_DISPLAY_CHARS)
+    };
+    match tokio::time::timeout(PROVIDER_STREAM_IDLE_TIMEOUT, drain).await {
+        Ok(body) => body,
+        Err(_) => PROVIDER_STREAM_IDLE_TIMEOUT_MESSAGE.to_owned(),
     }
-    let body = String::from_utf8_lossy(&collected);
-    scrub_and_truncate(&body, credential, MAX_ERROR_DISPLAY_CHARS)
 }
 
 /// Cumulative output-byte and distinct-tool-call budget for one SSE stream.
@@ -611,6 +730,7 @@ mod tests {
         AuxiliaryRouteConfig, HermesConfig, HermesError, Message, SecretScope, TokenUsage, ToolCall,
     };
     use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::task::JoinHandle;
     use zeroize::Zeroizing;
 
@@ -2730,5 +2850,148 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    struct ChunkedStreamServer {
+        address: SocketAddr,
+        task: JoinHandle<()>,
+    }
+
+    impl Drop for ChunkedStreamServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) {
+        let mut buffered = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            if read == 0 {
+                return;
+            }
+            buffered.extend_from_slice(&chunk[..read]);
+            if buffered.windows(4).any(|window| window == b"\r\n\r\n") {
+                return;
+            }
+        }
+    }
+
+    /// Serve one chunked HTTP response, optionally stalling before the final chunk.
+    async fn spawn_chunked_stream_server(
+        chunks: Vec<(Vec<u8>, Duration)>,
+        stall_before_terminator: Option<Duration>,
+    ) -> ChunkedStreamServer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            socket.flush().await.unwrap();
+            for (chunk, delay) in chunks {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let header = format!("{:x}\r\n", chunk.len());
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(&chunk).await.unwrap();
+                socket.write_all(b"\r\n").await.unwrap();
+                socket.flush().await.unwrap();
+            }
+            if let Some(stall) = stall_before_terminator {
+                tokio::time::sleep(stall).await;
+            }
+            socket.write_all(b"0\r\n\r\n").await.unwrap();
+            socket.flush().await.unwrap();
+        });
+        ChunkedStreamServer { address, task }
+    }
+
+    async fn open_test_stream(address: SocketAddr) -> reqwest::Response {
+        build_hardened_streaming_client()
+            .unwrap()
+            .get(format!("http://{address}/stream"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn idle_provider_stream_times_out_after_idle_period() {
+        let server = spawn_chunked_stream_server(
+            vec![(b"data: first\n\n".to_vec(), Duration::ZERO)],
+            Some(Duration::from_millis(500)),
+        )
+        .await;
+        let response = open_test_stream(server.address).await;
+        let idle_timeout = Duration::from_millis(100);
+        let mut bytes = response.bytes_stream();
+        let first = next_chunk_with_timeout(&mut bytes, idle_timeout)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&first[..], b"data: first\n\n");
+
+        let started = tokio::time::Instant::now();
+        let error = next_chunk_with_timeout(&mut bytes, idle_timeout)
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "idle deadline fired too slowly: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("provider stream timed out after idle period"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn healthy_provider_stream_outlives_idle_timeout() {
+        let chunks = (0..5)
+            .map(|index| {
+                (
+                    format!("data: chunk-{index}\n\n").into_bytes(),
+                    if index == 0 {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_millis(40)
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let expected = chunks
+            .iter()
+            .flat_map(|(chunk, _)| chunk.iter().copied())
+            .collect::<Vec<_>>();
+        let server = spawn_chunked_stream_server(chunks, None).await;
+        let response = open_test_stream(server.address).await;
+        let idle_timeout = Duration::from_millis(100);
+        let started = tokio::time::Instant::now();
+        let mut bytes = response.bytes_stream();
+        let mut collected = Vec::new();
+        while let Some(item) = next_chunk_with_timeout(&mut bytes, idle_timeout)
+            .await
+            .unwrap()
+        {
+            collected.extend_from_slice(&item.unwrap());
+        }
+        assert!(
+            started.elapsed() > idle_timeout,
+            "stream finished too quickly to exercise the idle deadline: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(collected, expected);
     }
 }

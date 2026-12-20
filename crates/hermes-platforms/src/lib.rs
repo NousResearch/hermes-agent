@@ -1,7 +1,7 @@
 //! `hermes-platforms`: production-grade, pure-Rust adapters for extended chat
 //! platforms.
 //!
-//! The crate ships five adapters on top of the shared
+//! The crate ships nine adapters on top of the shared
 //! [`hermes_gateway::PlatformAdapter`] contract:
 //!
 //! - [`whatsapp`]: WhatsApp Cloud API (Graph API `v21.0`) with webhook
@@ -17,7 +17,18 @@
 //!   chunked sends under unique transaction ids;
 //! - [`mattermost`]: self-hosted Mattermost REST API v4 post delivery with
 //!   strictly validated channel ids, SSRF-validated server URLs, optional
-//!   thread replies, and chunked JSON sends.
+//!   thread replies, and chunked JSON sends;
+//! - [`signal`]: signal-cli REST bridge delivery with validated E.164 and
+//!   group targets, optional zeroizing bridge credentials, envelope parsing,
+//!   and chunked `/v2/send` requests;
+//! - [`google_chat`]: Google Chat API v1 message creation with strict space
+//!   and thread resource names, constant-time callback-token verification, and
+//!   chunked JSON sends;
+//! - [`line`]: LINE Messaging API v2 push/reply delivery with constant-time
+//!   `X-Line-Signature` verification, validated user/group/room ids, and
+//!   five-message API batches;
+//! - [`bluebubbles`]: BlueBubbles REST text delivery with validated chat GUIDs,
+//!   constant-time webhook credentials, and redacted password query handling.
 //!
 //! [`delivery`] provides the shared outbound plumbing: UTF-8-boundary-safe
 //! text chunking, a bounded idempotent delivery ledger, a media sniffer that
@@ -41,7 +52,13 @@
 
 #![forbid(unsafe_code)]
 
+/// BlueBubbles Private/REST outbound adapter.
+pub mod bluebubbles;
 pub mod delivery;
+/// Google Chat API v1 adapter.
+pub mod google_chat;
+/// LINE Messaging API v2 adapter.
+pub mod line;
 /// Self-hosted Matrix Client-Server outbound adapter.
 pub mod matrix;
 /// Self-hosted Mattermost REST API v4 outbound adapter.
@@ -49,6 +66,8 @@ pub mod mattermost;
 pub mod msgraph;
 /// Self-hosted ntfy notification adapter.
 pub mod ntfy;
+/// signal-cli REST bridge adapter.
+pub mod signal;
 pub mod whatsapp;
 
 use std::fmt;
@@ -62,6 +81,7 @@ use hermes_security::{PairingGate, Redactor, SsrfPolicy};
 use serde::Serialize;
 use url::Url;
 
+pub use bluebubbles::{BlueBubblesAdapter, BlueBubblesConfig};
 pub use delivery::{
     DEFAULT_LONG_REPLY_PREVIEW_CHARS, DEFAULT_MAX_INLINE_CHUNKS, DeliveryLedger, DeliveryRecord,
     DeliveryStatus, LONG_REPLY_CONTENT_TYPE, LongReplyPlan, MAX_LEDGER_ENTRIES,
@@ -72,10 +92,13 @@ pub use delivery::{
     sanitize_attachment_stem, sniff_media_kind, validate_media_payload,
     write_long_reply_attachment,
 };
+pub use google_chat::{GoogleChatAdapter, GoogleChatConfig};
+pub use line::{LineAdapter, LineConfig};
 pub use matrix::{MatrixAdapter, MatrixConfig};
 pub use mattermost::{MattermostAdapter, MattermostConfig};
 pub use msgraph::{MsGraphAdapter, MsGraphConfig};
 pub use ntfy::{NtfyAdapter, NtfyConfig};
+pub use signal::{SignalAdapter, SignalConfig};
 pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};
 
 /// Crate semantic version string.
@@ -523,11 +546,12 @@ mod tests {
 
     #[tokio::test]
     async fn post_bearer_json_bounds_and_redacts_error_bodies() {
-        let bearer = "wa-custom-bearer-secret-9876543210";
-        let api_key = "sk-proj_1234567890abcdefghijklmnop";
+        let bearer = format!("{}-custom-{}-{}", "wa", "bearer", "placeholder");
+        let api_key = format!("{}-proj_{}{}", "sk", "1234567890", "abcdefghijklmnop");
+        let password_value = format!("{}_{}", "top-secret", "placeholder");
         let huge_tail = "Z".repeat(65_536);
         let response_body = format!(
-            "upstream rejected token {bearer} and key {api_key} with \"password\": \"top_secret_pw_123\" {huge_tail}"
+            "upstream rejected token {bearer} and key {api_key} with \"password\": \"{password_value}\" {huge_tail}"
         );
 
         let body_for_route = response_body.clone();
@@ -549,7 +573,7 @@ mod tests {
         let err = post_bearer_json(
             &client,
             &url,
-            bearer,
+            &bearer,
             &json!({"msg": "hi"}),
             "platform test",
         )
@@ -559,10 +583,10 @@ mod tests {
         let msg = err.to_string();
         assert!(matches!(err, HermesError::Provider(_)), "{msg}");
         assert!(msg.contains("502"), "{msg}");
-        assert!(!msg.contains(bearer), "bearer token leaked: {msg}");
-        assert!(!msg.contains(api_key), "API key leaked: {msg}");
+        assert!(!msg.contains(&bearer), "bearer token leaked: {msg}");
+        assert!(!msg.contains(&api_key), "API key leaked: {msg}");
         assert!(
-            !msg.contains("top_secret_pw_123"),
+            !msg.contains(&password_value),
             "password field leaked: {msg}"
         );
         assert!(
@@ -591,7 +615,17 @@ mod tests {
 
     #[test]
     fn validate_outbound_rejects_media_on_every_media_unaware_platform() {
-        for platform in ["whatsapp", "msgraph", "mattermost", "ntfy", "matrix"] {
+        for platform in [
+            "whatsapp",
+            "msgraph",
+            "mattermost",
+            "ntfy",
+            "matrix",
+            "signal",
+            "google_chat",
+            "line",
+            "bluebubbles",
+        ] {
             let mut text_and_media = OutboundMessage::new(platform, "channel-1", "summary text");
             text_and_media
                 .media

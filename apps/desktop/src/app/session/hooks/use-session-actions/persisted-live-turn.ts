@@ -217,7 +217,11 @@ export function reconcilePersistedLiveTurn(
   // nor a tool round. Both the backward scan and candidate validation must
   // see the same boundaries; the user row still needs an exact match.
   const source = rows.filter((row, index) =>
-    row.role !== 'assistant' || row.display_kind !== 'hidden' || hasTools(row) || rows[index + 1]?.role !== 'user'
+    row.role !== 'assistant' ||
+    row.display_kind !== 'hidden' ||
+    hasTools(row) ||
+    rows[index + 1]?.role !== 'user' ||
+    rows[index + 1]?.display_kind !== 'steer'
   )
   const turn = locateTurn(source, messages, inflight)
 

@@ -176,6 +176,11 @@ it('keeps a steered tool turn anchored across hidden checkpoints and projected u
     expect.soft(merged?.map(chatMessageText)).toEqual([prompt, progress, correction, 'Done.'])
     expect.soft(merged?.at(-1)).toMatchObject({ id: 'assistant-stream-runtime', pending: true })
   }
+  const hidden: SessionMessage = { id: 4, role: 'assistant', content: '[response interrupted]', display_kind: 'hidden' }
+  const nextPrompt: SessionMessage = { id: 5, role: 'user', content: correction }
+  const unrelated = [...before, hidden, nextPrompt]
+  expect(reconcilePersistedLiveTurn(toChatMessages(unrelated), [], unrelated, projection)).toBeNull()
+
   const visible: SessionMessage = { id: 4, role: 'assistant', content: 'A finished reply' }
   const separate = [...before, visible, steer]
   expect(reconcilePersistedLiveTurn(toChatMessages(separate), [], separate, projection)).toBeNull()

@@ -509,7 +509,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._last_inbound_thread: dict[str, str] = {}
         from hermes_constants import get_hermes_home as _get_hermes_home
         self._thread_count_store = _ThreadCountStore(_get_hermes_home() / "google_chat_thread_counts.json")
-        # In-flight typing-card creates per chat_id: reserved BEFORE the API call so
+        # In-flight typing-card creates per outbound thread (or unthreaded chat): reserved BEFORE the API call so
         # concurrent _keep_typing calls wait instead of duplicating cards.
         self._typing_card_inflight: dict[str, asyncio.Event] = {}
         # Typing cards that lost a race with send(); patched away at end of turn.
@@ -1071,12 +1071,22 @@ class GoogleChatAdapter(BasePlatformAdapter):
             if command_id and not text.startswith("/"):
                 text = f"/cmd_{command_id} {text}".strip()
 
-        # PRE-increment count (persisted) drives the main-flow-vs-side-thread heuristic.
+        native_dm_session = chat_type == "dm" and space.get("sessionState") == "THREAD"
+        if native_dm_session and not thread_name:
+            # A session event without a thread cannot safely use the legacy shared DM context.
+            logger.warning("[GoogleChat] Ignoring session-enabled DM event with no thread")
+            return None
+
+        # PRE-increment count (persisted) drives the legacy main-flow-vs-side-thread heuristic.
         prev_thread_count = self._thread_count_store.incr(space_name, thread_name) if thread_name and space_name else 0
         # DMs: prev_count == 0 → Chat auto-created this thread for a top-level message: share one
         # DM session, reply top-level (thread.name would render an expandable thread); >= 1 → user
         # engaged an existing thread: isolate + reply in-thread. Groups: always isolate + in-thread.
-        if chat_type == "dm":
+        if native_dm_session:
+            session_thread_id = thread_name
+            # Session replies use turn metadata, not the last thread observed in the DM.
+            self._last_inbound_thread.pop(space_name, None)
+        elif chat_type == "dm":
             is_side_thread = prev_thread_count > 0
             session_thread_id = thread_name if is_side_thread else None
             # Outbound cache only for side-threads so main-flow replies land top-level.
@@ -1232,7 +1242,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                         if idx == 0 and typing_msg_name:
                             logger.info("[GoogleChat] Typing card disappeared; creating new message")
                             typing_msg_name = None
-                            last_result = await self._create_message(chat_id, body)
+                            last_result = await self._create_message(chat_id, _thread_body(chunk, thread_id))
                             continue
                         logger.info("[GoogleChat] send target 404; skipping")
                         return SendResult(success=False, error="target not found")

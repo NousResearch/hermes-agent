@@ -206,6 +206,16 @@ Send "hola" in the test DM. The bot posts a "Hermes is thinking…" marker, then
 edits that same message in place with the real response — no "message deleted"
 tombstones.
 
+### Native conversation sessions in 1:1 DMs
+
+To let users keep separate conversations with your Chat app, enable **Agentic features**
+in the Google Chat API configuration. In a session-enabled DM, Hermes uses the Chat
+session thread from the first message, keeps follow-ups in the same Hermes session,
+and replies in that Chat thread. Ordinary DMs and group spaces keep their existing
+conversation behavior. This does not enable native message streaming.
+
+See [Google's session setup guide](https://developers.google.com/workspace/chat/sessions).
+
 ### Customizing the working-state marker
 
 The marker text is configurable via `typing_status_text` in

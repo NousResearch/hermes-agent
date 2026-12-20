@@ -956,7 +956,8 @@ _ANTHROPIC_TO_CONVERSE = {
     "redacted_thinking": lambda b, args: _redacted_reasoning_block(b.get("data")),
     "text": lambda b, args: {"text": b["text"]} if isinstance(b.get("text"), str) and b["text"].strip() else None,
     # Input is re-sourced from the redacted tool_calls, never the raw captured block.
-    "tool_use": lambda b, args: _tool_use_block(b.get("id", ""), b.get("name", ""), args.get(b.get("id"), b.get("input", {}))),
+    "tool_use": lambda b, args: _tool_use_block(
+        b.get("id", ""), _replayed_tool_name(b.get("name")), args.get(b.get("id"), b.get("input", {}))),
 }
 
 

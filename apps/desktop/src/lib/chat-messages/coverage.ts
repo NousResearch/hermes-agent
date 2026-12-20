@@ -135,11 +135,37 @@ function mergeToolCall(stub: ToolCall, part: ToolCall): ToolCall {
   return { ...stub, ...part, ...completed, args: Object.keys(part.args ?? {}).length ? part.args : stub.args }
 }
 
-// Within a matched prompt interval, ignore bubble splits. Parallel calls can
-// reorder; prose and thoughts can only grow in their original part slot.
-function snapshotMatch(part: ChatMessagePart, saved: ChatMessagePart[], position: number) {
-  if (part.type === 'tool-call') { return saved.find(other => sameToolCall(part, other)) }
-  const candidate = saved[position]
+// Hydration may project the answer separately from the tool history. In
+// that case prose has a turn-wide ordinal; thoughts still belong to the
+// interval after their preceding tool, regardless of bubble boundaries.
+function snapshotSlots(parts: ChatMessagePart[], projectedText: boolean) {
+  const cursor = { text: 0, reasoning: 0 }
+  let anchored = true
+  return (part: ChatMessagePart) => {
+    if (part.type === 'tool-call') {
+      const index = parts.findIndex(other => sameToolCall(part, other))
+      // Reordered parallel calls must not rewind the interval.
+      anchored = index >= 0
+      cursor.reasoning = Math.max(cursor.reasoning, index + 1)
+      if (!projectedText) { cursor.text = Math.max(cursor.text, index + 1) }
+      return parts[index]
+    }
+    const kind = part.type
+    if (kind !== 'reasoning' && kind !== 'text') { return }
+    const projected = projectedText && kind === 'text'
+    if (!anchored && !projected) { return }
+    while (cursor[kind] < parts.length) {
+      const candidate: ChatMessagePart = parts[cursor[kind]]
+      if (candidate.type === 'tool-call' && !projected) { break }
+      cursor[kind]++
+      if (candidate.type === kind) { return candidate }
+    }
+    return undefined
+  }
+}
+
+function snapshotMatch(part: ChatMessagePart, candidate?: ChatMessagePart) {
+  if (part.type === 'tool-call') { return candidate }
   if ((part.type !== 'text' && part.type !== 'reasoning') || candidate?.type !== part.type) { return }
   if (part.type === 'reasoning' && candidate.type === 'reasoning' && part.parentId !== candidate.parentId) { return }
   if (part.sourceRowId != null && candidate.sourceRowId != null && part.sourceRowId !== candidate.sourceRowId) { return }
@@ -148,32 +174,41 @@ function snapshotMatch(part: ChatMessagePart, saved: ChatMessagePart[], position
 
 export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
   const parts = saved.flatMap(row => row.parts)
-  const covered = new Map<ChatMessagePart, number>()
-  let position = 0
+  const last = rows.length - 1
+  const projectedText = rows[last].parts.every(part => part.type === 'text') &&
+    rows.slice(0, last).every(row => row.parts.every(part => part.type !== 'text'))
+  const slot = snapshotSlots(parts, projectedText)
+  const covered = new Map<ChatMessagePart, { row: number; anchor: ChatMessagePart }>()
   const stored = rows.map((row, i) => ({
     ...row,
     parts: row.parts.map(part => {
-      const match = snapshotMatch(part, parts, position++)
+      const match = snapshotMatch(part, slot(part))
       if (!match) { return part }
-      covered.set(match, i)
-      return part.type === 'tool-call' && match.type === 'tool-call' ? mergeToolCall(match, part) : part
+      const anchor = part.type === 'tool-call' && match.type === 'tool-call' ? mergeToolCall(match, part) : part
+      covered.set(match, { row: i, anchor })
+      return anchor
     })
   }))
-  // Unmatched progress belongs with its next anchor, not after a later
-  // bubble. Unmatched answer text and trailing parts belong to the projection.
-  const last = rows.length - 1
-  const pending = rows.map((): ChatMessagePart[] => [])
-  let target = last
+  // Insert new thoughts at their next anchor, never by replaying them
+  // from the start of a folded row. New tools follow the durable calls
+  // even when parallel calls arrived out of order.
+  const remainder: ChatMessagePart[] = []
+  let target: { row: number; anchor: ChatMessagePart } | undefined
   for (const part of parts.toReversed()) {
-    const index = covered.get(part)
-    target = index ?? (part.type === 'text' ? last : target)
-    if (target === last || index === undefined) { pending[target].push(part) }
+    const match = covered.get(part)
+    if (match || part.type !== 'reasoning') { target = match }
+    if (!target || target.row === last) {
+      remainder.push(part)
+    } else if (!match) {
+      const dest = stored[target.row].parts
+      dest.splice(dest.indexOf(target.anchor), 0, part)
+      target = { row: target.row, anchor: part }
+    }
   }
   return {
-    stored: stored.map((row, i) => i === last || !pending[i].length
-      ? row : mergeProgress(row, { ...row, parts: pending[i].reverse() })),
+    stored,
     complete: covered.size === parts.length && !saved.some(row => row.error),
-    remainder: pending[last].reverse()
+    remainder: remainder.reverse()
   }
 }
 

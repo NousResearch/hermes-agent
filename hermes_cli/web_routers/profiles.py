@@ -34,7 +34,7 @@ import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
@@ -598,12 +598,16 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
     projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
     ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
+
+    One-shot, kanban and tool runs are left out unless ``source``/``sources`` names one or
+    ``include_internal=1`` asks for every source (they are executions, not conversations, and a
+    one-shot carries no title — #151820).
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -641,6 +645,12 @@ def get_profiles_sessions(
             include_subagents, exclude = subagent_listing_scope(
                 home, source=filters["source"], sources=filters["sources"],
                 exclude_sources=filters["exclude_sources"])
+            # Internal runs (one-shot, kanban, tool) are executions, not conversations, and a
+            # one-shot carries no title (#151820): keep them off the list unless a source is named
+            # or the caller opts in. The desktop session picker / command palette and the mobile
+            # app read this endpoint with no source filter and listed them as Untitled rows.
+            if not (filters["source"] or filters["sources"] or include_internal):
+                exclude = hide_internal_sources(exclude)
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
@@ -712,14 +722,23 @@ def _sidebar_sessions_payload(
     errors: list[dict[str, str]] = []
     now = time.time()
 
-    def _slice(store, key, recents_subagents=(False, None)):
+    def _slice_exclude(key, recents_subagents=(False, None)):
+        """The slice's ``exclude_sources``: a named source (cron) keeps its shape; a conversation
+        slice also hides the internal runs (one-shot/kanban/tool) no picker lists (#151820)."""
         source, exclude = slice_scope[key]
+        if key == "recents":
+            exclude = recents_subagents[1]
+        return None if source else hide_internal_sources(exclude)
+
+    def _slice(store, key, recents_subagents=(False, None)):
+        source = slice_scope[key][0]
         # Only recents takes subagent runs (sessions.show_subagents); cron/messaging keep shape.
-        include_subagents, exclude = recents_subagents if key == "recents" else (False, exclude)
+        include_subagents = key == "recents" and recents_subagents[0]
         # include_pinned: a pinned conversation must reach the sidebar even when it has aged
         # past the window, or its Pinned row renders empty.
         return _session_rows(
-            store, source=source, exclude_sources=exclude or None, limit=cap[key], offset=0,
+            store, source=source, exclude_sources=_slice_exclude(key, recents_subagents) or None,
+            limit=cap[key], offset=0,
             min_message_count=1, include_archived=False, archived_only=False,
             order_by_last_active=True, compact_rows=True, include_pinned=True,
             include_subagents=include_subagents)
@@ -732,8 +751,8 @@ def _sidebar_sessions_payload(
         # How many rows the recents slice would hold unpaged, so a header can state the profile's
         # real size. Counted here, inside the per-store cache, so it costs one COUNT per change
         # of the store and nothing per refresh.
-        include_subagents, exclude = recents_subagents
-        sessions = _session_count(store, exclude_sources=exclude, min_message_count=1, include_subagents=include_subagents)
+        sessions = _session_count(store, exclude_sources=_slice_exclude("recents", recents_subagents),
+                                  min_message_count=1, include_subagents=recents_subagents[0])
         slices = {"recents": recents,
                   "usage": {"tokens": usage.tokens, "cost_usd": usage.cost_usd, "sessions": sessions},
                   "cron": _slice(store, "cron"), "messaging": _slice(store, "messaging")}

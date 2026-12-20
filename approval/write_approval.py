@@ -284,6 +284,7 @@ def _skill_manager():
     try:
         from tools import skill_manager_tool  # health: allow PLC0415 -- defer the skill tool registry until preview
     except Exception:
+        logger.debug("Skill manager unavailable for preview", exc_info=True)
         return None
     return skill_manager_tool
 

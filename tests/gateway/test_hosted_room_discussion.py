@@ -9,6 +9,7 @@ import pytest
 from gateway import hosted_room_discussion as discussion
 from gateway import hosted_room_driver as driver
 from gateway import hosted_rooms
+from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from persistence.gateway.hosted_rooms import EventConflictError, HostedTaskIdentity
 from persistence_assembly import Persistence, open_persistence, profile_scope
 
@@ -188,6 +189,47 @@ def test_deferred_member_allows_next_mentioned_member_and_later_terminal_result(
     assert decision.status == "task"
     assert decision.task is not None
     assert decision.task.member.member_id == second.member.member_id
+
+
+@pytest.mark.parametrize("checkpointed", [False, True], ids=["full-log", "checkpoint"])
+def test_late_reply_preserves_unread_peer_message(room_db, checkpointed):
+    """#171831: a retry answers its original input, even if another member has replied since."""
+    db, room = room_db
+    _append_user(db, event_id="user-1", text="@research @build Report.")
+    first = _next_task(room, db)
+    _append_publication(db, discussion.plan_publication(
+        room, _events(db), first, status="deferred", execution_generation=1, local_profiles=LOCAL_PROFILES))
+    peer = _settle_next(room, db, text="Build passed.")
+    assert peer.member != first.member
+    peer_seq = next(e["seq"] for e in _events(db) if e["kind"] == "message.member")
+    _append_activity(db, event_id="done", discussion_event_id="user-1", thread_id="thread-1")
+    _append_publication(db, discussion.plan_publication(
+        room, _events(db), first, status="settled", result={"text": "Still checking."},
+        local_profiles=LOCAL_PROFILES))
+
+    def next_turn():
+        events = _events(db)
+        watermarks = None
+        if checkpointed:
+            snapshot = HostedRoomPolicyCheckpoint(db, placement="profile").snapshot(
+                room_id=ROOM_ID, latest_seq=events[-1]["seq"])
+            events, watermarks = snapshot.events, snapshot.watermarks
+        return discussion.plan_next_task(
+            room, events, local_profiles=LOCAL_PROFILES, initial_watermarks=watermarks,
+            freeze_input_context=True).task
+
+    followup = _append_user(db, event_id="user-2", text=f"@{first.member.handle} Status?")
+    task = next_turn()
+    assert task.member == first.member
+    assert task.payload["prompt"].count("Build passed.") == 1
+    assert "Still checking." not in task.payload["prompt"]
+    assert task.payload["input_context"]["event_seqs"] == [peer_seq, followup["seq"]]
+
+    _append_publication(db, discussion.plan_publication(
+        room, _events(db), task, status="settled", result={"text": "Confirmed."},
+        local_profiles=LOCAL_PROFILES))
+    _append_user(db, event_id="user-3", text=f"@{first.member.handle} Anything else?")
+    assert "Build passed." not in next_turn().payload["prompt"]
 
 
 def test_distinct_threads_are_planned_fifo_without_skipping(room_db):

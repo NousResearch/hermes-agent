@@ -1,0 +1,20 @@
+name: approval-explainer
+title: Approval Explainer
+repo: https://github.com/Taro-Hayashi/hermes-approval-explainer
+sha: e4baa78d737f6298a103989aeb575d6a0b710550
+description: Explains pending approval requests in the Desktop and Webapp with localized summaries, impact, risk, and reversibility. Uses a local dictionary with optional auxiliary LLM fallback.
+maintainer: Taro-Hayashi
+tier: community
+category: desktop
+requires_hermes: ">=0.22.0"
+version: "0.1.0"
+docs_url: https://github.com/Taro-Hayashi/hermes-approval-explainer
+screenshots:
+  - https://raw.githubusercontent.com/Taro-Hayashi/hermes-approval-explainer/e4baa78d737f6298a103989aeb575d6a0b710550/img/approval-explainer.png
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_prompt
+    - on_session_prompt_settled
+  provides_middleware: []
+  requires_env: []

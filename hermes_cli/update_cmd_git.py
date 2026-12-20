@@ -13,7 +13,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, noninteractive_git_env, windows_hide_flags
 from hermes_cli.update_cmd_common import _record_stop
@@ -368,11 +368,53 @@ def _offer_upstream_remote(git_cmd: list[str], cwd: Path, *, assume_yes: bool, i
 
 
 class UpstreamTargetBroken(Exception):
-    """The fork sync's upstream target fails the startup syntax check: refused before its move."""
+    """The fork sync's upstream target failed a pre-move check: refused before its move."""
 
-    def __init__(self, sha: str, path: str, error: str) -> None:
-        super().__init__(f"upstream/main ({sha[:10]}) has a syntax error in {path}")
-        self.sha, self.path, self.error = sha, path, error
+    def __init__(self, sha: str, path: str, error: str, *, stop_class: str | None = None) -> None:
+        super().__init__(error if stop_class else f"upstream/main ({sha[:10]}) has a syntax error in {path}")
+        self.sha, self.path, self.error, self.stop_class = sha, path, error, stop_class
+
+
+def _park_autostash(stash_ref: str, clear_fn) -> None:
+    print(f"  ℹ️  Local changes preserved in stash (ref: {stash_ref})")
+    print("  Restore manually with: git stash apply")
+    clear_fn()
+
+
+def _refuse_early_upstream_broken(
+    git_cmd, broken, *, auto_stash_ref, gw_input_fn, pre_sync_sha, moved_from_sha,
+    rollback_branch, _windows_gateway_resume,
+) -> NoReturn:
+    from hermes_cli.update_cmd import (
+        _clear_pending_autostash, _m, _moves_for, _record_stop as _cmd_record_stop,
+        _resume_paused_gateways_at_exit, _roll_back_broken_update, _upstream_broken_header,
+    )
+    stop = getattr(broken, "stop_class", None)
+    if stop and moved_from_sha is None:
+        print(broken.error)
+        try:
+            if auto_stash_ref is not None:
+                root = _m().PROJECT_ROOT
+                # Only restore onto a clean tracked tree: _apply_stash_step calls reset --hard on conflict.
+                if _git_stdout(git_cmd, ["status", "--porcelain", "--untracked-files=no"], root) == "":
+                    _m()._restore_stashed_changes(
+                        git_cmd, root, auto_stash_ref, prompt_user=False,
+                        input_fn=gw_input_fn, checkout_move=_moves_for(_windows_gateway_resume))
+                else:
+                    _park_autostash(auto_stash_ref, _clear_pending_autostash)
+        finally:
+            # record_stop_reason is last-write-wins: set the compatibility stop even if stash restore exits.
+            _cmd_record_stop(stop)
+            _resume_paused_gateways_at_exit(_windows_gateway_resume, None)
+        sys.exit(1)
+    if auto_stash_ref is not None:
+        _park_autostash(auto_stash_ref, _clear_pending_autostash)
+    target_pre = moved_from_sha if (stop and moved_from_sha is not None) else pre_sync_sha
+    _roll_back_broken_update(
+        git_cmd, target_pre, broken.path, "" if stop else broken.error,
+        rollback_branch=rollback_branch if stop else None,
+        header=_upstream_broken_header(broken), _windows_gateway_resume=_windows_gateway_resume,
+        stop_class=stop or "target_syntax_error")
 
 
 def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path, *, assume_yes: bool = False, input_fn=None,
@@ -436,6 +478,11 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path, *, assume_yes: 
     from hermes_cli.update_cmd import _UPDATE_CRITICAL_FILES
     if broken := _commit.target_syntax_error(git_cmd, cwd, target, _UPDATE_CRITICAL_FILES):
         raise UpstreamTargetBroken(target, *broken)
+    assert target is not None  # guarded by upstream_ahead < 0 return above
+    from hermes_cli.update_state_compat import state_compat_refusal_for_git_ref
+    if compat_refused := state_compat_refusal_for_git_ref(git_cmd, cwd, target):
+        stop_class, compat_reason = compat_refused
+        raise UpstreamTargetBroken(target, f"upstream/main ({target[:12]})", compat_reason, stop_class=stop_class)
     refused = _commit.arm_commit_point(git_cmd, cwd, _commit.debt_sha_for_move(pre, target), pre=pre,
                                        target=target, stash=None)
     try:

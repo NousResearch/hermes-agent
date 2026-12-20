@@ -1,0 +1,892 @@
+"""Saved-state compatibility preflight (HACORE-893 D7a Slice 1)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from hermes_cli import main as hermes_main
+from hermes_cli import (
+    update_cmd,
+    update_cmd_commit,
+    update_cmd_zip,
+    update_downgrade_guard,
+    update_receipt,
+    update_state_compat as compat,
+    venv_sync,
+)
+from persistence import STORE_FAILURES, CorruptStoreError
+from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported
+from persistence.sqlite.admin import SQLiteStoreAdmin
+from persistence.sqlite.authority.state_compat import running_release
+from persistence_assembly import open_persistence, profile_scope
+from session_rules.state_compat import (
+    FEATURE_MARKER_PREFIX,
+    STATE_FEATURES,
+    WRITER_KEY,
+    CompatStatus,
+    release_for,
+)
+from tests.fixtures.child_env import hermes_child_env
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_COMPAT_REL = Path("session_rules/state_compat.py")
+_DDL_REL = Path("persistence/sqlite/_schema_ddl.py")
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout.strip()
+
+
+def _init_repo(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "user.email", "t@example.invalid")
+    _git(root, "config", "user.name", "T")
+    _git(root, "config", "commit.gpgsign", "false")
+    return root
+
+
+def _write_compat_tree(
+    root: Path,
+    *,
+    schema_version: int = 35,
+    features: set[str] | frozenset[str] = STATE_FEATURES,
+) -> None:
+    compat_path = root / _COMPAT_REL
+    ddl_path = root / _DDL_REL
+    compat_path.parent.mkdir(parents=True, exist_ok=True)
+    ddl_path.parent.mkdir(parents=True, exist_ok=True)
+    items = ", ".join(repr(item) for item in sorted(features))
+    compat_path.write_text(f"STATE_FEATURES = frozenset({{{items}}})\n", encoding="utf-8")
+    ddl_path.write_text(f"SCHEMA_VERSION = {schema_version}\n", encoding="utf-8")
+
+
+def _seed_store(
+    home: Path,
+    *,
+    markers: tuple[str, ...] = (),
+    writer_raw: str | None = None,
+    writer_sql: str | None = None,
+    epochs: int = 0,
+    journal_mode: str | None = None,
+) -> Path:
+    home.mkdir(parents=True, exist_ok=True)
+    with open_persistence(profile_scope(home=home), eager=True) as store:
+        for idx in range(epochs):
+            store.runtime.begin_epoch(instance_id=f"owner-{idx}")
+    db = home / "state.db"
+    with closing(sqlite3.connect(db)) as conn:
+        for name in markers:
+            conn.execute(
+                "INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, '{}')",
+                (FEATURE_MARKER_PREFIX + name,),
+            )
+        if writer_sql is not None:
+            conn.execute(f"INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, {writer_sql})", (WRITER_KEY,))
+        elif writer_raw is not None:
+            conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)", (WRITER_KEY, writer_raw))
+        if journal_mode is not None:
+            conn.execute(f"PRAGMA journal_mode={journal_mode}")
+        conn.commit()
+    return db
+
+
+def _stamp(schema_version: int, features: set[str] | frozenset[str] = STATE_FEATURES) -> str:
+    return json.dumps(release_for(schema_version, frozenset(features)).to_record())
+
+
+def _file_fingerprint(path: Path) -> tuple[bytes, int]:
+    st = path.stat()
+    return hashlib.sha256(path.read_bytes()).digest(), st.st_mtime_ns
+
+
+@pytest.fixture
+def profile_env(tmp_path, monkeypatch):
+    fake_home = tmp_path / "userhome"
+    hermes_home = tmp_path / "hermes-home"
+    fake_home.mkdir()
+    hermes_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    return SimpleNamespace(user_home=fake_home, hermes_home=hermes_home)
+
+
+def test_parse_target_release_matches_live_tree_and_running_release():
+    release, err = compat.parse_target_release(
+        (REPO_ROOT / _COMPAT_REL).read_bytes(),
+        (REPO_ROOT / _DDL_REL).read_bytes(),
+    )
+    assert err is None
+    assert release == running_release()
+
+
+@pytest.mark.parametrize(
+    ("compat_src", "ddl_src", "expected_features", "expected_schema"),
+    [
+        (b"STATE_FEATURES = frozenset({'a', 'b'})\n", b"SCHEMA_VERSION = 35\n", frozenset({"a", "b"}), 35),
+        (b"STATE_FEATURES = frozenset(['a'])\n", b"SCHEMA_VERSION = 1\n", frozenset({"a"}), 1),
+        (b"STATE_FEATURES = frozenset(('a',))\n", b"SCHEMA_VERSION = 2\n", frozenset({"a"}), 2),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = 3\n", frozenset(), 3),
+        (b"STATE_FEATURES = set({'x'})\n", b"SCHEMA_VERSION = 4\n", frozenset({"x"}), 4),
+        (b"STATE_FEATURES = set()\n", b"SCHEMA_VERSION = 5\n", frozenset(), 5),
+        (b"STATE_FEATURES = {'k', 'm'}\n", b"SCHEMA_VERSION = 6\n", frozenset({"k", "m"}), 6),
+        (
+            b"STATE_FEATURES: frozenset[str]\nSTATE_FEATURES: frozenset[str] = frozenset({'z'})\n",
+            b"SCHEMA_VERSION: int = 36\n",
+            frozenset({"z"}),
+            36,
+        ),
+        (
+            b"STATE_FEATURES = frozenset({'safe'})\ndef f():\n    STATE_FEATURES = 123\n    return STATE_FEATURES\n",
+            b"SCHEMA_VERSION = 8\nclass C:\n    SCHEMA_VERSION = 999\n",
+            frozenset({"safe"}),
+            8,
+        ),
+        (
+            b"raise SystemExit(99)\nSTATE_FEATURES = frozenset({'safe'})\n",
+            b"__import__('os')._exit(99)\nSCHEMA_VERSION = 7\n",
+            frozenset({"safe"}),
+            7,
+        ),
+    ],
+)
+def test_parse_target_release_accepts_literal_forms_without_executing(
+    compat_src, ddl_src, expected_features, expected_schema
+):
+    release, err = compat.parse_target_release(compat_src, ddl_src)
+    assert err is None
+    assert release == release_for(expected_schema, expected_features)
+
+
+@pytest.mark.parametrize(
+    ("compat_src", "ddl_src"),
+    [
+        (None, b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset()\n", None),
+        (b"def broken(:\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"def broken(:\n"),
+        (b"STATE_FEATURES = frozenset()\x00\n", b"SCHEMA_VERSION = 35\n"),
+        (b"OTHER = frozenset()\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"OTHER = 35\n"),
+        (b"def f():\n    STATE_FEATURES = frozenset({'a'})\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES: frozenset[str]\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'}) | {'b'}\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset('abc')\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset(x for x in ['a'])\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\nSTATE_FEATURES |= {'b'}\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\ndel STATE_FEATURES\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset([1])\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset([b'a'])\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset([True])\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset([None])\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = True\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = False\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = 35.0\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = '35'\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = None\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = 30 + 5\n"),
+        (b"STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = 35\nSCHEMA_VERSION += 1\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\nif True:\n    STATE_FEATURES = frozenset({'b'})\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = {'a'}\nSTATE_FEATURES.add('b')\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = {'a'}\nSTATE_FEATURES.update(['b'])\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\nSTATE_FEATURES, X = frozenset({'b'}), 1\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\n(STATE_FEATURES := frozenset({'b'}))\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\nimport os as STATE_FEATURES\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\ndef mutate():\n    global STATE_FEATURES\n    STATE_FEATURES = frozenset()\n", b"SCHEMA_VERSION = 35\n"),
+        (b"STATE_FEATURES = frozenset({'a'})\n", b"SCHEMA_VERSION = 35\ntry:\n    SCHEMA_VERSION = 36\nexcept Exception:\n    pass\n"),
+    ],
+)
+def test_parse_target_release_rejects_malformed_and_non_literal_inputs(compat_src, ddl_src):
+    release, err = compat.parse_target_release(compat_src, ddl_src)
+    assert release is None and err is not None
+
+
+def test_read_only_immutability_and_absent_non_creation(profile_env, tmp_path):
+    missing_home = tmp_path / "does-not-exist"
+    report = compat.check_state_compat_for_running_build(home=missing_home)
+    assert report.compatible is True
+    assert report.status is CompatStatus.COMPATIBLE
+    assert report.stop_class is None
+    assert not missing_home.exists()
+    assert not (profile_env.hermes_home / "state.db").exists()
+    assert report.profiles[0].source_version == "absent"
+
+    db_delete = _seed_store(tmp_path / "delete-home", epochs=3, journal_mode="DELETE")
+    wal_del = db_delete.with_name("state.db-wal")
+    shm_del = db_delete.with_name("state.db-shm")
+    for sidecar in (wal_del, shm_del):
+        sidecar.unlink(missing_ok=True)
+    before_del = _file_fingerprint(db_delete)
+    del_report = compat.check_state_compat_for_running_build(home=db_delete.parent)
+    assert del_report.compatible is True
+    assert del_report.profiles[0].runtime_epoch == 3
+    assert _file_fingerprint(db_delete) == before_del
+    assert not wal_del.exists() and not shm_del.exists()
+
+    db_wal = _seed_store(tmp_path / "wal-home", epochs=2, journal_mode="WAL")
+    wal_file = db_wal.with_name("state.db-wal")
+    before_wal_db = _file_fingerprint(db_wal)
+    before_wal_side = _file_fingerprint(wal_file) if wal_file.exists() else None
+    wal_report = compat.check_state_compat_for_running_build(home=db_wal.parent)
+    assert wal_report.compatible is True
+    assert wal_report.profiles[0].runtime_epoch == 2
+    assert _file_fingerprint(db_wal) == before_wal_db
+    if before_wal_side is not None:
+        assert _file_fingerprint(wal_file) == before_wal_side
+    elif wal_file.exists():
+        # SQLite mode=ro may initialize an empty 0-byte -wal (and -shm index) for a closed WAL store (never immutable=1).
+        assert wal_file.read_bytes() == b""
+
+    # Live WAL with uncheckpointed marker: read-only check sees it without changing db or -wal bytes/mtime.
+    live_wal_home = tmp_path / "live-wal-home"
+    live_db = _seed_store(live_wal_home, epochs=1, journal_mode="WAL")
+    with closing(sqlite3.connect(live_db)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute(
+            "INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, '{}')",
+            (FEATURE_MARKER_PREFIX + "wal_only_feature",),
+        )
+        writer.commit()
+        live_wal = live_db.with_name("state.db-wal")
+        assert live_wal.exists() and live_wal.stat().st_size > 0
+        before_live_db = _file_fingerprint(live_db)
+        before_live_wal = _file_fingerprint(live_wal)
+        live_report = compat.check_state_compat_for_running_build(home=live_wal_home)
+        assert live_report.compatible is False
+        assert live_report.profiles[0].blocking_features == ("wal_only_feature",)
+        assert _file_fingerprint(live_db) == before_live_db
+        assert _file_fingerprint(live_wal) == before_live_wal
+
+
+def test_store_admin_state_compat_facts_legacy_and_errors(tmp_path):
+    legacy = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(legacy)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
+        conn.commit()
+    before = _file_fingerprint(legacy)
+    facts = SQLiteStoreAdmin.state_compat_facts(legacy)
+    assert facts == {"declared": frozenset(), "schema_version": None, "writer_raw": None, "runtime_epoch": None}
+    assert _file_fingerprint(legacy) == before
+
+    bad_schema = tmp_path / "bad_schema.db"
+    with closing(sqlite3.connect(bad_schema)) as conn:
+        conn.execute("CREATE TABLE schema_version (version TEXT)")
+        conn.execute("INSERT INTO schema_version VALUES ('seven')")
+        conn.execute("CREATE TABLE runtime_epoch (singleton INTEGER PRIMARY KEY, epoch INTEGER)")
+        conn.commit()
+    assert SQLiteStoreAdmin.state_compat_facts(bad_schema)["schema_version"] is None
+    assert SQLiteStoreAdmin.state_compat_facts(bad_schema)["runtime_epoch"] is None
+
+    with pytest.raises(STORE_FAILURES):
+        SQLiteStoreAdmin.state_compat_facts(tmp_path / "missing.db")
+
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"not a sqlite database at all")
+    with pytest.raises(CorruptStoreError):
+        SQLiteStoreAdmin.state_compat_facts(corrupt)
+
+
+@pytest.mark.parametrize(
+    ("writer_raw", "writer_sql"),
+    [
+        ("{torn", None),
+        (None, "NULL"),
+        (None, "CAST(X'FF' AS TEXT)"),
+        ("[]", None),
+        ("42", None),
+        (json.dumps({"version": "v1"}), None),
+        (json.dumps({"version": "v1", "schema_version": True, "features": []}), None),
+        (json.dumps({"version": "v1", "schema_version": 35, "features": "nope"}), None),
+        (json.dumps({"version": "v1", "schema_version": 35, "features": [123]}), None),
+        (json.dumps({"version": 1, "schema_version": 35, "features": []}), None),
+    ],
+)
+def test_unreadable_writer_key_is_always_unverified(profile_env, tmp_path, writer_raw, writer_sql):
+    _seed_store(profile_env.hermes_home, writer_raw=writer_raw, writer_sql=writer_sql, epochs=1)
+    running = compat.check_state_compat_for_running_build()
+    assert running.compatible is False
+    assert running.status is CompatStatus.UNVERIFIED
+    assert running.stop_class == "state_compat_unverified"
+    assert running.profiles[0].source_version == "unreadable"
+    assert WRITER_KEY in running.profiles[0].reason
+
+    pre_tree = tmp_path / "pre-d7b"
+    pre_tree.mkdir()
+    pre = compat.check_state_compat_for_tree(pre_tree)
+    assert pre.compatible is False and pre.status is CompatStatus.UNVERIFIED
+
+
+@pytest.mark.parametrize(
+    ("source_schema", "target_schema", "expected_status", "expected_stop"),
+    [
+        (36, 35, CompatStatus.INCOMPATIBLE_DOWNGRADE, "incompatible_saved_state"),
+        (34, 35, CompatStatus.INCOMPATIBLE_UPGRADE, "incompatible_saved_state"),
+        (35, 35, CompatStatus.UNVERIFIED, "state_compat_unverified"),
+    ],
+)
+def test_unknown_feature_marker_direction(profile_env, tmp_path, source_schema, target_schema, expected_status, expected_stop):
+    tree = tmp_path / "target"
+    _write_compat_tree(tree, schema_version=target_schema, features=STATE_FEATURES)
+    _seed_store(
+        profile_env.hermes_home,
+        markers=("worker_receipt", "detached_worker_hold"),
+        writer_raw=_stamp(source_schema, STATE_FEATURES | {"detached_worker_hold"}),
+        epochs=1,
+    )
+    report = compat.check_state_compat_for_tree(tree)
+    assert report.compatible is False
+    assert report.status is expected_status
+    assert report.stop_class == expected_stop
+    assert report.profiles[0].blocking_features == ("detached_worker_hold",)
+    assert set(report.to_dict()) == {"schema", "compatible", "status", "stop_class", "target", "profiles", "reason"}
+
+
+def test_corrupt_symlink_directory_fifo_and_backend_failures(profile_env, tmp_path, monkeypatch):
+    def _assert_unverified(home: Path):
+        rep = compat.check_state_compat_for_running_build(home=home)
+        assert rep.compatible is False
+        assert rep.status is CompatStatus.UNVERIFIED
+        assert rep.stop_class == "state_compat_unverified"
+        return rep
+
+    corrupt_home = tmp_path / "corrupt"
+    corrupt_home.mkdir()
+    (corrupt_home / "state.db").write_bytes(b"corrupt")
+    _assert_unverified(corrupt_home)
+
+    real_db = _seed_store(tmp_path / "real")
+    sym_home = tmp_path / "symlink"
+    sym_home.mkdir()
+    (sym_home / "state.db").symlink_to(real_db)
+    assert "symlink" in _assert_unverified(sym_home).profiles[0].reason
+
+    dangling_home = tmp_path / "dangling"
+    dangling_home.mkdir()
+    (dangling_home / "state.db").symlink_to(tmp_path / "nowhere.db")
+    assert "symlink" in _assert_unverified(dangling_home).profiles[0].reason
+
+    dir_home = tmp_path / "dir-db"
+    (dir_home / "state.db").mkdir(parents=True)
+    assert "regular file" in _assert_unverified(dir_home).profiles[0].reason
+
+    if hasattr(os, "mkfifo"):
+        fifo_home = tmp_path / "fifo-db"
+        fifo_home.mkdir()
+        os.mkfifo(fifo_home / "state.db")
+        assert "regular file" in _assert_unverified(fifo_home).profiles[0].reason
+
+    bad_provider_home = tmp_path / "bad-provider"
+    _seed_store(bad_provider_home)
+    (bad_provider_home / "config.yaml").write_text("persistence:\n  provider: imaginary\n", encoding="utf-8")
+    _assert_unverified(bad_provider_home)
+
+    monkeypatch.setattr("persistence_assembly.open_store_admin", lambda *a, **k: AdminUnsupported(PHYSICAL_ADMIN, "mem"))
+    _assert_unverified(real_db.parent)
+
+    monkeypatch.setattr("persistence_assembly.store_location", lambda _scope: None)
+    _assert_unverified(real_db.parent)
+
+
+def test_git_target_reader_errors_partial_clone_and_pre_d7b(profile_env, tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path / "repo")
+    (repo / "README.md").write_text("pre d7b\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "pre d7b")
+    pre_ref = _git(repo, "rev-parse", "HEAD")
+
+    _write_compat_tree(repo, schema_version=35, features=STATE_FEATURES)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "d7b")
+    d7b_ref = _git(repo, "rev-parse", "HEAD")
+
+    assert compat.read_target_release_from_git(["git"], repo, "nonexistent-ref").state == "error"
+    assert compat.read_target_release_from_git(["git"], repo, "--all").state == "error"
+    assert compat.read_target_release_from_git(["git"], repo, f"{d7b_ref}\nHEAD").state == "error"
+
+    absent_err = compat.check_state_compat_for_git_ref(["git"], repo, "nonexistent-ref")
+    assert absent_err.compatible is False
+    assert absent_err.status is CompatStatus.UNVERIFIED
+    assert absent_err.stop_class == "state_compat_unverified"
+    refused = compat.state_compat_refusal(absent_err, target_label="nonexistent-ref")
+    assert refused is not None and refused[0] == "state_compat_unverified" and "target:" in refused[1]
+
+    # Partial clone: ls-tree sees both paths, cat-file returns None for one blob.
+    monkeypatch.setattr(
+        update_cmd_commit,
+        "read_target_files",
+        lambda *_a, **_k: {str(_COMPAT_REL): b"STATE_FEATURES = frozenset()\n", str(_DDL_REL): None},
+    )
+    partial = compat.read_target_release_from_git(["git"], repo, d7b_ref)
+    assert partial.state == "error" and "missing blob" in (partial.error or "")
+
+    monkeypatch.setattr(
+        "hermes_cli.update_custody.run_git",
+        lambda *_a, **_k: (_ for _ in ()).throw(subprocess.TimeoutExpired(["git"], 60)),
+    )
+    assert compat.read_target_release_from_git(["git"], repo, d7b_ref).state == "error"
+    monkeypatch.undo()
+    monkeypatch.setattr(Path, "home", lambda: profile_env.user_home)
+    monkeypatch.setenv("HOME", str(profile_env.user_home))
+    monkeypatch.setenv("HERMES_HOME", str(profile_env.hermes_home))
+
+    # Git symlink entry for state_compat.py is rejected.
+    sym_repo = _init_repo(tmp_path / "sym-repo")
+    (sym_repo / "real.py").write_text("STATE_FEATURES = frozenset()\n", encoding="utf-8")
+    (sym_repo / _COMPAT_REL).parent.mkdir(parents=True)
+    (sym_repo / _COMPAT_REL).symlink_to("../real.py")
+    (sym_repo / _DDL_REL).parent.mkdir(parents=True)
+    (sym_repo / _DDL_REL).write_text("SCHEMA_VERSION = 35\n", encoding="utf-8")
+    _git(sym_repo, "add", ".")
+    _git(sym_repo, "commit", "-m", "symlink")
+    sym_read = compat.read_target_release_from_git(["git"], sym_repo, "HEAD")
+    assert sym_read.state == "error" and "120000" in (sym_read.error or "")
+
+    # Pre-D7b commit: allowed without markers, refused with an active marker.
+    plain_home = tmp_path / "plain"
+    _seed_store(plain_home, epochs=1)
+    ok_pre = compat.check_state_compat_for_git_ref(["git"], repo, pre_ref, home=plain_home)
+    assert ok_pre.compatible is True and ok_pre.profiles[0].target_version == "pre-state-compat"
+
+    marked_home = tmp_path / "marked"
+    _seed_store(marked_home, markers=("viewer_close",), epochs=1)
+    blocked_pre = compat.check_state_compat_for_git_ref(["git"], repo, pre_ref, home=marked_home)
+    assert blocked_pre.compatible is False
+    assert blocked_pre.status is CompatStatus.INCOMPATIBLE_DOWNGRADE
+    assert blocked_pre.profiles[0].blocking_features == ("viewer_close",)
+
+
+def test_tree_target_reader_rejects_symlinks_and_missing_ddl(tmp_path):
+    assert compat.read_target_release_from_tree(tmp_path / "missing").state == "error"
+
+    pre = tmp_path / "pre"
+    pre.mkdir()
+    assert compat.read_target_release_from_tree(pre).state == "pre_state_compat"
+
+    missing_ddl = tmp_path / "missing-ddl"
+    (missing_ddl / _COMPAT_REL).parent.mkdir(parents=True)
+    (missing_ddl / _COMPAT_REL).write_text("STATE_FEATURES = frozenset()\n", encoding="utf-8")
+    assert compat.read_target_release_from_tree(missing_ddl).state == "error"
+
+    outside = tmp_path / "outside.py"
+    outside.write_text("STATE_FEATURES = frozenset()\n", encoding="utf-8")
+    sym_file = tmp_path / "sym-file"
+    (sym_file / _COMPAT_REL).parent.mkdir(parents=True)
+    (sym_file / _COMPAT_REL).symlink_to(outside)
+    (sym_file / _DDL_REL).parent.mkdir(parents=True)
+    (sym_file / _DDL_REL).write_text("SCHEMA_VERSION = 35\n", encoding="utf-8")
+    assert compat.read_target_release_from_tree(sym_file).state == "error"
+
+    sym_dir = tmp_path / "sym-dir"
+    sym_dir.mkdir()
+    real_dir = tmp_path / "real-rules"
+    real_dir.mkdir()
+    (real_dir / "state_compat.py").write_text("STATE_FEATURES = frozenset()\n", encoding="utf-8")
+    (sym_dir / "session_rules").symlink_to(real_dir)
+    (sym_dir / _DDL_REL).parent.mkdir(parents=True)
+    (sym_dir / _DDL_REL).write_text("SCHEMA_VERSION = 35\n", encoding="utf-8")
+    assert compat.read_target_release_from_tree(sym_dir).state == "error"
+
+
+def test_multi_profile_aggregation_precedence_and_deduplication(profile_env, tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    _write_compat_tree(target, schema_version=35, features=STATE_FEATURES)
+
+    default_home = profile_env.hermes_home
+    p_unverified = default_home / "profiles" / "alpha"
+    p_upgrade = default_home / "profiles" / "beta"
+    p_downgrade = default_home / "profiles" / "gamma"
+
+    _seed_store(default_home, epochs=1)
+    _seed_store(p_unverified, writer_raw="{bad")
+    _seed_store(p_upgrade, markers=("old_only",), writer_raw=_stamp(34, STATE_FEATURES | {"old_only"}))
+    _seed_store(p_downgrade, markers=("new_only",), writer_raw=_stamp(36, STATE_FEATURES | {"new_only"}))
+
+    # Inject duplicate sibling path to prove resolved-path deduplication preserves order.
+    monkeypatch.setattr(
+        "hermes_cli.backup._sibling_profile_homes",
+        lambda _h: [
+            ("dup-default", default_home),
+            ("alpha", p_unverified),
+            ("beta", p_upgrade),
+            ("beta-dup", p_upgrade),
+        ],
+    )
+    up_report = compat.check_state_compat_for_tree(target)
+    assert [p.profile for p in up_report.profiles] == ["default", "alpha", "beta"]
+    assert up_report.status is CompatStatus.INCOMPATIBLE_UPGRADE
+    assert up_report.stop_class == "incompatible_saved_state"
+
+    monkeypatch.setattr(
+        "hermes_cli.backup._sibling_profile_homes",
+        lambda _h: [("alpha", p_unverified), ("beta", p_upgrade), ("gamma", p_downgrade)],
+    )
+    down_report = compat.check_state_compat_for_tree(target)
+    assert down_report.status is CompatStatus.INCOMPATIBLE_DOWNGRADE
+    assert down_report.stop_class == "incompatible_saved_state"
+    refused = compat.state_compat_refusal(down_report, target_label="abc123")
+    assert refused is not None
+    stop_class, message = refused
+    assert stop_class == "incompatible_saved_state"
+    for needle in ("alpha", "beta", "gamma", "old_only", "new_only", update_downgrade_guard.ROLLBACK_DOCS_URL, "No change"):
+        assert needle in message
+
+
+def test_running_build_fails_closed_when_schema_version_unavailable(profile_env, monkeypatch):
+    monkeypatch.setattr("persistence_assembly.store_schema_version", lambda: None)
+    report = compat.check_state_compat_for_running_build()
+    assert report.compatible is False
+    assert report.status is CompatStatus.UNVERIFIED
+    assert report.stop_class == "state_compat_unverified"
+
+
+def test_refuse_before_commit_point_blocks_incompatible_git_target(profile_env, tmp_path, monkeypatch, capsys):
+    repo = _init_repo(tmp_path / "repo")
+    _write_compat_tree(repo, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "older release")
+    target = _git(repo, "rev-parse", "HEAD")
+
+    _write_compat_tree(repo, schema_version=35, features=STATE_FEATURES)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "current release")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+    monkeypatch.setattr(update_cmd._commit, "preflight_refusal", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.update_downgrade_guard.downgrade_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    resumed = []
+    token = {"resume_needed": True}
+    monkeypatch.setattr(update_cmd, "_resume_paused_gateways_at_exit", lambda tok, req: resumed.append((tok, req)))
+
+    with update_receipt.update_receipt_scope():
+        update_receipt.begin_update_receipt()
+        with pytest.raises(SystemExit) as stopped:
+            update_cmd._refuse_before_commit_point(["git"], target, token)
+        receipt_path = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
+
+    assert stopped.value.code == 1
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert resumed == [(token, None)]
+    assert receipt_path is not None
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["stop_class"] == "incompatible_saved_state"
+    out = capsys.readouterr().out
+    assert "viewer_close" in out
+    assert update_downgrade_guard.ROLLBACK_DOCS_URL in out
+
+
+def test_zip_stage_refuses_incompatible_tree_and_discards_staging(profile_env, tmp_path, monkeypatch):
+    live = tmp_path / "live"
+    extracted = tmp_path / "extracted"
+    live.mkdir()
+    extracted.mkdir()
+    (live / "payload.txt").write_text("old\n", encoding="utf-8")
+    (extracted / "payload.txt").write_text("new\n", encoding="utf-8")
+    _write_compat_tree(extracted, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+
+    armed = []
+    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations", lambda *a, **k: armed.append(a))
+    stops = []
+    monkeypatch.setattr(update_cmd_zip, "_record_stop", lambda reason, **k: stops.append(reason))
+
+    with pytest.raises(SystemExit) as stopped:
+        update_cmd_zip._journaled_stage_and_swap(
+            str(extracted), ["payload.txt", "session_rules", "persistence"], live, "a" * 40
+        )
+
+    assert stopped.value.code == 1
+    assert stops == ["incompatible_saved_state"]
+    assert armed == []
+    assert (live / "payload.txt").read_text(encoding="utf-8") == "old\n"
+    assert not (live / update_cmd_zip.ZIP_SWAP_JOURNAL).exists()
+    leftovers = [p for p in live.glob("*.hermes-update-*") if p.name != ".hermes-update-zip-swap.lock"]
+    assert leftovers == []
+
+
+def test_managed_install_still_runs_diagnostic_and_rejects_metadata_conflict(profile_env, tmp_path, monkeypatch, capsys):
+    stops = []
+    managed_msgs = []
+    metadata_calls = []
+    monkeypatch.setattr("hermes_cli.update_channel.handle_metadata_args", lambda *a, **k: metadata_calls.append(a) or True)
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: True)
+    monkeypatch.setattr("hermes_cli.config.managed_error", lambda *a, **k: managed_msgs.append(a))
+    monkeypatch.setattr("hermes_cli.update_cmd_common._record_stop", lambda *a, **k: stops.append((a, k)))
+
+    for bad_args in (
+        SimpleNamespace(check_state_compat=True, set_channel="stable", install_id=False),
+        SimpleNamespace(check_state_compat=True, set_channel=None, install_id=True),
+    ):
+        with pytest.raises(SystemExit) as conflict:
+            hermes_main._update_preflight_handled(bad_args)
+        assert conflict.value.code == 2
+        assert "cannot be combined" in capsys.readouterr().err
+    assert metadata_calls == []
+
+    assert hermes_main._update_preflight_handled(SimpleNamespace(check_state_compat=True)) is True
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["compatible"] is True and ok_payload["status"] == "compatible"
+
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: False)
+    _seed_store(
+        profile_env.hermes_home,
+        markers=("future_only",),
+        writer_raw=_stamp(running_release().schema_version + 1, STATE_FEATURES | {"future_only"}),
+        epochs=1,
+    )
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: True)
+    with pytest.raises(SystemExit) as blocked:
+        hermes_main._update_preflight_handled(SimpleNamespace(check_state_compat=True))
+    assert blocked.value.code == compat.STATE_COMPAT_BLOCKED_EXIT == 4
+    blocked_payload = json.loads(capsys.readouterr().out)
+    assert blocked_payload["compatible"] is False
+    assert blocked_payload["profiles"][0]["blocking_features"] == ["future_only"]
+    assert stops == [] and managed_msgs == [] and metadata_calls == []
+    assert "--check-state-compat" in venv_sync._REPORT_ONLY_UPDATE_FLAGS
+
+
+def test_branch_update_pins_checked_commit_against_concurrent_ref_move(profile_env, tmp_path, monkeypatch):
+    origin = _init_repo(tmp_path / "origin")
+    _write_compat_tree(origin, schema_version=35, features=STATE_FEATURES)
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-m", "v1")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", str(origin), str(clone))
+    base_sha = _git(clone, "rev-parse", "HEAD")
+
+    (origin / "note.txt").write_text("v2\n", encoding="utf-8")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-m", "v2 compatible")
+    v2_sha = _git(origin, "rev-parse", "HEAD")
+    _git(clone, "fetch", "origin", "main")
+
+    _write_compat_tree(origin, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-m", "v3 incompatible")
+    v3_sha = _git(origin, "rev-parse", "HEAD")
+
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", clone)
+    monkeypatch.setattr(update_cmd._commit, "preflight_refusal", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.update_downgrade_guard.downgrade_refusal", lambda *a, **k: None)
+
+    checked_sha = update_cmd._refuse_before_commit_point(["git"], "origin/main", None)
+    assert checked_sha == v2_sha
+
+    _git(clone, "fetch", "origin", "main")
+    assert _git(clone, "rev-parse", "origin/main") == v3_sha
+
+    armed = []
+    stops = []
+    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
+    monkeypatch.setattr(update_cmd, "_record_stop", lambda reason, **k: stops.append(reason))
+    with pytest.raises(SystemExit) as stopped:
+        update_cmd._pull_updates(
+            ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False, target_ref="origin/main",
+            expected_sha=checked_sha,
+        )
+    assert stopped.value.code == 1
+    assert stops == ["head_moved"]
+    assert armed == []
+    assert _git(clone, "rev-parse", "HEAD") == base_sha
+
+    # _switch_branch_at_commit_point also refuses before checkout when origin/<branch> moved,
+    # both when a local branch already exists and when no local branch exists.
+    _git(clone, "checkout", "-q", "-b", "feature", base_sha)
+    res_existing = update_cmd._switch_branch_at_commit_point(["git"], "main", checked_sha, pre=base_sha, stash=None)
+    assert res_existing.args is update_cmd._REF_MOVED
+    assert _git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "feature"
+    assert _git(clone, "rev-parse", "HEAD") == base_sha
+
+    _git(clone, "checkout", "-q", "--detach", base_sha)
+    _git(clone, "branch", "-D", "main")
+    res_missing = update_cmd._switch_branch_at_commit_point(["git"], "main", checked_sha, pre=base_sha, stash=None)
+    assert res_missing.args is update_cmd._REF_MOVED
+    assert _git(clone, "rev-parse", "HEAD") == base_sha
+
+
+def test_fork_upstream_sync_blocks_incompatible_commit_and_propagates_stop_class(
+    profile_env, tmp_path, monkeypatch, capsys
+):
+    from hermes_cli.update_cmd_git import UpstreamTargetBroken, _sync_with_upstream_if_needed
+
+    origin = _init_repo(tmp_path / "origin")
+    _write_compat_tree(origin, schema_version=35, features=STATE_FEATURES)
+    (origin / "tracked.txt").write_text("original\n", encoding="utf-8")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-m", "base")
+    upstream = tmp_path / "upstream"
+    _git(tmp_path, "clone", str(origin), str(upstream))
+    _git(upstream, "config", "user.email", "t@example.invalid")
+    _git(upstream, "config", "user.name", "T")
+    _git(upstream, "config", "commit.gpgsign", "false")
+    _write_compat_tree(upstream, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "upstream drops viewer_close")
+    bad_upstream = _git(upstream, "rev-parse", "HEAD")
+
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", str(origin), str(clone))
+    _git(clone, "config", "user.email", "t@example.invalid")
+    _git(clone, "config", "user.name", "T")
+    _git(clone, "config", "commit.gpgsign", "false")
+    _git(clone, "remote", "add", "upstream", str(upstream))
+    head = _git(clone, "rev-parse", "HEAD")
+
+    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
+    armed = []
+    monkeypatch.setattr(update_cmd_commit, "target_syntax_error", lambda *a, **k: None)
+    monkeypatch.setattr(update_cmd_commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
+
+    with pytest.raises(UpstreamTargetBroken) as exc:
+        _sync_with_upstream_if_needed(["git"], clone, assume_yes=True)
+    assert exc.value.sha == bad_upstream
+    assert exc.value.stop_class == "incompatible_saved_state"
+    assert "viewer_close" in exc.value.error
+    assert armed == []
+    assert _git(clone, "rev-parse", "HEAD") == head
+
+    # Already-current fork (_prepare_checkout_for_update): real refusal path + real autostash
+    # (no mock on _roll_back_broken_update or _restore_stashed_changes).
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", clone)
+    (clone / "tracked.txt").write_text("stashed-version\n", encoding="utf-8")
+    _git(clone, "stash", "push", "-m", "pre-update-compat")
+    stash_ref = _git(clone, "rev-parse", "stash@{0}")
+    monkeypatch.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: stash_ref)
+    resumed = []
+    token = {"resume_needed": True}
+    monkeypatch.setattr(update_cmd, "_resume_paused_gateways_at_exit", lambda tok, req: resumed.append((tok, req)))
+
+    def _run_early(sync_fn):
+        monkeypatch.setattr(hermes_main, "_sync_with_upstream_if_needed", sync_fn)
+        capsys.readouterr()
+        with update_receipt.update_receipt_scope():
+            update_receipt.begin_update_receipt()
+            with pytest.raises(SystemExit) as early_exit:
+                update_cmd._prepare_checkout_for_update(
+                    ["git"], "main", "main", is_fork=True, assume_yes=True, gateway_mode=False,
+                    gw_input_fn=None, switch_branch=False, target_ref="origin/main", _windows_gateway_resume=token,
+                )
+            rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
+        assert early_exit.value.code == 1 and rpath is not None
+        return json.loads(rpath.read_text(encoding="utf-8")), capsys.readouterr().out
+
+    # 1) Conflicting tracked edit during sync: leave stash parked and preserve the edit (no reset --hard).
+    def _sync_that_edits_then_refuses(*_a, **_k):
+        (clone / "tracked.txt").write_text("edited-during-sync\n", encoding="utf-8")
+        raise exc.value
+
+    dirty_receipt, dirty_out = _run_early(_sync_that_edits_then_refuses)
+    assert (clone / "tracked.txt").read_text(encoding="utf-8") == "edited-during-sync\n"
+    assert _git(clone, "show", f"{stash_ref}:tracked.txt") == "stashed-version"
+    assert "pre-update-compat" in _git(clone, "stash", "list")
+    assert dirty_receipt["stop_class"] == "incompatible_saved_state"
+    assert "viewer_close" in dirty_out
+    assert resumed == [(token, None)]
+    assert _git(clone, "rev-parse", "HEAD") == head
+
+    # 2) Clean tracked tree: real _restore_stashed_changes restores and drops the autostash.
+    _git(clone, "checkout", "--", "tracked.txt")
+    resumed.clear()
+    clean_receipt, _ = _run_early(lambda *_a, **_k: (_ for _ in ()).throw(exc.value))
+    assert (clone / "tracked.txt").read_text(encoding="utf-8") == "stashed-version\n"
+    assert _git(clone, "stash", "list") == ""
+    assert clean_receipt["stop_class"] == "incompatible_saved_state"
+    assert resumed == [(token, None)]
+    _git(clone, "checkout", "--", "tracked.txt")
+
+    # 3) If stash restoration itself rejects and exits with stash_restore_rejected, the compatibility
+    # stop class is still recorded and paused gateways are still resumed.
+    resumed.clear()
+
+    def _reject_restore(*_a, **_k):
+        update_receipt.record_stop_reason("stash_restore_rejected")
+        raise SystemExit(1)
+
+    monkeypatch.setattr(hermes_main, "_restore_stashed_changes", _reject_restore)
+    reject_receipt, _ = _run_early(lambda *_a, **_k: (_ for _ in ()).throw(exc.value))
+    assert reject_receipt["stop_class"] == "incompatible_saved_state"
+    assert resumed == [(token, None)]
+
+    # Late fork sync (_pull_updates): propagates broken.stop_class into _roll_back_broken_update.
+    rolled = []
+    monkeypatch.setattr(
+        update_cmd,
+        "_roll_back_broken_update",
+        lambda *a, **k: (rolled.append((a, k)), (_ for _ in ()).throw(SystemExit(1))),
+    )
+    monkeypatch.setattr(hermes_main, "_sync_with_upstream_if_needed", lambda *a, **k: (_ for _ in ()).throw(exc.value))
+    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: None)
+    monkeypatch.setattr(update_cmd, "_verify_head_after_pull", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as late_exit:
+        update_cmd._pull_updates(
+            ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False, target_ref="origin/main",
+            sync_upstream=True, assume_yes=True,
+        )
+    assert late_exit.value.code == 1
+    assert len(rolled) == 1
+    assert rolled[0][1]["stop_class"] == "incompatible_saved_state"
+    assert "viewer_close" in rolled[0][1]["header"]
+
+
+@pytest.mark.live_system_guard_bypass  # read-only --check-state-compat against isolated temp HERMES_HOME
+def test_cli_check_state_compat_subprocess_exit_codes(tmp_path):
+    fake_home = tmp_path / "userhome"
+    hermes_home = tmp_path / "hermes-home"
+    fake_home.mkdir()
+    hermes_home.mkdir()
+    env = hermes_child_env(
+        ("PATH", "LANG", "LC_ALL", "TZ", "TMPDIR", "USER", "LOGNAME", "SYSTEMROOT", "COMSPEC"),
+        HOME=str(fake_home),
+        HERMES_HOME=str(hermes_home),
+        PYTHONPATH=str(REPO_ROOT),
+    )
+    ok = subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "update", "--check-state-compat"],
+        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+    payload = json.loads(ok.stdout)
+    assert payload["schema"] == 1 and payload["compatible"] is True and payload["status"] == "compatible"
+    assert not (hermes_home / "state.db").exists()
+
+    _seed_store(
+        hermes_home,
+        markers=("future_unknown_feature",),
+        writer_raw=_stamp(running_release().schema_version + 1, STATE_FEATURES | {"future_unknown_feature"}),
+        epochs=2,
+    )
+    blocked = subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "update", "--check-state-compat"],
+        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert blocked.returncode == compat.STATE_COMPAT_BLOCKED_EXIT == 4, blocked.stderr
+    blocked_payload = json.loads(blocked.stdout)
+    assert blocked_payload["compatible"] is False
+    assert blocked_payload["status"] == "incompatible_downgrade"
+    assert blocked_payload["stop_class"] == "incompatible_saved_state"
+    assert blocked_payload["profiles"][0]["blocking_features"] == ["future_unknown_feature"]
+    assert blocked_payload["profiles"][0]["runtime_epoch"] == 2

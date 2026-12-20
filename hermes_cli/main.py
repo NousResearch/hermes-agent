@@ -1955,6 +1955,10 @@ def _update_preflight_handled(args) -> bool:
     from hermes_cli.update_channel import handle_metadata_args
     from hermes_cli.update_cmd_common import _record_stop
 
+    if getattr(args, "check_state_compat", False):
+        from hermes_cli.update_state_compat import run_check_state_compat
+        run_check_state_compat(args)
+        return True
     if handle_metadata_args(args, PROJECT_ROOT):
         sys.exit(0)
     if is_managed():
@@ -1969,11 +1973,7 @@ def _update_preflight_handled(args) -> bool:
     if getattr(args, "plan", False):
         # Read-only plan phase (#91277 Phase 2): inventory every running Hermes runtime across profiles, its
         # supervisor, and its running code version — without mutating anything. Safe on a live fleet.
-        from hermes_cli.update_inventory import (
-            collect_runtime_inventory,
-            print_update_plan,
-        )
-
+        from hermes_cli.update_inventory import collect_runtime_inventory, print_update_plan
         print_update_plan(collect_runtime_inventory())
         return True
 
@@ -1981,9 +1981,7 @@ def _update_preflight_handled(args) -> bool:
         # Read-only twin of the Windows venv-holder refusal (#117246): same scan and classifiers,
         # machine-readable, exit 3 when holders remain so automation can stop those PIDs and retry.
         import json
-
         from hermes_cli.update_cmd_windows import VENV_HOLDERS_EXIT, list_venv_holders
-
         holders = list_venv_holders()
         print(json.dumps(holders, indent=2))
         if holders:
@@ -1994,11 +1992,7 @@ def _update_preflight_handled(args) -> bool:
     # on malformed), then docker/nix/apt heuristics; one shared decision for every mutation surface, so
     # --check never reports git state for an image-managed install. Prints the real update command,
     # records a `refused` receipt and exits 2 (refused-by-contract, distinct from exit 1 errors).
-    from hermes_cli.update_contract import (
-        evaluate_update_admission,
-        record_refusal_receipt,
-    )
-
+    from hermes_cli.update_contract import evaluate_update_admission, record_refusal_receipt
     refusal = evaluate_update_admission(PROJECT_ROOT)
     if refusal is not None:
         print(refusal.message)

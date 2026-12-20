@@ -832,10 +832,6 @@ function normalizeRecoveredTail(tail: ChatMessage[], keepPending: boolean): Chat
   )
 }
 
-function assistantTextLength(message: ChatMessage): number {
-  return chatMessageText(message).length
-}
-
 /** Merge the journal's last assistant row into the base's live projection row.
  *
  * The journal carries structure (tool calls, reasoning) the backend snapshot
@@ -861,7 +857,7 @@ function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMessage, 
     ...(error ? { error } : {})
   }
 
-  if (!rewrite && assistantTextLength(projection) <= assistantTextLength(journalRow)) {
+  if (!rewrite && chatMessageText(projection).length <= chatMessageText(journalRow).length) {
     return merged
   }
 
@@ -1460,6 +1456,42 @@ function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: n
   return [...base.slice(0, start + 1), ...run.reverse(), ...base.slice(anchor)]
 }
 
+// A correction can seal the journal's last reply while the renderer is away.
+// Pair intervals from the opener, never by prose alone across a user boundary.
+function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMessage[]) {
+  let messages = base
+  let saved = 1
+  for (let i = start + 1; i < base.length && saved < tail.length; i++) {
+    const segment = base[i]
+    if (segment.role === 'user') {
+      if (tail[saved].role !== 'user' || findPromptIndex([segment], tail[saved]) !== 0) { break }
+      saved++
+      continue
+    }
+    if (!segment.interim || !segment.id.startsWith('inflight-assistant-segment-') || base[i + 1]?.role !== 'user') {
+      break
+    }
+
+    const from = saved
+    while (saved < tail.length && tail[saved].role === 'assistant') { saved++ }
+    if (from === saved) { break }
+    const row = { ...tail[from], parts: tail.slice(from, saved).flatMap(message => message.parts) }
+    if (!sameReplySnapshot(segment, row)) { break }
+    if (messages === base) { messages = [...base] }
+    messages[i] = mergeProgress(overlayProjectionRow(segment, row, false), segment)
+
+    // The owner has advanced beyond this snapshot. Only its open reply, not
+    // the matched interim row, may receive the next delta or completion.
+    if (saved === tail.length) {
+      const live = base.at(-1)!
+      if (live.role === 'assistant' && live.pending && base.slice(i + 1, -1).every(continuesPromptRun)) {
+        return { messages, streamId: live.id }
+      }
+    }
+  }
+  return { messages, streamId: null }
+}
+
 function locatePromptRun(baseMessages: ChatMessage[], tail: ChatMessage[]) {
   // Anchor on the latest tail user the base already holds. A steer typed
   // before the first token rides in the tail behind its prompt; when only the
@@ -1533,6 +1565,15 @@ export function mergeInFlightMessages(
       },
       noop
     )
+  }
+
+  if (options.sameActiveTurn && options.keepPending && firstUserIndex >= 0) {
+    const start = turnStart < 0 ? matchingUserIndex : turnStart
+    const sealed = overlaySealedSegments(baseMessages, start, tail.slice(turnStart < 0 ? tailUserIndex : firstUserIndex))
+    if (sealed.streamId) {
+      return { ...noop, ...sealed, applied: true }
+    }
+    baseMessages = sealed.messages
   }
 
   const nextUserIndex = baseMessages.findIndex((message, index) => index > matchingUserIndex && message.role === 'user')

@@ -276,9 +276,6 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
             logger.debug("pre_tool_call hook error: %s", _hook_err)
         if block_message is not None:
             return function_args, (tool_error(block_message), "plugin_block", block_message)
-        # approvals.tools on the final args; skip=True means the agent loop already enforced it.
-        if (policy_block := tool_policy_block(function_name, function_args)) is not None:
-            return function_args, (tool_error(policy_block), "tool_policy_block", policy_block)
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
@@ -328,9 +325,14 @@ def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
-                  validate_deferred_after_revival: bool = False) -> Any:
+                  validate_deferred_after_revival: bool = False, tool_policy_checked: bool = False,
+                  policy_blocks: Optional[list[str]] = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
-    with the approval observability context bound for the duration."""
+    with the approval observability context bound for the duration.
+
+    ``approvals.tools`` is enforced innermost, on the args the handler will actually receive (after
+    every ``tool_execution`` middleware rewrite), unless *tool_policy_checked* says the agent loop
+    already enforced it on those same final args. A block is appended to *policy_blocks*."""
     dispatch_kwargs: dict[str, Any] = {
         "task_id": ids.task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id}
     if function_name == "execute_code":
@@ -347,6 +349,10 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         dispatch_kwargs["turn_origin"] = turn_origin
 
     def _dispatch(next_args: dict[str, Any]) -> Any:
+        if not tool_policy_checked and (policy_block := tool_policy_block(function_name, next_args)) is not None:
+            if policy_blocks is not None:
+                policy_blocks.append(policy_block)
+            return tool_error(policy_block)
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
@@ -409,7 +415,7 @@ def handle_function_call(
     skip_pre_tool_call_hook: bool = False, skip_tool_request_middleware: bool = False,
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
-    conversation_id: Optional[str] = None,
+    conversation_id: Optional[str] = None, tool_policy_checked: bool = False,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -417,7 +423,8 @@ def handle_function_call(
     enabled_tools picks execute_code's sandbox tools (default: the process-global
     ``schemas._last_resolved_tool_names``). skip_pre_tool_call_hook: caller already fired
     it (single-fire contract). enabled/disabled_toolsets scope the Tool Search
-    bridge catalog to this session's grant (None = unrestricted).
+    bridge catalog to this session's grant (None = unrestricted). tool_policy_checked: the agent
+    loop already enforced ``approvals.tools`` on the final args (never forwarded to a bridged tool).
     """
     function_args = coerce_tool_args(function_name, function_args)
     if not isinstance(function_args, dict):
@@ -508,11 +515,16 @@ def handle_function_call(
         start = time.monotonic()
         if function_name == "execute_code" and enabled_tools is not None:
             enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
+        policy_blocks: list[str] = []
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
                                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-                               validate_deferred_after_revival=_validate_deferred_after_revival.get())
+                               validate_deferred_after_revival=_validate_deferred_after_revival.get(),
+                               tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks)
         duration_ms = _elapsed_ms(start)
+        if policy_blocks:
+            return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",
+                         error_message=policy_blocks[0])
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
 

@@ -217,10 +217,10 @@ approvals:
 Details:
 
 - Keys are tool names or [fnmatch](https://docs.python.org/3/library/fnmatch.html) globs, matched case-insensitively. An exact name beats a glob; globs are checked in the order they appear.
-- Values are exactly `allow`, `ask` or `deny`. An unknown value, a non-mapping `approvals.tools`, or a config read error **blocks** the call with a message naming the problem, so a policy you wrote is never silently skipped.
+- Values are exactly `allow`, `ask` or `deny`. An unknown value, a blank or non-string key, a non-mapping `approvals.tools`, or an unreadable or unparseable `config.yaml` (even one Hermes could otherwise recover from) **blocks** the call with a message naming the problem, so a policy you wrote is never silently skipped.
 - **`ask`** uses the same approval prompt as dangerous commands (CLI prompt, native buttons on messaging platforms). The prompt shows the tool's arguments (secrets redacted), and a `session` / `always` answer covers only that exact call: approving `send_message` to Alice does not approve a message to Bob.
 - An ask rule names the tool explicitly, so it fires **even under `--yolo` / `/yolo` / `approvals.mode: off`**, and it is never auto-approved: cron jobs, `-q` runs and other contexts with nobody to answer block the call (`cron_mode: approve` does not cover it). `deny` beats every bypass too.
-- Both tool dispatch paths enforce the policy on the final arguments (after plugin hooks): the agent loop, and direct calls from `execute_code` scripts, Tool Search `tool_call`, and connector batches. Built-in, MCP and plugin tools are all covered. The terminal tool keeps its own command-level pipeline; use `approvals.deny` for command granularity, and `terminal: ask` only if you want every shell command gated.
+- Both tool dispatch paths enforce the policy on the final arguments (after plugin hooks and `tool_execution` middleware): the agent loop, and direct calls from `execute_code` scripts, Tool Search `tool_call`, and connector batches. Built-in, MCP and plugin tools are all covered. The terminal tool keeps its own command-level pipeline; use `approvals.deny` for command granularity, and `terminal: ask` only if you want every shell command gated.
 
 ### Approval Timeout
 

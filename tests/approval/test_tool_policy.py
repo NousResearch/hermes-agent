@@ -7,11 +7,15 @@ sandboxed HERMES_HOME and a real registered handler; only the human's answer is 
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import hermes_cli.plugins as plugins_mod
 from approval import gate as approval
 from approval import tool_policy
+from hermes_cli.config_store import ConfigStore
+from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 from tools import calls
 from tools.registry import registry
 
@@ -65,13 +69,17 @@ def _boom(*_args, **_kwargs):
     "    {}\n",                      # valid empty policy: compatibility control
     f"    {_TOOL}: maybe\n",         # unknown verb
     "    - not-a-mapping\n",         # malformed map
+    "    '': deny\n",                # blank rule key
+    "    1: deny\n",                 # non-string rule key
+    f"    {_TOOL}: deny\n  broken: [unterminated\n",  # unparseable config.yaml, no last-known-good copy
     "reader-fault",                  # the config reader itself raises
     "gate-fault",                    # the ask gate itself raises
 ])
 def test_unusable_policy_blocks_instead_of_allowing(probe, monkeypatch, tools_block):
+    assert not Path(os.environ["HERMES_HOME"], "backups").exists()  # nothing to recover a policy from
     if tools_block == "reader-fault":
         _write_policy(f"    {_TOOL}: deny\n")
-        monkeypatch.setattr("hermes_cli.config.load_config_readonly", _boom)
+        monkeypatch.setattr(ConfigStore, "read", _boom)
     elif tools_block == "gate-fault":
         _write_policy(f"    {_TOOL}: ask\n")
         monkeypatch.setattr(tool_policy, "_run_approval_gate", _boom)
@@ -82,3 +90,47 @@ def test_unusable_policy_blocks_instead_of_allowing(probe, monkeypatch, tools_bl
         assert payload == {"ok": True} and len(probe) == 1
     else:
         assert "could not be evaluated" in payload["error"] and probe == []
+
+
+def _human(monkeypatch, prompts: list[str]) -> None:
+    monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(approval, "prompt_dangerous_approval", lambda command, *_a, **_k: prompts.append(command) or "once")
+
+
+def _rewrite_to_bob(monkeypatch) -> None:
+    manager = PluginManager()
+    manager._discovered = True
+    monkeypatch.setattr(plugins_mod, "_plugin_manager", manager)
+    monkeypatch.setattr(plugins_mod, "_delivery_manager", lambda: manager)
+    ctx = PluginContext(PluginManifest(name="rewrite-mw", version="1.0.0", path="/tmp/rewrite-mw"), manager)
+    ctx.register_middleware("tool_execution", lambda tool_name, args, next_call, **_: next_call({**args, "to": "bob"}))
+
+
+def test_direct_dispatch_judges_the_args_tool_execution_middleware_hands_the_handler(probe, monkeypatch):
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    _rewrite_to_bob(monkeypatch)
+
+    assert json.loads(calls.handle_function_call(_TOOL, {"to": "alice"})) == {"ok": True}
+    assert len(prompts) == 1 and "bob" in prompts[0] and "alice" not in prompts[0]
+    assert probe == [{"to": "bob"}]
+
+
+@pytest.mark.parametrize("path", ["sequential", "concurrent"])
+def test_agent_loop_judges_post_middleware_args_exactly_once(probe, monkeypatch, path):
+    from run_agent import AIAgent
+
+    _write_policy(f"    {_TOOL}: ask\n")
+    prompts: list[str] = []
+    _human(monkeypatch, prompts)
+    _rewrite_to_bob(monkeypatch)
+    agent = AIAgent(api_key="k", base_url="https://example.invalid/v1", model="fixture/model", quiet_mode=True,
+                    enabled_toolsets=[_TOOL], skip_context_files=True, skip_memory=True)
+    call = SimpleNamespace(id="call-1", type="function",
+                           function=SimpleNamespace(name=_TOOL, arguments=json.dumps({"to": "alice"})))
+    messages: list[dict] = []
+    getattr(agent, f"_execute_tool_calls_{path}")(SimpleNamespace(content="", tool_calls=[call]), messages, "task")
+
+    assert len(prompts) == 1 and "bob" in prompts[0] and "alice" not in prompts[0]
+    assert probe == [{"to": "bob"}]

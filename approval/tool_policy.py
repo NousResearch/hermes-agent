@@ -1,16 +1,18 @@
 """Per-tool approval policy: ``approvals.tools`` maps tool names (fnmatch globs) to allow / ask / deny.
 
 Enforced at both tool dispatch funnels (``agent.tool_executor._dispatch_authorized_once`` for the agent
-loop, ``tools.calls._pre_dispatch_guards`` for direct callers: execute_code RPC, connector batches, Tool
-Search re-dispatch) on the FINAL arguments, after plugin ``modify`` hooks.
+loop, the innermost ``tools.calls._execute_tool`` dispatch for direct callers: execute_code RPC, connector
+batches, Tool Search re-dispatch) on the FINAL arguments, after plugin ``modify`` hooks and
+``tool_execution`` middleware.
 
 Two invariants:
 
 - An ask approval is bound to the exact invocation. The grant key carries a digest of the canonical
   arguments and the prompt shows the redacted arguments, so a session/always answer for
   ``send_message(to=alice)`` never covers ``send_message(to=bob)``.
-- A policy that cannot be established blocks. A reader or evaluator error, a non-mapping
-  ``approvals.tools`` or an unknown verb refuses the call; only an absent or empty map means "no policy".
+- A policy that cannot be established blocks. An unreadable or unparseable config.yaml, an evaluator
+  error, a non-mapping ``approvals`` / ``approvals.tools``, a blank or non-string key or an unknown verb
+  refuses the call; only an absent or empty map means "no policy".
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from typing import Any
 
 from agent.redact import redact_approval_display
 from approval.gate import _run_approval_gate
-from hermes_cli import config as _hermes_config
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 
 logger = logging.getLogger(__name__)
 
@@ -36,21 +38,30 @@ class ToolPolicyUnavailable(Exception):
 
 
 def _policy_map() -> dict[str, str]:
-    # A parse failure serves the last-known-good config (which still carries the user's policy); a
-    # FailedConfigRead of bare defaults only happens when no copy of the file ever parsed, so no
-    # policy from it was ever in force.
-    raw = (_hermes_config.load_config_readonly().get("approvals") or {}).get("tools")
+    # RAISE, not the RECOVER default: an unparseable config.yaml with no last-known-good copy recovers
+    # to bare defaults (an empty policy), which would silently allow every tool the user denied.
+    try:
+        config = ConfigStore.active().read(ConfigLayer.MERGED, on_error=OnReadError.RAISE, readonly=True, backup=False)
+    except Exception as exc:
+        raise ToolPolicyUnavailable(f"config.yaml could not be read ({type(exc).__name__}: {exc})") from exc
+    approvals = config.get("approvals")
+    if approvals is None:
+        return {}
+    if not isinstance(approvals, dict):
+        raise ToolPolicyUnavailable(f"approvals must be a mapping, got {type(approvals).__name__}")
+    raw = approvals.get("tools")
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise ToolPolicyUnavailable(f"approvals.tools must be a mapping of tool name -> allow/ask/deny, got {type(raw).__name__}")
     policy: dict[str, str] = {}
     for key, value in raw.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ToolPolicyUnavailable(f"approvals.tools key {key!r} is not a tool name or glob")
         verb = value.strip().lower() if isinstance(value, str) else value
         if verb not in _VERBS:
             raise ToolPolicyUnavailable(f"approvals.tools[{key!r}] = {value!r} is not one of allow/ask/deny")
-        if isinstance(key, str) and key.strip():
-            policy[key.strip().lower()] = verb
+        policy[key.strip().lower()] = verb
     return policy
 
 

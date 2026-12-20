@@ -69,7 +69,6 @@ it('keeps advanced deep links visible and preserves profile scope when opening p
         config={{ approvals: { timeout: 300 } }}
         fields={[['approvals.timeout', { type: 'number' }]]}
         onChange={vi.fn()}
-        subpage="approvals"
       />
       <Location />
     </MemoryRouter>
@@ -86,7 +85,7 @@ it('carries the usage-stats switch on the one Safety page only where its host as
 
   const global = render(
     <MemoryRouter initialEntries={['/?tab=config:safety&page=approvals']}>
-      <PortalSafetySettings {...props} subpage="approvals" usageStats />
+      <PortalSafetySettings {...props} usageStats />
     </MemoryRouter>
   )
 

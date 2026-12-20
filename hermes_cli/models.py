@@ -1915,7 +1915,7 @@ def _credential_fingerprint(provider: str) -> str:
     else:
         try:
             from hermes_constants import get_hermes_home
-            parts.append(f"auth-store@{auth_store_identity(get_hermes_home() / 'auth.json')}")
+            parts.append(f"auth-store@{auth_store_identity()}")
             _mtime_part("credentials.json", get_hermes_home() / "credentials.json")
         except Exception:
             pass

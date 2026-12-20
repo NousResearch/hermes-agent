@@ -153,3 +153,36 @@ def test_worker_start_failure_keeps_timer(monkeypatch):
         assert not handle.cancelled
     finally:
         handle.cancel(wait=1.0)
+
+
+def test_schedule_does_not_hold_cond_while_starting_thread(monkeypatch):
+    sched = PeriodicScheduler()
+    start_entered = threading.Event()
+    release_start = threading.Event()
+    orig_start = threading.Thread.start
+
+    def slow_start(self):
+        if self.name == periodic_scheduler._THREAD_NAME:
+            start_entered.set()
+            release_start.wait(2.0)
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", slow_start)
+
+    t1 = threading.Thread(target=lambda: sched.schedule(lambda: None, 0.05))
+    t1.start()
+    assert start_entered.wait(2.0)
+
+    done = threading.Event()
+
+    def concurrent():
+        h = sched.schedule(lambda: None, 0.05)
+        h.cancel()
+        done.set()
+
+    t2 = threading.Thread(target=concurrent)
+    t2.start()
+    assert done.wait(1.0), "concurrent schedule()/cancel() deadlocked on _cond during Thread.start()"
+    release_start.set()
+    t1.join(2.0)
+    t2.join(2.0)

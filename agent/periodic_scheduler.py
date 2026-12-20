@@ -66,15 +66,31 @@ class PeriodicScheduler:
         self._heap: list = []  # (due, seq, handle)
         self._seq = itertools.count()
         self._thread: Optional[threading.Thread] = None
+        self._starting = False
 
     def schedule(self, fn: Callable[[], object], interval: float) -> ScheduledHandle:
         handle = ScheduledHandle(self, fn, float(interval))
+        thread_to_start: Optional[threading.Thread] = None
         with self._cond:
             self._requeue(handle)
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run, name=_THREAD_NAME, daemon=True)
-                self._thread.start()
+            if (self._thread is None or not self._thread.is_alive()) and not self._starting:
+                self._starting = True
+                thread_to_start = threading.Thread(target=self._run, name=_THREAD_NAME, daemon=True)
+                self._thread = thread_to_start
             self._cond.notify()
+        if thread_to_start is not None:
+            try:
+                thread_to_start.start()
+            except Exception:
+                with self._cond:
+                    if self._thread is thread_to_start:
+                        self._thread = None
+                    self._starting = False
+                    self._cond.notify_all()
+                raise
+            with self._cond:
+                self._starting = False
+                self._cond.notify_all()
         return handle
 
     def _cancel(self, handle: ScheduledHandle, wait: Optional[float]) -> None:

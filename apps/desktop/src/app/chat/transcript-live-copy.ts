@@ -1,4 +1,4 @@
-import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, heldSubmissionIds } from '@/lib/chat-messages'
 
 /**
  * Which live window rows a refreshed transcript page already holds. A row
@@ -50,15 +50,39 @@ function rowHoldsLiveToolBubble(row: ChatMessage, live: ChatMessage, liveToolCal
   )
 }
 
-/**
- * The check for the page rows that land on screen. A live tool bubble matches
- * one row that holds it whole. A live bubble with no calls matches by text
- * the newest reply of the page's latest turn only: a new reply that repeats
- * an older one is not its copy, and an empty bubble never matches.
- */
-export function pageHoldsLiveRow(freshRows: ChatMessage[]): (live: ChatMessage) => boolean {
-  const latestTurn = freshRows.slice(freshRows.findLastIndex(message => message.role === 'user') + 1)
-  const lastFreshAssistant = latestTurn.findLast(message => message.role === 'assistant')
+/** Index the last reply of each page turn by its prompt, not by the reply's words.
+ *  The next send may settle a background stream without giving it a receipt. */
+function repliesByPrompt(page: ChatMessage[]): Map<number | string, ChatMessage> {
+  const replies = new Map<number | string, ChatMessage>()
+  let prompt: ChatMessage | undefined
+
+  for (const row of page) {
+    if (row.role === 'user') {
+      prompt = row
+    } else if (prompt && row.role === 'assistant') {
+      replies.set(prompt.rowId ?? prompt.id, row)
+      for (const id of heldSubmissionIds(prompt)) {
+        replies.set(`user-${id}`, row)
+      }
+    }
+  }
+
+  return replies
+}
+
+export function pageHoldsLiveRow(freshRows: ChatMessage[], previous: ChatMessage[]): (live: ChatMessage) => boolean {
+  const replies = repliesByPrompt(freshRows)
+  const anchored = new Map<ChatMessage, ChatMessage>()
+  let reply: ChatMessage | undefined
+
+  // Use the original window: the receipt pass may already have retired later prompts.
+  for (const row of previous) {
+    if (row.role === 'user') {
+      reply = replies.get(row.rowId ?? row.id)
+    } else if (reply && row.role === 'assistant' && row.rowId === undefined) {
+      anchored.set(row, reply)
+    }
+  }
 
   return live => {
     if (live.role !== 'assistant') {
@@ -71,7 +95,10 @@ export function pageHoldsLiveRow(freshRows: ChatMessage[]): (live: ChatMessage) 
       return freshRows.some(row => rowHoldsLiveToolBubble(row, live, liveToolCalls))
     }
 
-    if (!isLiveStreamBubble(live) || !lastFreshAssistant) {
+    const lastFreshAssistant = anchored.get(live)
+    const missedCompletion = !live.persistedTurn && !live.error && live.id.startsWith('assistant-stream-')
+
+    if (!lastFreshAssistant || (!isLiveStreamBubble(live) && !missedCompletion)) {
       return false
     }
 

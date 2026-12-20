@@ -547,7 +547,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   // The page rows that actually land on screen. Computed before placing the
   // previous window so the live-copy check sees the filtered page, not the raw one.
   const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
-  const freshRowHoldsLiveRow = pageHoldsLiveRow(freshRows)
+  const freshRowHoldsLiveRow = pageHoldsLiveRow(freshRows, previous)
 
   // A window row with no stored id stays unless the page carries it already,
   // by its own id or as the hydrated copy of a live row.

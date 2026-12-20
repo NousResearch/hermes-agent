@@ -265,6 +265,30 @@ describe('a reply that ran while its tab was in the background (#172434)', () =>
   const stored = toChatMessages([...looked, reply])
   const next = [user(17, 'and the changelog?'), answer(18, 'changelog done')]
 
+  it.each(Object.entries(compositions))('keeps a missed text-only completion in its own turn through %s', (_label, refresh) => {
+    const first = user(13, PROMPT)
+    const [nextPrompt, nextReply] = toChatMessages(next)
+    const window: ChatMessage[] = [
+      ...toChatMessages([...history, first]),
+      { id: 'assistant-stream-1', role: 'assistant', pending: false, parts: [{ type: 'text', text: 'notes tidied' }] },
+      nextPrompt,
+      {
+        ...nextReply,
+        id: 'assistant-stream-2',
+        persistedTurn: { row_ids: [17, 18], user_row_id: 17, final_assistant_row_id: 18, complete: true }
+      }
+    ]
+    const page = toChatMessages([...history.slice(3), first, reply, ...next])
+    const merged = refresh(page, window)
+
+    expect(count(merged, 'notes tidied')).toBe(1)
+    expect(merged.slice(-3).map(message => chatMessageText(message))).toEqual([
+      'notes tidied',
+      'and the changelog?',
+      'changelog done'
+    ])
+  })
+
   const staleBubble: ChatMessage = {
     ...stored[1],
     id: 'assistant-stream-1',

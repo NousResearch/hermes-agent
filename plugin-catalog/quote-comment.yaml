@@ -1,19 +1,20 @@
 name: quote-comment
 title: Quote & Comment
 repo: https://github.com/pwwang/hermes-quote-comment
-sha: 920e3b93881869610f14702e7b5f8073338e1d9a
+sha: 40aa09b4a678c889466bf5d65d5ce9622654df88
 description: >-
-  Quote a selected passage in Hermes Desktop and attach a comment: the "Quote & Comment: comment on
-  selection" palette command (default keybind mod+alt+q) or the clipboard command opens a dialog,
-  and the blockquote plus your note is inserted into the composer for the next message through the
-  SDK composer draft API. Queued blocks are tied to their original chat, and a quote the user
-  removes from the composer is never restored. Desktop-only (desktop/plugin.js inside the plugin
-  SDK surface); no app menu replacement, no host markup changes, no agent tools, hooks or env vars.
+  Quote a selected passage in Hermes Desktop and attach a comment: a small "Comment" button appears
+  beside the selection (a chat.overlay toolbar), or use the "Quote & Comment: comment on selection" /
+  "comment on clipboard text" palette commands. The blockquote plus your note is inserted into the
+  composer for the next message through the SDK composer draft API. Queued blocks are tied to their
+  original chat, and a quote the user removes from the composer is never restored. Desktop-only
+  (desktop/plugin.js inside the plugin SDK surface); no app menu replacement, no host markup changes,
+  no agent tools, hooks or env vars.
 maintainer: pwwang
 tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
-version: "1.1.0"
+version: "1.2.0"
 docs_url: https://github.com/pwwang/hermes-quote-comment#readme
 readme: true
 platforms: []

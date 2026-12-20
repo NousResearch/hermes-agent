@@ -7985,39 +7985,51 @@ async function setConnectionAgentToolsOnly(
   value: boolean,
   expected?: RegistryConnection
 ): Promise<boolean> {
-  const registry = readDesktopConnectionsRegistry()
-  const existing = registry.connections.find(c => c.id === connectionId)
+  let matched = false
+  const changed = gatewayConnectionsStore.mutate(current => {
+    const existing = current.connections.find(c => c.id === connectionId)
 
-  if (!existing || existing.kind !== 'ssh' || (expected && !sameSshTarget(existing, expected))) {
+    if (!existing || existing.kind !== 'ssh' || (expected && !sameSshTarget(existing, expected))) {
+      return null
+    }
+
+    matched = true
+
+    if ((existing.agentToolsOnly === true) === value) {
+      return null
+    }
+
+    // Edit the stored row under the store lock: keeping token/ownerTokens and
+    // any concurrent target edit another writer made while the probe was in flight.
+    const entry = { ...existing, ...(value ? { agentToolsOnly: true } : {}) }
+    if (!value) {
+      delete entry.agentToolsOnly
+    }
+
+    let next = upsertConnection(current, entry)
+
+    if (value) {
+      // A tool-only host is not a gateway: never leave primary/last-used pointing at it.
+      const newPrimary = current.primary === existing.id ? LOCAL_CONNECTION_ID : current.primary
+      next = {
+        ...next,
+        primary: newPrimary,
+        ...(current.lastUsed === existing.id ? { lastUsed: newPrimary } : {})
+      }
+    }
+
+    return next
+  })
+
+  if (!matched) {
     return false
   }
 
-  if ((existing.agentToolsOnly === true) === value) {
-    return true
+  if (changed) {
+    await stopRegistryConnectionBackends(connectionId).finally(() => evictConnectionCaches(connectionId))
+    // Becoming tool-only is a dispose-without-redial transition; clearing it can redial.
+    broadcastConnectionsChanged({ connectionId, reason: value ? 'tool-only' : 'updated' })
   }
-
-  // Edit the stored row directly: normalizeConnectionInput would drop its adopted ssh
-  // token/ownerTokens, which are independent of this host annotation.
-  const entry = { ...existing, ...(value ? { agentToolsOnly: true } : {}) }
-  if (!value) {
-    delete entry.agentToolsOnly
-  }
-
-  let next = upsertConnection(registry, entry)
-
-  if (value) {
-    // A tool-only host is not a gateway: never leave primary/last-used pointing at it.
-    const newPrimary = registry.primary === existing.id ? LOCAL_CONNECTION_ID : registry.primary
-    next = {
-      ...next,
-      primary: newPrimary,
-      ...(registry.lastUsed === existing.id ? { lastUsed: newPrimary } : {})
-    }
-  }
-
-  writeDesktopConnectionsRegistry(next)
-  await stopRegistryConnectionBackends(existing.id).finally(() => evictConnectionCaches(existing.id))
-  broadcastConnectionsChanged({ connectionId: existing.id, reason: 'updated' })
 
   return true
 }
@@ -8163,12 +8175,46 @@ const desktopProfilePreferences = createDesktopProfilePreferences(DESKTOP_PROFIL
 })
 
 function validateDesktopProfileRoute(route: DesktopProfileRoute) {
-  if (
-    route.connectionId &&
-    !readDesktopConnectionsRegistry().connections.some((source: { id: string }) => source.id === route.connectionId)
-  ) {
-    throw new Error(`No connection with id "${route.connectionId}".`)
+  if (route.connectionId) {
+    const source = readDesktopConnectionsRegistry().connections.find(
+      (entry: { id: string }) => entry.id === route.connectionId
+    )
+
+    if (!source) {
+      throw new Error(`No connection with id "${route.connectionId}".`)
+    }
+
+    if (isAgentToolsOnlyConnection(source)) {
+      throw new Error(
+        `"${source.label || source.id}" is an SSH machine saved for agent tools only; it cannot be the default gateway.`
+      )
+    }
   }
+}
+
+/** A saved default is usable only while its registry row still exists and is a gateway. */
+function usableDefaultProfileRoute(route: DesktopProfileRoute | null) {
+  if (!route) {
+    return null
+  }
+
+  if (route.connectionId) {
+    const source = readDesktopConnectionsRegistry().connections.find(
+      (entry: { id: string }) => entry.id === route.connectionId
+    )
+
+    if (!source || isAgentToolsOnlyConnection(source)) {
+      return null
+    }
+  }
+
+  return route
+}
+
+function connectionIsToolOnlyNow(connectionId: string): boolean {
+  const current = readDesktopConnectionsRegistry().connections.find(connection => connection.id === connectionId)
+
+  return Boolean(current && isAgentToolsOnlyConnection(current))
 }
 
 function readActiveDesktopProfile() {
@@ -9628,7 +9674,7 @@ function sendConnectionApplied() {
 // scoped to that connection. Without this, a removed remote/cloud source keeps
 // its renderer WebSocket open and streaming as a ghost, and an edited one
 // keeps talking to the OLD endpoint indefinitely.
-function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) {
+function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'tool-only' | 'updated' }) {
   sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:connections:changed', payload)
 }
 
@@ -10508,6 +10554,12 @@ async function updateManagedSshConnection(source, correlationId) {
       }
     },
     restoreScope: scope => {
+      if (connectionIsToolOnlyNow(source.id)) {
+        throw new Error(
+          `"${source.label || source.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+        )
+      }
+
       if (scope.unsafeDrainFailure) {
         if (!scope.forwardRestored) {
           throw new Error(`The original ${scope.profile} SSH forward could not be restored safely.`)
@@ -10551,6 +10603,13 @@ async function recoverManagedSshUpdate(record) {
     let transport: null | { close: () => Promise<void>; target: RemoteUpdateTarget } = null
 
     try {
+      if (connectionIsToolOnlyNow(connectionId)) {
+        clearManagedSshRecovery(connectionId, record.correlationId)
+        sshRememberLog(`[ssh-update] skipped recovery for ${connectionId}: connection is now agent tools only`)
+
+        return
+      }
+
       transport = await openManagedSshUpdateTransport(record.source)
 
       const { attempts, disposition, results } = await recoverManagedSshScopes<any>({
@@ -10564,12 +10623,20 @@ async function recoverManagedSshUpdate(record) {
           await transport!.close()
           transport = null
         },
-        restoreScope: scope =>
-          scope.kind === 'primary'
+        restoreScope: scope => {
+          if (connectionIsToolOnlyNow(connectionId)) {
+            throw new Error(
+              `"${record.source?.label || connectionId}" is an SSH machine saved for agent tools only; ` +
+                'it does not run a Hermes gateway.'
+            )
+          }
+
+          return scope.kind === 'primary'
             ? restoreManagedPrimarySshBackend(record.source, scope.profile, recoveryCorrelation)
             : scope.kind === 'legacy'
               ? ensureManagedSshBackendAtKey(record.source, scope.profile, scope.key, recoveryCorrelation, 'profile')
-              : ensureManagedSshBackend(record.source, scope.profile, recoveryCorrelation),
+              : ensureManagedSshBackend(record.source, scope.profile, recoveryCorrelation)
+        },
         completeRecovery: async () => clearManagedSshRecovery(connectionId, record.correlationId),
         recordFailedAttempt: async next => recordManagedSshRecoveryAttempt(connectionId, record.correlationId, next)
       })
@@ -12788,7 +12855,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   const createdMainWindow = mainWindow
   minimizeToTray.registerWindow(createdMainWindow, { closeToTray: true })
   registerChatWindow(createdMainWindow)
-  const defaultRoute = desktopProfilePreferences.getDefault()
+  const defaultRoute = usableDefaultProfileRoute(desktopProfilePreferences.getDefault())
 
   if (defaultRoute) {
     recordWindowConnectionRoute(mainWindow.webContents, {
@@ -13679,25 +13746,39 @@ ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, c
     : []
 
   const currentRegistry = readDesktopConnectionsRegistry()
+  const scopedConnections = profileRouteConnections(currentRegistry.connections, connectionId)
 
   const registry = {
     ...currentRegistry,
-    connections: profileRouteConnections(currentRegistry.connections, connectionId)
+    connections: scopedConnections.filter(connection => !isAgentToolsOnlyConnection(connection))
   }
 
   const enumerations = await enumerateRegistryAgentSources(registry)
-  let agents = buildAgentRoster(enumerations, { primaryConnectionId: registry.primary })
+
+  // Discovery during enumeration can annotate a row as tool-only. Re-read the
+  // scope's current eligible connections before seeding agents/sources, or the
+  // request that discovers a tool-only host would immediately publish its
+  // default seed route.
+  const latestRegistry = readDesktopConnectionsRegistry()
+  const scopedIds = new Set(registry.connections.map(connection => connection.id))
+  const connections = latestRegistry.connections.filter(
+    connection => scopedIds.has(connection.id) && !isAgentToolsOnlyConnection(connection)
+  )
+  const allowedIds = new Set(connections.map(connection => connection.id))
+  let agents = buildAgentRoster(enumerations, { primaryConnectionId: latestRegistry.primary }).filter(
+    agent => !agent.connectionId || allowedIds.has(agent.connectionId)
+  )
 
   // Roster enumeration deliberately does not dial connect-on-demand SSH
   // sources. Publish one credential-free seed route so a plugin can be the
   // first caller that opens the tunnel.
-  const sshSeeds = undialedSshRouteSeeds(agents, registry.connections)
+  const sshSeeds = undialedSshRouteSeeds(agents, connections)
 
   if (sshSeeds.length > 0) {
     agents = [
       ...agents,
       ...sshSeeds.map(seed => {
-        const source = registry.connections.find(connection => connection.id === seed.connectionId)!
+        const source = connections.find(connection => connection.id === seed.connectionId)!
 
         return {
           connectionId: source.id,
@@ -13713,7 +13794,7 @@ ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, c
   // A local enumeration can fail while remote/cloud sources succeed. Preserve
   // cached v1 profile names as explicitly-local rows so those valid routes do
   // not disappear and duplicate names remain source-qualified.
-  const localSource = registry.connections.find(source => source.kind === 'local')
+  const localSource = connections.find(source => source.kind === 'local')
 
   const localEnumeration = localSource
     ? enumerations.find(({ connection }) => connection.id === localSource.id)
@@ -13743,8 +13824,8 @@ ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, c
 
   return buildRegistryProfileRoutes({
     agents,
-    primaryConnectionId: registry.primary,
-    sources: registry.connections
+    primaryConnectionId: latestRegistry.primary,
+    sources: connections
   })
 })
 ipcMain.handle('hermes:ssh-config:hosts', async () => ({ hosts: collectSshConfigHosts() }))
@@ -13868,13 +13949,37 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
       sshRemoteHermesPath: entry.remoteHermesPath
     })
 
-    if (result?.reachable) {
+    // Discover Hermes directly for every SSH test that reached the host (or found no
+    // Hermes), including a stale tool-only row whose backend now exists but needs an
+    // ownership-support update. Clear/mark the annotation from that definitive verdict.
+    const discoveryRan =
+      result?.reachable === true || result?.sshError === 'hermes-not-found' || result?.sshError === 'update-required'
+
+    if (discoveryRan) {
       sshInventoryAttemptedAt.delete(entry.id)
       sshRosterCache.delete(entry.id)
       await probeSshProfileInventory(entry)
     }
 
-    return result
+    const latest = readDesktopConnectionsRegistry().connections.find(c => c.id === entry.id)
+    const toolOnly = Boolean(latest && isAgentToolsOnlyConnection(latest))
+
+    if (toolOnly) {
+      return {
+        ...result,
+        agentToolsOnly: true,
+        error: null,
+        reachable: true,
+        sshError: null,
+        sshReachable: true
+      }
+    }
+
+    return {
+      ...result,
+      agentToolsOnly: false,
+      sshReachable: Boolean(result?.reachable || result?.sshError === 'update-required')
+    }
   }
 
   // Remote/cloud/local probe built DIRECTLY from the registry entry. Routing

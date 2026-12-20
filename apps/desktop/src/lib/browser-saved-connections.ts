@@ -34,7 +34,7 @@ import { BACKEND_BOOT_WAIT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 type Api = <T>(request: HermesApiRequest) => Promise<T>
 
-type ChangeReason = 'removed' | 'saved' | 'updated'
+type ChangeReason = 'removed' | 'saved' | 'tool-only' | 'updated'
 
 type ChangeListener = (payload: { connectionId: string; reason: ChangeReason }) => void
 
@@ -71,7 +71,8 @@ const dialKey = (row: DesktopRegistryConnection) =>
     row.port,
     row.keyPath,
     row.remoteHermesPath,
-    row.remoteProfile
+    row.remoteProfile,
+    row.agentToolsOnly === true
   ])
 
 function sshRemoteHost(row: DesktopRegistryConnection): string {
@@ -134,7 +135,10 @@ export function registryChanges(
     if (!next) {
       changes.push({ connectionId: id, reason: 'removed' })
     } else if (dialKey(next) !== dialKey(row)) {
-      changes.push({ connectionId: id, reason: 'updated' })
+      const becameToolOnly =
+        row.kind === 'ssh' && next.kind === 'ssh' && row.agentToolsOnly !== true && next.agentToolsOnly === true
+
+      changes.push({ connectionId: id, reason: becameToolOnly ? 'tool-only' : 'updated' })
     } else if (JSON.stringify(next) !== JSON.stringify(row)) {
       changes.push({ connectionId: id, reason: 'saved' })
     }

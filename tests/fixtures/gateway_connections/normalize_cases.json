@@ -547,7 +547,7 @@
       "version": 2,
       "primary": "homelab",
       "launchMode": "last-used",
-      "lastUsed": "box",
+      "lastUsed": "homelab",
       "connections": [
         {
           "id": "local",

@@ -21,6 +21,11 @@ from hermes_cli import web_server
 def connection(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine", lambda entry: {
+        "id": entry["id"], "label": entry["label"], "target": "ssh://fixture.example", "ok": True,
+        "os": "Linux", "arch": "x86_64", "hostname": "fixture", "hermes_installed": True,
+        "hermes_path": "/usr/bin/hermes",
+    })
     return store.save_connection({"kind": "ssh", "label": "Fixture SSH", "host": "fixture.example",
                                   "user": "fixture", "remoteProfile": "research"})[0]
 

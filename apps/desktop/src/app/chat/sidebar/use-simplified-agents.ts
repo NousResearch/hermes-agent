@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
@@ -181,6 +182,11 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   return useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
+    const toolOnlyConnection = (connectionId: null | string) =>
+      Boolean(
+        connectionId &&
+          registry?.connections.some(connection => connection.id === connectionId && isAgentToolsOnlyConnection(connection))
+      )
     // The machine's own name only, without the localized generic title the label fallback shows:
     // an untitled default agent must read as Hermes on a machine with no real name yet.
     const machineName = (connectionId: null | string, rosterLabel?: string) =>
@@ -195,6 +201,10 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
     for (const agent of roster?.agents ?? []) {
       if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
+        continue
+      }
+
+      if (toolOnlyConnection(agent.connectionId)) {
         continue
       }
 
@@ -230,6 +240,10 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     const profileOwner = owner ?? (hasLocalSource ? 'local' : null)
 
     for (const profile of profiles) {
+      if (toolOnlyConnection(profileOwner)) {
+        continue
+      }
+
       const id = JSON.stringify([profileOwner, profile.name])
       const existing = agents.get(id)
       const gateway = machineLabel(profileOwner)
@@ -264,6 +278,10 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       const sessionConnectionId = session.connection_id || profileOwner
 
       if (pinnedConnectionId && sessionConnectionId !== pinnedConnectionId) {
+        continue
+      }
+
+      if (toolOnlyConnection(sessionConnectionId)) {
         continue
       }
 

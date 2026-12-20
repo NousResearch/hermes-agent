@@ -37,6 +37,35 @@ afterEach(() => {
   setConnection(null)
 })
 
+it('leaves a tool-only SSH machine and its stale sessions out of the shared agent list', () => {
+  $connectionsRegistry.set({
+    version: 2,
+    primary: 'local',
+    launchMode: 'primary',
+    lastUsed: 'local',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'hass', kind: 'ssh', label: 'Hass', host: 'hass.test', user: 'mike', agentToolsOnly: true }
+    ]
+  } as unknown as NonNullable<typeof $connectionsRegistry.value>)
+  $fleetRoster.set({
+    ...roster([
+      { connectionId: 'local', label: 'This device' },
+      { connectionId: 'hass', label: 'Hass' }
+    ]),
+    agents: [
+      { connectionId: 'local', connectionKind: 'local', connectionLabel: 'This device', profile: 'default' },
+      { connectionId: 'hass', connectionKind: 'ssh', connectionLabel: 'Hass', profile: 'default' }
+    ]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+
+  const { result } = renderHook(() =>
+    useSimplifiedAgents([makeSessionInfo({ connection_id: 'hass', id: 'stale', profile: 'default' })])
+  )
+
+  expect(result.current.agents.some(agent => agent.connectionId === 'hass')).toBe(false)
+})
+
 it('keeps the serving machine label stable while the roster loads its raw address', () => {
   const { result } = renderHook(() => useSimplifiedAgents([]))
   const before = result.current.agents[0].gateway

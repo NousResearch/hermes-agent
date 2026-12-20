@@ -37,7 +37,8 @@ from tools.user_device.machines import machine_target
 #: often misses ~/.local/bin and would misclassify a real install as tool-only.
 _PROBE_SCRIPT = (
     "uname -s; uname -m; hostname; "
-    "p=$(bash -lc 'command -v hermes' 2>/dev/null | tail -n 1 || true); "
+    "p=$(bash -lc 'command -v hermes' 2>/dev/null || true); "
+    "case \"$p\" in /*) if [ -x \"$p\" ]; then :; else p=\"\"; fi ;; *) p=\"\" ;; esac; "
     "if [ -z \"$p\" ]; then "
     "for c in \"$HOME/.local/bin/hermes\" /usr/local/bin/hermes \"$HOME/.hermes/hermes-agent/venv/bin/hermes\"; do "
     "if [ -x \"$c\" ]; then p=$c; break; fi; done; fi; "
@@ -156,6 +157,8 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
     arch = lines[1] if len(lines) > 1 else ""
     hostname = lines[2] if len(lines) > 2 else ""
     hermes_path = lines[3] if len(lines) > 3 and lines[3] else None
+    if hermes_path and not (hermes_path.startswith("/") or hermes_path.startswith("~/")):
+        hermes_path = None
     return {
         **base,
         "ok": True,

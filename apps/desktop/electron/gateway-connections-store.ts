@@ -82,7 +82,7 @@ export interface ImportNotice {
 
 export interface ConnectionsChange {
   connectionId: string
-  reason: 'removed' | 'saved' | 'updated'
+  reason: 'removed' | 'saved' | 'tool-only' | 'updated'
 }
 
 /** `before`/`after`: the list as last announced and as now read (a removed entry is only in `before`). */
@@ -564,7 +564,10 @@ export function registryChanges(before: ConnectionRegistry, after: ConnectionReg
     if (!now) {
       changes.push({ connectionId: entry.id, reason: 'removed' })
     } else if (!sameJson({ ...entry, label: '' }, { ...now, label: '' })) {
-      changes.push({ connectionId: entry.id, reason: 'updated' })
+      const becameToolOnly =
+        entry.kind === 'ssh' && now.kind === 'ssh' && entry.agentToolsOnly !== true && now.agentToolsOnly === true
+
+      changes.push({ connectionId: entry.id, reason: becameToolOnly ? 'tool-only' : 'updated' })
     } else if (entry.label !== now.label) {
       changes.push({ connectionId: entry.id, reason: 'saved' })
     }
@@ -758,6 +761,12 @@ export interface GatewayConnectionsStore {
   /** `read`, but a store that cannot be read throws instead of answering a local-only list. */
   readStrict(): ConnectionRegistry
   write(registry: ConnectionRegistry, editBase?: ConnectionRegistry, onCommitted?: () => void): void
+  /**
+   * Apply a narrow mutation to the live on-disk registry under the store lock.
+   * The callback gets the fresh normalized store, not a stale read; returning
+   * `null` leaves disk untouched. Returns whether the registry changed.
+   */
+  mutate(change: (registry: ConnectionRegistry) => ConnectionRegistry | null): boolean
   invalidate(): void
   /** A NativeTokenStoreIo over the tokens file, keyed by connection id (unbound URLs fall back). */
   nativeTokenIo(log?: (message: string) => void): NativeTokenStoreIo
@@ -938,6 +947,32 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       onCommitted?.()
       dropTokens(signedInIdsGone(disk, stored), disk, stored)
     })
+  }
+
+  function mutate(change: (registry: ConnectionRegistry) => ConnectionRegistry | null): boolean {
+    let changed = false
+
+    withStoreLockSync(file, stillOurs => {
+      const { corrupt, doc } = readDoc<StoreDoc>(file)
+      const disk = normalizeRegistry(doc)
+      const requested = change(disk)
+
+      if (!requested) {
+        return
+      }
+
+      const next = normalizeRegistry(requested)
+
+      if (sameJson(next, disk)) {
+        return
+      }
+
+      const stored = land(doc, corrupt, stillOurs, next)
+      changed = true
+      dropTokens(signedInIdsGone(disk, stored), disk, stored)
+    })
+
+    return changed
   }
 
   /** Forget the sign-ins kept under `ids` (store lock, then tokens lock: the import's order). */
@@ -1163,6 +1198,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     read,
     readStrict: () => (cache && cacheStamp === stampOf() ? cache : readFresh()),
     write,
+    mutate,
     invalidate: () => {
       cache = null
       cacheStamp = null

@@ -424,14 +424,16 @@ def normalize_registry(raw: Any) -> dict:
     if not any(c["kind"] == "local" for c in connections):
         connections.insert(0, _local_entry())
     ids = {c["id"] for c in connections}
+    tool_only_ids = {c["id"] for c in connections if c.get("kind") == "ssh" and c.get("agentToolsOnly") is True}
+    usable_ids = ids - tool_only_ids
     stored_primary = js_str(parsed.get("primary")).strip()
-    primary = stored_primary if stored_primary in ids else LOCAL_CONNECTION_ID
+    primary = stored_primary if stored_primary in usable_ids else LOCAL_CONNECTION_ID
     stored_last = js_str(parsed.get("lastUsed")).strip()
     out = {
         "version": REGISTRY_VERSION,
         "primary": primary,
         "launchMode": "last-used" if parsed.get("launchMode") == "last-used" else "primary",
-        "lastUsed": stored_last if stored_last in ids else primary,
+        "lastUsed": stored_last if stored_last in usable_ids else primary,
         "connections": connections,
     }
     if norm.quarantined:

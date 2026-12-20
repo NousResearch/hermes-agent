@@ -214,7 +214,16 @@ async function locateHermes(ssh, remoteHermesPath) {
   }
 
   const isExecutable = async (candidate: string) => {
-    validateRemotePath(candidate)
+    if (!candidate || !(candidate === '~' || candidate.startsWith('~/') || candidate.startsWith('/'))) {
+      return false
+    }
+
+    try {
+      validateRemotePath(candidate)
+    } catch {
+      return false
+    }
+
     const ok = (await ssh.exec(`[ -x ${expandRemotePath(candidate)} ] && echo OK || true`)).trim()
 
     return ok === 'OK'
@@ -236,14 +245,55 @@ async function locateHermes(ssh, remoteHermesPath) {
   }
 
   const candidates: string[] = []
+  const loginProbeScript =
+    'if p=$(command -v hermes 2>/dev/null); then printf "HERMES_LOGIN_PROBE:FOUND:%s\\n" "$p"; ' +
+    'else printf "HERMES_LOGIN_PROBE:ABSENT\\n"; fi'
+  const loginUnavailable = "printf 'HERMES_LOGIN_PROBE:UNAVAILABLE\\n'"
 
-  // No `catch`: `|| true` turns "command -v found nothing" into an empty result,
-  // while a transport/timeout failure must propagate so callers do not mistake an
-  // unreachable host for a host without Hermes.
-  const found = (await ssh.exec(`bash -lc ${shq('command -v hermes')} 2>/dev/null || true`)).trim()
+  // A missing/failing login shell or a non-path `command -v` result is an
+  // indeterminate discovery, not proof that Hermes is absent: still try the
+  // installer locations, and refuse to annotate if those miss. Transport
+  // failures from `ssh.exec` propagate before this point.
+  const loginOutput = (
+    await ssh.exec(
+      `if command -v bash >/dev/null 2>&1; then bash -lc ${shq(loginProbeScript)} 2>/dev/null || ${loginUnavailable}; else ${loginUnavailable}; fi`
+    )
+  ).trim()
+  const loginLines = loginOutput
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+  const markerLine = [...loginLines].reverse().find(line => line.startsWith('HERMES_LOGIN_PROBE:'))
+  let loginCandidate = ''
+  let loginProbeFailed = false
+  let loginAbsent = false
 
-  if (found) {
-    candidates.push(found.split('\n').pop().trim())
+  if (markerLine) {
+    if (markerLine === 'HERMES_LOGIN_PROBE:ABSENT') {
+      loginAbsent = true
+    } else if (markerLine.startsWith('HERMES_LOGIN_PROBE:FOUND:')) {
+      loginCandidate = markerLine.slice('HERMES_LOGIN_PROBE:FOUND:'.length).trim()
+    } else {
+      loginProbeFailed = true
+    }
+  } else if (loginLines.length > 0) {
+    const last = loginLines[loginLines.length - 1]
+
+    if (last === '~' || last.startsWith('~/') || last.startsWith('/')) {
+      loginCandidate = last
+    } else {
+      loginProbeFailed = true
+    }
+  } else {
+    loginAbsent = true
+  }
+
+  if (loginCandidate) {
+    if ((await isExecutable(loginCandidate))) {
+      return resolveLauncher(loginCandidate)
+    }
+
+    loginProbeFailed = true
   }
 
   // Fallback candidates when the login-shell probe misses: the installer's
@@ -253,13 +303,19 @@ async function locateHermes(ssh, remoteHermesPath) {
   candidates.push('~/.hermes/hermes-agent/venv/bin/hermes')
 
   for (const candidate of candidates) {
-    if (!candidate) {
-      continue
-    }
-
     if (await isExecutable(candidate)) {
       return resolveLauncher(candidate)
     }
+  }
+
+  if (loginProbeFailed || (!loginAbsent && !loginCandidate)) {
+    const err: any = new Error(
+      'Could not determine whether Hermes is installed on the remote host (the login-shell probe was unavailable). ' +
+        'Install it there or set the Hermes path explicitly on the connection.'
+    )
+
+    err.kind = 'hermes-discovery-incomplete'
+    throw err
   }
 
   const err: any = new Error(

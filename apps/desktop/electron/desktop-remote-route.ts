@@ -116,6 +116,11 @@ export function resolveDesktopRemoteRoute({
 
   if (sshOverride) {
     const route = { ...sshOverride, kind: 'ssh' as const }
+    const matchedId = matchingConnectionId(registry, route, 'unique')
+
+    if (matchedId && registry.connections.some(c => c.id === matchedId && isAgentToolsOnlyConnection(c))) {
+      return null
+    }
 
     return withConnectionId(
       {
@@ -124,7 +129,7 @@ export function resolveDesktopRemoteRoute({
         ssh: sshOverride,
         token: profileConfig?.token
       },
-      matchingConnectionId(registry, route, 'unique')
+      matchedId
     )
   }
 
@@ -157,10 +162,19 @@ export function resolveDesktopRemoteRoute({
     }
 
     const route = { ...ssh, kind: 'ssh' as const }
+    const primaryMatch = matchingConnectionId(registry, route, 'primary')
+    const uniqueMatch = matchingConnectionId(registry, route, 'unique')
+    const matchedIds = new Set([primaryMatch, uniqueMatch])
+
+    if (
+      [...matchedIds].some(id => id && registry.connections.some(c => c.id === id && isAgentToolsOnlyConnection(c)))
+    ) {
+      return null
+    }
 
     return withConnectionId(
       { kind: 'ssh' as const, source: 'settings' as const, ssh, token: config.remote?.token },
-      matchingConnectionId(registry, route, 'primary')
+      primaryMatch
     )
   }
 

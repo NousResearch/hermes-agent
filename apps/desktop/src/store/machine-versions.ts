@@ -207,8 +207,18 @@ const RECHECK_AFTER_UPDATE_MS = 45_000
 /** Ask each updated machine for its version again once it is back, so its badge does not go stale.
  *  The user started the update, so the re-check may reach a machine no socket holds open. */
 export function recheckAfterUpdate(rows: readonly DesktopRegistryConnection[]): void {
+  const ids = rows.map(row => row.id)
+
   globalThis.setTimeout(() => {
-    for (const row of rows) {
+    const current = $connectionsRegistry.get()?.connections
+
+    for (const id of ids) {
+      const row = current ? current.find(entry => entry.id === id) : rows.find(entry => entry.id === id)
+
+      if (!row || isAgentToolsOnlyConnection(row)) {
+        continue
+      }
+
       void refreshMachineVersion(row, { force: true, interactive: true })
     }
   }, RECHECK_AFTER_UPDATE_MS)

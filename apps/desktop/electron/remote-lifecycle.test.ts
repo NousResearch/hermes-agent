@@ -375,6 +375,27 @@ test('locateHermes uses a login shell for the command -v probe', async () => {
   )
 })
 
+test('locateHermes skips an invalid PATH candidate without masking transport errors', async () => {
+  const ssh = fakeSsh([
+    [/command -v hermes/, 'hermes\n'],
+    [/\[ -x .*\.local\/bin\/hermes/, 'OK']
+  ])
+
+  assert.equal(await locateHermes(ssh, ''), '~/.local/bin/hermes')
+})
+
+test('locateHermes reports indeterminate discovery for an invalid PATH candidate', async () => {
+  const ssh = fakeSsh([[/command -v hermes/, 'hermes\n']])
+
+  await assert.rejects(
+    () => locateHermes(ssh, ''),
+    (err: any) => {
+      assert.equal(err.kind, 'hermes-discovery-incomplete')
+      return true
+    }
+  )
+})
+
 test('locateHermes propagates transport failures instead of calling the host Hermes-less', async () => {
   const timeout = Object.assign(new Error('ssh timed out'), { kind: 'timeout' })
   const auto = fakeSsh([[/command -v hermes/, timeout]])

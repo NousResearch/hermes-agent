@@ -561,25 +561,27 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
   const defaultRoute = $defaultProfileRoute.get()
 
   if (defaultRoute) {
+    const defaultConnectionId = defaultRoute.connectionId
+
+    if (defaultConnectionId === null) {
+      return registry
+    }
+
     if ($activeSessionId.get() || $selectedStoredSessionId.get()) {
       return registry
     }
 
-    const connectionId = defaultRoute.connectionId
+    const usableDefault = registry.connections.some(
+      connection => connection.id === defaultConnectionId && !isAgentToolsOnlyConnection(connection)
+    )
 
-    if (connectionId === null) {
-      return registry
+    if (usableDefault) {
+      await restoreConnection(defaultConnectionId, { profile: defaultRoute.profile, userOpenSince })
+
+      return $connectionsRegistry.get() ?? registry
     }
-
-    if (
-      registry.connections.some(
-        connection => connection.id === connectionId && !isAgentToolsOnlyConnection(connection)
-      )
-    ) {
-      await restoreConnection(connectionId, { profile: defaultRoute.profile, userOpenSince })
-    }
-
-    return $connectionsRegistry.get() ?? registry
+    // A stale default on a removed/tool-only row falls through to the ordinary
+    // primary/last-used fallback instead of stranding boot on an undialable source.
   }
 
   const usable = (connectionId: null | string | undefined) =>

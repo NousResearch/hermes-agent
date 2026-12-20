@@ -121,6 +121,19 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert "BatchMode" in fail["error"]
 
 
+def test_probe_ssh_machine_ignores_a_non_path_hermes_output(monkeypatch):
+    entry = {"id": "devbox", "label": "Devbox", "kind": "ssh", "host": "devbox.lan", "user": "alice"}
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    monkeypatch.setattr(
+        "hermes_cli.machines_cmd.run_ssh",
+        lambda *_a, **_kw: SshResult(0, "Linux\nx86_64\ndevbox\nhermes\n", ""),
+    )
+    probe = probe_ssh_machine(entry)
+    assert probe["ok"] is True
+    assert probe["hermes_installed"] is False
+    assert probe["hermes_path"] is None
+
+
 def _probe(entry: dict, *, installed: bool, ok: bool = True, remote_os: str = "Linux") -> dict:
     if not ok:
         return {"id": entry["id"], "label": entry["label"], "target": "", "ok": False,

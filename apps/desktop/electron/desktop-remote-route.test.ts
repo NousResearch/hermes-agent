@@ -154,6 +154,26 @@ test('global SSH treats an omitted port as 22 and checks the primary route', () 
   assert.equal(route?.connectionId, 'ssh-primary')
 })
 
+test('global and profile SSH routes refuse a registry host annotated agent tools only', () => {
+  const ssh = { mode: 'ssh', host: 'hass.test', user: 'mike' }
+  const reg = registry('hass-ssh', [
+    { id: 'hass-ssh', kind: 'ssh', label: 'Hass', host: 'hass.test', user: 'mike', port: 22, agentToolsOnly: true }
+  ])
+
+  assert.equal(
+    resolveDesktopRemoteRoute({ config: { mode: 'ssh', remote: ssh }, registry: reg }),
+    null
+  )
+  assert.equal(
+    resolveDesktopRemoteRoute({
+      config: { mode: 'local', profiles: { worker: ssh } },
+      profile: 'worker',
+      registry: reg
+    }),
+    null
+  )
+})
+
 test('v1 settings SSH pool key ignores registry identity tags', () => {
   const route = resolveDesktopRemoteRoute({
     config: { mode: 'ssh', remote: { mode: 'ssh', host: 'box.test', user: 'hermes' } },

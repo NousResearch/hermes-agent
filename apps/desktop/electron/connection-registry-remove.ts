@@ -98,9 +98,19 @@ export function registerGlobalRoute(
     delete aligned.remoteHermesPath
     const { host: _host, user: _user, port: _port, remoteProfile: _profile, ...paths } = sshFields
     Object.assign(aligned, paths)
+    // Changing the discovery path invalidates the old probe verdict.
+    if (
+      aligned.agentToolsOnly === true &&
+      ((existing.keyPath || '') !== (aligned.keyPath || '') ||
+        (existing.remoteHermesPath || '') !== (aligned.remoteHermesPath || ''))
+    ) {
+      delete aligned.agentToolsOnly
+    }
     const next = upsertConnection(registry, aligned)
 
-    return select ? { ...next, primary: aligned.id, lastUsed: aligned.id } : next
+    return select && !(aligned.kind === 'ssh' && aligned.agentToolsOnly === true)
+      ? { ...next, primary: aligned.id, lastUsed: aligned.id }
+      : next
   }
 
   const label = uniqueLabel(

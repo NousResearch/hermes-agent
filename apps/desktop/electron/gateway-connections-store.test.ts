@@ -818,6 +818,54 @@ test('concurrent Electron remove preserves disconnectedCloudMachines alongside a
   assert.deepEqual(JSON.parse(stdout.trim()), [{ accountId: 'u1:o1', machineId: 'm1' }])
 })
 
+test('mutate re-reads the live store and preserves another writer’s target edit', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const sshRow = { id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me' }
+  store.write(normalizeRegistry({ version: 2, connections: [sshRow] }))
+  const other = storeFor(root, userData)
+  const disk = other.read()
+  other.write(
+    normalizeRegistry({
+      ...disk,
+      connections: disk.connections.map(row => (row.id === sshRow.id ? { ...row, host: 'repointed.test' } : row))
+    })
+  )
+  let observedHost = ''
+
+  const changed = store.mutate(current => {
+    const row = current.connections.find(entry => entry.id === sshRow.id)
+    assert.ok(row)
+    observedHost = row.host ?? ''
+
+    return {
+      ...current,
+      connections: current.connections.map(entry =>
+        entry.id === sshRow.id ? { ...entry, agentToolsOnly: true } : entry
+      )
+    }
+  })
+
+  assert.equal(changed, true)
+  assert.equal(observedHost, 'repointed.test')
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === sshRow.id)
+  assert.equal(saved?.host, 'repointed.test')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('normalizeRegistry drops primary and last-used ids that point at a tool-only row', () => {
+  const normalized = normalizeRegistry({
+    version: 2,
+    primary: 'hand',
+    launchMode: 'last-used',
+    lastUsed: 'hand',
+    connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me', agentToolsOnly: true }]
+  })
+
+  assert.equal(normalized.primary, 'local')
+  assert.equal(normalized.lastUsed, 'local')
+})
+
 for (const name of ['connections.json', 'native-oauth-tokens.json']) {
   test(`retries migration after a temporary read failure for ${name}`, () => {
     const { root, userData } = scratch()

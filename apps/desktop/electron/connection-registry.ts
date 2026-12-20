@@ -1558,14 +1558,16 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
   }
 
   const storedPrimary = String(parsed.primary || '').trim()
-  const primary = connections.some(c => c.id === storedPrimary) ? storedPrimary : LOCAL_CONNECTION_ID
+  const usableId = (id: string) =>
+    connections.find(connection => connection.id === id && !isAgentToolsOnlyConnection(connection)) !== undefined
+  const primary = usableId(storedPrimary) ? storedPrimary : LOCAL_CONNECTION_ID
   const storedLastUsed = String(parsed.lastUsed || '').trim()
 
   const normalized: ConnectionRegistry = {
     version: REGISTRY_VERSION,
     primary,
     launchMode: parsed.launchMode === 'last-used' ? 'last-used' : 'primary',
-    lastUsed: connections.some(c => c.id === storedLastUsed) ? storedLastUsed : primary,
+    lastUsed: usableId(storedLastUsed) ? storedLastUsed : primary,
     connections,
     ...disconnectedCloudMachinesField(parsed.disconnectedCloudMachines)
   }
@@ -1966,6 +1968,16 @@ export function reconcileRegistryDrift(
       delete aligned.remoteHermesPath
       delete aligned.remoteProfile
       Object.assign(aligned, identityFields)
+
+      // A corrected discovery path (or explicit Hermes path) invalidates a previous
+      // probe verdict; the next connect/test must re-discover instead of inheriting it.
+      if (
+        aligned.agentToolsOnly === true &&
+        ((registered.keyPath || '') !== (aligned.keyPath || '') ||
+          (registered.remoteHermesPath || '') !== (aligned.remoteHermesPath || ''))
+      ) {
+        delete aligned.agentToolsOnly
+      }
 
       return { changed: true, registry: upsertConnection(registry, aligned) }
     }

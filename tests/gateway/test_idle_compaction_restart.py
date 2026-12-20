@@ -269,7 +269,7 @@ def _history(age, rows=BIG_HISTORY):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind', ['small', 'codex', 'missing', 'native'])
+@pytest.mark.parametrize('kind', ['small', 'codex', 'missing', 'native', 'protected'])
 async def test_rejected_candidates_cannot_starve_a_later_chat(tmp_path, probe, kind):
     first = await _boot(tmp_path, 'before')
     try:
@@ -278,6 +278,10 @@ async def test_rejected_candidates_cannot_starve_a_later_chat(tmp_path, probe, k
         large = _create(first, tmp_path, 'large', history=_history(500))
         if kind in ('codex', 'missing'):
             probe.modes.update(dict.fromkeys(skipped, 'codex_app_server' if kind == 'codex' else None))
+        if kind == 'protected':
+            def protect(agent):
+                agent.context_compressor.has_content_to_compress = lambda rows: agent.session_id not in skipped
+            probe.during_build = protect
         if kind == 'native':
             def latch(agent):
                 agent.context_compressor.awaiting_real_usage_after_compression = agent.session_id in skipped
@@ -289,7 +293,8 @@ async def test_rejected_candidates_cannot_starve_a_later_chat(tmp_path, probe, k
         for _ in range(6):
             await _scan(restored.runner)
         assert probe.calls == [(large, 'idle')]
-        if kind != 'native':
+        assert restored.idle_recovery.attempts == 1
+        if kind not in ('native', 'protected'):
             assert probe.built == [large]
         for sid in skipped:
             _assert_unmarked(restored.persistence, sid)
@@ -637,3 +642,77 @@ async def test_recovered_summary_survives_another_restart(tmp_path, probe, monke
         assert probe.built == [sid]
     finally:
         again.persistence.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('warm', [True, False])
+@pytest.mark.parametrize('change', ['prune', 'undo'])
+async def test_unrelated_archived_rows_do_not_block_idle(tmp_path, calls, warm, change):
+    from dataclasses import replace
+    from persistence.conversation.messages import HeldMessage, NewMessage, PrunedRowChange
+
+    first = await _boot(tmp_path, 'before')
+    try:
+        sid = _create(first, tmp_path, history=_history(7500))
+        messages = first.persistence.messages
+        stamp = time.time() - 7200
+        call = {'id': 'call-1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}
+        messages.append(sid, NewMessage(role='user', content='run it', timestamp=stamp))
+        messages.append(sid, NewMessage(role='assistant', content='', tool_calls=(call,), timestamp=stamp + 1))
+        tool = NewMessage(role='tool', content='output', tool_call_id='call-1', tool_name='terminal', timestamp=stamp + 2)
+        row_id = messages.append(sid, tool)
+        messages.append(sid, NewMessage(role='assistant', content='done', timestamp=stamp + 3))
+        if change == 'prune':
+            held = HeldMessage(role='tool', content=tool.content, tool_call_id='call-1', row_id=row_id, persisted=True)
+            rewrite = PrunedRowChange(held, replace(tool, content='[pruned]'), tool)
+            assert messages.rewrite_pruned_rows(sid, [rewrite]).rewritten == 1
+        else:
+            messages.append(sid, NewMessage(role='user', content='undo me', timestamp=stamp + 4))
+            messages.append(sid, NewMessage(role='assistant', content='ok', timestamp=stamp + 5))
+            messages.rewind_user_turn(sid, -1)
+        if warm:
+            first.runner._agent_cache[first.sessions[sid].route] = (_idle_agent(sid, idle_for=7200), 'sig')
+            await _scan(first.runner)
+            assert calls == [(sid, 'idle')]
+    finally:
+        first.persistence.close()
+    restored = await _boot(tmp_path, 'after')
+    try:
+        await _scan(restored.runner)
+        assert calls == [(sid, 'idle')]
+    finally:
+        restored.persistence.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('during_wait', [False, True])
+async def test_longer_idle_delay_preserves_candidate(tmp_path, calls, local_profile, monkeypatch, during_wait):
+    first = await _boot(tmp_path, 'before')
+    try:
+        sid = _create(first, tmp_path, history=_history(600))
+    finally:
+        first.persistence.close()
+    restored = await _boot(tmp_path, 'after')
+    try:
+        runner = restored.runner
+        if during_wait:
+            execute = runner._run_in_executor_with_context
+
+            async def delayed(fn, *args):
+                local_profile['idle_compact_after_seconds'] = 1200
+                return await execute(fn, *args)
+
+            monkeypatch.setattr(runner, '_run_in_executor_with_context', delayed)
+        else:
+            local_profile['idle_compact_after_seconds'] = 1200
+        await _scan(runner)
+        assert not calls
+        _assert_unmarked(restored.persistence, sid)
+        assert len(restored.idle_recovery.queue) == 1
+        later = time.time() + 900
+        monkeypatch.setattr(time, 'time', lambda: later)
+        await _scan(runner)
+        await _scan(runner)
+        assert calls == [(sid, 'idle')]
+    finally:
+        restored.persistence.close()

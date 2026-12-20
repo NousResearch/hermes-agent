@@ -224,6 +224,8 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             return
         if action == IDLE_ACTION:
             await self._compact_idle_session(key, entry, live_agent, history)
+            if isinstance(live_agent, RecoveredIdle):
+                live_agent.requeue_if_deferred()
             return
         await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=TRIGGER,
                                            session_agent=live_agent)

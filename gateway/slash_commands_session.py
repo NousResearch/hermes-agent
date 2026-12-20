@@ -903,7 +903,8 @@ class GatewaySessionCommandsMixin:
                                               session_agent=None) -> ManualCompressionOutcome:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.compaction.conversation_compression_manual import compress_now, render_compress_result
+        from agent.compaction.conversation_compression_manual import (
+            compress_now, has_compression_window, render_compress_result)
         from gateway.run import _platform_config_key
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -948,10 +949,13 @@ class GatewaySessionCommandsMixin:
             def dispatch():
                 if recovered_idle is not None and not recovered_idle.admit_dispatch(history, tmp_agent):
                     return None
-                if trigger == IDLE_ACTION and not claim_idle_dispatch(
-                        self, source, session_entry, started_id, history, recovered_idle):
+                # Idle always compresses the full transcript. Check its window before
+                # recording an attempt. Manual partial requests check their split head inside compress_now.
+                idle = trigger == IDLE_ACTION
+                if idle and (not has_compression_window(tmp_agent, msgs) or not claim_idle_dispatch(
+                        self, source, session_entry, started_id, history, recovered_idle)):
                     return None
-                return compress_now(tmp_agent, msgs, request, system_message="", skip_without_window=True,
+                return compress_now(tmp_agent, msgs, request, system_message="", skip_without_window=not idle,
                                     task_id=started_id or "default", trigger=trigger)
 
             # Carry the profile's secret scope across the executor hop.

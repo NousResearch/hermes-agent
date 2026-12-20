@@ -293,7 +293,7 @@ class SessionBindingRepository(Protocol):
         """Record one background attempt per human turn in the current epoch's write transaction.
 
         A stale epoch or busy ledger refuses. A missing receipt, closing owner, changed or ended
-        target, newer inactive rows, or an unreadable or non-older attempt returns False. The
+        target, a turn carried over by compaction, or an unreadable or non-older attempt returns False. The
         timestamp belongs to the physical target and is removed when that segment is deleted.
         """
         ...

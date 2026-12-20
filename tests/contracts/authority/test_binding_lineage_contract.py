@@ -183,6 +183,30 @@ def test_claim_idle_fences_the_target_and_retires_the_attempt(backend, scope_a):
     assert store.state_meta.get(key) is None
 
 
+def test_claim_idle_distinguishes_carried_turn_from_undo(backend, scope_a):
+    # CONTRACT: claim_idle rejects a carried user turn, but an undo after new input is unrelated.
+    store = backend.open(scope_a)
+    epoch, sid, _ = _local(store)
+    carried = NewMessage(role="user", content="kept", timestamp=200.0)
+    store.messages.append(sid, NewMessage(role="user", content="old", timestamp=100.0))
+    store.messages.append(sid, carried)
+    summary = NewMessage(role="user", content="summary", compressed_summary=True, timestamp=150.0)
+    store.messages.compact(sid, [summary, carried], carried_tail_count=1)
+
+    def claim(user_at):
+        return store.bindings.claim_idle(epoch=epoch, session_id=sid, target_id=sid,
+                                         last_active=store.sessions.last_active(sid), user_at=user_at)
+
+    assert not claim(200.0)
+    store.messages.append(sid, NewMessage(role="user", content="new", timestamp=300.0))
+    store.messages.append(sid, NewMessage(role="assistant", content="ok", timestamp=301.0))
+    store.messages.append(sid, NewMessage(role="user", content="undo", timestamp=400.0))
+    rewind = store.messages.rewind_user_turn(sid, -1)
+    assert rewind.prefix[-1]["content"] == "ok"
+    assert claim(300.0)
+    assert not claim(300.0)
+
+
 def test_end_idle_stamps_only_an_idle_open_target(backend, scope_a):
     # CONTRACT: ``end_idle``: 0 for an ended row; 1 for the idle open target, stamped with the reason.
     store_a = backend.open(scope_a)

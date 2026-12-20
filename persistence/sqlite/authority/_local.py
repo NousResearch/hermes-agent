@@ -253,8 +253,13 @@ def claim_idle(holder, *, epoch, session_id, target_id, last_active, user_at):
                                'WHERE s.id=? AND s.ended_at IS NULL', (target_id,)).fetchone()
         if not current or current[0] != last_active:
             return False
-        if conn.execute('SELECT 1 FROM messages WHERE session_id=? AND active=0 AND timestamp>=? LIMIT 1',
-                        (target_id, user_at)).fetchone():
+        # Older compactions reinserted the carried tail alongside the summary. Tool
+        # pruning and undo also archive rows, but do not summarize the surviving turn.
+        if conn.execute(
+            "SELECT 1 FROM messages WHERE session_id=? AND active=0 AND role='user' AND timestamp=? "
+            "AND EXISTS (SELECT 1 FROM messages WHERE session_id=? AND active=1 AND _compressed_summary=1) LIMIT 1",
+            (target_id, user_at, target_id),
+        ).fetchone():
             return False
         key = IDLE_ATTEMPT_PREFIX + target_id
         previous = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()

@@ -252,6 +252,7 @@ class RecoveredIdle:
     item: _Candidate
     ready_at: float
     dispatched: bool = False
+    deferred: bool = False
 
     @property
     def session_id(self):
@@ -289,6 +290,7 @@ class RecoveredIdle:
                 return False
             self.ready_at = item.last_active + seconds
             if time.time() < self.ready_at:
+                self.deferred = True
                 return False
             if agent is not None:
                 agent.compression_idle_compact_after_seconds = seconds
@@ -320,9 +322,14 @@ class RecoveredIdle:
         if not self.available():
             return False
         ready = await asyncio.to_thread(self._ready, history)
-        if not ready and self.ready_at > time.time() and self.available():
-            self.authority.idle_recovery.queue.append(self)
         return ready and self.available()
+
+    def requeue_if_deferred(self) -> None:
+        """Only the gateway loop mutates the queue, whichever check saw a longer delay."""
+        if self.deferred:
+            self.deferred = False
+            if self.available():
+                self.authority.idle_recovery.queue.append(self)
 
 
 def claim_idle_dispatch(runner, source, entry, target, history, recovered) -> bool:

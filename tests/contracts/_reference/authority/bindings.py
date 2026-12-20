@@ -322,7 +322,10 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             if row is None or row["ended_at"] is not None or InMemorySessionRepository(self._backend).last_active(target_id) != last_active:
                 return False
             transcript = transcripts_of(self._backend, scope).get(target_id)
-            if transcript and any(r.visibility is not RowVisibility.ACTIVE and r.epoch >= user_at for r in transcript.rows):
+            rows = transcript.rows if transcript else ()
+            if (any(r.visibility is RowVisibility.ACTIVE and r.message.compressed_summary for r in rows)
+                    and any(r.visibility is not RowVisibility.ACTIVE and r.message.role == "user"
+                            and r.epoch == user_at for r in rows)):
                 return False
             markers = staged.scope.setdefault("state_meta", {})
             key = IDLE_ATTEMPT_PREFIX + target_id

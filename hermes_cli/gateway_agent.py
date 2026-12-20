@@ -914,6 +914,9 @@ class GatewayAgent:
                 if notice:
                     return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
+                if not history and getattr(self, "_observe_computer", False) and not params.get("finite"):
+                    params["observe_computer"] = True
+                    self._observe_computer = False
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
                 self._state().mark_own(params["submission_id"])

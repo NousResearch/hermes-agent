@@ -12809,6 +12809,11 @@
             "default": false,
             "title": "Clarify Batch",
             "type": "boolean"
+          },
+          "observe_computer": {
+            "default": false,
+            "title": "Observe Computer",
+            "type": "boolean"
           }
         },
         "required": [
@@ -21275,6 +21280,18 @@
             ],
             "default": null,
             "title": "Reply Surface"
+          },
+          "observe_computer": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observe Computer"
           },
           "skin_etag": {
             "default": "",

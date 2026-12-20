@@ -367,21 +367,16 @@ def service_definition_homes(definition: str) -> list[str]:
     """Every HERMES_HOME a gateway service definition sets: systemd ``Environment=``, launchd
     ``EnvironmentVariables``, the Windows ``.launcher.json`` spec, ``gateway.cmd`` ``set`` line,
     and legacy ``gateway.vbs`` env item."""
-    import json
     import re
 
     stripped = definition.lstrip()
     if stripped.startswith("{"):
+        from hermes_cli.gateway_windows_launcher import parse_launcher_spec
+
         try:
-            data = json.loads(stripped)
+            return [parse_launcher_spec(stripped).hermes_home]
         except ValueError:
-            data = None
-        if isinstance(data, dict):
-            raw = data.get("hermes_home")
-            if not isinstance(raw, str) and isinstance(data.get("env"), dict):
-                raw = data["env"].get("HERMES_HOME")
-            if isinstance(raw, str) and raw.strip():
-                return [raw]
+            pass
     unit_line = r'^Environment="HERMES_HOME=((?:[^"\\\r\n]|\\.)+)"[ \t]*$'  # as Hermes quotes it
     homes = [systemd_unquoted(home) for home in re.findall(unit_line, definition, flags=re.MULTILINE)]
     homes += re.findall(r'HERMES_HOME=([^"\r\n]+)', re.sub(unit_line, "", definition, flags=re.MULTILINE))

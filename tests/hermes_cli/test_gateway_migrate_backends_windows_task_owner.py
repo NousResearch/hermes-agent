@@ -138,7 +138,17 @@ def startup_entry(tmp_path, monkeypatch):
     def install(home):
         launcher = home / "gateway-service" / "Hermes_Gateway.launcher.json"
         launcher.parent.mkdir(parents=True, exist_ok=True)
-        launcher.write_text(json.dumps({"version": 1, "hermes_home": str(home)}), encoding="utf-8")
+        launcher.write_text(
+            json.dumps({
+                "version": 1,
+                "hermes_home": str(home),
+                "working_dir": str(home),
+                "env": {"HERMES_HOME": str(home), "HERMES_SUPERVISED_CHILD": "1"},
+                "pythonpath": [],
+                "argv": [r"C:\venv\Scripts\python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+            }),
+            encoding="utf-8",
+        )
         entry.write_bytes(_lnk(r"C:\venv\Scripts\pythonw.exe", f'--startup "{launcher}"'))
     return install
 

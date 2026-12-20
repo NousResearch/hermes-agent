@@ -500,70 +500,29 @@ _ALLOWED_SPEC_ENV = frozenset({
     "PYTHONIOENCODING",
     "VIRTUAL_ENV",
 })
-_REQUIRED_SPEC_KEYS = frozenset({"version", "hermes_home", "working_dir", "env", "pythonpath", "argv"})
-_OPTIONAL_SPEC_KEYS = frozenset({"requires", "restart_delay_ms", "update_poll_ms"})
-
-
-def _reject_json_constant(token: str) -> NoReturn:
-    _unverified(f"the launcher spec contains unsupported JSON constant {token!r}")
-
-
-def _clean_spec_str(value: object, label: str, *, allow_empty: bool = False) -> str:
-    if not isinstance(value, str) or (not allow_empty and not value):
-        _unverified(f"the launcher spec {label} must be a non-empty string")
-    if "\r" in value or "\n" in value or "\x00" in value:
-        _unverified(f"the launcher spec {label} contains a control character")
-    return value
 
 
 def launcher_spec_identity(raw: bytes) -> tuple[str, list[str], str | None]:
-    """Validate a ``.launcher.json`` spec and return ``(hermes_home, argv, requires)``."""
+    """Validate a ``.launcher.json`` spec's ownership/policy and return ``(hermes_home, argv, requires)``."""
+    from hermes_cli.gateway_windows_launcher import parse_launcher_spec
+
     text = launcher_text(raw)
     try:
-        data = json.loads(text, parse_constant=_reject_json_constant)
+        spec = parse_launcher_spec(text)
     except ValueError as exc:
-        _unverified(f"the launcher spec is not valid JSON: {exc}")
-    if not isinstance(data, dict):
-        _unverified("the launcher spec must be a JSON object")
-    keys = set(data)
-    if not _REQUIRED_SPEC_KEYS <= keys or not keys <= (_REQUIRED_SPEC_KEYS | _OPTIONAL_SPEC_KEYS):
-        _unverified("the launcher spec has missing or unexpected keys")
-    if type(data["version"]) is not int or data["version"] != 1:
-        _unverified(f"unsupported launcher spec version: {data['version']!r}")
-    hermes_home = _clean_spec_str(data["hermes_home"], "hermes_home")
-    _clean_spec_str(data["working_dir"], "working_dir")
-    env = data["env"]
-    if not isinstance(env, dict):
-        _unverified("the launcher spec env must be an object")
-    for key, value in env.items():
+        _unverified(str(exc))
+    env = dict(spec.env)
+    for key in env:
         if key not in _ALLOWED_SPEC_ENV:
             _unverified(f"the launcher sets an unexpected variable {key!r}")
-        _clean_spec_str(value, f"env.{key}", allow_empty=True)
-    if env.get("HERMES_HOME") != hermes_home or env.get("HERMES_SUPERVISED_CHILD") != "1":
+    if env.get("HERMES_HOME") != spec.hermes_home or env.get("HERMES_SUPERVISED_CHILD") != "1":
         _unverified("the launcher spec does not bind HERMES_HOME and HERMES_SUPERVISED_CHILD")
-    pythonpath = data["pythonpath"]
-    if not isinstance(pythonpath, list) or not all(
-        isinstance(item, str) and item and "\r" not in item and "\n" not in item and "\x00" not in item
-        for item in pythonpath
-    ):
-        _unverified("the launcher spec pythonpath must be a list of non-empty strings")
-    raw_argv = data["argv"]
-    if not isinstance(raw_argv, list) or not raw_argv:
-        _unverified("the launcher spec argv must be a non-empty list")
-    argv = [_clean_spec_str(part, "argv item") for part in raw_argv]
-    for timing_key in ("restart_delay_ms", "update_poll_ms"):
-        if timing_key in data:
-            timing = data[timing_key]
-            if type(timing) is not int or not (1 <= timing <= 3_600_000):
-                _unverified(f"the launcher spec {timing_key} is out of range")
-    requires: str | None = None
-    if "requires" in data and data["requires"] is not None:
+    if spec.requires is not None:
         from hermes_cli.gateway_windows_store import is_own_gateway_alias
 
-        requires = _clean_spec_str(data["requires"], "requires")
-        if not is_own_gateway_alias(requires):
+        if not is_own_gateway_alias(spec.requires):
             _unverified("the launcher requires a program that is not this install's gateway app execution alias")
-    return hermes_home, argv, requires
+    return spec.hermes_home, list(spec.argv), spec.requires
 
 
 def _strip_outer_quotes(value: str) -> str:
@@ -601,7 +560,7 @@ def windows_task_launcher_path(xml: str | bytes) -> Path | None:
 def _verify_windows_exec_action(command_raw: str, args: str) -> tuple[str, list[str], Path | None]:
     from hermes_cli import gateway
     from hermes_cli.gateway_windows import gui_python_for
-    from hermes_cli.gateway_windows_store import _needs_repair, is_own_gateway_alias
+    from hermes_cli.gateway_windows_store import _needs_repair, is_own_gateway_alias, is_packaged_program
 
     command = _strip_outer_quotes(command_raw)
     if is_own_gateway_alias(command):
@@ -631,6 +590,8 @@ def _verify_windows_exec_action(command_raw: str, args: str) -> tuple[str, list[
             return configured, argv, None
         command_stale = _needs_repair(command)
         if command_stale and (launcher_py_matches or _needs_repair(match[1])):
+            return configured, argv, spec
+        if command_matches and is_packaged_program(match[1]):
             return configured, argv, spec
         if not launcher_py_matches:
             _unverified("the task does not run this install's gateway_windows_launcher.py")

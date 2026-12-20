@@ -124,7 +124,7 @@ import {
 } from './browser-windows'
 import {
   acquirePrimaryOrSecondaryLock,
-  maybeProvisionBundledCliLinks,
+  ensureBundledCliLinks,
   runBundleLaunchGuards,
   runSecondaryBundleHandoff
 } from './bundle-launch-handoff'
@@ -3344,7 +3344,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
     if (electronUpdaterMod) {
       return electronUpdaterMod.createElectronUpdaterStrategy(
         {
-          channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(),
+          channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(), hermesHome: HERMES_HOME,
           feedBaseUrl: resolveDesktopFeedBaseUrl(), appVersion: app.getVersion(),
           log: rememberLog, emitProgress: emitUpdateProgress,
           beforeInstall: teardownBundledBackend, onInstallFailure: restoreBundledBackend
@@ -4666,7 +4666,7 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
   const payload = await runnableBundledPayload(rememberLog, progress)
 
   if (payload) {
-    maybeProvisionBundledCliLinks(payload, suppressBundledCliProvision, rememberLog)
+    await ensureBundledCliLinks(payload, suppressBundledCliProvision, rememberLog, HERMES_HOME)
 
     return {
       kind: 'python',
@@ -16829,7 +16829,7 @@ app.whenReady().then(async () => {
       appName: APP_NAME,
       isPackaged: IS_PACKAGED,
       installStamp: INSTALL_STAMP,
-      resourcesPath: process.resourcesPath,
+      hermesHome: HERMES_HOME, resourcesPath: process.resourcesPath,
       log: rememberLog
     })
 

@@ -31,7 +31,7 @@ import {
   stopInstalledLinuxApp,
   stopInstalledMacApp
 } from './bundle-process-handoff'
-import { provisionCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
+import { provisionCliLinks, shouldProvisionBundledCliLinks, wouldReplaceBundledCliLink } from './cli-provision'
 import { extractDeepLink } from './deep-link-protocol'
 import type { InstallStamp } from './install-stamp'
 import {
@@ -52,9 +52,9 @@ import {
 } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
-import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
+import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
-import { ownAppImage } from './relaunch-target'
+import { mountFreeEnv, ownAppImage } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
   guardSourceToBundleMigration,
@@ -63,6 +63,13 @@ import {
   type SourceMigrationGuardResult
 } from './source-migration-guard'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import {
+  checkBundledPayloadStateCompat,
+  checkStateCompat,
+  formatStateCompatBlockSummary,
+  type StateCompatCheckResult,
+  unverifiedStateCompat
+} from './state-compat-guard'
 import { relaunchUpdatedAppImage } from './updater/appimage-client'
 import {
   type PackageActivation,
@@ -90,13 +97,72 @@ export interface SecondaryBundleHandoffCheck {
   readProcessAppImage?: (pid: number) => string | null
 }
 
-export function maybeProvisionBundledCliLinks(
-  payload: Pick<PayloadInfo, 'root' | 'commands'>,
+export interface ProvisionBundledCliLinksOptions {
+  hermesHome?: string
+  binDir?: string
+  checkStateCompat?: () => Promise<StateCompatCheckResult>
+}
+
+export async function maybeProvisionBundledCliLinks(
+  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
   suppressed: boolean,
-  log: (message: string) => void
-): void {
-  if (!suppressed && shouldProvisionBundledCliLinks(payload.root, log)) {
-    provisionCliLinks(payload.commands, path.join(os.homedir(), '.local', 'bin'), log)
+  log: (message: string) => void,
+  opts?: ProvisionBundledCliLinksOptions
+): Promise<StateCompatCheckResult | null> {
+  if (suppressed || !shouldProvisionBundledCliLinks(payload.root, log)) {
+    return null
+  }
+
+  const binDir = opts?.binDir ?? path.join(os.homedir(), '.local', 'bin')
+
+  if (wouldReplaceBundledCliLink(payload.commands, binDir)) {
+    let compat: StateCompatCheckResult
+
+    try {
+      if (opts?.checkStateCompat) {
+        compat = await opts.checkStateCompat()
+      } else if (opts?.hermesHome) {
+        compat = await checkStateCompat({
+          command: payload.shim,
+          hermesHome: opts.hermesHome,
+          baseEnv: mountFreeEnv(process.env, payload.shim),
+          extraEnv: {
+            HERMES_RUNTIME_DIR: payload.toolsDir,
+            ...payloadPycacheEnv(process.env, process.platform)
+          }
+        })
+      } else {
+        compat = unverifiedStateCompat('HERMES_HOME is unavailable before replacing bundled CLI links')
+      }
+    } catch (error) {
+      compat = unverifiedStateCompat(
+        `saved-state compatibility check failed: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+
+    if (!compat.ok) {
+      log(`[payload] skipping CLI link switch (${compat.stopClass}): ${compat.reason}`)
+
+      return compat
+    }
+  }
+
+  provisionCliLinks(payload.commands, binDir, log)
+
+  return null
+}
+
+/** `maybeProvisionBundledCliLinks` plus throwing a clear D7b refusal when a live link switch is blocked. */
+export async function ensureBundledCliLinks(
+  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
+  suppressed: boolean,
+  log: (message: string) => void,
+  hermesHome: string
+): Promise<void> {
+  const blocked = await maybeProvisionBundledCliLinks(payload, suppressed, log, { hermesHome })
+
+  if (blocked && !blocked.ok) {
+    throw new Error(formatStateCompatBlockSummary(blocked))
   }
 }
 
@@ -310,7 +376,9 @@ export interface SecondaryBundleHandoffDeps {
   appName: string
   isPackaged: boolean
   installStamp: Readonly<InstallStamp> | null
+  hermesHome: string
   resourcesPath: string
+  checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
   log: (message: string) => void
 }
 
@@ -389,10 +457,31 @@ async function prepareDurableBundledPayload(opts: {
   return payload
 }
 
+function buildPayloadStateCompatChecker(
+  deps: Pick<SecondaryBundleHandoffDeps, 'resourcesPath' | 'installStamp' | 'hermesHome' | 'checkStateCompat'>
+): (payloadRoot?: string | null) => Promise<StateCompatCheckResult> {
+  if (deps.checkStateCompat) {
+    return deps.checkStateCompat
+  }
+
+  return (payloadRoot?: string | null) =>
+    checkBundledPayloadStateCompat({
+      resourcesPath: payloadRoot ? undefined : deps.resourcesPath,
+      payloadRoot: payloadRoot ?? undefined,
+      installStamp: deps.installStamp,
+      hermesHome: deps.hermesHome
+    })
+}
+
 function createMacGuardOptions(
-  deps: Pick<SecondaryBundleHandoffDeps, 'app' | 'dialog' | 'appName' | 'isPackaged' | 'installStamp' | 'log'>,
+  deps: Pick<
+    SecondaryBundleHandoffDeps,
+    'app' | 'dialog' | 'appName' | 'isPackaged' | 'installStamp' | 'hermesHome' | 'resourcesPath' | 'checkStateCompat' | 'log'
+  >,
   homeDir: string
 ): MacApplicationsGuardDeps {
+  const checkStateCompat = buildPayloadStateCompatChecker(deps)
+
   return {
     app: deps.app,
     dialog: deps.dialog,
@@ -407,6 +496,7 @@ function createMacGuardOptions(
         provisionCliLinks(payload.commands, path.join(homeDir, '.local', 'bin'), deps.log)
       }
     },
+    checkStateCompat: () => checkStateCompat(null),
     log: deps.log
   }
 }
@@ -494,6 +584,7 @@ function createLinuxGuardOptions(
       }
     },
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
+    checkStateCompat: buildPayloadStateCompatChecker(deps),
     log: deps.log
   }
 }
@@ -606,6 +697,7 @@ export interface BundleLaunchGuardsDeps {
   installStamp: Readonly<InstallStamp> | null
   hermesHome: string
   resourcesPath: string
+  checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
   /** Windows: per-user shortcut access for handing off installer-created source shortcuts. */
   shortcuts?: Pick<Shell, 'readShortcutLink' | 'writeShortcutLink'>
   onMacGuardResult?: (result: MacApplicationsGuardResult) => void
@@ -629,13 +721,17 @@ export function scheduleSourceShortcutRepair(
   sourceMigrationResult: SourceMigrationGuardResult | null,
   userDataDir: string
 ): Promise<unknown> | null {
-  const sourceRoot = sourceMigrationResult?.sourceRoot
-
-  if (process.platform !== 'win32' || !sourceMigrationResult || !sourceRoot || !SHORTCUT_REPAIR_REASONS.has(sourceMigrationResult.reason)) {
+  if (
+    process.platform !== 'win32' ||
+    !sourceMigrationResult ||
+    sourceMigrationResult.action !== 'continue' ||
+    !sourceMigrationResult.sourceRoot ||
+    !SHORTCUT_REPAIR_REASONS.has(sourceMigrationResult.reason)
+  ) {
     return null
   }
 
-  return runSourceShortcutRepair(deps, sourceRoot, userDataDir).catch(error => {
+  return runSourceShortcutRepair(deps, sourceMigrationResult.sourceRoot, userDataDir).catch(error => {
     deps.log(`[migration] source shortcut repair failed: ${error instanceof Error ? error.message : String(error)}`)
   })
 }
@@ -696,13 +792,17 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   deps.onMacGuardResult?.(macGuardResult)
 
-  if (macGuardResult.action === 'relaunching') {
+  if (macGuardResult.action === 'relaunching' || macGuardResult.action === 'exit') {
+    if (macGuardResult.action === 'exit') {
+      deps.app.exit(0)
+    }
+
     return {
       macGuardResult,
       linuxGuardResult: null,
       sourceMigrationResult: null,
       shouldStopStartup: true,
-      suppressCliProvision: false
+      suppressCliProvision: macGuardResult.action === 'exit'
     }
   }
 
@@ -864,8 +964,21 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           provisionCliLinks(runnable.commands, path.join(homeDir, '.local', 'bin'), deps.log)
         }
       },
+      checkStateCompat: () => buildPayloadStateCompatChecker(deps)(inspectPayload.root),
       log: deps.log
     })
+
+    if (sourceMigrationResult.action === 'exit') {
+      deps.app.exit(0)
+
+      return {
+        macGuardResult,
+        linuxGuardResult,
+        sourceMigrationResult,
+        shouldStopStartup: true,
+        suppressCliProvision: true
+      }
+    }
   }
 
   void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)

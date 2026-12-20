@@ -5,11 +5,13 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { removeSupersededPayloadCopy } from './appimage-payload'
+import { payloadCopiesRoot, removeSupersededPayloadCopy } from './appimage-payload'
 import {
   buildBundleMigrationCliArgs,
   isDurablePayloadForPlan,
   isEphemeralLinuxPayloadPath,
+  maybeProvisionBundledCliLinks,
+  runBundleLaunchGuards,
   shouldAttemptSecondaryBundleHandoff
 } from './bundle-launch-handoff'
 import {
@@ -889,4 +891,181 @@ describe('private launcher retarget touches only the executable field', () => {
     expect(fs.readFileSync(unit, 'utf8')).toBe(line(pub))
     expect(fs.readFileSync(other, 'utf8')).toBe(otherText)
   })
+})
+
+describe('bundle-launch-handoff D7b state-compat wiring', () => {
+  it.skipIf(process.platform === 'win32')(
+    'maybeProvisionBundledCliLinks preserves an existing bundled CLI link when checkStateCompat blocks and skips the check on fresh or identical links',
+    async () => {
+      const root = makeTempDir()
+      const binDir = path.join(root, 'bin')
+      fs.mkdirSync(binDir, { recursive: true })
+      const oldCmd = path.join(root, 'store', '0.24.0-a', 'agent-payload', 'bin', 'hermes')
+      const newCmd = path.join(root, 'store', '0.25.0-b', 'agent-payload', 'bin', 'hermes')
+      fs.mkdirSync(path.dirname(oldCmd), { recursive: true })
+      fs.mkdirSync(path.dirname(newCmd), { recursive: true })
+      fs.writeFileSync(oldCmd, '#!/bin/sh\n', { mode: 0o755 })
+      fs.writeFileSync(newCmd, '#!/bin/sh\n', { mode: 0o755 })
+      fs.writeFileSync(path.join(root, 'store', '0.24.0-a', 'agent-payload', 'install-stamp.json'), '{"tag":"v0.24.0"}')
+      fs.writeFileSync(path.join(root, 'store', '0.25.0-b', 'agent-payload', 'install-stamp.json'), '{"tag":"v0.25.0"}')
+
+      const payload = {
+        root: path.join(root, 'store', '0.25.0-b', 'agent-payload'),
+        commands: { hermes: newCmd },
+        shim: newCmd,
+        toolsDir: path.join(root, 'store', '0.25.0-b', 'agent-payload', 'tools')
+      }
+      const logs: string[] = []
+      const link = path.join(binDir, 'hermes')
+      fs.symlinkSync(oldCmd, link)
+
+      // Blocked switch keeps oldCmd symlink intact.
+      const blocked = await maybeProvisionBundledCliLinks(payload, false, line => logs.push(line), {
+        binDir,
+        hermesHome: path.join(root, '.hermes'),
+        checkStateCompat: async () => ({
+          ok: false,
+          stopClass: 'incompatible_saved_state',
+          status: 'incompatible_upgrade',
+          reason: 'blocked',
+          explanation: { message: 'Hermes kept your install', detail: 'detail' },
+          blockedProfiles: []
+        })
+      })
+      expect(blocked).toMatchObject({ ok: false, stopClass: 'incompatible_saved_state' })
+      expect(fs.readlinkSync(link)).toBe(oldCmd)
+
+      // Missing hermesHome without custom checker fails closed.
+      const unverified = await maybeProvisionBundledCliLinks(payload, false, line => logs.push(line), { binDir })
+      expect(unverified).toMatchObject({ ok: false, stopClass: 'state_compat_unverified' })
+      expect(fs.readlinkSync(link)).toBe(oldCmd)
+
+      // Compatible switch replaces the link.
+      const allowed = await maybeProvisionBundledCliLinks(payload, false, line => logs.push(line), {
+        binDir,
+        hermesHome: path.join(root, '.hermes'),
+        checkStateCompat: async () => ({
+          ok: true,
+          status: 'compatible',
+          targetVersion: '0.25.0',
+          profilesChecked: 1,
+          reason: 'ok'
+        })
+      })
+      expect(allowed).toBeNull()
+      expect(fs.readlinkSync(link)).toBe(newCmd)
+
+      // Already pointing at newCmd: does not invoke checkStateCompat again.
+      const spy = vi.fn()
+      expect(
+        await maybeProvisionBundledCliLinks(payload, false, line => logs.push(line), {
+          binDir,
+          hermesHome: path.join(root, '.hermes'),
+          checkStateCompat: spy
+        })
+      ).toBeNull()
+      expect(spy).not.toHaveBeenCalled()
+    }
+  )
+
+  it.skipIf(process.platform !== 'linux')(
+    'runBundleLaunchGuards exits and stops startup when Linux AppImage state-compat blocks',
+    async () => {
+      const root = makeTempDir()
+      const appDir = path.dirname(process.execPath)
+      const origEnv = {
+        APPDIR: process.env.APPDIR,
+        APPIMAGE: process.env.APPIMAGE,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+        CI: process.env.CI,
+        GITHUB_ACTIONS: process.env.GITHUB_ACTIONS,
+        HERMES_DESKTOP_SKIP_QUIT_CONFIRM: process.env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM,
+        HERMES_DESKTOP_USER_DATA_DIR: process.env.HERMES_DESKTOP_USER_DATA_DIR
+      }
+      const xdg = path.join(root, 'xdg')
+      const storeRoot = payloadCopiesRoot({ ...process.env, XDG_DATA_HOME: xdg }, os.homedir())
+      const oldAppImage = path.join(root, 'Hermes-0.24.0.AppImage')
+      fs.writeFileSync(oldAppImage, 'old')
+      fs.mkdirSync(path.join(storeRoot, '0.24.0-old', 'agent-payload'), { recursive: true })
+      fs.writeFileSync(
+        path.join(storeRoot, '0.24.0-old', 'complete.json'),
+        JSON.stringify({
+          key: '0.24.0-old',
+          version: '0.24.0',
+          appImagePath: oldAppImage,
+          channel: 'stable'
+        })
+      )
+      process.env.APPDIR = appDir
+      process.env.APPIMAGE = path.join(root, 'Hermes-0.25.0.AppImage')
+      process.env.XDG_DATA_HOME = xdg
+      delete process.env.CI
+      delete process.env.GITHUB_ACTIONS
+      delete process.env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM
+      delete process.env.HERMES_DESKTOP_USER_DATA_DIR
+
+      try {
+        const exit = vi.fn()
+        const showMessageBox = vi.fn(async () => ({ response: 0, checkboxChecked: false }))
+        const res = await runBundleLaunchGuards({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: {
+            schemaVersion: 1,
+            distribution: 'desktop-app',
+            payload: 'bundled',
+            source: 'build',
+            tag: 'v0.25.0',
+            commit: 'abc1234',
+            commitDate: 1700000000,
+            branch: 'main',
+            builtAt: '2026-12-20T00:00:00Z',
+            dirty: false,
+            baseVersion: '0.25.0',
+            displayVersion: '0.25.0',
+            distance: 0,
+            updateMechanism: 'electron-updater',
+            runtime: {
+              repoDir: 'hermes-agent',
+              toolsDir: 'tools',
+              storePython: 'tools/python/bin/python3',
+              sitePackages: 'venv/lib/python3/site-packages',
+              commands: { hermes: 'bin/hermes' }
+            }
+          },
+          hermesHome: path.join(root, '.hermes'),
+          resourcesPath: path.join(root, 'resources'),
+          checkStateCompat: async () => ({
+            ok: false,
+            stopClass: 'incompatible_saved_state',
+            status: 'incompatible_upgrade',
+            reason: 'blocked',
+            explanation: { message: 'Hermes kept your install', detail: 'detail' },
+            blockedProfiles: []
+          }),
+          log: () => undefined
+        })
+        expect(res.shouldStopStartup).toBe(true)
+        expect(res.suppressCliProvision).toBe(true)
+        expect(res.linuxGuardResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
+        expect(exit).toHaveBeenCalledWith(0)
+      } finally {
+        for (const [k, v] of Object.entries(origEnv)) {
+          if (v === undefined) {
+            delete process.env[k]
+          } else {
+            process.env[k] = v
+          }
+        }
+      }
+    }
+  )
 })

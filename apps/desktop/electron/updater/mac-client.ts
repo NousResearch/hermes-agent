@@ -7,6 +7,13 @@ import type { UpdateInfoAndProvider } from 'electron-updater/out/AppUpdater'
 import { SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
+import { INSTALL_STAMP } from '../install-stamp'
+import {
+  checkMacZipArchiveStateCompat,
+  resolveBundledPayloadSafely,
+  type StateCompatStamp,
+  unverifiedStateCompat
+} from '../state-compat-guard'
 
 import { sameBaseCanaryFloorVersion } from './canary-version'
 import type { ChannelTarget } from './channel'
@@ -64,6 +71,12 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
 export interface MacClientDeps extends Omit<MacStrategyDeps, 'updater' | 'prepareInstall'> {
   light: boolean
   feedBaseUrl: string
+  /** Target `HERMES_HOME` checked before installing a bundled macOS ZIP (fails closed if missing). */
+  hermesHome?: string
+  /** Override for `process.resourcesPath` when resolving the running payload (tests). */
+  resourcesPath?: string
+  /** Override for baked `INSTALL_STAMP` when resolving the running payload (tests). */
+  installStamp?: StateCompatStamp
   /** Exact per-build metadata, not a moving channel directory. */
   feed?: { url: string; channel: string }
   log: (message: string) => void
@@ -135,8 +148,34 @@ export function createMacStrategy(
     updater.setFeedURL({ provider: 'generic', url: `${base}/${legacy.directory}/`, channel })
   }
 
+  const verifyStateCompat =
+    deps.verifyStateCompat ??
+    (deps.light
+      ? undefined
+      : async (files: readonly string[]) => {
+          if (!deps.hermesHome) {
+            return unverifiedStateCompat('HERMES_HOME is unavailable for macOS saved-state compatibility check')
+          }
+
+          if (files.length !== 1) {
+            return unverifiedStateCompat(`expected 1 downloaded macOS update archive to inspect, got ${files.length}`)
+          }
+
+          const payload = resolveBundledPayloadSafely(
+            deps.resourcesPath ?? process.resourcesPath,
+            deps.installStamp === undefined ? INSTALL_STAMP : deps.installStamp
+          )
+
+          return checkMacZipArchiveStateCompat({
+            archivePath: files[0],
+            payload,
+            hermesHome: deps.hermesHome
+          })
+        })
+
   return new MacStrategy({
     ...deps,
+    verifyStateCompat,
     updater,
     // .../Hermes.app/Contents/MacOS/Hermes -> .../Hermes.app
     bundlePath: path.resolve(process.execPath, '..', '..', '..'),

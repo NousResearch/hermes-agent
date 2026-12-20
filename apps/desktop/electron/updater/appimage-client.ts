@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { type ChildProcess, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -10,9 +11,16 @@ import { load } from 'js-yaml'
 import type { SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
+import { INSTALL_STAMP } from '../install-stamp'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
 import { restoreLaunchTmpdir } from '../linux-sandbox-relaunch'
 import { canRelaunch, mountFreeEnv, spawnRelaunch } from '../relaunch-target'
+import {
+  checkAppImageArchiveStateCompat,
+  resolveBundledPayloadSafely,
+  type StateCompatStamp,
+  unverifiedStateCompat
+} from '../state-compat-guard'
 import { collectRelaunchArgs } from '../updater-process'
 
 import { AppImageStrategy, type AppImageStrategyDeps } from './appimage'
@@ -28,6 +36,12 @@ export interface AppImageClientDeps extends Omit<
   'updater' | 'appImage' | 'feedUrl' | 'canReplace'
 > {
   feedBaseUrl: string
+  /** Target `HERMES_HOME` checked before swapping the downloaded AppImage (fails closed if missing). */
+  hermesHome?: string
+  /** Override for `process.resourcesPath` when resolving the running payload (tests). */
+  resourcesPath?: string
+  /** Override for baked `INSTALL_STAMP` when resolving the running payload (tests). */
+  installStamp?: StateCompatStamp
   log: (message: string) => void
 }
 
@@ -46,7 +60,7 @@ export function relaunchUpdatedAppImage(
   target: string,
   env: NodeJS.ProcessEnv,
   host: RelaunchHost = { argv: process.argv, execPath: process.execPath, spawn: spawnRelaunch }
-): void {
+): ChildProcess {
   const childEnv: NodeJS.ProcessEnv = mountFreeEnv({ ...env }, target, host.execPath)
   delete childEnv[LAUNCHER_READY_FD_ENV]
   restoreLaunchTmpdir(childEnv)
@@ -60,16 +74,19 @@ export function relaunchUpdatedAppImage(
     throw new Error(`Hermes was updated, but ${target} cannot be started. Start it yourself.`)
   }
 
-  host.spawn(target, collectRelaunchArgs(host.argv.slice(1)), childEnv, host.execPath)
+  return host.spawn(target, collectRelaunchArgs(host.argv.slice(1)), childEnv, host.execPath)
 }
 
 /**
  * Put the download at destination in one rename, so a failure leaves whatever was there.
  * A download on another filesystem is first copied beside destination for the same reason.
+ * `onCommitted` fires immediately after the rename succeeds so a post-rename cleanup error
+ * still records that `destination` now holds the replacement.
  */
-function moveIntoPlace(download: string, destination: string): void {
+function moveIntoPlace(download: string, destination: string, onCommitted?: () => void): void {
   try {
     fs.renameSync(download, destination)
+    onCommitted?.()
 
     return
   } catch (error) {
@@ -84,6 +101,7 @@ function moveIntoPlace(download: string, destination: string): void {
     const staged: string = path.join(staging, path.basename(destination))
     fs.copyFileSync(download, staged, fs.constants.COPYFILE_FICLONE)
     fs.renameSync(staged, destination)
+    onCommitted?.()
   } finally {
     fs.rmSync(staging, { recursive: true, force: true })
   }
@@ -91,11 +109,115 @@ function moveIntoPlace(download: string, destination: string): void {
   fs.rmSync(download, { force: true })
 }
 
+function backupInPlaceAppImage(current: string, backup: string): boolean {
+  try {
+    fs.linkSync(current, backup)
+
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+
+    if (code === 'ENOENT') {
+      return false
+    }
+
+    if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'EMLINK' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
+      throw error
+    }
+  }
+
+  fs.copyFileSync(current, backup, fs.constants.COPYFILE_FICLONE)
+
+  return true
+}
+
+interface AppImageRollbackState {
+  current: string
+  destination: string
+  download: string
+  backup: string
+  movedIntoPlace: boolean
+  currentBackedUp: boolean
+}
+
+function rollbackAppImage(state: AppImageRollbackState): unknown {
+  const { current, destination, download, backup, movedIntoPlace, currentBackedUp } = state
+  let restoreError: unknown = null
+
+  if (destination === current) {
+    if (movedIntoPlace && currentBackedUp) {
+      if (!fs.existsSync(download)) {
+        try {
+          fs.linkSync(current, download)
+        } catch {
+          // Cross-filesystem or already reclaimed; prioritize restoring the active AppImage.
+        }
+      }
+
+      try {
+        fs.renameSync(backup, current)
+      } catch (err) {
+        restoreError = err
+      }
+    } else if (currentBackedUp) {
+      try {
+        fs.rmSync(backup, { force: true })
+      } catch {
+        // Leave no secondary error masking the failed move.
+      }
+    }
+
+    return restoreError
+  }
+
+  if (currentBackedUp) {
+    try {
+      fs.renameSync(backup, current)
+    } catch (err) {
+      restoreError = err
+    }
+  }
+
+  if (movedIntoPlace) {
+    try {
+      if (fs.existsSync(download)) {
+        fs.rmSync(destination, { force: true })
+      } else {
+        moveIntoPlace(destination, download)
+      }
+    } catch {
+      try {
+        fs.rmSync(destination, { force: true })
+      } catch {
+        // Best-effort cleanup of the unlaunched target file.
+      }
+    }
+  }
+
+  return restoreError
+}
+
+function combineRollbackError(current: string, originalError: unknown, restoreError: unknown): unknown {
+  if (restoreError === null) {
+    return originalError
+  }
+
+  return new AggregateError(
+    [originalError, restoreError],
+    `${String(originalError)}; rollback of ${current} also failed: ${String(restoreError)}`
+  )
+}
+
+function isRelaunchChild(value: unknown): value is ChildProcess {
+  return value !== null && typeof value === 'object' && typeof (value as ChildProcess).once === 'function'
+}
+
 export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater {
   private readonly installedVersion: SemVer
+  private lastRelaunchChild: ChildProcess | null = null
 
   constructor(
-    private readonly relaunch: (target: string, env: NodeJS.ProcessEnv) => void,
+    private readonly relaunch: (target: string, env: NodeJS.ProcessEnv) => ChildProcess | void,
     app?: AppAdapter
   ) {
     super(undefined, app)
@@ -151,27 +273,106 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
     const name: string = path.basename(current)
     const keep: boolean = path.basename(download) === name || !/\d+\.\d+\.\d+/.test(name)
     const destination: string = keep ? current : path.join(path.dirname(current), path.basename(download))
-
-    moveIntoPlace(download, destination)
-
-    if (destination !== current) {
-      fs.unlinkSync(current)
-      this.emit('appimage-filename-updated', destination)
+    const state: AppImageRollbackState = {
+      current,
+      destination,
+      download,
+      backup: path.join(path.dirname(current), `.${name}.hermes-rollback-${randomUUID()}`),
+      movedIntoPlace: false,
+      currentBackedUp: false
     }
 
-    const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' }
+    const commit = (): void => {
+      if (state.currentBackedUp) {
+        try {
+          fs.rmSync(state.backup, { force: true })
+        } catch {
+          // The replacement already launched; do not roll back a running update on backup cleanup.
+        }
+      }
 
-    if (options.isForceRunAfter) {
-      void this.spawnLog(destination, [], env)
-    } else {
-      execFileSync(destination, [], { env: { ...env, APPIMAGE_EXIT_AFTER_INSTALL: 'true' } })
+      if (destination !== current) {
+        this.emit('appimage-filename-updated', destination)
+      }
     }
+
+    this.lastRelaunchChild = null
+
+    try {
+      if (destination === current) {
+        state.currentBackedUp = backupInPlaceAppImage(current, state.backup)
+      }
+
+      moveIntoPlace(download, destination, () => {
+        state.movedIntoPlace = true
+      })
+
+      if (destination !== current) {
+        fs.renameSync(current, state.backup)
+        state.currentBackedUp = true
+      }
+
+      const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' }
+
+      if (options.isForceRunAfter) {
+        void this.spawnLog(destination, [], env)
+      } else {
+        execFileSync(destination, [], { env: { ...env, APPIMAGE_EXIT_AFTER_INSTALL: 'true' } })
+      }
+
+      const child = this.consumeRelaunchChild()
+
+      if (child) {
+        this.settleRelaunchChild(child, state, commit)
+
+        return true
+      }
+    } catch (error) {
+      this.lastRelaunchChild = null
+      throw combineRollbackError(current, error, rollbackAppImage(state))
+    }
+
+    commit()
 
     return true
   }
 
+  private consumeRelaunchChild(): ChildProcess | null {
+    const child = this.lastRelaunchChild
+    this.lastRelaunchChild = null
+
+    return child
+  }
+
+  private settleRelaunchChild(child: ChildProcess, state: AppImageRollbackState, commit: () => void): void {
+    if (typeof child.pid !== 'number' || child.pid <= 0) {
+      child.once('error', () => undefined)
+      throw new Error(`Failed to start relaunch helper for ${state.destination}.`)
+    }
+
+    let settled = false
+    child.once('spawn', () => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      commit()
+    })
+    child.once('error', (spawnError: Error) => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      const combined = combineRollbackError(state.current, spawnError, rollbackAppImage(state))
+      this.emit('error', combined instanceof Error ? combined : new Error(String(combined)))
+    })
+  }
+
   protected override spawnLog(command: string, _args?: string[], env?: NodeJS.ProcessEnv): Promise<boolean> {
-    this.relaunch(command, env ?? process.env)
+    const child = this.relaunch(command, env ?? process.env)
+    this.lastRelaunchChild = isRelaunchChild(child) ? child : null
 
     return Promise.resolve(true)
   }
@@ -222,5 +423,28 @@ export function createAppImageStrategy(
     updater.setFeedURL({ provider: 'generic', url: override, channel: feed.channel, useMultipleRangeRequest: false })
   }
 
-  return new AppImageStrategy({ ...deps, updater, appImage, feedUrl: override ?? baked })
+  const verifyStateCompat =
+    deps.verifyStateCompat ??
+    (async (files: readonly string[]) => {
+      if (!deps.hermesHome) {
+        return unverifiedStateCompat('HERMES_HOME is unavailable for AppImage saved-state compatibility check')
+      }
+
+      if (files.length !== 1) {
+        return unverifiedStateCompat(`expected 1 downloaded AppImage file to inspect, got ${files.length}`)
+      }
+
+      const payload = resolveBundledPayloadSafely(
+        deps.resourcesPath ?? process.resourcesPath,
+        deps.installStamp === undefined ? INSTALL_STAMP : deps.installStamp
+      )
+
+      return checkAppImageArchiveStateCompat({
+        archivePath: files[0],
+        payload,
+        hermesHome: deps.hermesHome
+      })
+    })
+
+  return new AppImageStrategy({ ...deps, verifyStateCompat, updater, appImage, feedUrl: override ?? baked })
 }

@@ -119,8 +119,14 @@ class GatewayInboundHooksMixin:
         if not is_internal:
             consumed, reply = await self._hm_post_admission_consume(event, source, session_key)
             if consumed:
+                from hermes_cli.observability.shared_metrics_gateway import end_reply_clock
+                end_reply_clock(source, source.chat_id, "silent", session_key=session_key,
+                                token=None if reply else getattr(event, "_reply_clock_token", None))
                 return True, reply
         if not await hold_for_inflight_compression(self, session_key, run_generation):
+            from hermes_cli.observability.shared_metrics_gateway import end_reply_clock
+            end_reply_clock(source, source.chat_id, "interrupted", session_key=session_key,
+                            token=getattr(event, "_reply_clock_token", None))
             return True, None
         return False, None
 

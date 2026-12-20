@@ -98,8 +98,9 @@ class SessionDeleteMixin:
 
     @staticmethod
     def _retire_staged(staged_scope: dict[str, Any], staged_authority: dict[str, Any], doomed: Sequence[str], media_root: Optional[str]) -> None:
-        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root`` and publish their permanent retirement markers on one staged view (published as one atomic swap)."""
+        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root``, clear their queue holds and publish their permanent retirement markers on one staged view (published as one atomic swap)."""
         from ..authority.admissions import _identity_key, _terminal_key
+        from ..authority.admissions_rows import QUEUE_HOLD_PREFIX
 
         sessions: dict[str, dict[str, Any]] = staged_scope.get("sessions", {})
         doomed_set = set(doomed)
@@ -153,6 +154,7 @@ class SessionDeleteMixin:
             for key in [k for k, entry in entries.items() if str(entry.session_id) in doomed_set]:
                 del entries[key]
         for sid in doomed:
+            meta.pop(QUEUE_HOLD_PREFIX + sid, None)
             record_retirement(staged_authority, SessionId(sid))
 
     def _delete_cascade(self, scope: ProfileScope, doomed: Sequence[str], media_root: str) -> None:

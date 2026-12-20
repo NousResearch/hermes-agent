@@ -17,7 +17,7 @@ from gateway.turn_context import TurnContext
 from hermes_cli.auth import AuthError
 from tests.gateway.test_pre_agent_fallback_notice import _RecordingAgent, _runner_with_real_runtime_resolution
 
-_FALLBACK = {"provider": "anthropic", "model": "claude-sonnet-5", "api_key": "k", "base_url": "u"}
+_FALLBACK = {"provider": "anthropic", "model": "claude-sonnet-5", "api_key": "backup-key", "base_url": "u"}
 
 
 def _primary_auth_fails(**kw):
@@ -196,7 +196,7 @@ def test_a_different_account_on_the_backup_endpoint_does_not_inherit_the_primary
     runner = _runner_with_real_runtime_resolution()
 
     def once_to_another_account(_turn, _policy, model, runtime_kwargs):
-        assert runtime_kwargs["api_key"] == "k"
+        assert runtime_kwargs["api_key"] == "backup-key"
         return model, {**runtime_kwargs, "api_key": "another-account-key"}
 
     agent = _run(runner, _ctx(_AgentWithRoute),

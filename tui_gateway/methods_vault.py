@@ -19,7 +19,7 @@ JSON-RPC channel every other Settings surface uses. Contracts:
 - ``vault.preview.fill`` → the Browser bar's key button: fill a saved login (identifier + password) into
   the in-app browser tab the renderer pinned. The secret is resolved here and written through
   ``preview.act`` server requests on the calling socket; the result carries counts and the origin only.
-- ``vault.unlock`` / ``vault.lock`` → per-session unlock of a manager from Settings; the master
+- ``vault.unlock`` / ``vault.lock`` → profile-scoped unlock of a manager from Settings; the master
   password is consumed by the manager CLI through its non-interactive channel and never stored
   or logged.
 
@@ -51,13 +51,18 @@ def _(rid, params: dict) -> dict:
     """Metadata-only listing across every enabled backend (local + unlocked password managers).
     Each item carries ``backend``; locked managers contribute nothing (see vault.sources)."""
     try:
-        from agent.vault_backends import enabled_backends
+        from agent.vault_backends import UnlockRequired, enabled_backends
 
         items = []
         for backend in enabled_backends():
             if backend.needs_unlock and not backend.is_unlocked():
                 continue
-            items.extend({**meta.to_dict(), "backend": backend.name} for meta in backend.list_items())
+            try:
+                metadata = backend.list_items()
+            except UnlockRequired:
+                # A manager can reject an expired session during the read. Keep other sources visible.
+                continue
+            items.extend({**meta.to_dict(), "backend": backend.name} for meta in metadata)
         return _ok(rid, {"items": items})
     except Exception as e:
         return _err(rid, 5095, str(e))

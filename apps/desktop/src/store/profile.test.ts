@@ -90,11 +90,12 @@ afterEach(() => {
   $connection.set(null)
 })
 
-it('labels the untouched default profile as Hermes without changing its id', () => {
-  expect(profileLabel({ name: 'default' })).toBe('Hermes')
-  expect(profileLabel({ display_name: '   ', name: 'default' })).toBe('Hermes')
-  expect(profileLabel({ display_name: 'Home', name: 'default' })).toBe('Home')
-  expect(profileLabel({ name: 'research' })).toBe('research')
+it('names an untouched default after its machine, or Hermes on a generic one', () => {
+  expect(profileLabel({ name: 'default' }, 'Spark')).toBe('Spark')
+  expect(profileLabel({ name: 'default' }, 'This device')).toBe('Hermes')
+  expect(profileLabel({ name: 'default' }, '10.0.0.5:9119')).toBe('Hermes')
+  // An explicit display name still wins over the machine name.
+  expect(profileLabel({ display_name: 'Home', name: 'default' }, 'Spark')).toBe('Home')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {

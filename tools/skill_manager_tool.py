@@ -49,7 +49,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
-from tools.skill_usage import _held_locks, skill_file_lock
+from tools.skill_usage import _held_locks, bump_use, skill_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -833,7 +833,7 @@ def _act_patch(a):
     return _patch_skill(a["name"], a["old_string"], a["new_string"], a["file_path"], a["replace_all"])
 
 
-def _skill_stow(name: str, task_id: str = None, session_id: str = None) -> str:
+def _skill_stow(name: str, task_id: str | None = None, session_id: str | None = None) -> str:
     """Mark a loaded skill as no longer needed so the context compressor can reclaim its tokens.
 
     Read-only: no write gate, no mutation lock, no ledger entry — the use-telemetry bump is the
@@ -847,7 +847,6 @@ def _skill_stow(name: str, task_id: str = None, session_id: str = None) -> str:
     if not _find_skill(name):
         return tool_error(f"Skill '{name}' not found.", success=False)
     with suppress(Exception):
-        from tools.skill_usage import bump_use
         bump_use(name, task_id=task_id, session_id=session_id)
     return json.dumps({
         "success": True,

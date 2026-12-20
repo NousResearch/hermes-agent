@@ -5,10 +5,13 @@ import os
 import sys
 import time
 import importlib.util
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 from hermes_cli._startup_fast import project_root_str
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(project_root_str())
 
@@ -338,14 +341,15 @@ def _render_token_optimization(ctx):
     try:
         from agent.prompt_builder import parse_project_skill_config
         cfg = parse_project_skill_config()
-        fmt = cfg.get("index_format", "keywords")
+        fmt = cfg.get("index_format", "full")
         filter_active = bool(
             cfg.get("include") or cfg.get("exclude")
             or cfg.get("categories_include") or cfg.get("categories_exclude")
         )
         _kv("Index format:", fmt)
         _kv_flag("Skill filter:", filter_active, "active", "inactive")
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError) as exc:
+        logger.debug("Could not render token optimization status: %s", exc, exc_info=True)
         _kv("Index format:", color("unavailable", Colors.DIM))
     model_cfg = ctx.config.get("model") if isinstance(ctx.config.get("model"), dict) else {}
     max_tok = model_cfg.get("max_tokens")
@@ -361,9 +365,10 @@ def _render_token_optimization(ctx):
     try:
         from tools.memory_tool_store import MemoryStore
         _kv("Memory:", "compact summaries" if MemoryStore()._compact else "full entries")
-    except Exception:
-        pass
-    _kv("Cost aware:", f"{check_mark(True)} active")
+    except (ImportError, OSError, ValueError) as exc:
+        logger.debug("Could not read memory mode: %s", exc, exc_info=True)
+    cost_aware = bool((ctx.config.get("agent") or {}).get("cost_awareness", False)) if isinstance(ctx.config.get("agent"), dict) else False
+    _kv_flag("Cost aware:", cost_aware, "active", "inactive")
     _kv("Skills:", "dynamically loaded and stowed")
 
 

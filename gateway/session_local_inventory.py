@@ -305,12 +305,12 @@ def session_inventory(authority, policy, agent, cwd):
         # banner renders them (ui-tui/src/components/branding.tsx).
         from agent.prompt_builder import parse_project_skill_config
         cfg = parse_project_skill_config()
-        info["index_format"] = cfg.get("index_format", "keywords")
+        info["index_format"] = cfg.get("index_format", "full")
         info["skill_filter_active"] = bool(
             cfg.get("include") or cfg.get("exclude")
             or cfg.get("categories_include") or cfg.get("categories_exclude"))
         info["max_tokens"] = getattr(agent, "max_tokens", None)
-        info["cost_awareness"] = True
+        info["cost_awareness"] = bool(getattr(agent, "_cost_awareness", False))
     return info
 
 

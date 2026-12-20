@@ -545,7 +545,7 @@ def _truncate_tool_result(result: Any) -> Any:
     budget = TOOL_RESULT_MAX_CHARS
     encoded = json.dumps(parsed, ensure_ascii=False)
     while len(encoded) > budget:
-        length, path = _longest_json_string_path(parsed)
+        _, path = _longest_json_string_path(parsed)
         if not path:
             return result[:TOOL_RESULT_MAX_CHARS] + (
                 "\n\n[OUTPUT TRUNCATED. Re-run with more specific parameters for full output.]")

@@ -1011,6 +1011,17 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _truncate_rendered_skill(content: str) -> str:
+    """Cap verbose skill content; linked files stay loadable with file_path."""
+    if len(content) <= SKILL_CONTENT_MAX_CHARS:
+        return content
+    return (
+        content[:SKILL_CONTENT_MAX_CHARS]
+        + f"\n\n[...truncated {len(content) - SKILL_CONTENT_MAX_CHARS:,} chars. "
+        + "Load linked files with skill_view(name, file_path='references/...') for full content.]"
+    )
+
+
 @_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
@@ -1097,13 +1108,7 @@ def skill_view(
                     + "` and reload."
                 )
 
-        # Truncate verbose skill content to save output tokens
-        if len(rendered_content) > SKILL_CONTENT_MAX_CHARS:
-            rendered_content = (
-                rendered_content[:SKILL_CONTENT_MAX_CHARS]
-                + f"\n\n[...truncated {len(rendered_content) - SKILL_CONTENT_MAX_CHARS:,} chars. "
-                + "Load linked files with skill_view(name, file_path='references/...') for full content.]"
-            )
+        rendered_content = _truncate_rendered_skill(rendered_content)
 
         result = {
             "success": True, "name": skill_name, "description": frontmatter.get("description", ""),

@@ -1521,16 +1521,17 @@ def _session_info(agent, session: dict | None = None) -> dict:
     try:
         from agent.prompt_builder import parse_project_skill_config
         cfg = parse_project_skill_config()
-        info["index_format"] = cfg.get("index_format", "keywords")
+        info["index_format"] = cfg.get("index_format", "full")
         info["skill_filter_active"] = bool(
             cfg.get("include") or cfg.get("exclude")
             or cfg.get("categories_include") or cfg.get("categories_exclude")
         )
-    except Exception:
-        info["index_format"] = "keywords"
+    except (ImportError, OSError, ValueError, TypeError) as exc:
+        logger.debug("Could not read skill config: %s", exc, exc_info=True)
+        info["index_format"] = "full"
         info["skill_filter_active"] = False
     info["max_tokens"] = getattr(agent, "max_tokens", None)
-    info["cost_awareness"] = True  # COST_AWARENESS_GUIDANCE always injected
+    info["cost_awareness"] = bool(getattr(agent, "_cost_awareness", False))
     return info
 
 

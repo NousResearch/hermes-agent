@@ -146,6 +146,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "tool_use_enforcement": "auto",
         # Gated a second block that the one above replaced. true or a matching list still opts a model in; auto/false add nothing.
         "execution_guidance": "auto",
+        "cost_awareness": False,  # opt-in: append concise-output guidance to the system prompt
         # When the model narrates an action ("I'll go check the logs...") but emits no tool call,
         # inject a "continue now, execute the tools" nudge and loop (max 2 nudges/turn). Corrective
         # sibling of tool_use_enforcement. "auto" = codex_responses api_mode only; true = all
@@ -2641,7 +2642,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "_config_version": 61,  # Config schema version - bump this when adding new required fields
 }
-
 
 from hermes_cli.config_defaults_env import OptionalEnvVars, _base_url, _env, _msg, _prov, _setting, _skill, _tool
 

@@ -1,27 +1,28 @@
 name: sound-control
 title: Notification sound
 repo: https://github.com/werguit/hermes-sound-control
-sha: "dedde41673d8131ea0ea0906785fe8a683258c19"
+sha: "bcc977739d8a1a9fd8c17e1db24440aef1b677d2"
 description: >-
-  Volume control and sound picker for the Hermes Desktop completion cue: play
-  the Windows system notification sound or your own audio file, peak-normalised
-  and adjustable from 0 to 200%, with a cue when Hermes needs your answer; mutes
-  Hermes' own notification sounds while it has a sound to play. Desktop-only;
-  no agent tools, hooks, middleware or env vars.
+  Volume control and sound picker for the Hermes Desktop completion cue: a
+  built-in synthesised chime, the Windows system notification sound imported
+  from a folder you grant, or your own audio file — peak-normalised and
+  adjustable from 0 to 200%, with a cue when Hermes needs your answer.
+  Desktop-only, SDK surface only; no agent tools, hooks, middleware or env
+  vars.
 maintainer: werguit
 tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
-version: "1.1.0"
+version: "1.2.0"
 docs_url: https://github.com/werguit/hermes-sound-control#readme
 readme: true
 screenshots:
-  - https://raw.githubusercontent.com/werguit/hermes-sound-control/dedde41673d8131ea0ea0906785fe8a683258c19/docs/screenshot.png
-  - https://raw.githubusercontent.com/werguit/hermes-sound-control/dedde41673d8131ea0ea0906785fe8a683258c19/docs/screenshot-ru.png
+  - https://raw.githubusercontent.com/werguit/hermes-sound-control/bcc977739d8a1a9fd8c17e1db24440aef1b677d2/docs/screenshot.png
+  - https://raw.githubusercontent.com/werguit/hermes-sound-control/bcc977739d8a1a9fd8c17e1db24440aef1b677d2/docs/screenshot-ru.png
 platforms: []
 known_issues:
-  - 'The built-in system sound source reads C:\Windows\Media; on macOS and Linux pick your own audio file.'
-  - "While Hermes' own sounds are muted, password, secret and vault prompts are silent (plugins cannot hear those requests); the plugin's Mute toggle restores Hermes sounds."
+  - 'The Windows system sound is imported from a folder you pick (usually C:\Windows\Media); the built-in chime and your own audio file need no folder.'
+  - "Turn Hermes' built-in completion sound off in Settings → Notifications → Completion Sound → None; the plugin does not change app-wide preferences."
 capabilities:
   provides_tools: []
   provides_hooks: []

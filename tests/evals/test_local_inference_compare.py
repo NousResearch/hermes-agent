@@ -369,7 +369,7 @@ def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
 
 
 @pytest.mark.parametrize("mutate, reason", [
-    (lambda r: r.__setitem__("schema", 6), "schema"),
+    (lambda r: r.__setitem__("schema", 7), "schema"),
     (lambda r: r.pop("manifest"), "metadata"),
     (lambda r: r["matched"].pop("hardware"), "matched"),
     (lambda r: r["matched"].pop("model"), "matched"),
@@ -566,6 +566,35 @@ def test_ttft_clock_starts_after_request_construction(tmp_path, monkeypatch):
     case = harness.Case(id="t", kind="text", prompt="p", expect_any=("x",))
     harness.measure({"settings": {"temperature": 0, "max_tokens": 1}}, backend, case, {}, "warm", 0.5)
     assert marks[:2] == ["built", "clock"]
+
+
+def test_median_preserves_submillisecond_difference():
+    results = _results(_APPLE_HOST)
+    for row, value in zip(results["rows"], [0.1, 0.1, 0.1, 0.09, 0.09, 0.0901]):
+        row.update(ttft_s=value, total_s=value)
+    assert not _cleared(results)["candidate_cleared_bar"]
+
+
+def test_ownership_after_deadline_is_not_readiness(tmp_path, monkeypatch):
+    import io
+
+    now = [0.0]
+    path, owned = tmp_path / "pid", []
+    monkeypatch.setattr(harness.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(harness.subprocess, "run", _launching(path, _sleeper, owned))
+    monkeypatch.setattr(harness, "_open", lambda *a: io.BytesIO())
+
+    def late(*args, **kwargs):
+        now[0] = 6.0
+        return True
+
+    monkeypatch.setattr(harness, "_serves", late)
+    try:
+        with pytest.raises(TimeoutError):
+            harness._restart({"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"],
+                              "server_pid_file": str(path)}, 5)
+    finally:
+        _reap(owned)
 
 
 def test_restart_shares_one_timeout_budget(tmp_path, monkeypatch):

@@ -184,6 +184,23 @@ waiting for you.
 Two viewers on one screen: the most recent **Take over** wins; the previous
 controller drops back to watching.
 
+### On a phone or tablet
+
+While you hold control on a touch device, the Screen's header adds two buttons:
+
+- **Keyboard** opens the device's keyboard; what you type goes to the agent's
+  screen, Enter, Backspace, the arrow keys and accented letters included.
+- **Touchpad** makes the screen work like a laptop touchpad rather than a touch
+  screen: one finger moves the pointer, a tap clicks, a two-finger tap
+  right-clicks, two fingers drag to scroll, and tap-then-drag drags. It is on by
+  default where touch is the primary pointer (phones and tablets); the choice is
+  remembered on each device.
+
+Holding a finger still on the screen right-clicks the agent's desktop, in either
+mode, instead of opening a Hermes menu. **Full screen** (on any device) covers
+the window with the desktop and a small bar for the keyboard, the touchpad,
+Take over / Hand back and the way out.
+
 ## Browser sessions that survive the handoff
 
 While the screen runs, the agent's browser tool and the dock's **Browser** icon are

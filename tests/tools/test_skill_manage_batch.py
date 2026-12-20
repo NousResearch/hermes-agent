@@ -113,6 +113,37 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertEqual((root / "beta" / "SKILL.md").read_text(), SK.format(n="second"))
         self.assertEqual((root / "alpha" / "SKILL.md").read_text(), SK.format(n="first"))
 
+    def test_rollback_keeps_independent_additions(self):
+        from pathlib import Path
+
+        root = Path(self.home) / "skills"
+        for name in ("alpha", "gamma"):
+            (root / name).mkdir()
+            (root / name / "SKILL.md").write_text(SK.format(n=name))
+        original = self.smt._skill_manage_from
+
+        def add_notes(payload, **kwargs):
+            result = original(payload, **kwargs)
+            if payload["action"] == "create":
+                for name in ("alpha", "gamma", "made"):
+                    folder = root / name / "references"
+                    folder.mkdir(exist_ok=True)
+                    (folder / "other.md").write_text("keep")
+            return result
+
+        with patch.object(self.smt, "_skill_manage_from", add_notes):
+            result = self._call("alpha", [
+                dict(action="write_file", file_path="references/ours.md", file_content="undo"),
+                dict(action="create", name="made", content=SK.format(n="made")),
+                dict(action="patch", old_string="missing", new_string="unused"),
+                dict(action="patch", name="gamma", old_string="Step", new_string="Phase"),
+            ])
+        self.assertEqual(result["failed_index"], 2)
+        self.assertFalse((root / "made" / "SKILL.md").exists())
+        self.assertFalse((root / "alpha" / "references" / "ours.md").exists())
+        for name in ("alpha", "gamma", "made"):
+            self.assertEqual((root / name / "references" / "other.md").read_text(), "keep")
+
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},

@@ -138,13 +138,9 @@ def _validate_batch_ops(operations, default_name, tool_error):
     return names, None
 
 
-def _snapshot_skills(names, snap_root, find_skill, create_targets):
-    """Copy every touched skill aside. Returns (snapshots, None) or (None, error_text).
-
-    ``create_targets`` maps a name with no skill yet to the dir its ``create`` op will use.
-    An EMPTY pre-existing dir there has no SKILL.md to snapshot, yet create adopts it (see
-    ``_create_skill``): record that it pre-dated the batch so rollback never rmtree()s it."""
-    snapshots = {}  # skill name -> (pre_dir | None, snapshot_dir | None, dir_pre_existed, external | None)
+def _snapshot_skills(names, snap_root, find_skill):
+    """Copy each initial skill aside; only a successful create can own a new path."""
+    snapshots = {}
     for nm in dict.fromkeys(names):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
@@ -156,8 +152,7 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
                 external = _external_skill_md_bytes(pre_dir)
             except Exception as exc:
                 return None, f"Could not snapshot '{nm}' for atomic batch: {exc}"
-        target = create_targets.get(nm) if pre is None else None
-        snapshots[nm] = (pre_dir, snap, target is not None and target.is_dir(), external)
+        snapshots[nm] = (pre_dir, snap, external)
     return snapshots, None
 
 
@@ -185,15 +180,36 @@ def _restore_external_bytes(external) -> None:
         atomic_write_bytes(real, data, preserve_owner=True)
 
 
-def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()) -> None:
+def _keep_additions(aside, restored, written, prefix=Path()):
+    """Preserve unrelated additions without following links or moving the recovery copy."""
+    for source in (aside / prefix).iterdir():
+        rel = prefix / source.name
+        target = restored / rel
+        if rel in written:
+            continue
+        if os.path.lexists(target):
+            if (_is_path_redirect(source) or _is_path_redirect(target)
+                    or not source.is_dir() or not target.is_dir()):
+                continue
+        elif source.is_symlink():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(os.readlink(source), target_is_directory=source.is_dir())
+            continue
+        elif _is_path_redirect(source):
+            raise OSError(f"Cannot restore new junction: {rel}")
+        elif not source.is_dir():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target, follow_symlinks=False)
+            continue
+        _keep_additions(aside, restored, written, rel)
+
+
+def _restore_snapshot(pre_dir, snap, post_dir, written=()) -> None:
     post_exists = post_dir is not None and post_dir.is_dir()
     if snap is None:
         if not post_exists:
             return
-        if not dir_pre_existed:  # Batch created this skill: remove the partial result.
-            shutil.rmtree(post_dir)
-            return
-        # The dir predates the batch (adopted empty leftover): unlink exactly the files the
+        # Even a newly created folder may now contain unrelated files. Unlink exactly the files the
         # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
         # rmdir() fails on anything left, so a file that landed out-of-band survives.
         for rel in ("SKILL.md", *written):
@@ -228,6 +244,7 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
         raise
     try:
         shutil.copytree(snap, pre_dir, symlinks=True)
+        _keep_additions(aside, pre_dir, {Path(p) for p in written})
     except Exception:
         # Restore failed: put the half-applied state back rather than nothing.
         shutil.rmtree(pre_dir, ignore_errors=True)
@@ -240,11 +257,11 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
 def _snapshot_owner(name, action, snapshots, owners, find_skill):
     """A prior SKILL.md patch may have moved a display name to another directory."""
     original = snapshots[name][0]
+    current = find_skill(name)
     if action == "create":
         # A former display alias becoming free does not give us a preimage
         # for the new directory a create would adopt.
-        return name if original is None else None
-    current = find_skill(name)
+        return name if original is None or current else None
     if not current:
         return name  # The normal handler reports a missing or ambiguous name.
     path = Path(current["path"]).resolve()
@@ -258,8 +275,8 @@ def _rollback(snapshots, create_targets, results):
     tell an adopted dir's rollback which files were the batch's). Returns (note, failed)."""
     notes = []
     restored = set()
-    for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
-        if pre_dir is None and not any(r["name"] == nm and r["action"] == "create" for r in results):
+    for nm, (pre_dir, snap, external) in snapshots.items():
+        if not any(r["name"] == nm for r in results):
             continue
         written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
                    if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
@@ -269,7 +286,7 @@ def _rollback(snapshots, create_targets, results):
             target = pre_dir or create_targets[nm]
             key = target.resolve()
             if key not in restored:
-                _restore_snapshot(pre_dir, snap, target, dir_pre_existed, written)
+                _restore_snapshot(pre_dir, snap, target, written)
                 restored.add(key)
             if external is not None and _wrote_skill_md(nm, results):
                 _restore_external_bytes(external)
@@ -321,9 +338,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     # between the snapshot and a rollback would be silently reverted.
     with _smt._skill_mutation_locks(names):
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
-        create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
-                          for i, op in enumerate(operations) if op.get("action") == "create"}
-        snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill, create_targets)
+        create_targets = {}
+        snapshots, snap_err = _snapshot_skills(names, snap_root, _smt._find_skill)
         if snap_err is not None:
             shutil.rmtree(snap_root, ignore_errors=True)
             return tool_error(snap_err, success=False)
@@ -369,10 +385,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                     # create_dir can change after preflight. Use the writer's
                     # actual destination, never remove the old planned path.
                     created = Path(str(parsed["skill_md"])).parent
-                    if created != create_targets[names[i]]:
-                        create_targets[names[i]] = created
-                        # Unknown prior ownership: remove only our own files.
-                        snapshots[names[i]] = (None, None, True, None)
+                    create_targets[names[i]] = created
                     owners[created.resolve()] = names[i]
                 applied.append({**entry, "name": owner})
         finally:

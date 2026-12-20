@@ -5,11 +5,10 @@ sidebar_position: 16
 
 # Computer Use
 
-Hermes Agent can drive your desktop — clicking, typing, scrolling,
-dragging — in the **background** on **macOS, Windows, and Linux**. Your
-cursor doesn't move, keyboard focus doesn't change, and your virtual
-desktops / Spaces don't switch on you. You and the agent co-work on the
-same machine.
+Hermes Agent can click, type, scroll and drag on **macOS, Windows and Linux**.
+Notebook programs use the foreground by default and can move your pointer
+or change focus. Individual actions try background delivery first, which
+lets you keep working when the application supports it.
 
 Unlike most computer-use integrations, this works with **any tool-capable
 model** — Claude, GPT, Gemini, or an open model on a local
@@ -62,8 +61,9 @@ Program inputs use the foreground by default, so they can move focus or the
 pointer. Binding a window requests permission to raise it. Regular chats keep
 both individual actions (background first) and the notebook. An explicit
 background request stays in the background; Hermes never escalates it silently.
-When a local driver starts with a notebook, Hermes requests one observation
-per cell instead of waiting for a window change after each input. An explicit
+Dedicated local computer-use sessions request one observation per cell instead
+of waiting for a window change after each input. Mixed chats, connected devices
+and the shared macOS daemon retain the driver’s timing. An explicit
 `CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS` takes precedence.
 
 On supported installations `computer_use` can run short JavaScript programs.

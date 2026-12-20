@@ -41,3 +41,16 @@ def test_program_surface_is_direct_without_changing_mixed_discovery(monkeypatch)
     described = json.loads(dispatch_tool_describe({"names": only}, current_tool_defs=raw))
     mixed_actions = described["tools"]["computer_use"]["parameters"]["properties"]["action"]["enum"]
     assert {"program", "click", "run_steps", "capture"} <= set(mixed_actions)
+
+
+def test_notebook_wait_is_private_to_the_prepared_driver(monkeypatch):
+    from tools.computer_use.cua_backend import CuaDriverBackend
+
+    key = "CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS"
+    monkeypatch.delenv(key, raising=False)
+    ordinary, dedicated = (CuaDriverBackend("unrestricted") for _ in range(2))
+    dedicated.prepare_notebook()
+    assert key not in ordinary._embedded_daemon.child_env()
+    assert dedicated._embedded_daemon.child_env()[key] == "0"
+    monkeypatch.setenv(key, "350")
+    assert dedicated._embedded_daemon.child_env()[key] == "350"

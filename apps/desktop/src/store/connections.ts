@@ -677,17 +677,20 @@ function isBootRestore(options: SelectConnectionOptions): boolean {
   return options.restore === true || (pendingTarget === null && $activeConnectionId.get() === null)
 }
 
-/** The requested pair is already live, so nothing was switched: `selectConnection`
- *  only reaches this with `switching` true because "All profiles" is on. A user
- *  pick collapses the browse view; a boot restore leaves it alone, since
- *  collapsing it here dropped the user back to a single profile at every launch. */
+/** Only an explicit profile selection narrows the saved browse view. */
+function shouldNarrowProfileView(explicitProfile: string, restoreOnBoot: boolean): boolean {
+  return !restoreOnBoot && explicitProfile.length > 0
+}
+
+/** An already-live gateway keeps the browse view too. Only an explicit
+ *  profile pick narrows it; restoring a source never changes presentation. */
 async function settleLivePair(
   connectionId: string,
   targetProfile: string,
-  restoreOnBoot: boolean,
+  narrowToProfile: boolean,
   preserveRoute = false
 ): Promise<void> {
-  if (!restoreOnBoot) {
+  if (narrowToProfile) {
     $showAllProfiles.set(false)
   }
 
@@ -716,17 +719,15 @@ export async function selectConnection(connectionId: string, options: SelectConn
     return
   }
 
-  // A user-initiated source switch collapses "All profiles" browse mode: the
-  // picker is a concrete-source action. The silent boot-time restore (below,
-  // from initializeConnectionsRegistry) is not — it must leave the persisted
-  // browse-mode preference alone so it survives restart (#93197). The caller
-  // that knows it is restoring says so; the null-id inference stays as the
-  // fallback for the first pass, when no source has been published yet.
+  // A gateway pick changes the active route, not the saved sidebar view.
+  // Narrow only for an explicit profile pick; otherwise switching away and
+  // back hides the chosen grouping and pins belonging to other profiles.
   const restoreOnBoot = isBootRestore(options)
 
   const currentConnectionId = $activeConnectionId.get()
   const currentProfile = normalizeProfileKey($activeGatewayProfile.get())
   const explicitProfile = String(options.profile ?? '').trim()
+  const narrowToProfile = shouldNarrowProfileView(explicitProfile, restoreOnBoot)
 
   const targetProfile = normalizeProfileKey(
     explicitProfile || ($lastProfileByConnection.get()[connectionId] ?? 'default')
@@ -768,7 +769,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
   }
 
   if (pendingTarget === null && currentConnectionId === connectionId && currentProfile === targetProfile) {
-    await settleLivePair(connectionId, targetProfile, restoreOnBoot, options.preserveRoute)
+    await settleLivePair(connectionId, targetProfile, narrowToProfile, options.preserveRoute)
 
     return
   }
@@ -810,7 +811,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
 
     supersedeGatewaySwitch()
 
-    if (!restoreOnBoot) {
+    if (narrowToProfile) {
       $showAllProfiles.set(false)
     }
 

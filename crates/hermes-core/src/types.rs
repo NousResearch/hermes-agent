@@ -101,8 +101,9 @@ pub struct Message {
     pub name: Option<String>,
     /// Optional display classification for an injected user message.
     ///
-    /// Currently held in memory only; storage CAS comparisons ignore this
-    /// field until message-table persistence is added.
+    /// Persisted in `messages.display_kind` and restored on load. Compression
+    /// CAS comparisons intentionally ignore transient in-memory display tags so
+    /// a stale tag cannot block a content-preserving replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_kind: Option<String>,
     /// Durable per-occurrence identity for this transcript message.

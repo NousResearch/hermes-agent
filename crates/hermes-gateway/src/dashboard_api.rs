@@ -25,6 +25,7 @@ use hermes_storage::{CronRunRecord, MemoryEntry, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::detached::{DetachedDeliveryOutcome, DetachedDeliveryRequest, DetachedDisplayKind};
 use crate::server::RuntimeState;
 
 /// Maximum JSON request body accepted by dashboard mutation routes.
@@ -123,6 +124,10 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
             get(get_session).delete(delete_session),
         )
         .route("/api/sessions/{id}/messages", get(session_messages))
+        .route(
+            "/api/sessions/{id}/detached-results",
+            post(deliver_detached_result),
+        )
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/sessions/{id}/model", post(set_session_model))
         .route("/api/sessions/{id}/compact", post(compact_session))
@@ -336,6 +341,25 @@ struct SetSessionModelResponse {
     session_id: String,
     model: String,
     scope: &'static str,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliverDetachedResultRequest {
+    result_key: String,
+    display_kind: String,
+    content: String,
+}
+
+impl std::fmt::Debug for DeliverDetachedResultRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeliverDetachedResultRequest")
+            .field("result_key", &self.result_key)
+            .field("display_kind", &self.display_kind)
+            .field("content_len", &self.content.len())
+            .finish()
+    }
 }
 
 fn parse_limit(
@@ -735,6 +759,88 @@ async fn set_session_model(
             crate::server::error_response(StatusCode::CONFLICT, "Conflict")
         }
         Err(error) => store_failure(&error),
+    }
+}
+
+async fn deliver_detached_result(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    let session_id = match parse_session_id(&id) {
+        Ok(session_id) => session_id,
+        Err(response) => return response,
+    };
+    if let Err(response) = enforce_managed_write(&state).await {
+        return response;
+    }
+    let Ok(request) = serde_json::from_slice::<DeliverDetachedResultRequest>(&body) else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid JSON request body");
+    };
+    let Ok(display_kind) = DetachedDisplayKind::parse(&request.display_kind) else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid display_kind");
+    };
+    let delivery = DetachedDeliveryRequest {
+        result_key: request.result_key,
+        session_id,
+        display_kind,
+        content: request.content,
+        recorded_at: None,
+    };
+    match state.detached_dispatcher().deliver(delivery).await {
+        Ok(DetachedDeliveryOutcome::Recorded {
+            message_id,
+            payload_sha256,
+            truncated,
+        }) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "status": "recorded",
+                "message_id": message_id,
+                "payload_sha256": payload_sha256,
+                "truncated": truncated
+            })),
+        )
+            .into_response(),
+        Ok(DetachedDeliveryOutcome::Duplicate { payload_sha256 }) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "duplicate",
+                "payload_sha256": payload_sha256
+            })),
+        )
+            .into_response(),
+        Ok(DetachedDeliveryOutcome::DigestConflict { .. }) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Detached result key already recorded with different session or payload",
+                "code": "digest_conflict",
+                "retryable": false
+            })),
+        )
+            .into_response(),
+        Ok(DetachedDeliveryOutcome::DeferredActiveTurn) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Session has an active turn; retry detached delivery later",
+                "code": "active_turn",
+                "retryable": true
+            })),
+        )
+            .into_response(),
+        Err(HermesError::NotFound(_)) => {
+            crate::server::error_response(StatusCode::NOT_FOUND, "Session not found")
+        }
+        Err(HermesError::Validation(message)) => {
+            crate::server::error_response(StatusCode::BAD_REQUEST, message)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "detached dashboard delivery failed");
+            crate::server::error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error",
+            )
+        }
     }
 }
 
@@ -1936,6 +2042,20 @@ mod tests {
             check_managed_write_allowed(directory.path(), &pinned, Some("HERMES_OTHER_KEY")),
             Ok(())
         );
+    }
+
+    #[test]
+    fn detached_dashboard_request_debug_reports_content_length_without_content() {
+        let secret = "opaque-dashboard-debug-557";
+        let request = DeliverDetachedResultRequest {
+            result_key: "dashboard-debug-key".to_owned(),
+            display_kind: "hidden".to_owned(),
+            content: format!("prefix {secret} suffix"),
+        };
+
+        let rendered = format!("{request:?}");
+        assert!(rendered.contains("content_len"));
+        assert!(!rendered.contains(secret));
     }
 
     struct DashboardFixture {

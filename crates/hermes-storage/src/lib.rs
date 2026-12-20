@@ -16,7 +16,7 @@ pub use models::{
     SearchHit, SessionStop, StoredResponse,
 };
 pub use schema::SCHEMA_VERSION;
-pub use store::{StateStore, WebhookEventClaim, WebhookEventStatus};
+pub use store::{DetachedStoreOutcome, StateStore, WebhookEventClaim, WebhookEventStatus};
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1180,7 +1180,7 @@ mod tests {
             .execute("UPDATE messages SET message_uid = NULL", [])
             .unwrap();
         connection
-            .execute("DELETE FROM schema_version WHERE version = 10", [])
+            .execute("DELETE FROM schema_version WHERE version IN (10, 11)", [])
             .unwrap();
         drop(connection);
 
@@ -1206,6 +1206,104 @@ mod tests {
             .map(|message| message.uid.clone())
             .collect::<Vec<_>>();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn schema_v11_adds_display_kind_and_round_trips_message_classification() {
+        assert_eq!(SCHEMA_VERSION, 11);
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("v10-to-v11.db");
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version(version) VALUES (10);
+                 CREATE TABLE sessions (
+                     id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     platform TEXT NOT NULL,
+                     provider TEXT NOT NULL,
+                     model TEXT NOT NULL,
+                     cwd TEXT NOT NULL,
+                     parent_session_id TEXT NULL,
+                     input_tokens INTEGER NOT NULL DEFAULT 0,
+                     output_tokens INTEGER NOT NULL DEFAULT 0,
+                     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                     reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                     message_count INTEGER NOT NULL DEFAULT 0,
+                     created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL
+                 );
+                 CREATE TABLE messages (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     seq INTEGER NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     reasoning TEXT NULL,
+                     tool_calls_json TEXT NULL,
+                     tool_call_id TEXT NULL,
+                     tool_name TEXT NULL,
+                     created_at TEXT NOT NULL,
+                     message_uid TEXT NULL
+                 );
+                 CREATE INDEX idx_messages_session_seq
+                     ON messages(session_id, seq, id);
+                 INSERT INTO sessions(
+                     id, title, platform, provider, model, cwd,
+                     created_at, updated_at
+                 ) VALUES (
+                     'v11-session', 'v11 session', 'cli', 'test', 'test', '/',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+                 );
+                 INSERT INTO messages(
+                     session_id, seq, role, content, created_at, message_uid
+                 ) VALUES (
+                     'v11-session', 1, 'user', 'legacy message',
+                     '2026-01-01T00:00:00Z', 'legacy-uid'
+                 );",
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = StateStore::open(&database).unwrap();
+        let session = SessionId("v11-session".to_owned());
+        let migrated = store.load_messages(&session).unwrap();
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].display_kind, None);
+
+        let mut classified = Message::user("classified message");
+        classified.display_kind = Some("process_complete".to_owned());
+        classified.created_at = OffsetDateTime::UNIX_EPOCH;
+        store.append_message(&session, &classified).unwrap();
+        drop(store);
+
+        let connection = Connection::open(&database).unwrap();
+        let version: i64 = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 11);
+        let display_kind_columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'display_kind'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(display_kind_columns, 1);
+        drop(connection);
+
+        let store = StateStore::open(&database).unwrap();
+        let reloaded = store.load_messages(&session).unwrap();
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(reloaded[0].display_kind, None);
+        assert_eq!(
+            reloaded[1].display_kind.as_deref(),
+            Some("process_complete")
+        );
     }
 
     #[test]
@@ -1999,8 +2097,8 @@ mod tests {
     }
 
     #[test]
-    fn schema_v8_through_v10_upgrade_v7_databases() {
-        assert_eq!(SCHEMA_VERSION, 10);
+    fn schema_v8_through_v11_upgrade_v7_databases() {
+        assert_eq!(SCHEMA_VERSION, 11);
         let directory = tempdir().unwrap();
         let database = directory.path().join("state.db");
         {
@@ -2021,7 +2119,7 @@ mod tests {
             .execute_batch(
                 "DROP TABLE responses;
                  DROP TABLE detached_results;
-                 DELETE FROM schema_version WHERE version IN (8, 9, 10);",
+                 DELETE FROM schema_version WHERE version IN (8, 9, 10, 11);",
             )
             .unwrap();
         drop(connection);
@@ -2048,7 +2146,15 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
+        let display_kind_columns: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'display_kind'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(display_kind_columns, 1);
         let detached_results_table: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master

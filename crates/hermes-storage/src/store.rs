@@ -101,6 +101,20 @@ pub enum WebhookEventClaim {
     CapacityExceeded,
 }
 
+/// Outcome of atomically recording a detached result and its transcript message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetachedStoreOutcome {
+    /// The result key and transcript message were committed in one transaction.
+    Recorded {
+        /// SQLite row ID of the appended transcript message.
+        message_id: i64,
+    },
+    /// The key already exists with the same session and payload digest.
+    Duplicate,
+    /// The key already exists with a different session or payload digest.
+    DigestConflict,
+}
+
 /// Internal conversion error attached to `rusqlite` column failures.
 #[derive(Debug, thiserror::Error)]
 enum StorageErr {
@@ -712,10 +726,10 @@ impl StateStore {
                 .execute(
                     "INSERT INTO messages (
                         session_id, seq, role, content, reasoning, tool_calls_json,
-                        tool_call_id, tool_name, created_at, message_uid
+                        tool_call_id, tool_name, created_at, message_uid, display_kind
                     )
                     SELECT ?1, seq, role, content, reasoning, tool_calls_json,
-                           tool_call_id, tool_name, created_at, message_uid
+                           tool_call_id, tool_name, created_at, message_uid, display_kind
                     FROM messages
                     WHERE session_id = ?2
                     ORDER BY seq ASC, id ASC",
@@ -920,11 +934,25 @@ impl StateStore {
     }
 
     /// Delete a session and all cascaded messages, FTS rows, and compressions.
+    ///
+    /// Session-scoped detached-result dedupe rows are removed in the same
+    /// immediate transaction so replaying a deleted session's key cannot return
+    /// a duplicate against an orphaned row.
     pub fn delete_session(&self, id: &SessionId) -> HermesResult<bool> {
-        let connection = self.lock()?;
-        let changed = connection
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        transaction
+            .execute(
+                "DELETE FROM detached_results WHERE session_id = ?1",
+                params![id.as_str()],
+            )
+            .storage()?;
+        let changed = transaction
             .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])
             .storage()?;
+        transaction.commit().storage()?;
         Ok(changed > 0)
     }
 
@@ -1077,6 +1105,74 @@ impl StateStore {
         Ok(changes == 1)
     }
 
+    /// Atomically record a detached result and append its transcript message.
+    ///
+    /// The dedupe row and the message are written in one immediate SQLite
+    /// transaction. The target session is verified before the dedupe table is
+    /// touched, so replaying a key after its session was deleted returns
+    /// [`HermesError::NotFound`] rather than a stale duplicate. Replaying an
+    /// existing key returns [`DetachedStoreOutcome::Duplicate`] only when the
+    /// stored session and payload digest both match; any other collision returns
+    /// [`DetachedStoreOutcome::DigestConflict`] without touching the transcript.
+    pub fn deliver_detached_result_once(
+        &self,
+        result_key: &str,
+        session_id: &SessionId,
+        payload_sha256: &str,
+        recorded_at: i64,
+        message: &Message,
+    ) -> HermesResult<DetachedStoreOutcome> {
+        validate_detached_result_field("result_key", result_key)?;
+        validate_detached_result_field("session_id", session_id.as_str())?;
+        validate_detached_payload_sha256(payload_sha256)?;
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let session_exists = transaction
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1",
+                params![session_id.as_str()],
+                |_| Ok(()),
+            )
+            .optional()
+            .storage()?
+            .is_some();
+        if !session_exists {
+            return Err(HermesError::NotFound(format!(
+                "session '{session_id}' not found"
+            )));
+        }
+        let changes = transaction
+            .execute(
+                "INSERT OR IGNORE INTO detached_results(result_key, session_id, payload_sha256, recorded_at) VALUES (?1, ?2, ?3, ?4)",
+                params![result_key, session_id.as_str(), payload_sha256, recorded_at],
+            )
+            .storage()?;
+        if changes == 0 {
+            let stored = transaction
+                .query_row(
+                    "SELECT session_id, payload_sha256 FROM detached_results WHERE result_key = ?1",
+                    params![result_key],
+                    |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .storage()?;
+            return match stored {
+                Some((stored_session, stored_digest))
+                    if stored_session.as_deref() == Some(session_id.as_str())
+                        && stored_digest == payload_sha256 =>
+                {
+                    Ok(DetachedStoreOutcome::Duplicate)
+                }
+                _ => Ok(DetachedStoreOutcome::DigestConflict),
+            };
+        }
+        let message_id = insert_message_in_tx(&transaction, session_id, message)?;
+        transaction.commit().storage()?;
+        Ok(DetachedStoreOutcome::Recorded { message_id })
+    }
+
     /// Return whether a detached result with `result_key` has already been recorded.
     ///
     /// Rejects empty, oversized, or control-character keys with
@@ -1169,7 +1265,7 @@ impl StateStore {
         let mut statement = connection
             .prepare(
                 "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
-                        tool_name, message_uid, created_at, seq
+                        tool_name, message_uid, display_kind, created_at, seq
                  FROM messages
                  WHERE session_id = ?1 AND seq > ?2
                  ORDER BY seq ASC, id ASC
@@ -1179,7 +1275,7 @@ impl StateStore {
         let rows = statement
             .query_map(
                 params![session_id.as_str(), cursor, fetch_limit, offset],
-                |row| Ok((message_from_row(row)?, row.get::<_, i64>(8)?)),
+                |row| Ok((message_from_row(row)?, row.get::<_, i64>(9)?)),
             )
             .storage()?;
         let mut messages = Vec::new();
@@ -1314,8 +1410,8 @@ impl StateStore {
                 .execute(
                     "INSERT INTO messages (
                         session_id, seq, role, content, reasoning, tool_calls_json,
-                        tool_call_id, tool_name, created_at, message_uid
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        tool_call_id, tool_name, created_at, message_uid, display_kind
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         session_id.as_str(),
                         seq,
@@ -1327,6 +1423,7 @@ impl StateStore {
                         message.name,
                         created_at,
                         message.uid,
+                        message.display_kind,
                     ],
                 )
                 .storage()?;
@@ -2147,7 +2244,7 @@ fn load_connection_messages(
     let mut statement = connection
         .prepare(
             "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
-                    tool_name, message_uid, created_at
+                    tool_name, message_uid, display_kind, created_at
              FROM messages WHERE session_id = ?1 ORDER BY seq ASC, id ASC",
         )
         .storage()?;
@@ -2312,9 +2409,9 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         tool_calls,
         tool_call_id: row.get(4)?,
         name: row.get(5)?,
-        display_kind: None,
+        display_kind: row.get(7)?,
         uid: row.get(6)?,
-        created_at: column_time(row, 7)?,
+        created_at: column_time(row, 8)?,
     })
 }
 
@@ -2692,8 +2789,8 @@ fn insert_message_in_tx(
         .execute(
             "INSERT INTO messages (
                 session_id, seq, role, content, reasoning, tool_calls_json,
-                tool_call_id, tool_name, created_at, message_uid
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                tool_call_id, tool_name, created_at, message_uid, display_kind
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 session_id.as_str(),
                 next_seq,
@@ -2705,6 +2802,7 @@ fn insert_message_in_tx(
                 msg.name,
                 created_at,
                 msg.uid,
+                msg.display_kind,
             ],
         )
         .storage()?;
@@ -4479,5 +4577,218 @@ mod detached_result_tests {
         assert!(store.has_detached_result("equal").unwrap());
         assert!(store.has_detached_result("newer").unwrap());
         assert_eq!(store.prune_detached_results_before(200).unwrap(), 0);
+    }
+
+    fn create_test_session(store: &StateStore, id: &str) {
+        let now = OffsetDateTime::now_utc();
+        store
+            .create_session(&SessionMetadata {
+                id: SessionId(id.to_owned()),
+                title: format!("Session {id}"),
+                platform: "test".to_owned(),
+                provider: "test".to_owned(),
+                model: "test".to_owned(),
+                cwd: "/".to_owned(),
+                parent_session_id: None,
+                usage: TokenUsage::default(),
+                message_count: 0,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+    }
+
+    fn detached_message(content: &str, recorded_at: i64) -> Message {
+        let mut message = Message::user(content);
+        message.display_kind = Some("process_complete".to_owned());
+        message.created_at = OffsetDateTime::from_unix_timestamp(recorded_at).unwrap();
+        message
+    }
+
+    #[test]
+    fn deliver_detached_result_once_records_replays_and_detects_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("detached-delivery.db");
+        {
+            let store = StateStore::open(&db).unwrap();
+            create_test_session(&store, "session-1");
+            create_test_session(&store, "session-2");
+            let session = SessionId("session-1".to_owned());
+            let message = detached_message("completed result", 1_000);
+
+            let first = store
+                .deliver_detached_result_once("key-1", &session, VALID_HASH, 1_000, &message)
+                .unwrap();
+            assert!(matches!(
+                first,
+                DetachedStoreOutcome::Recorded { message_id } if message_id > 0
+            ));
+            assert_eq!(
+                store
+                    .deliver_detached_result_once("key-1", &session, VALID_HASH, 1_000, &message)
+                    .unwrap(),
+                DetachedStoreOutcome::Duplicate
+            );
+            assert_eq!(store.load_messages(&session).unwrap().len(), 1);
+            assert_eq!(
+                store
+                    .deliver_detached_result_once("key-1", &session, OTHER_HASH, 1_001, &message)
+                    .unwrap(),
+                DetachedStoreOutcome::DigestConflict
+            );
+            assert_eq!(
+                store
+                    .deliver_detached_result_once(
+                        "key-1",
+                        &SessionId("session-2".to_owned()),
+                        VALID_HASH,
+                        1_002,
+                        &message,
+                    )
+                    .unwrap(),
+                DetachedStoreOutcome::DigestConflict
+            );
+            assert_eq!(store.load_messages(&session).unwrap().len(), 1);
+        }
+
+        let store = StateStore::open(&db).unwrap();
+        let session = SessionId("session-1".to_owned());
+        let message = detached_message("completed result", 1_000);
+        assert_eq!(
+            store
+                .deliver_detached_result_once("key-1", &session, VALID_HASH, 1_000, &message)
+                .unwrap(),
+            DetachedStoreOutcome::Duplicate
+        );
+        assert_eq!(store.load_messages(&session).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .load_messages(&SessionId("session-2".to_owned()))
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn deliver_detached_result_once_rolls_back_on_missing_session() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = SessionId("created-later".to_owned());
+        let message = detached_message("delayed result", 2_000);
+
+        assert!(matches!(
+            store.deliver_detached_result_once("late-key", &session, VALID_HASH, 2_000, &message),
+            Err(HermesError::NotFound(_))
+        ));
+        assert!(!store.has_detached_result("late-key").unwrap());
+
+        create_test_session(&store, "created-later");
+        assert!(matches!(
+            store
+                .deliver_detached_result_once("late-key", &session, VALID_HASH, 2_000, &message)
+                .unwrap(),
+            DetachedStoreOutcome::Recorded { message_id } if message_id > 0
+        ));
+        assert_eq!(store.load_messages(&session).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleted_session_replay_returns_not_found_instead_of_duplicate() {
+        let store = StateStore::open_in_memory().unwrap();
+        create_test_session(&store, "deleted-session");
+        let session = SessionId("deleted-session".to_owned());
+        let message = detached_message("deleted result", 3_000);
+
+        assert!(matches!(
+            store
+                .deliver_detached_result_once("deleted-key", &session, VALID_HASH, 3_000, &message)
+                .unwrap(),
+            DetachedStoreOutcome::Recorded { .. }
+        ));
+        assert!(store.delete_session(&session).unwrap());
+        assert!(!store.has_detached_result("deleted-key").unwrap());
+        assert!(matches!(
+            store.deliver_detached_result_once(
+                "deleted-key",
+                &session,
+                VALID_HASH,
+                3_000,
+                &message
+            ),
+            Err(HermesError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn recreate_deleted_session_allows_same_key_redelivery() {
+        let store = StateStore::open_in_memory().unwrap();
+        create_test_session(&store, "recreated-session");
+        let session = SessionId("recreated-session".to_owned());
+        let message = detached_message("recreated result", 3_100);
+
+        assert!(matches!(
+            store
+                .deliver_detached_result_once(
+                    "recreated-key",
+                    &session,
+                    VALID_HASH,
+                    3_100,
+                    &message
+                )
+                .unwrap(),
+            DetachedStoreOutcome::Recorded { .. }
+        ));
+        assert!(store.delete_session(&session).unwrap());
+        create_test_session(&store, "recreated-session");
+        assert!(matches!(
+            store
+                .deliver_detached_result_once("recreated-key", &session, VALID_HASH, 3_100, &message)
+                .unwrap(),
+            DetachedStoreOutcome::Recorded { message_id } if message_id > 0
+        ));
+        let messages = store.load_messages(&session).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "recreated result");
+        assert_eq!(
+            messages[0].display_kind.as_deref(),
+            Some("process_complete")
+        );
+    }
+
+    #[test]
+    fn pruning_detached_results_preserves_persisted_messages() {
+        let store = StateStore::open_in_memory().unwrap();
+        create_test_session(&store, "pruning-session");
+        let session = SessionId("pruning-session".to_owned());
+        for (key, content, recorded_at) in [
+            ("older-key", "older content", 100_i64),
+            ("equal-key", "equal content", 200_i64),
+        ] {
+            assert!(matches!(
+                store
+                    .deliver_detached_result_once(
+                        key,
+                        &session,
+                        VALID_HASH,
+                        recorded_at,
+                        &detached_message(content, recorded_at),
+                    )
+                    .unwrap(),
+                DetachedStoreOutcome::Recorded { .. }
+            ));
+        }
+
+        assert_eq!(store.prune_detached_results_before(200).unwrap(), 1);
+        assert!(!store.has_detached_result("older-key").unwrap());
+        assert!(store.has_detached_result("equal-key").unwrap());
+        let messages = store.load_messages(&session).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "older content");
+        assert_eq!(messages[1].content, "equal content");
+        assert_eq!(messages[0].created_at.unix_timestamp(), 100);
+        assert_eq!(messages[1].created_at.unix_timestamp(), 200);
+
+        assert_eq!(store.prune_detached_results_before(201).unwrap(), 1);
+        assert_eq!(store.load_messages(&session).unwrap().len(), 2);
     }
 }

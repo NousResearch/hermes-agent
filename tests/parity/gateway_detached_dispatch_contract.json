@@ -1,0 +1,743 @@
+{
+  "upstream_sha": "98bed1c3bc8191beb32c3b0373f823d86ed593e3",
+  "family": "gateway_detached_dispatch_contract",
+  "description": "Deterministic detached route-key construction with Unicode-whitespace rejection, canonical payload hashing, lease deferral, atomic exactly-once delivery, display-kind persistence across reopen, redact-before-truncate byte boundaries, and retention pruning.",
+  "cases": [
+    {
+      "operation": "detached_key",
+      "name": "default_namespace",
+      "route": "cli",
+      "session_id": "session-1",
+      "expected": {
+        "ok": "agent:main:detached:session-1"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "explicit_namespace",
+      "route": "agent:ops:telegram:123",
+      "session_id": "session-1",
+      "expected": {
+        "ok": "agent:ops:detached:session-1"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "rejects_colon_in_session",
+      "route": "cli",
+      "session_id": "bad:id",
+      "expected": {
+        "error": "validation"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "rejects_whitespace_in_session",
+      "route": "cli",
+      "session_id": "bad id",
+      "expected": {
+        "error": "validation"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "rejects_nbsp_in_session",
+      "route": "cli",
+      "session_id": "bad\u00a0id",
+      "expected": {
+        "error": "validation"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "rejects_line_separator_in_session",
+      "route": "cli",
+      "session_id": "bad\u2028id",
+      "expected": {
+        "error": "validation"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "rejects_control_in_session",
+      "route": "cli",
+      "session_id": "bad\nid",
+      "expected": {
+        "error": "validation"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "rejects_empty_session",
+      "route": "cli",
+      "session_id": "",
+      "expected": {
+        "error": "validation"
+      }
+    },
+    {
+      "operation": "detached_key",
+      "name": "rejects_empty_namespace",
+      "route": "agent::telegram:123",
+      "session_id": "session-1",
+      "expected": {
+        "error": "validation"
+      }
+    },
+    {
+      "operation": "detached_session_id",
+      "name": "rejects_nbsp_in_session_segment",
+      "key": "agent:ops:detached:bad\u00a0id",
+      "expected": {
+        "ok": null
+      }
+    },
+    {
+      "operation": "detached_session_id",
+      "name": "rejects_line_separator_in_session_segment",
+      "key": "agent:ops:detached:bad\u2028id",
+      "expected": {
+        "ok": null
+      }
+    },
+    {
+      "operation": "detached_session_id",
+      "name": "extracts_valid_session",
+      "key": "agent:ops:detached:session-1",
+      "expected": {
+        "ok": "session-1"
+      }
+    },
+    {
+      "operation": "detached_session_id",
+      "name": "rejects_extra_part",
+      "key": "agent:ops:detached:session-1:extra",
+      "expected": {
+        "ok": null
+      }
+    },
+    {
+      "operation": "detached_session_id",
+      "name": "rejects_wrong_prefix",
+      "key": "worker:ops:detached:session-1",
+      "expected": {
+        "ok": null
+      }
+    },
+    {
+      "operation": "detached_session_id",
+      "name": "rejects_empty_session_segment",
+      "key": "agent:ops:detached:",
+      "expected": {
+        "ok": null
+      }
+    },
+    {
+      "operation": "detached_round_trip",
+      "name": "round_trip_explicit_namespace",
+      "route": "agent:ops:telegram:123",
+      "session_id": "session-1",
+      "expected": {
+        "key": "agent:ops:detached:session-1",
+        "session_id": "session-1"
+      }
+    },
+    {
+      "operation": "is_detached_route",
+      "name": "accepts_canonical_route",
+      "key": "agent:main:detached:session-1",
+      "expected": true
+    },
+    {
+      "operation": "is_detached_route",
+      "name": "rejects_non_detached_slot",
+      "key": "agent:main:background:session-1",
+      "expected": false
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "async_delegation_complete_first_delivery",
+      "setup_sessions": [
+        "kind-async"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "kind-key-async",
+          "session_id": "kind-async",
+          "display_kind": "async_delegation_complete",
+          "content": "delegation result body",
+          "recorded_at": 1001
+        },
+        {
+          "operation": "reopen"
+        },
+        {
+          "operation": "message_count",
+          "session_id": "kind-async"
+        },
+        {
+          "operation": "message_display_kind",
+          "session_id": "kind-async",
+          "index": 0
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "49731647b0c4a2b62efcdee8030d0dabc255e9b7aeb227adadc6c7ef4c95781d",
+          "truncated": false
+        },
+        true,
+        1,
+        "async_delegation_complete"
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "process_complete_first_delivery",
+      "setup_sessions": [
+        "kind-process"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "kind-key-process",
+          "session_id": "kind-process",
+          "display_kind": "process_complete",
+          "content": "process result body",
+          "recorded_at": 1002
+        },
+        {
+          "operation": "reopen"
+        },
+        {
+          "operation": "message_count",
+          "session_id": "kind-process"
+        },
+        {
+          "operation": "message_display_kind",
+          "session_id": "kind-process",
+          "index": 0
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "e4f7cedc551113a621b90f468e7d4ef4f49517182dd1bb4be22ddd1dffaac43b",
+          "truncated": false
+        },
+        true,
+        1,
+        "process_complete"
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "hidden_first_delivery",
+      "setup_sessions": [
+        "kind-hidden"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "kind-key-hidden",
+          "session_id": "kind-hidden",
+          "display_kind": "hidden",
+          "content": "hidden result body",
+          "recorded_at": 1003
+        },
+        {
+          "operation": "reopen"
+        },
+        {
+          "operation": "message_count",
+          "session_id": "kind-hidden"
+        },
+        {
+          "operation": "message_display_kind",
+          "session_id": "kind-hidden",
+          "index": 0
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "59b2412f0f878d250eff4f007823df4f830337171a9fcc138aff85224132176e",
+          "truncated": false
+        },
+        true,
+        1,
+        "hidden"
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "duplicate_same_session_keeps_one_message",
+      "setup_sessions": [
+        "dup-session"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "dup-key",
+          "session_id": "dup-session",
+          "display_kind": "process_complete",
+          "content": "duplicate body",
+          "recorded_at": 2001
+        },
+        {
+          "operation": "deliver",
+          "result_key": "dup-key",
+          "session_id": "dup-session",
+          "display_kind": "process_complete",
+          "content": "duplicate body",
+          "recorded_at": 2001
+        },
+        {
+          "operation": "message_count",
+          "session_id": "dup-session"
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "b7cfe4fd7cb622b2a7fa8d92af14d400fab4671e2f41b26675bf7f031b5b2204",
+          "truncated": false
+        },
+        {
+          "status": "duplicate",
+          "payload_sha256": "b7cfe4fd7cb622b2a7fa8d92af14d400fab4671e2f41b26675bf7f031b5b2204"
+        },
+        1
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "duplicate_across_reopen_keeps_one_message",
+      "setup_sessions": [
+        "reopen-session"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "reopen-key",
+          "session_id": "reopen-session",
+          "display_kind": "hidden",
+          "content": "reopen body",
+          "recorded_at": 2101
+        },
+        {
+          "operation": "reopen"
+        },
+        {
+          "operation": "deliver",
+          "result_key": "reopen-key",
+          "session_id": "reopen-session",
+          "display_kind": "hidden",
+          "content": "reopen body",
+          "recorded_at": 2101
+        },
+        {
+          "operation": "message_count",
+          "session_id": "reopen-session"
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "205cc50afd5cdabf49c9ceff5fc30b52fa55bdef365fa9a5e4e68a6660cd4e28",
+          "truncated": false
+        },
+        true,
+        {
+          "status": "duplicate",
+          "payload_sha256": "205cc50afd5cdabf49c9ceff5fc30b52fa55bdef365fa9a5e4e68a6660cd4e28"
+        },
+        1
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "digest_mismatch_conflicts_without_message",
+      "setup_sessions": [
+        "digest-session"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "digest-key",
+          "session_id": "digest-session",
+          "display_kind": "process_complete",
+          "content": "alpha body",
+          "recorded_at": 2201
+        },
+        {
+          "operation": "deliver",
+          "result_key": "digest-key",
+          "session_id": "digest-session",
+          "display_kind": "process_complete",
+          "content": "beta body",
+          "recorded_at": 2202
+        },
+        {
+          "operation": "message_count",
+          "session_id": "digest-session"
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "9b40d36ae2f6c25e4f90e88bf50fb57ef52f1559893d08670e22099d3aa702fe",
+          "truncated": false
+        },
+        {
+          "status": "digest_conflict",
+          "payload_sha256": "6c33d7ffb76fb58b4cc973a6ad4d248daba998ffa79c70d992732a7704374dce"
+        },
+        1
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "cross_session_key_reuse_conflicts",
+      "setup_sessions": [
+        "cross-a",
+        "cross-b"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "cross-key",
+          "session_id": "cross-a",
+          "display_kind": "process_complete",
+          "content": "cross body",
+          "recorded_at": 2301
+        },
+        {
+          "operation": "deliver",
+          "result_key": "cross-key",
+          "session_id": "cross-b",
+          "display_kind": "process_complete",
+          "content": "cross body",
+          "recorded_at": 2302
+        },
+        {
+          "operation": "message_count",
+          "session_id": "cross-b"
+        },
+        {
+          "operation": "message_count",
+          "session_id": "cross-a"
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "0fbd1feaa76ade932d17fc0e594864b92e784abb78cae0f48448f8f4d5c5b667",
+          "truncated": false
+        },
+        {
+          "status": "digest_conflict",
+          "payload_sha256": "45650ec2e20a42be5431d040d646a7d915724d398d4617479859e92e2ae16a2d"
+        },
+        0,
+        1
+      ]
+    },
+    {
+      "operation": "contended_lease",
+      "name": "active_turn_lease_defers_then_records",
+      "session_id": "lease-session",
+      "first_result_key": "lease-key-a",
+      "deferred_result_key": "lease-key-b",
+      "display_kind": "process_complete",
+      "content": "lease body",
+      "recorded_at": 2401,
+      "expected": {
+        "while_held": "deferred_active_turn",
+        "first": "recorded",
+        "after_release": "recorded",
+        "message_count": 2
+      }
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "missing_session_rolls_back_then_records_after_create",
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "missing-key",
+          "session_id": "missing-session",
+          "display_kind": "process_complete",
+          "content": "missing body",
+          "recorded_at": 2501
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "missing-key"
+        },
+        {
+          "operation": "create_session",
+          "session_id": "missing-session"
+        },
+        {
+          "operation": "deliver",
+          "result_key": "missing-key",
+          "session_id": "missing-session",
+          "display_kind": "process_complete",
+          "content": "missing body",
+          "recorded_at": 2501
+        },
+        {
+          "operation": "message_count",
+          "session_id": "missing-session"
+        }
+      ],
+      "expected": [
+        {
+          "error": "not_found"
+        },
+        false,
+        true,
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "75bc0f8ba45d1f5a5fc82e94819f1e22fa82898cf02c036376925839cf380fc1",
+          "truncated": false
+        },
+        1
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "content_exactly_64kib_is_not_truncated",
+      "setup_sessions": [
+        "boundary-session"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "boundary-exact",
+          "session_id": "boundary-session",
+          "display_kind": "process_complete",
+          "content": {
+            "repeat": "a",
+            "count": 65536
+          },
+          "recorded_at": 2601
+        },
+        {
+          "operation": "message_count",
+          "session_id": "boundary-session"
+        },
+        {
+          "operation": "message_shape",
+          "session_id": "boundary-session",
+          "index": 0
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "7f198e9e86367bcbe49713408bf6fea7855a0a38b3787361a5ec94920e94dd8b",
+          "truncated": false
+        },
+        1,
+        {
+          "bytes": 65536,
+          "chars": 65536
+        }
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "content_straddling_scalar_boundary_is_truncated",
+      "setup_sessions": [
+        "boundary-session"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "boundary-straddle",
+          "session_id": "boundary-session",
+          "display_kind": "process_complete",
+          "content": {
+            "repeat": "a",
+            "count": 65535,
+            "suffix": "𐍈"
+          },
+          "recorded_at": 2602
+        },
+        {
+          "operation": "message_count",
+          "session_id": "boundary-session"
+        },
+        {
+          "operation": "message_shape",
+          "session_id": "boundary-session",
+          "index": 0
+        },
+        {
+          "operation": "message_contains",
+          "session_id": "boundary-session",
+          "index": 0,
+          "needle": "𐍈"
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "00ffab731067384c9ffc0de0b2d7bebf00944815d344210a3dc8c10f1dbd6d7f",
+          "truncated": true
+        },
+        1,
+        {
+          "bytes": 65535,
+          "chars": 65535
+        },
+        false
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "secret_redacted_before_hash_and_persist",
+      "setup_sessions": [
+        "redaction-session"
+      ],
+      "secrets": [
+        {
+          "name": "FIXTURE_REDACTION_VALUE",
+          "value": "opaque-marker-731"
+        }
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "redaction-key",
+          "session_id": "redaction-session",
+          "display_kind": "process_complete",
+          "content": "prefix opaque-marker-731 suffix",
+          "recorded_at": 2701
+        },
+        {
+          "operation": "message_content",
+          "session_id": "redaction-session",
+          "index": 0
+        },
+        {
+          "operation": "message_contains",
+          "session_id": "redaction-session",
+          "index": 0,
+          "needle": "opaque-marker-731"
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "8c8160593417889a0608409646dc0d71533f02630d6b22e06b0d89bde84dd88a",
+          "truncated": false
+        },
+        "prefix [REDACTED] suffix",
+        false
+      ]
+    },
+    {
+      "operation": "delivery_sequence",
+      "name": "retention_prune_boundary_keeps_messages",
+      "setup_sessions": [
+        "prune-session"
+      ],
+      "steps": [
+        {
+          "operation": "deliver",
+          "result_key": "prune-old",
+          "session_id": "prune-session",
+          "display_kind": "process_complete",
+          "content": "old body",
+          "recorded_at": 100
+        },
+        {
+          "operation": "deliver",
+          "result_key": "prune-equal",
+          "session_id": "prune-session",
+          "display_kind": "process_complete",
+          "content": "equal body",
+          "recorded_at": 200
+        },
+        {
+          "operation": "deliver",
+          "result_key": "prune-new",
+          "session_id": "prune-session",
+          "display_kind": "process_complete",
+          "content": "new body",
+          "recorded_at": 201
+        },
+        {
+          "operation": "prune_detached_results_before",
+          "cutoff_unix_ts": 200
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "prune-old"
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "prune-equal"
+        },
+        {
+          "operation": "has_detached_result",
+          "result_key": "prune-new"
+        },
+        {
+          "operation": "message_count",
+          "session_id": "prune-session"
+        },
+        {
+          "operation": "reopen"
+        },
+        {
+          "operation": "message_count",
+          "session_id": "prune-session"
+        }
+      ],
+      "expected": [
+        {
+          "status": "recorded",
+          "message_id": 1,
+          "payload_sha256": "ceff778a3a229f1f523d3fd7378dcb11c30e9d89662f987a180528a9c9c23d6a",
+          "truncated": false
+        },
+        {
+          "status": "recorded",
+          "message_id": 2,
+          "payload_sha256": "159972f7666e6af3463b82be7a37e899452ae186780ebf9fa1858f61d60dc437",
+          "truncated": false
+        },
+        {
+          "status": "recorded",
+          "message_id": 3,
+          "payload_sha256": "d8bb567671cc4552043929e1b9d9986df82324cc53edaab956fbd34d503b8dcc",
+          "truncated": false
+        },
+        1,
+        false,
+        true,
+        true,
+        3,
+        true,
+        3
+      ]
+    }
+  ]
+}

@@ -8,7 +8,7 @@ use hermes_core::{HermesError, HermesResult};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 /// Current on-disk SQLite schema version.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
@@ -213,6 +213,10 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_uid
     ON messages(session_id, message_uid) WHERE message_uid IS NOT NULL;
 ";
 
+const MIGRATION_V11_COLUMN: &str = "
+ALTER TABLE messages ADD COLUMN display_kind TEXT NULL;
+";
+
 /// Configure connection-local pragmas and apply pending schema migrations.
 ///
 /// The schema-version check is repeated inside an immediate transaction so two
@@ -349,6 +353,18 @@ pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     }
 
+    if current < 11 {
+        if messages_table_exists(&tx)? && !messages_table_has_display_kind(&tx)? {
+            tx.execute_batch(MIGRATION_V11_COLUMN)
+                .map_err(|error| HermesError::Storage(error.to_string()))?;
+        }
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![11],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
     tx.commit()
         .map_err(|error| HermesError::Storage(error.to_string()))
 }
@@ -373,6 +389,21 @@ fn messages_table_has_uid(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> 
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     for column in columns {
         if column.map_err(|error| HermesError::Storage(error.to_string()))? == "message_uid" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn messages_table_has_display_kind(tx: &rusqlite::Transaction<'_>) -> HermesResult<bool> {
+    let mut statement = tx
+        .prepare("PRAGMA table_info(messages)")
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    for column in columns {
+        if column.map_err(|error| HermesError::Storage(error.to_string()))? == "display_kind" {
             return Ok(true);
         }
     }

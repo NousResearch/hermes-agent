@@ -10,6 +10,7 @@ pub mod a2a;
 pub mod acp;
 pub mod adapters;
 pub mod dashboard_api;
+pub mod detached;
 pub mod guard;
 pub mod protocol;
 pub(crate) mod responses_api;

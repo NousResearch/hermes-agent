@@ -45,6 +45,10 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::detached::{
+    DETACHED_PRUNE_INTERVAL, DETACHED_RESULT_RETENTION_SECS, DetachedDeliveryOutcome,
+    DetachedDeliveryRequest, DetachedDisplayKind, DetachedResultDispatcher,
+};
 use crate::protocol::{OpenAiChatResponse, PROTOCOL_VERSION};
 use crate::telegram_poller::TelegramPollerHealth;
 
@@ -705,6 +709,17 @@ impl RuntimeState {
     pub(crate) fn secrets(&self) -> Option<&SecretScope> {
         Some(self.redaction_secrets.as_ref())
     }
+
+    /// Build a dispatcher sharing this runtime's storage, semaphores, leases,
+    /// and redaction scope.
+    pub fn detached_dispatcher(&self) -> DetachedResultDispatcher {
+        DetachedResultDispatcher::new(
+            Arc::clone(&self.store),
+            Arc::clone(&self.storage_permits),
+            Arc::clone(&self.controls),
+            Arc::clone(&self.redaction_secrets),
+        )
+    }
 }
 
 fn normalize_secret(secret: Option<Zeroizing<String>>) -> Option<Zeroizing<String>> {
@@ -1184,11 +1199,62 @@ impl TurnControls {
         !active.is_empty()
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_active_turn(&self, session_id: &SessionId) -> bool {
+    /// Return whether `session_id` currently holds an active turn lease.
+    ///
+    /// Fails closed (returns `true`) if the internal registry mutex is poisoned.
+    pub fn has_active_turn(&self, session_id: &SessionId) -> bool {
         self.active
             .lock()
             .map_or(true, |active| active.contains_key(session_id))
+    }
+
+    /// Reserve an active-turn slot for a detached delivery.
+    ///
+    /// Returns `Ok(None)` when the session already holds a turn so the caller
+    /// can defer without treating contention as an error. Shutdown and the
+    /// tracked-turn cap fail closed. The returned guard holds the slot until it
+    /// is dropped.
+    pub(crate) fn try_begin_detached(
+        self: &Arc<Self>,
+        session_id: SessionId,
+    ) -> HermesResult<Option<ActiveTurn>> {
+        let mut active = self.active.lock().map_err(|_| {
+            HermesError::Storage("turn cancellation registry is poisoned".to_owned())
+        })?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(HermesError::Cancelled(
+                "gateway is shutting down".to_owned(),
+            ));
+        }
+        if active.contains_key(&session_id) {
+            return Ok(None);
+        }
+        if active.len() >= MAX_ACTIVE_TURNS_TRACKED {
+            return Err(HermesError::Conflict(
+                "too many concurrent turns".to_owned(),
+            ));
+        }
+        let previous = self
+            .next_generation
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |generation| {
+                generation.checked_add(1)
+            })
+            .map_err(|_| HermesError::Storage("turn generation exhausted".to_owned()))?;
+        let generation = previous.saturating_add(1);
+        let (sender, _receiver) = watch::channel(false);
+        active.insert(
+            session_id.clone(),
+            ActiveTurnSlot {
+                generation,
+                cancel: sender,
+            },
+        );
+        drop(active);
+        Ok(Some(ActiveTurn {
+            controls: Arc::clone(self),
+            session_id,
+            generation,
+        }))
     }
 
     fn steer(&self, session_id: SessionId, text: String) -> HermesResult<()> {
@@ -3131,6 +3197,37 @@ async fn handle_ws_request(
             },
             Err(error) => Err(error),
         },
+        "detached.deliver" => match parse_detached_delivery_params(&params) {
+            Ok(request) => match state.detached_dispatcher().deliver(request).await {
+                Ok(DetachedDeliveryOutcome::Recorded {
+                    message_id,
+                    payload_sha256,
+                    truncated,
+                }) => Ok(json!({
+                    "status": "recorded",
+                    "message_id": message_id,
+                    "payload_sha256": payload_sha256,
+                    "truncated": truncated
+                })),
+                Ok(DetachedDeliveryOutcome::Duplicate { payload_sha256 }) => Ok(json!({
+                    "status": "duplicate",
+                    "payload_sha256": payload_sha256
+                })),
+                Ok(DetachedDeliveryOutcome::DigestConflict { .. }) => Err((
+                    -32009,
+                    "Detached result key already recorded with different session or payload"
+                        .to_owned(),
+                )),
+                Ok(DetachedDeliveryOutcome::DeferredActiveTurn) => Err((
+                    -32009,
+                    "Session has an active turn; retry detached delivery later".to_owned(),
+                )),
+                Err(HermesError::NotFound(_)) => Err((-32004, "Session not found".to_owned())),
+                Err(HermesError::Validation(message)) => Err((-32602, message)),
+                Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
+            },
+            Err(error) => Err(error),
+        },
         "approval.respond" => handle_ws_approval_respond(&params, state),
         _ => Err((-32601, "Method not found".to_owned())),
     };
@@ -3139,6 +3236,66 @@ async fn handle_ws_request(
         Err((code, message)) => ws_rpc_error(response_id, code, &message, None, state.secrets()),
     };
     Some(response)
+}
+
+fn parse_detached_delivery_params(
+    params: &Value,
+) -> Result<DetachedDeliveryRequest, (i64, String)> {
+    const ALLOWED_KEYS: [&str; 5] = [
+        "result_key",
+        "session_id",
+        "sessionId",
+        "display_kind",
+        "content",
+    ];
+    let Some(object) = params.as_object() else {
+        return Err((
+            -32602,
+            "detached.deliver params must be an object".to_owned(),
+        ));
+    };
+    if object
+        .keys()
+        .any(|key| !ALLOWED_KEYS.contains(&key.as_str()))
+    {
+        return Err((
+            -32602,
+            "detached.deliver contains an unknown parameter".to_owned(),
+        ));
+    }
+    if object.contains_key("session_id") && object.contains_key("sessionId") {
+        return Err((
+            -32602,
+            "detached.deliver accepts only one of session_id or sessionId".to_owned(),
+        ));
+    }
+    let required = |name: &str| {
+        object
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| (-32602, format!("detached.deliver requires string {name}")))
+    };
+    let result_key = required("result_key")?;
+    let session_id = object
+        .get("session_id")
+        .or_else(|| object.get("sessionId"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            (
+                -32602,
+                "detached.deliver requires string session_id".to_owned(),
+            )
+        })?;
+    let display_kind = required("display_kind")?;
+    let content = required("content")?;
+    Ok(DetachedDeliveryRequest {
+        result_key: result_key.to_owned(),
+        session_id: SessionId(session_id.to_owned()),
+        display_kind: DetachedDisplayKind::parse(display_kind)
+            .map_err(|_| (-32602, "detached display_kind is invalid".to_owned()))?,
+        content: content.to_owned(),
+        recorded_at: None,
+    })
 }
 
 fn handle_ws_approval_respond(
@@ -5332,6 +5489,57 @@ fn spawn_webhook_reclaim_task(
     })
 }
 
+fn spawn_detached_prune_task(
+    store: Arc<StateStore>,
+    interval: Duration,
+    retention_secs: i64,
+    mut shutdown: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+        loop {
+            let shutdown_check = shutdown.clone();
+            tokio::select! {
+                () = wait_for_shutdown(&mut shutdown) => break,
+                _ = ticker.tick() => {
+                    if *shutdown_check.borrow() {
+                        break;
+                    }
+                    let store = Arc::clone(&store);
+                    let shutdown_for_prune = shutdown_check.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        if *shutdown_for_prune.borrow() {
+                            return Ok(0_usize);
+                        }
+                        let cutoff = OffsetDateTime::now_utc()
+                            .unix_timestamp()
+                            .saturating_sub(retention_secs);
+                        store.prune_detached_results_before(cutoff)
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok(pruned)) if pruned > 0 => {
+                            tracing::info!(pruned, "pruned expired detached results");
+                        }
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "failed periodic detached-result prune sweep");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "periodic detached-result prune task aborted");
+                        }
+                    }
+                    if *shutdown_check.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
 async fn serve_runtime(
     listener: TcpListener,
     runtime: Arc<RuntimeState>,
@@ -5348,10 +5556,28 @@ async fn serve_runtime(
     if reclaimed > 0 {
         tracing::warn!(reclaimed, "reclaimed stale processing webhook events");
     }
+    let pruned = {
+        let store = Arc::clone(&runtime.store);
+        let now_secs = OffsetDateTime::now_utc().unix_timestamp();
+        let cutoff = now_secs.saturating_sub(DETACHED_RESULT_RETENTION_SECS);
+        run_blocking_storage(&runtime.storage_permits, move || {
+            store.prune_detached_results_before(cutoff)
+        })
+        .await?
+    };
+    if pruned > 0 {
+        tracing::info!(pruned, "pruned expired detached results at startup");
+    }
     let mut reclaim_task = spawn_webhook_reclaim_task(
         Arc::clone(&runtime.store),
         WEBHOOK_RECLAIM_INTERVAL,
         WEBHOOK_PROCESSING_LEASE_SECS,
+        shutdown.clone(),
+    );
+    let mut prune_task = spawn_detached_prune_task(
+        Arc::clone(&runtime.store),
+        DETACHED_PRUNE_INTERVAL,
+        DETACHED_RESULT_RETENTION_SECS,
         shutdown.clone(),
     );
     let controls = Arc::clone(&runtime.controls);
@@ -5366,14 +5592,17 @@ async fn serve_runtime(
         })
         .await;
     if serve_result.is_ok() {
-        if tokio::time::timeout(Duration::from_secs(1), &mut reclaim_task)
-            .await
-            .is_err()
-        {
-            reclaim_task.abort();
+        for task in [&mut reclaim_task, &mut prune_task] {
+            if tokio::time::timeout(Duration::from_secs(1), &mut *task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
         }
     } else {
         reclaim_task.abort();
+        prune_task.abort();
     }
     serve_result?;
     Ok(())
@@ -6051,6 +6280,69 @@ mod security_hardening_tests {
             let _ = axum::serve(listener, router).await;
         });
         (addr, handle)
+    }
+
+    async fn spawn_managed_write_test_router(
+        hermes_home: Option<PathBuf>,
+        bearer_token: Option<&str>,
+    ) -> (
+        SocketAddr,
+        tokio::task::JoinHandle<()>,
+        Arc<StateStore>,
+        Arc<TurnControls>,
+        tempfile::TempDir,
+    ) {
+        let agent_directory = tempfile::tempdir().unwrap();
+        let home = hermes_core::HermesHome::new(
+            agent_directory.path().join("home"),
+            hermes_core::DEFAULT_PROFILE,
+        )
+        .unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = agent_directory.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let agent = Arc::new(
+            AIAgent::new_scripted(
+                hermes_agent::AgentConfig {
+                    config: hermes_core::HermesConfig::default(),
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home,
+                },
+                Arc::clone(&store),
+                vec!["managed-write router test response".to_owned()],
+            )
+            .unwrap(),
+        );
+        let controls = Arc::new(TurnControls::default());
+        let state = Arc::new(GatewayState {
+            agent,
+            store: Arc::clone(&store),
+            cron: Arc::new(
+                CronScheduler::new(Arc::clone(&store), 2, hermes_cron::MissedRunPolicy::RunOnce)
+                    .unwrap(),
+            ),
+            coordinator: Arc::new(crate::guard::SessionTurnCoordinator::new()),
+            controls: Arc::clone(&controls),
+            pairing: test_pairing(),
+            bearer_token: bearer_token.map(|token| Zeroizing::new(token.to_owned())),
+            webhook_secret: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            msgraph_client_state: None,
+            approval_broker: None,
+            telegram_health: None,
+            web_dist_dir: None,
+            config: GatewayConfig::default(),
+        });
+        let router = build_router_with_home(state, hermes_home);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (addr, handle, store, controls, agent_directory)
     }
 
     async fn raw_http(addr: SocketAddr, request: &str) -> String {
@@ -7056,6 +7348,482 @@ mod security_hardening_tests {
 
         control_server.abort();
         negative_server.abort();
+    }
+
+    fn test_pairing() -> Arc<Mutex<PairingGate>> {
+        Arc::new(Mutex::new(PairingGate::new(b"hs-test-pairing").unwrap()))
+    }
+
+    fn seed_detached_session(store: &StateStore, id: &str) {
+        let stamp = OffsetDateTime::from_unix_timestamp(0).unwrap();
+        store
+            .create_session(&SessionMetadata {
+                id: SessionId(id.to_owned()),
+                title: format!("Fixture {id}"),
+                platform: "fixture".to_owned(),
+                provider: "fixture".to_owned(),
+                model: "fixture".to_owned(),
+                cwd: "/".to_owned(),
+                parent_session_id: None,
+                usage: TokenUsage::default(),
+                message_count: 0,
+                created_at: stamp,
+                updated_at: stamp,
+            })
+            .unwrap();
+    }
+
+    async fn spawn_runtime_router(
+        runtime: Arc<RuntimeState>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = router_from_runtime(runtime);
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (addr, handle)
+    }
+
+    fn detached_json_body(result_key: &str, display_kind: &str, content: &str) -> String {
+        json!({
+            "result_key": result_key,
+            "display_kind": display_kind,
+            "content": content
+        })
+        .to_string()
+    }
+
+    fn detached_http_request(
+        addr: SocketAddr,
+        session_id: &str,
+        bearer_token: Option<&str>,
+        body: &str,
+    ) -> String {
+        let authorization = bearer_token.map_or_else(String::new, |token| {
+            format!("Authorization: Bearer {token}\r\n")
+        });
+        format!(
+            "POST /api/sessions/{session_id}/detached-results HTTP/1.1\r\nHost: {addr}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    async fn ws_rpc_call(
+        socket: &mut TcpStream,
+        pending: &mut Vec<u8>,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        })
+        .to_string();
+        ws_send_masked_text(socket, &request).await;
+        serde_json::from_str(&ws_read_text(socket, pending).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn detached_http_delivery_auth_and_outcomes() {
+        let bearer = "detached-http-token";
+        let home = tempfile::tempdir().unwrap();
+        let (addr, server, store, controls, _agent_directory) =
+            spawn_managed_write_test_router(Some(home.path().to_path_buf()), Some(bearer)).await;
+        seed_detached_session(&store, "http-session");
+        seed_detached_session(&store, "http-active");
+
+        let body = detached_json_body("http-key", "process_complete", "http body");
+        let unauthorized = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", None, &body),
+        )
+        .await;
+        assert!(unauthorized.starts_with("HTTP/1.1 401"), "{unauthorized}");
+
+        let recorded = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", Some(bearer), &body),
+        )
+        .await;
+        assert!(recorded.starts_with("HTTP/1.1 201"), "{recorded}");
+        assert!(recorded.contains("\"status\":\"recorded\""), "{recorded}");
+
+        let duplicate = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", Some(bearer), &body),
+        )
+        .await;
+        assert!(duplicate.starts_with("HTTP/1.1 200"), "{duplicate}");
+        assert!(
+            duplicate.contains("\"status\":\"duplicate\""),
+            "{duplicate}"
+        );
+
+        let changed = detached_json_body("http-key", "process_complete", "changed body");
+        let conflict = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", Some(bearer), &changed),
+        )
+        .await;
+        assert!(conflict.starts_with("HTTP/1.1 409"), "{conflict}");
+        assert!(
+            conflict.contains("\"code\":\"digest_conflict\""),
+            "{conflict}"
+        );
+
+        let cross_session = raw_http(
+            addr,
+            &detached_http_request(addr, "http-active", Some(bearer), &body),
+        )
+        .await;
+        assert!(cross_session.starts_with("HTTP/1.1 409"), "{cross_session}");
+        assert!(
+            cross_session.contains("\"code\":\"digest_conflict\""),
+            "{cross_session}"
+        );
+
+        let unknown_field = json!({
+            "result_key": "http-unknown-field",
+            "display_kind": "process_complete",
+            "content": "http body",
+            "unexpected": true
+        })
+        .to_string();
+        let unknown = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", Some(bearer), &unknown_field),
+        )
+        .await;
+        assert!(unknown.starts_with("HTTP/1.1 400"), "{unknown}");
+
+        let invalid_kind = detached_json_body("http-bad-kind", "unsupported", "http body");
+        let invalid_kind_response = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", Some(bearer), &invalid_kind),
+        )
+        .await;
+        assert!(
+            invalid_kind_response.starts_with("HTTP/1.1 400"),
+            "{invalid_kind_response}"
+        );
+
+        let invalid_key = detached_json_body("", "process_complete", "http body");
+        let invalid_key_response = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", Some(bearer), &invalid_key),
+        )
+        .await;
+        assert!(
+            invalid_key_response.starts_with("HTTP/1.1 400"),
+            "{invalid_key_response}"
+        );
+
+        let missing_body = detached_json_body("http-missing-key", "hidden", "missing body");
+        let missing = raw_http(
+            addr,
+            &detached_http_request(addr, "http-missing", Some(bearer), &missing_body),
+        )
+        .await;
+        assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+
+        let active_session = SessionId("http-active".to_owned());
+        let guard = controls
+            .try_begin_detached(active_session.clone())
+            .unwrap()
+            .unwrap();
+        assert!(controls.has_active_turn(&active_session));
+        let active_body = detached_json_body("http-active-key", "hidden", "active body");
+        let deferred = raw_http(
+            addr,
+            &detached_http_request(addr, "http-active", Some(bearer), &active_body),
+        )
+        .await;
+        assert!(deferred.starts_with("HTTP/1.1 409"), "{deferred}");
+        assert!(deferred.contains("\"code\":\"active_turn\""), "{deferred}");
+        assert!(deferred.contains("\"retryable\":true"), "{deferred}");
+        drop(guard);
+        assert!(!controls.has_active_turn(&active_session));
+        let after_release = raw_http(
+            addr,
+            &detached_http_request(addr, "http-active", Some(bearer), &active_body),
+        )
+        .await;
+        assert!(after_release.starts_with("HTTP/1.1 201"), "{after_release}");
+
+        std::fs::write(home.path().join(".managed"), b"managed").unwrap();
+        let managed_body = detached_json_body("http-managed-key", "hidden", "managed body");
+        let managed = raw_http(
+            addr,
+            &detached_http_request(addr, "http-session", Some(bearer), &managed_body),
+        )
+        .await;
+        assert!(managed.starts_with("HTTP/1.1 409"), "{managed}");
+        assert!(managed.contains("managed"), "{managed}");
+        assert!(!store.has_detached_result("http-managed-key").unwrap());
+        assert_eq!(
+            store
+                .load_messages(&SessionId("http-session".to_owned()))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn detached_http_without_managed_home_fails_closed_without_persisting() {
+        let bearer = "detached-http-no-home-token";
+        let (addr, server, store, _controls, _agent_directory) =
+            spawn_managed_write_test_router(None, Some(bearer)).await;
+        seed_detached_session(&store, "no-home-session");
+        let body = detached_json_body("no-home-key", "process_complete", "no home body");
+
+        let refused = raw_http(
+            addr,
+            &detached_http_request(addr, "no-home-session", Some(bearer), &body),
+        )
+        .await;
+        assert!(refused.starts_with("HTTP/1.1 409"), "{refused}");
+        assert!(refused.contains("managed lock state"), "{refused}");
+        assert!(!store.has_detached_result("no-home-key").unwrap());
+        assert_eq!(
+            store
+                .load_messages(&SessionId("no-home-session".to_owned()))
+                .unwrap()
+                .len(),
+            0
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn detached_ws_delivery_outcomes_keep_socket_open() {
+        let bearer = "detached-ws-token";
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions {
+                bearer_token: Some(Zeroizing::new(bearer.to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        seed_detached_session(&runtime.store, "ws-session");
+        seed_detached_session(&runtime.store, "ws-active");
+        let (addr, server) = spawn_runtime_router(Arc::clone(&runtime)).await;
+        let (mut socket, head, mut pending) = ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+        let auth = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            1,
+            "auth",
+            json!({ "token": bearer }),
+        )
+        .await;
+        assert_eq!(auth["result"]["authenticated"], true);
+
+        let recorded = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            2,
+            "detached.deliver",
+            json!({
+                "result_key": "ws-key",
+                "session_id": "ws-session",
+                "display_kind": "process_complete",
+                "content": "ws body"
+            }),
+        )
+        .await;
+        assert_eq!(recorded["result"]["status"], "recorded");
+
+        let duplicate = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            3,
+            "detached.deliver",
+            json!({
+                "result_key": "ws-key",
+                "session_id": "ws-session",
+                "display_kind": "process_complete",
+                "content": "ws body"
+            }),
+        )
+        .await;
+        assert_eq!(duplicate["result"]["status"], "duplicate");
+
+        let conflict = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            4,
+            "detached.deliver",
+            json!({
+                "result_key": "ws-key",
+                "session_id": "ws-session",
+                "display_kind": "process_complete",
+                "content": "different body"
+            }),
+        )
+        .await;
+        assert_eq!(conflict["error"]["code"], -32009);
+        assert!(
+            conflict["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("different session or payload")
+        );
+
+        let missing = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            5,
+            "detached.deliver",
+            json!({
+                "result_key": "ws-missing-key",
+                "session_id": "ws-missing",
+                "display_kind": "hidden",
+                "content": "missing body"
+            }),
+        )
+        .await;
+        assert_eq!(missing["error"]["code"], -32004);
+
+        for (id, params) in [
+            (
+                6,
+                json!({
+                    "result_key": "ws-unknown-field",
+                    "session_id": "ws-session",
+                    "display_kind": "process_complete",
+                    "content": "ws body",
+                    "unexpected": true
+                }),
+            ),
+            (
+                7,
+                json!({
+                    "result_key": "ws-bad-kind",
+                    "session_id": "ws-session",
+                    "display_kind": "unsupported",
+                    "content": "ws body"
+                }),
+            ),
+            (
+                8,
+                json!({
+                    "result_key": "",
+                    "session_id": "ws-session",
+                    "display_kind": "process_complete",
+                    "content": "ws body"
+                }),
+            ),
+        ] {
+            let invalid =
+                ws_rpc_call(&mut socket, &mut pending, id, "detached.deliver", params).await;
+            assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+        }
+
+        let active_session = SessionId("ws-active".to_owned());
+        let guard = runtime
+            .controls
+            .try_begin_detached(active_session.clone())
+            .unwrap()
+            .unwrap();
+        assert!(runtime.controls.has_active_turn(&active_session));
+        let deferred = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            9,
+            "detached.deliver",
+            json!({
+                "result_key": "ws-active-key",
+                "session_id": "ws-active",
+                "display_kind": "hidden",
+                "content": "active body"
+            }),
+        )
+        .await;
+        assert_eq!(deferred["error"]["code"], -32009);
+        assert!(
+            deferred["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("active turn")
+        );
+        drop(guard);
+        assert!(!runtime.controls.has_active_turn(&active_session));
+
+        let after_release = ws_rpc_call(
+            &mut socket,
+            &mut pending,
+            10,
+            "detached.deliver",
+            json!({
+                "result_key": "ws-active-key",
+                "sessionId": "ws-active",
+                "display_kind": "hidden",
+                "content": "active body"
+            }),
+        )
+        .await;
+        assert_eq!(after_release["result"]["status"], "recorded");
+
+        let health = ws_rpc_call(&mut socket, &mut pending, 11, "health", json!({})).await;
+        assert_eq!(health["result"]["status"], "ok");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn detached_concurrent_same_key_records_exactly_once() {
+        let runtime = build_runtime_for_test_with_options(
+            Arc::new(NoopAgent),
+            test_pairing(),
+            TestRouterOptions::default(),
+        )
+        .unwrap();
+        seed_detached_session(&runtime.store, "race-session");
+        let dispatcher = runtime.detached_dispatcher();
+        let request = DetachedDeliveryRequest {
+            result_key: "race-key".to_owned(),
+            session_id: SessionId("race-session".to_owned()),
+            display_kind: DetachedDisplayKind::ProcessComplete,
+            content: "race body".to_owned(),
+            recorded_at: Some(4_000),
+        };
+        let (first, second) = tokio::join!(
+            dispatcher.deliver(request.clone()),
+            dispatcher.deliver(request.clone())
+        );
+        let outcomes = [first.unwrap(), second.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, DetachedDeliveryOutcome::Recorded { .. }))
+                .count(),
+            1
+        );
+        assert!(outcomes.iter().all(|outcome| matches!(
+            outcome,
+            DetachedDeliveryOutcome::Recorded { .. }
+                | DetachedDeliveryOutcome::Duplicate { .. }
+                | DetachedDeliveryOutcome::DeferredActiveTurn
+        )));
+        let session = SessionId("race-session".to_owned());
+        assert_eq!(runtime.store.load_messages(&session).unwrap().len(), 1);
+        assert!(matches!(
+            dispatcher.deliver(request).await.unwrap(),
+            DetachedDeliveryOutcome::Duplicate { .. }
+        ));
+        assert_eq!(runtime.store.load_messages(&session).unwrap().len(), 1);
     }
 }
 

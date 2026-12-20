@@ -57,37 +57,42 @@ def _on_terminal(tmp_path: Path, code: int) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("verbose", [False, True])
-def test_clone_progress_reaches_terminal_before_newline(tmp_path, verbose):
+def test_repository_progress_reaches_terminal_before_newline(tmp_path, verbose):
     # Like Git, emit progress only when requested through a pipe. Hold the
     # final newline until the terminal has seen the intermediate percentage.
     flags = "--verbose" if verbose else ""
     destination = tmp_path / ("checkout-" + "x" * 60)
-    script = (f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest --channel main "
+    script = (f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest --channel stable "
               f"{flags} --dir {shlex.quote(destination.as_posix())}\n")
     script += r"""
         tput() { echo 80; }
+        latest_stable_release() { echo v1.2.3; }
         exec 4<&0
         git() {
-            [ "$1" = clone ] || return 0
-            mkdir -p "${!#}/.git"
-            case " $* " in
-                *" --progress "*)
+            if [ "$1" = -C ]; then shift 2; fi
+            if [ "$1" = clone ]; then mkdir -p "${!#}/.git"; fi
+            case " $* " in *" --progress "*) ;; *) return 0 ;; esac
+            case "$1" in
+                clone)
                     printf 'Receiving objects: 42%%\r' >&2
                     if read -r -t 5 <&4 && [ "$REPLY" = ok ]; then
                         printf 'Receiving objects: 100%%\r\n' >&2
                     fi ;;
+                fetch|checkout) printf '%s: 100%%\r\n' "$1" >&2 ;;
             esac
         }
         stage_repository
     """
     raw = _terminal_output(tmp_path, script, acknowledge=b"Receiving objects: 42%")
     assert "Receiving objects: 100%" in raw, raw
+    assert "fetch: 100%" in raw and "checkout: 100%" in raw, raw
     log = tmp_path / "home/logs/install.log"
     if verbose:
         assert not log.exists()
     else:
         text = log.read_text(encoding="utf-8")
-        assert text.endswith("Receiving objects: 42%\nReceiving objects: 100%\n")
+        assert "Receiving objects: 42%\nReceiving objects: 100%\n" in text
+        assert text.endswith("checkout: 100%\n")
 
 
 def test_terminal_run_keeps_output_in_the_log_and_shows_it_only_on_failure(tmp_path):

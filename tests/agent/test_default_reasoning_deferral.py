@@ -109,6 +109,22 @@ def test_reapply_fills_the_profile_default_when_the_plugin_left_it_bare():
     assert agent._wire_reasoning_config == {"enabled": True, "effort": "medium"}
 
 
+def test_reapply_does_not_record_default_when_profile_reapply_fails():
+    from unittest.mock import Mock
+
+    from agent.turn_api_request import _reapply_default_reasoning
+    agent = _Agent()
+    api_kwargs = {"model": "moonshotai/kimi-k3", "messages": [{"role": "user", "content": "hi"}]}
+    profile = Mock()
+    profile.build_api_kwargs_extras.side_effect = RuntimeError("profile unavailable")
+    with patch("agent.models_dev.get_model_capabilities", return_value=None), patch(
+        "providers.get_provider_profile", return_value=profile
+    ):
+        out = _reapply_default_reasoning(agent, api_kwargs)
+    assert "reasoning_effort" not in out
+    assert agent._wire_reasoning_config is None
+
+
 def test_reapply_leaves_a_plugin_pick_alone():
     from agent.turn_api_request import _reapply_default_reasoning
     agent = _Agent()

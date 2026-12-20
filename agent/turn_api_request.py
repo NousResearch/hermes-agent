@@ -160,7 +160,7 @@ def _reapply_default_reasoning(agent: Any, api_kwargs: Any) -> Any:
             top_level = {}
         if top_level:
             api_kwargs = {**api_kwargs, **top_level}
-    agent._wire_reasoning_config = default
+            agent._wire_reasoning_config = default
     return api_kwargs
 
 

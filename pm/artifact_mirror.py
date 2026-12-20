@@ -66,3 +66,21 @@ def pinned_source(url: str, dest: Path, sha256: str) -> Source:
     registry = npm_registry(os.environ) if mirrored != url else ""
     return Source(mirrored, dest, sha256, fallbacks=() if mirrored == archive else (archive,),
                   http_mirror=registry if registry.startswith("http://") else "")
+
+
+def resolve_artifacts(artifacts: list[dict], target: str, *, path: Path | None = None) -> list[dict]:
+    if not target.startswith("win32-") or not artifacts:
+        return list(artifacts)
+    mapping = load_signed_artifacts(path)
+    if not mapping:
+        return list(artifacts)
+    resolved: list[dict] = []
+    for artifact in artifacts:
+        digest = artifact.get("sha256")
+        signed = mapping.get(digest) if isinstance(digest, str) else None
+        if signed is None:
+            resolved.append(artifact)
+        else:
+            # Keep ``url`` as the lockfile URL so archive suffix extraction and progress labels stay intact.
+            resolved.append({**artifact, "sha256": signed, "source_url": signed_mirror_url(signed)})
+    return resolved

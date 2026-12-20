@@ -699,6 +699,26 @@ reviewed with the same familiar approve/deny flow as dangerous commands:
 /skills approval on         # turn the gate on (or 'off') and persist it
 ```
 
+Before applying approved edits, Hermes tries to save one baseline per local
+skill per approval. History lives in the active profile's `skills-history`
+directory and retains up to ten snapshots per skill, including backups made
+before rollback. External skills, linked files and trees larger than 2 MiB
+can still be edited but do not get a snapshot. Empty directories are retained.
+
+From the Hermes Python environment, use the same skill name as in the
+approval to list versions. Inspect the timestamps before selecting a version.
+Restoring replaces the entire existing local skill tree, including support
+files. It cannot recreate a deleted skill.
+
+```bash
+python -m approval.skill_versions my-skill
+python -m approval.skill_versions my-skill --restore VERSION_ID
+```
+
+If publication is interrupted, the next edit or restore verifies the staged
+tree before finishing the swap. If verification fails, keep the journal and
+workspace for inspection. This history is separate from curator ledger entries.
+
 The review surface works in the interactive CLI and on messaging platforms
 (diff output is truncated for chat bubbles — read the full diff on the CLI or
 in the pending JSON file). Memory writes have the same gate under

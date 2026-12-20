@@ -1,6 +1,7 @@
 """Versioned skill snapshots and reversible regression-triggered rollback."""
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import json
@@ -21,17 +22,16 @@ _DEFAULT_MAX_VERSIONS = 10
 
 
 def _history_dir(skill_name: str) -> Path:
-    safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", (skill_name or "").strip()).strip("._-")
-    if not safe:
+    if not skill_name or not skill_name.strip():
         raise ValueError("Expected a valid skill name")
-    return get_hermes_home() / "skills-history" / safe
+    return get_hermes_home() / "skills-history" / hashlib.sha256(skill_name.encode()).hexdigest()
 
 
 def _snapshot_entry(item: Path, data: bytes) -> str | dict:
     # Retain the original digest for ordinary UTF-8 files. Binary files and
     # nonstandard permissions carry a typed record protected by the same digest.
     mode = item.stat().st_mode & 0o777
-    if mode in (0o644, 0o666):
+    if mode == 0o644:
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:
@@ -55,6 +55,8 @@ def _restore_entry(destination: Path, content: str | dict) -> None:
 
 
 def _collect_skill_files(skill_dir: Path) -> tuple[dict[str, str | dict], str]:
+    if skill_dir.is_symlink():
+        raise ValueError("Skill snapshots cannot preserve links")
     root = skill_dir.resolve(strict=True)
     if not root.is_dir():
         raise ValueError(f"Skill directory does not exist: {skill_dir}")
@@ -63,18 +65,19 @@ def _collect_skill_files(skill_dir: Path) -> tuple[dict[str, str | dict], str]:
     for item in sorted(root.rglob("*")):
         if item.is_symlink() or item.resolve() != item:
             raise ValueError("Skill snapshots cannot preserve links")
-        if item.is_dir():
-            continue
         rel = item.relative_to(root).as_posix()
+        if item.is_dir():
+            if not any(item.iterdir()):
+                files[rel] = {"directory": True}
+            continue
         if not item.is_file() or item.stat().st_size > _MAX_SKILL_SNAPSHOT_BYTES - total_bytes:
-            raise ValueError("Unsupported or oversized skill file")
-        data = item.read_bytes()
+            raise ValueError("Unsupported file or skill too large for a 2 MiB snapshot")
+        with item.open("rb") as stream:
+            data = stream.read(_MAX_SKILL_SNAPSHOT_BYTES - total_bytes + 1)
         total_bytes += len(data)
         if total_bytes > _MAX_SKILL_SNAPSHOT_BYTES:
             raise ValueError(f"Skill snapshot exceeds {_MAX_SKILL_SNAPSHOT_BYTES} bytes")
         files[rel] = _snapshot_entry(item, data)
-    if not files:
-        raise ValueError(f"Skill directory is empty: {skill_dir}")
     digest = hashlib.sha256(
         json.dumps(files, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
@@ -131,7 +134,7 @@ def list_skill_versions(skill_name: str) -> list[dict[str, Any]]:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
+        if not isinstance(data, dict) or data.get("skill") != skill_name or not isinstance(data.get("files"), dict):
             continue
         out.append({
             "version_id": str(data.get("version_id") or path.stem),
@@ -184,25 +187,31 @@ def recover_skill_restore(skill_name: str, *, root: Path | None = None, target: 
     previous = workspace / "previous"
     if workspace.resolve() != workspace or previous.resolve() != previous:
         raise ValueError("Unsafe skill restoration workspace")
-    if destination.exists():
-        digest = _collect_skill_files(destination)[1]
-        if digest not in (row["before"], row["after"]):
+    candidate = workspace / "candidate"
+    if candidate.resolve() != candidate:
+        raise ValueError("Unsafe staged skill path")
+    digest = _live_digest(destination) if destination.exists() else None
+    if digest != row["after"]:
+        if digest is not None and digest != row["before"]:
             raise ValueError("Skill changed during recovery. Retaining both versions for review")
-    elif row["before"]:
-        if _collect_skill_files(previous)[1] != row["before"]:
+        if not candidate.is_dir() or _live_digest(candidate) != row["after"]:
+            raise ValueError("Incomplete staged skill. Retaining recovery journal for review")
+        if digest is not None:
+            if previous.exists():
+                raise ValueError("Unexpected existing backup during recovery")
+            _rename_tree(destination, previous)
+        if row["before"] is not None and _live_digest(previous) != row["before"]:
             raise ValueError("Interrupted skill backup failed verification")
-        _rename_tree(previous, destination)
+        _rename_tree(candidate, destination)
     if workspace.exists():
         shutil.rmtree(workspace)
     journal.unlink()
 
 
-def _live_digest(root: Path) -> str | None:
+def _live_digest(root: Path) -> str:
     if root.is_symlink() or not root.is_dir():
         raise ValueError("Skill directory changed during rollback.")
-    if any(item.is_symlink() or not item.is_dir() for item in root.rglob("*")):
-        return _collect_skill_files(root)[1]
-    return None
+    return _collect_skill_files(root)[1]
 
 
 def _publish_tree(target: Path, files: dict[str, str | dict], expected: str, *, skill_name: str,
@@ -221,7 +230,10 @@ def _publish_tree(target: Path, files: dict[str, str | dict], expected: str, *, 
                 raise ValueError("Unsafe snapshot path")
             destination = candidate / path
             destination.parent.mkdir(parents=True, exist_ok=True)
-            _restore_entry(destination, content)
+            if content == {"directory": True}:
+                destination.mkdir()
+            else:
+                _restore_entry(destination, content)
         if _collect_skill_files(candidate)[1] != expected:
             raise ValueError("Staged skill failed verification")
         atomic_json_write(_journal(skill_name), {
@@ -276,8 +288,8 @@ def _rollback_locked(skill_name: str, skill_dir: Path, version_id: Optional[str]
     snap_path = history_dir / f"{chosen_id}.json"
     record = json.loads(snap_path.read_text(encoding="utf-8-sig"))
     files = record.get("files")
-    if record.get("skill") != skill_name or not isinstance(files, dict) or not files:
-        raise ValueError(f"Corrupt snapshot {chosen_id!r}")
+    if record.get("skill") != skill_name or not isinstance(files, dict):
+        raise ValueError(f"Invalid snapshot or mismatched skill for {chosen_id!r}")
     expected = hashlib.sha256(
         json.dumps(files, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
@@ -287,7 +299,7 @@ def _rollback_locked(skill_name: str, skill_dir: Path, version_id: Optional[str]
         raise ValueError("Snapshot no longer matches the evaluated baseline")
 
     target_root = Path(skill_dir).resolve()
-    populated = target_root.is_dir() and any(p.is_file() for p in target_root.rglob("*"))
+    populated = target_root.is_dir()
     if populated and _collect_skill_files(target_root)[1] == expected:
         return {"restored_version_id": chosen_id, "skill": skill_name, "sha256": expected,
                 "restored_files": sorted(files), "safety_snapshot_version_id": None}
@@ -305,3 +317,29 @@ def _rollback_locked(skill_name: str, skill_dir: Path, version_id: Optional[str]
         "restored_files": sorted(files),
         "safety_snapshot_version_id": safety_snapshot["version_id"] if safety_snapshot else None,
     }
+
+def main() -> None:
+    """List local skill snapshots or restore an explicitly selected version."""
+    from tools.skill_manager_tool import _find_skill, _skills_dir, _skill_mutation_lock
+    from agent.prompt_builder import clear_skills_system_prompt_cache
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("skill")
+    parser.add_argument("--restore", metavar="VERSION")
+    args = parser.parse_args()
+    if args.restore is None:
+        print(json.dumps(list_skill_versions(args.skill), indent=2))
+        return
+    with _skill_mutation_lock(args.skill):
+        root = _skills_dir().resolve()
+        recover_skill_restore(args.skill, root=root)
+        entry = _find_skill(args.skill)
+        if not entry or entry["path"].resolve() != entry["path"] or not entry["path"].is_relative_to(root):
+            parser.error("Restore requires an existing local skill without links")
+        result = rollback_skill(args.skill, entry["path"], args.restore)
+        clear_skills_system_prompt_cache(clear_snapshot=True)
+        print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -44,8 +44,8 @@ def test_approved_edit_has_restorable_baseline(tmp_path, monkeypatch):
     assert (root / "SKILL.md").read_bytes() == before.encode()
 
 
-@pytest.mark.parametrize("published", [False, True])
-def test_next_approved_write_recovers_after_process_exit(tmp_path, monkeypatch, published):
+@pytest.mark.parametrize("stage", ["before", "previous", "demo"])
+def test_next_approved_write_recovers_after_process_exit(tmp_path, monkeypatch, stage):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     root = tmp_path / "skills" / "demo"
     root.mkdir(parents=True)
@@ -59,20 +59,22 @@ from pathlib import Path
 from approval import skill_versions as v
 rename = v._rename_tree
 def terminate(source, dest):
+    if sys.argv[2] == "before":
+        os._exit(79)
     rename(source, dest)
     if dest.name == sys.argv[2]:
         os._exit(79)
 v._rename_tree = terminate
 v.rollback_skill("demo", Path(sys.argv[1]))
 """
-    process = subprocess.run([sys.executable, "-c", child, str(root), "demo" if published else "previous"],
+    process = subprocess.run([sys.executable, "-c", child, str(root), stage],
                              cwd=Path(__file__).resolve().parents[2], timeout=60, check=False)
     assert process.returncode == 79
-    assert root.exists() == published
+    assert root.exists() == (stage != "previous")
     result = apply_skill_pending({"action": "write_file", "name": "demo", "file_path": "references/new.md",
                                   "file_content": "recovered"})
     assert json.loads(result)["success"], result
-    assert (root / "SKILL.md").read_text(encoding="utf-8") == before + ("" if published else "Edited\n")
+    assert (root / "SKILL.md").read_text(encoding="utf-8") == before
     assert not list(root.parent.glob(".skill-restore-*"))
 
 
@@ -160,3 +162,58 @@ def test_rollback_preserves_an_external_edit_during_staging(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="changed"):
         rollback_skill("demo", root)
     assert live.read_text() == "operator edit"
+
+
+def test_snapshot_names_and_pruning_are_independent(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    root = tmp_path / "demo"
+    root.mkdir()
+    (root / "empty").mkdir()
+    for name in ("a", "a-", "a_", "a."):
+        snapshot_skill(name, root, max_versions=1)
+    for name in ("a", "a-", "a_", "a."):
+        assert [row["skill"] for row in list_skill_versions(name)] == [name]
+    (root / "empty").rmdir()
+    rollback_skill("a-", root)
+    assert (root / "empty").is_dir()
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_approved_batch_snapshots_once_or_skips_oversize(tmp_path, monkeypatch, large):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    root = tmp_path / "skills" / "demo"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Example skill\n---\n# Original\n")
+    if large:
+        for index in range(3):
+            (root / f"asset{index}").write_bytes(b"x" * 800_000)
+    ops = [{"action": "write_file", "name": "demo", "file_path": f"references/{i}.md",
+            "file_content": "updated"} for i in range(3)]
+    result = apply_skill_pending({"action": "batch", "operations": ops})
+    assert json.loads(result)["success"], result
+    assert len(list_skill_versions("demo")) == (0 if large else 1)
+    if not large:
+        version = list_skill_versions("demo")[0]["version_id"]
+        subprocess.run([sys.executable, "-m", "approval.skill_versions", "demo", "--restore", version],
+                       timeout=30, check=True)
+        assert not (root / "references").exists()
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_snapshot_preserves_writable_mode_and_skips_linked_skill_edit(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    root = tmp_path / "skills" / "demo"
+    root.mkdir(parents=True)
+    skill = root / "SKILL.md"
+    content = "---\nname: demo\ndescription: Example skill\n---\n# Original\n"
+    skill.write_text(content)
+    skill.chmod(0o666)
+    version = snapshot_skill("demo", root)
+    skill.chmod(0o644)
+    rollback_skill("demo", root, version["version_id"])
+    assert skill.stat().st_mode & 0o777 == 0o666
+    (root / "alias").symlink_to(skill)
+    previous = list_skill_versions("demo")
+    result = apply_skill_pending({"action": "edit", "name": "demo", "content": content + "Changed\n"})
+    assert json.loads(result)["success"], result
+    assert list_skill_versions("demo") == previous

@@ -84,5 +84,22 @@ def test_decompose_asks_for_its_own_token_cap(kanban_home):
     with patch("hermes_cli.kanban_decompose._call_aux", fake):
         decomp.decompose_task(tid)
 
-    assert fake.call_args.kwargs["max_tokens"] == spec.HERMES_KANBAN_DECOMPOSE_MAX_TOKENS
-    assert spec.HERMES_KANBAN_DECOMPOSE_MAX_TOKENS > 4000
+    assert fake.call_args.kwargs["max_tokens"] == 6000
+    assert fake.call_args.kwargs["max_tokens"] > 4000
+
+
+def test_decompose_token_cap_reads_config_at_call_time(kanban_home):
+    """The cap is resolved from config on every call (not an import-time env
+    constant), so a profile-scoped override takes effect and the floor holds."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="rough", triage=True)
+
+    fake = MagicMock(return_value=(None, "stop"))
+    with patch("hermes_cli.kanban_decompose._call_aux", fake):
+        decomp.decompose_task(tid, config={"kanban": {"auto_decompose_max_tokens": 9000}})
+    assert fake.call_args.kwargs["max_tokens"] == 9000
+
+    fake.reset_mock()
+    with patch("hermes_cli.kanban_decompose._call_aux", fake):
+        decomp.decompose_task(tid, config={"kanban": {"auto_decompose_max_tokens": 500}})
+    assert fake.call_args.kwargs["max_tokens"] == 2000  # floors at 2000

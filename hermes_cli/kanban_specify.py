@@ -26,13 +26,6 @@ from utils import env_int
 
 HERMES_KANBAN_SPECIFY_MAX_TOKENS = max(1500, env_int("HERMES_KANBAN_SPECIFY_MAX_TOKENS", 6000))
 
-# The decomposer asks for a task graph, not a tightened spec, so its reply is
-# longer. A reasoning model also spends part of this budget on reasoning tokens
-# before any content is emitted — too small a cap yields an empty reply with
-# finish_reason='length'. Keep the same default as specify (measured need:
-# 3379-3633 completion tokens for a 5.3k-char prompt) but allow an override.
-HERMES_KANBAN_DECOMPOSE_MAX_TOKENS = max(2000, env_int("HERMES_KANBAN_DECOMPOSE_MAX_TOKENS", 6000))
-
 logger = logging.getLogger(__name__)
 
 

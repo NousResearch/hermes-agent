@@ -1878,6 +1878,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max triage tasks decomposed per tick, bounding the aux-LLM burst from a bulk load. Excess
         # defers to the next tick.
         "auto_decompose_per_tick": 3,
+        # Token cap for one decomposer reply, resolved from config at CALL time (never an import-time
+        # env constant) so a multiplexer gateway reads the active profile's config and a config reload
+        # applies without a restart. The decomposer asks for a task graph, so its reply is longer than
+        # a tightened spec's; too small a budget makes a reasoning model stop with finish_reason='length'
+        # before emitting content. Floors at 2000.
+        "auto_decompose_max_tokens": 6000,
         # Running tasks with no heartbeat (last_heartbeat_at) for this many seconds are reclaimed to
         # ready on the next tick; a still-running local worker is terminated first. 0 = off.
         "dispatch_stale_timeout_seconds": 14400,

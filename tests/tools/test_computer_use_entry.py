@@ -2,12 +2,14 @@
 
 import json
 import shutil
+from types import SimpleNamespace
 
 import pytest
 
 from tools.computer_use import program
 from tools.deferral import dispatch_tool_describe
 from tools.schemas import get_tool_definitions
+from tools.toolsets import agent_tool_surface
 
 
 @pytest.mark.skipif(not program.available(), reason="requires quickjs-ng")
@@ -23,7 +25,14 @@ def test_program_surface_is_direct_without_changing_mixed_discovery(monkeypatch)
     if not definitions(only, raw=True):
         pytest.skip("requires computer use backend")
     assert "computer_use" not in definitions(mixed)
-    direct = definitions(only)["computer_use"]
+    def surface(device):
+        agent = SimpleNamespace(enabled_toolsets=only, user_device=device)
+        tools = agent_tool_surface(agent, get_tool_definitions(enabled_toolsets=only, quiet_mode=True))
+        return next(t["function"] for t in tools if t["function"]["name"] == "computer_use")
+
+    connected = surface({"computer_use": True, "os": "Windows"})["parameters"]["properties"]
+    assert "device" in connected and "click" in connected["action"]["enum"]
+    direct = surface(None)
     actions = direct["parameters"]["properties"]["action"]["enum"]
     assert actions == ["program"]
     assert "code" in direct["parameters"]["properties"]

@@ -1044,6 +1044,24 @@ def _gemini_prompt_block_marker(exc: Any) -> Optional[bool]:
     return True if is_block else None
 
 
+# Structured ``error.code`` values a provider uses ONLY for its own safety-filter refusal. Matched
+# as the whole code, never as a substring, so billing/WAF/region bodies that merely mention a word
+# are untouched. A neutral message ("fixture") must not demote the refusal to the status handler.
+_STRUCTURED_POLICY_CODES = frozenset({
+    "content_filter", "responsibleaipolicyviolation", "data_inspection_failed", "content_policy_violation",
+})
+
+
+def _structured_policy_code(c: _Ctx) -> Optional[Verdict]:
+    """A recognised structured policy code outranks the generic HTTP-status fallback.
+
+    Without this a 403 whose body carries ``code="content_filter"`` but a neutral message reaches
+    ``_status_403`` and is booked as ``auth``: the wrong reason, and credential-rotation advice for
+    a refusal the credential did not cause. Runs after plugin, profile and provider special cases
+    so those keep precedence; only the exact codes above are decisive."""
+    return _V_CONTENT_BLOCKED if c.code in _STRUCTURED_POLICY_CODES else None
+
+
 def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     """Highest-priority provider-specific shapes that a status code would misroute."""
     msg, status = c.msg, c.status_code
@@ -1199,11 +1217,11 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
 
 
 # Stage order: plugin hooks → the provider's own profile hook → provider-specific special cases →
-# HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
+# recognised structured policy code → HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
 # large session → transport types → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
-    _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
-    _by_error_code, _by_message, _by_transport,
+    _plugin_verdict, _profile_verdict, _provider_special_cases, _structured_policy_code, _by_status,
+    _moa_special_cases, _by_error_code, _by_message, _by_transport,
 )
 
 

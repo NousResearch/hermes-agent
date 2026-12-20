@@ -2,6 +2,10 @@
 one storage interface handle per profile home and closes it. An authority's handle for the API and webhook doors:
 :func:`authority_store`."""
 import contextlib
+from typing import Any
+
+from agent.compaction_display import _COMPACTION_INTERNAL_FIELDS, project_compaction_message_for_display
+from gateway.response_filters import project_client_turn_message
 
 
 def selected_session_db(adapter, home):
@@ -75,6 +79,23 @@ def close_cached_stores(adapter) -> None:
         if handle is not None:
             with contextlib.suppress(Exception):
                 handle.close()
+
+
+def project_client_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Strip compaction scaffolding: standalone handoffs become hidden empty rows (stable
+    ids), merged handoffs keep only the real prior-tail content; inherited tool calls dropped."""
+    if (message.get("display_kind") == "hidden"
+            and (message.get("display_metadata") or {}).get("notification_category") == "diagnostic"):
+        # Retain row identity and execution evidence in storage, not in the notification UI.
+        return {k: v for k, v in message.items() if k in {
+            "id", "session_id", "role", "timestamp", "display_kind", "platform_message_id",
+        }} | {"content": ""}
+    projected = project_compaction_message_for_display(message)
+    if projected is None:
+        projected = {k: v for k, v in message.items() if k not in _COMPACTION_INTERNAL_FIELDS}
+        projected["content"] = ""
+        projected["display_kind"] = "hidden"
+    return project_client_turn_message(projected)
 
 
 def _parse_api_before_cursor(raw_cursor, *, order, offset, view, error_response):

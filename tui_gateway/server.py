@@ -42,6 +42,8 @@ from agent.replay_cleanup import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
 from agent.voice_turn_route import session_runtime_view
 from agent.compaction_display import project_compaction_message_for_display
+from gateway.response_filters import hidden_silence_reply
+from session_rules.bot_chat_cron import CRON_BRIEF_DISPLAY_KIND, project_cron_brief
 from session_rules.turns import describe_skill_invocation, stamp_message_uid
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from tui_gateway import git_probe, stream_segments, user_device_sidecar  # user_device_sidecar: for the method modules

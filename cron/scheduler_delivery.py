@@ -21,6 +21,7 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from session_rules.bot_chat_cron import wrap_cron_brief
 
 
 # Log-record parity with the origin module.
@@ -784,11 +785,7 @@ def bot_chat_message(job: dict, content: str) -> str:
     """
     content = _redact_cron_payload(content, "bot-chat payload")
     job_name = _redact_cron_payload(job.get("name", job.get("id", "?")), "job name")
-    return (
-        f'[Cronjob "{job_name}" output — '
-        f"scheduled job, not the user. Review it, act on anything that needs action, and "
-        f"summarize for the chat.]\n\n{content}"
-    )
+    return wrap_cron_brief(job_name, content)
 
 
 def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,

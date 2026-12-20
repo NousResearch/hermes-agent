@@ -3,7 +3,8 @@ import { type BillingBlock, mergeUsage } from '@hermes/shared'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
-import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
+import { type GatewayEventPayload, markQueuedPromptStarted, textPart } from '@/lib/chat-messages'
+import { botChatBriefRendererId } from '@/lib/chat-messages/stored-ids'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -198,6 +199,8 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
   // how long the arm actually took (the "no progress box for seconds"
   // complaint) — reads the pre-update cache, costs nothing when clean.
   const seededAt = sessionStateByRuntimeIdRef.current.get(sessionId)?.turnStartedAt
+  const briefText = payload?.role === 'assistant' ? payload.text : undefined
+  const briefId = payload?.brief_id ? botChatBriefRendererId(payload.brief_id) : undefined
 
   if (typeof seededAt === 'number') {
     console.debug('[turn-accept-latency]', { sessionId, ms: Date.now() - seededAt })
@@ -219,14 +222,26 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // prompt from here on, even while its row is still on screen. A stopped
     // reply with nothing visible after it is the reply this turn goes on with.
     const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    const timeline =
+      briefText && briefId && !messages.some(message => message.id === briefId)
+        ? [
+            ...messages,
+            {
+              id: briefId,
+              role: 'assistant' as const,
+              parts: [textPart(briefText, ctx.occurredAt)],
+              timestamp: ctx.occurredAt
+            }
+          ]
+        : messages
     const admissionId = state.turnStartedAt === null && !ctx.event.replayed ? executionAdmission(ctx.event) : null
 
     return {
       ...state,
-      messages,
+      messages: timeline,
       // Rows on screen now are earlier turns (or this turn's prompt): an
       // interim seal on one of them no longer means its call is running.
-      turnAnchorId: messages.at(-1)?.id ?? null,
+      turnAnchorId: timeline.at(-1)?.id ?? null,
       failedTurnMessageId: null,
       busy: true,
       awaitingResponse: true,

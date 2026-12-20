@@ -26,6 +26,8 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from gateway.platforms.api_server_store import project_client_message
+
 # _resolve_request_profile result for a /p/<profile>/ prefix this gateway does not serve (-> 404);
 # distinct from None (no prefix / multiplexing off -> default profile).
 _PROFILE_REJECTED = object()
@@ -305,25 +307,6 @@ def _is_compressed_summary_message(message: Any) -> bool:
         return False
     from session_rules.turns import is_compaction_summary_message
     return is_compaction_summary_message(message)
-
-
-def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
-    """Strip compaction scaffolding: standalone handoffs become hidden empty rows (stable
-    ids), merged handoffs keep only the real prior-tail content; inherited tool calls dropped."""
-    from agent.compaction_display import (
-        _COMPACTION_INTERNAL_FIELDS, project_compaction_message_for_display)
-    if (message.get("display_kind") == "hidden"
-            and (message.get("display_metadata") or {}).get("notification_category") == "diagnostic"):
-        # Retain row identity and execution evidence in storage, not in the notification UI.
-        return {k: v for k, v in message.items() if k in {
-            "id", "session_id", "role", "timestamp", "display_kind", "platform_message_id",
-        }} | {"content": ""}
-    projected = project_compaction_message_for_display(message)
-    if projected is None:
-        projected = {k: v for k, v in message.items() if k not in _COMPACTION_INTERNAL_FIELDS}
-        projected["content"] = ""
-        projected["display_kind"] = "hidden"
-    return projected
 
 
 def _auto_truncate_response_history(
@@ -2416,7 +2399,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     @staticmethod
     def _message_response(message: dict[str, Any]) -> dict[str, Any]:
-        message = _project_client_message(message)
+        message = project_client_message(message)
         safe_keys = (
             "id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name",
             "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content",

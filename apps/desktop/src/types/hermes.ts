@@ -845,6 +845,7 @@ export interface SessionMessage {
   reasoning?: null | string
   reasoning_content?: null | string
   reasoning_details?: unknown
+  platform_message_id?: string | null
   display_kind?:
     | 'async_delegation_complete'
     | 'auto_continue'

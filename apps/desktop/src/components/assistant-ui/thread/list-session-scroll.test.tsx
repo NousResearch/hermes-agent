@@ -781,6 +781,12 @@ describe('list session-scroll restore', () => {
     expect(vp.scrollTop).toBe(held)
     act(() => requestScrollToBottom('live', 'submit'))
     await settleScroll()
+    expect(vp.scrollTop).toBe(held)
+
+    // Returning within a line of the current tail makes the next send follow.
+    scrollUp(-(scrollHeightValue - CLIENT_H - held - 36))
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
     expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
     void act(() => vp.dispatchEvent(new Event('scroll')))
 
@@ -795,9 +801,12 @@ describe('list session-scroll restore', () => {
     expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
     void act(() => vp.dispatchEvent(new Event('scroll')))
 
-    scrollUp(36)
-    scrollUp(500)
+    scrollUp(64)
+    scrollUp(436)
+    scrollHeightValue += 2000
+    scrollUp(-480)
     const reading = vp.scrollTop
+    expect(scrollHeightValue - CLIENT_H - reading).toBe(2020)
     act(() => requestScrollToBottom('live', 'submit'))
     await settleScroll()
     expect(vp.scrollTop).toBe(reading)

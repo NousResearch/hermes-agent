@@ -146,6 +146,17 @@ class PlacementProvider(_ProviderBase):
     ) -> PlacementHandle:
         """Atomically reserve and bind a remote target inside ``_ChildRun.seed_workspace()``."""
 
+    def list_named_devices(self) -> tuple[Mapping[str, Any], ...]:
+        """Return enrolled named devices exposed to the main agent via ``device="<id>"``.
+
+        Entries carry ``id``, ``label``, ``summary``, ``allow_cua``, and ``kind`` (default ``"worker"``).
+        """
+        return ()
+
+    def resolve_named_device(self, device_id: str) -> Any | None:
+        """Return a ``DeviceRoute`` for *device_id*, or ``None`` when unknown to this provider."""
+        return None
+
 
 def list_sanitized_ssh_machines() -> tuple[dict[str, str], ...]:
     """Return saved SSH machines opted into ``agentExec`` with only ``id``, ``label``, ``kind``.

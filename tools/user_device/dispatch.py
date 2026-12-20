@@ -13,15 +13,19 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from terminal_backends.lifecycle import cleanup_vm
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
-from tools.builtin.files.state import bind_target_id
+from tools.builtin.files.state import bind_target_id, is_valid_enrolled_target_id, set_task_target
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
-from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
+from tools.terminal_tool import (
+    _qualify_task_key, _resolve_container_alias, clear_session_cwd, record_session_cwd,
+    register_task_env_overrides, resolve_task_overrides,
+)
 from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
 from tools.user_device.binding import (
     bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
@@ -145,6 +149,69 @@ def _ssh_bind_lock_for(env_task: str) -> threading.Lock:
         return lock
 
 
+def _named_device_env_key(device: str, alias: str, epoch: Any) -> str:
+    if (isinstance(epoch, int) and not isinstance(epoch, bool)) or (isinstance(epoch, str) and epoch.strip()):
+        tag = epoch.strip() if isinstance(epoch, str) else epoch
+        return f"named-device:{device}:{alias}:e{tag}"
+    return f"named-device:{device}:{alias}"
+
+
+def _dispatch_named_device(
+    name: str, device: str, route: Any, args: dict, kwargs: dict, tool_call_id: Any,
+    call: Callable[[Any, dict], Any],
+) -> Any:
+    target_id = f"device:{device}"
+    if not is_valid_enrolled_target_id(target_id):
+        return tool_error(f"Invalid device identifier {device!r}.")
+    desc = getattr(route, "descriptor", None)
+    if not isinstance(desc, Mapping) or name not in device_tool_names(desc):
+        return tool_error(f'device="{device}" is not supported for {name}.')
+    if getattr(route, "withdrawn", False):
+        return _failure(f'Remote device "{device}" is disabled right now. Use device="agent".')
+    if not route.connected():
+        return _failure(f'Remote device "{device}" is not connected right now. Use device="agent".')
+    task_id = kwargs.get("task_id")
+    owner = str(task_id or "default")
+    alias = _resolve_container_alias(owner)
+    env_task = _named_device_env_key(device, alias, getattr(route, "epoch", None))
+    _ensure_device_env(route, env_task)
+    set_task_target(_qualify_task_key(env_task), target_id, windows=desc.get("os") == "windows")
+    try:
+        grant, once = _authorize(route, name, args, tool_call_id)
+    except _Refused as refused:
+        return refused.result
+    renewed: list[str] = []
+
+    def reauthorize(cancelled) -> str | None:
+        try:
+            fresh, fresh_once = _authorize(
+                route, name, args, tool_call_id, cancelled=lambda: is_interrupted() or cancelled())
+        except _Refused:
+            return None
+        if fresh_once:
+            renewed.append(fresh)
+        return fresh
+
+    held = CallGrant(grant, reauthorize, route, owner_task_id=task_id)
+    token = current_call.set(held)
+    try:
+        with (
+            bind_process_owner(owner if task_id else None, machine_id=device),
+            bind_target_id(target_id),
+        ):
+            return call(args, {**kwargs, "task_id": env_task})
+    finally:
+        held.active = False
+        current_call.reset(token)
+        job = process_registry.get(held.background_id) if held.background_id else None
+        keep = job is not None and not job.exited
+        for used in ([grant] if once else []) + renewed:
+            if keep:
+                route.grants.keep_for_background(used)
+            else:
+                _release(route, used)
+
+
 def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call: Callable[[Any, dict], Any]) -> Any:
     task_id = kwargs.get("task_id")
     machines = list_agent_machines()
@@ -209,7 +276,15 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     if device in (None, "", "agent"):
         return call(args, kwargs)
     if device != "user":
-        return _dispatch_ssh_machine(name, str(device), args, kwargs, call)
+        target = str(device)
+        cleaned = target.strip()
+        if cleaned not in ("agent", "user") and not any(m["id"] == cleaned for m in list_agent_machines()):
+            from agent.placement_registry import (  # health: allow PLC0415 -- avoids pulling placement registry into tool-dispatch load
+                resolve_registered_named_device,
+            )
+            if (named_route := resolve_registered_named_device(cleaned)) is not None:
+                return _dispatch_named_device(name, cleaned, named_route, args, kwargs, tool_call_id, call)
+        return _dispatch_ssh_machine(name, target, args, kwargs, call)
     route = route_for_task(task_id)
     if route is None or name not in device_tool_names(route.descriptor):
         return tool_error(f"device=\"user\" is not available for {name} in this session: no computer of the user's "

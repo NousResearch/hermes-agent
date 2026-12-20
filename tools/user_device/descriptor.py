@@ -24,6 +24,7 @@ _FINGERPRINT_FIELDS = ("device_id", "os", "os_version", "arch", "hostname", "use
 
 _build_device: contextvars.ContextVar[Optional[Mapping[str, Any]]] = contextvars.ContextVar(
     "user_device_build", default=None)
+_build_placement: contextvars.ContextVar[Any] = contextvars.ContextVar("placement_build", default=None)
 
 
 def device_fingerprint(descriptor: Optional[Mapping[str, Any]]) -> str:
@@ -51,6 +52,24 @@ def user_device_build_scope(descriptor: Optional[Mapping[str, Any]]) -> Iterator
         yield
     finally:
         _build_device.reset(token)
+
+
+@contextlib.contextmanager
+def placement_build_scope(plan: Any) -> Iterator[None]:
+    """Hand a placed child's *plan* to the agent built inside the block, whose first tool build already
+    leaves out ``device`` (:func:`agent_placed_remote`). ``None`` builds an ordinary agent."""
+    token = _build_placement.set(plan)
+    try:
+        yield
+    finally:
+        _build_placement.reset(token)
+
+
+def agent_placed_remote(agent: Any) -> bool:
+    """Whether *agent* runs on a remote target it was placed on, pinned from the build scope on first read."""
+    if (plan := _build_placement.get()) is not None and "_placement_plan" not in getattr(agent, "__dict__", {}):
+        agent._placement_plan = plan
+    return getattr(getattr(agent, "_placement_plan", None), "is_remote", False) is True
 
 
 def agent_host_summary() -> str:

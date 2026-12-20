@@ -17,6 +17,7 @@ from ruamel.yaml.error import YAMLError
 
 from agent.interrupt_compat import _accepts_keyword
 from agent.native_compaction import apply_live_compaction_settings
+from agent.placement_registry import named_devices_fingerprint
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -240,6 +241,9 @@ class GatewaySessionAgentMixin:
         cache_keys = runner._extract_cache_busting_config(ctx.user_config)
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
+        named_fp = named_devices_fingerprint()
+        if named_fp:
+            cache_keys = {**cache_keys, "user_device.named_fingerprint": named_fp}
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
             cache_keys=cache_keys,

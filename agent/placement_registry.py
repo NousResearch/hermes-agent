@@ -202,3 +202,86 @@ def get_provider_for_pin(
         return get_active_provider({**(dict(config) if isinstance(config, Mapping) else {}), "provider": pinned_name},
                                    scope=scope)
     return get_active_provider(config, scope=scope)
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _named_device_providers(*, scope: Optional[str] = None) -> list[PlacementProvider]:
+    providers = _registry.list_providers(scope=scope)
+    if not providers:
+        return []
+    selected = configured_provider(load_placement_config())
+    if selected in _DISABLED_NAMES:
+        return []
+    return [
+        p for p in providers
+        if (not selected or lower_key(p.name) == selected) and _is_available(p)
+    ]
+
+
+def _normalize_named_device(entry: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(entry, Mapping):
+        return None
+    mid = str(entry.get("id") or "").strip()
+    if not mid or _has_control_chars(mid):
+        return None
+    return {
+        "id": mid,
+        "label": " ".join(str(entry.get("label") or mid).split()) or mid,
+        "summary": " ".join(str(entry.get("summary") or "").split()),
+        "allow_cua": bool(entry.get("allow_cua") or entry.get("computer_use")),
+        "kind": str(entry.get("kind") or "worker").strip() or "worker",
+    }
+
+
+def list_registered_named_devices(*, scope: Optional[str] = None) -> tuple[dict[str, Any], ...]:
+    """Return normalized named devices from active registered placement providers, sorted by id."""
+    providers = _named_device_providers(scope=scope)
+    if not providers:
+        return ()
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for provider in providers:
+        try:
+            entries = provider.list_named_devices()
+        except Exception:
+            logger.debug(
+                "placement provider %s.list_named_devices() raised", getattr(provider, "name", "?"), exc_info=True
+            )
+            continue
+        for entry in entries or ():
+            item = _normalize_named_device(entry)
+            if item is not None and item["id"] not in seen:
+                seen.add(item["id"])
+                rows.append(item)
+    rows.sort(key=lambda item: item["id"])
+    return tuple(rows)
+
+
+def resolve_registered_named_device(device_id: str, *, scope: Optional[str] = None) -> Any | None:
+    """Resolve *device_id* to a ``DeviceRoute`` from active registered placement providers."""
+    cleaned = device_id.strip() if isinstance(device_id, str) else ""
+    if not cleaned or _has_control_chars(cleaned):
+        return None
+    for provider in _named_device_providers(scope=scope):
+        try:
+            route = provider.resolve_named_device(cleaned)
+        except Exception:
+            logger.debug(
+                "placement provider %s.resolve_named_device() raised", getattr(provider, "name", "?"), exc_info=True
+            )
+            continue
+        if route is not None:
+            return route
+    return None
+
+
+def named_devices_fingerprint(*, scope: Optional[str] = None) -> str:
+    """Stable digest of registered named devices; ``""`` when none are registered."""
+    devices = list_registered_named_devices(scope=scope)
+    if not devices:
+        return ""
+    encoded = json.dumps(devices, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:16]

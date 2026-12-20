@@ -67,6 +67,7 @@ from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
 )
 from tools.registry import tool_error
+from tools.user_device.descriptor import placement_build_scope
 
 _ROLES = frozenset({"leaf", "orchestrator"})
 
@@ -331,7 +332,7 @@ def _build_child_agent(
 
         child_checkpoint_required = checkpoint_required_from_config()
         child_persistence = _open_child_persistence(child_session_db)
-        with delegated_child_context():
+        with delegated_child_context(), placement_build_scope(placement_plan):
             try:
                 child = AIAgent(
                     **rt, max_iterations=max_iterations, prefill_messages=getattr(parent_agent, "prefill_messages", None),

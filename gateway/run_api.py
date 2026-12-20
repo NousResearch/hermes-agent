@@ -561,14 +561,24 @@ class GatewayRuntimeAPI:
             return await self._serve(scope, receive, send)
         # Every WebSocket (a session, a terminal still resolving its argv, a console), counted from
         # the moment it reaches the gateway until it ends: the s6 dependency-generation restart
-        # (gateway/dependency_generation_exit.py) never runs under one.
+        # (gateway/dependency_generation_exit.py) never runs under one. Long-lived worker sockets
+        # invoke ``hermes.release_live_ws`` once handed off so they do not pin restarts.
         self.runner._live_websockets = getattr(self.runner, '_live_websockets', 0) + 1
+        released = False
+
+        def release_live_ws() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                self.runner._live_websockets -= 1
+
+        scope['hermes.release_live_ws'] = release_live_ws
         try:
             if scope.get('path') != '/api/ws':
                 return await self._serve(scope, receive, send)
             return await self._serve_session_socket(scope, receive, send)
         finally:
-            self.runner._live_websockets -= 1
+            release_live_ws()
 
     async def _serve_session_socket(self, scope, receive, send):
         started = accepted = False
@@ -592,6 +602,72 @@ class GatewayRuntimeAPI:
                              'after its handler had refused it' if started else 'with HTTP 500',
                              type(exc).__name__, exc, exc_info=True)
             raise
+
+    def _redeem_session_ticket(self, ticket: str) -> tuple[dict | None, bool]:
+        try:
+            return self.runner.session_ticket_store.redeem(ticket, profile_id=None, purpose='interactive'), True
+        except PermissionError:
+            try:
+                return self.runner.session_ticket_store.redeem(ticket, profile_id=None, purpose='worker-adoption'), False
+            except PermissionError:
+                return None, False
+
+    async def _serve_device_worker_socket(
+        self, scope, receive, send, ws, state, ticket: str, reason: str, draining_socket: bool,
+    ):
+        from gateway.drain_control import restart_wait_open
+        from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
+        from gateway.session_authorities import async_owner_scope, authority_for_profile_id
+        from hermes_cli.plugin_worker_ws import (
+            build_worker_upgrade, invoke_worker_authorize, resolve_worker_ws_handler, wrap_worker_ws,
+        )
+        from hermes_cli.web_server_boundary import (
+            _WORKER_WS_PROTOCOL_PREFIX, is_direct_loopback_request, ws_client_reason, ws_offered_protocols,
+        )
+
+        if (reason != 'ok' or not is_direct_loopback_request(ws) or ws.headers.getlist('origin')
+                or ws_client_reason(ws, state) is not None):
+            await ws.close(code=4403)
+            return
+        if draining_socket or restart_wait_open(self.runner):
+            await ws.close(code=1013)
+            return
+        try:
+            grant = self.runner.session_ticket_store.redeem(ticket, profile_id=None, purpose='device-worker')
+        except PermissionError:
+            await ws.close(code=4403)
+            return
+        if grant.get('capabilities') != _PURPOSE_CAPABILITIES['device-worker']:
+            await ws.close(code=4403)
+            return
+        authority = authority_for_profile_id(self.runner, grant['profile_id'])
+        if authority is None:
+            await ws.close(code=4403)
+            return
+        scope['hermes.session_authority'] = authority
+        async with async_owner_scope(authority):
+            worker_protocols = [p for p in ws_offered_protocols(ws) if p.startswith(_WORKER_WS_PROTOCOL_PREFIX)]
+            if len(worker_protocols) != 1:
+                await ws.close(code=4403)
+                return
+            entry = await resolve_worker_ws_handler(worker_protocols)
+            if entry is None:
+                await ws.close(code=4401)
+                return
+            principal = await invoke_worker_authorize(
+                entry, build_worker_upgrade(ws, entry.protocol, str(authority.profile_id)),
+            )
+            if principal is None:
+                await ws.close(code=4401)
+                return
+            if self.runner._draining or restart_wait_open(self.runner):
+                await ws.close(code=1013)
+                return
+            wrapped_ws = wrap_worker_ws(scope, receive, send, entry.protocol)
+            release = scope.get('hermes.release_live_ws')
+            if callable(release):
+                release()
+            await entry.handler(wrapped_ws, principal)
 
     async def _serve(self, scope, receive, send):
         descriptor = getattr(self.runner, 'session_runtime_descriptor', None)
@@ -641,11 +717,16 @@ class GatewayRuntimeAPI:
         receive = receive_admitted
         from starlette.websockets import WebSocket
         from hermes_cli.web_server_boundary import (
-            _gateway_ws_ticket_from_subprotocol, ws_client_reason, ws_host_origin_reason,
+            _device_worker_ws_ticket_from_subprotocol, _gateway_ws_ticket_from_subprotocol,
+            ws_client_reason, ws_host_origin_reason,
         )
         state = getattr(self.web_app, 'state', None)
         scope['app'] = self.web_app
         ws = WebSocket(scope, receive, send)
+        worker_ticket, worker_reason = _device_worker_ws_ticket_from_subprotocol(ws)
+        if worker_reason != 'none':
+            return await self._serve_device_worker_socket(
+                scope, receive, send, ws, state, worker_ticket, worker_reason, draining_socket)
         ticket, reason = _gateway_ws_ticket_from_subprotocol(ws)
         # Native grants are loopback-only, so a remote ticket is the Webapp's (the mobile app sends no
         # Origin, #147361). Origin is client-controlled, so this reaches no gate an Origin could not.
@@ -668,19 +749,13 @@ class GatewayRuntimeAPI:
                 or ws.headers.get('origin') or not native_peer):
             await ws.close(code=4403)
             return
-        operator = True
-        try:
-            grant = self.runner.session_ticket_store.redeem(ticket, profile_id=None, purpose='interactive')
-        except PermissionError:
-            operator = False
-            try:
-                grant = self.runner.session_ticket_store.redeem(ticket, profile_id=None, purpose='worker-adoption')
-            except PermissionError:
-                # Browser/OAuth tickets have a separate issuer.
-                if draining_socket:
-                    await ws.close(code=1013)
-                    return
-                return await self.app(scope, receive, send)
+        grant, operator = self._redeem_session_ticket(ticket)
+        if grant is None:
+            # Browser/OAuth tickets have a separate issuer.
+            if draining_socket:
+                await ws.close(code=1013)
+                return
+            return await self.app(scope, receive, send)
         allow_draining = not operator
         # Decided here, at admission, not at the mint: a restart wait that opened after the client's
         # discovery still refuses the machine poller that asked to stay out of it (a Kanban worker),

@@ -53,6 +53,7 @@ HOST_UNSUPPORTED_CTX_METHODS: dict[str, str] = {
     "register_dashboard_auth_provider": "dashboard auth is owned by the launch process, not a profile",
     "register_approval_transport": "approval transports hold the live approval request/response channel",
     "register_placement_provider": "placement handles carry live remote device routes and teardown callbacks",
+    "register_worker_ws_handler": "worker WebSocket handlers receive a live ASGI WebSocket on the launch gateway",
     "post_message": "the returned handle is bound to the gateway's event loop and live adapter",
     "apost_message": "the returned handle is bound to the gateway's event loop and live adapter",
     "fork_session": "the returned handle tracks a fork thread of the live session agent in the Hermes process",

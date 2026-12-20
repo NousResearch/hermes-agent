@@ -77,6 +77,7 @@ class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
     _unload_generation: int
+    _worker_ws_handlers: dict[str, Any]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -340,7 +341,7 @@ class PluginLedgerMixin:
             self._plugin_commands, self._plugin_skills, self._automation_blueprints, self._portable_mcp_servers,
             self._portable_mcp_server_plugins, self._aux_tasks, self._system_prompt_sections, self._approval_transports,
             self._slack_action_handlers, self._predeclared_modules, self._predeclared_tools,
-            self._platform_handler_factories,
+            self._platform_handler_factories, self._worker_ws_handlers,
         ):
             container.clear()
         self._context_engine = None

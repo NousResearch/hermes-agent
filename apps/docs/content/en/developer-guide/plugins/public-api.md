@@ -156,6 +156,8 @@ with a name allows that one name only.
 | `cron.execution_identity` | whole module | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.dashboard_auth` | whole module | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.platform_actions` | whole module | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.plugin_worker_ws` | `WorkerPrincipal` | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.plugin_worker_ws` | `WorkerUpgrade` | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.plugins` | `PluginContext` | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.plugins_ledger` | `PluginRegistration` | PluginContext (hermes_cli/plugins_context.py) |
 | `hermes_cli.plugins_state` | `PluginState` | PluginContext (hermes_cli/plugins_context.py) |

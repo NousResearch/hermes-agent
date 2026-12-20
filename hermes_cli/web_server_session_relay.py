@@ -327,6 +327,51 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     return gateway
 
 
+async def dial_device_worker(
+    home: Path,
+    protocol: str,
+    *,
+    forward_headers: dict[str, str] | None = None,
+    max_size: int = 16 * 1024 * 1024,
+):
+    """Discover the running gateway for ``home`` (never starting one), mint a ``device-worker``
+    ticket (refusing restart wait), and open ``/api/ws`` negotiating ``protocol``."""
+    from websockets.asyncio.client import connect
+
+    from hermes_cli.gateway_client import _session_ticket, gateway_ws_target
+    from hermes_cli.gateway_runtime import attachable, gateway_profile_home
+    from hermes_cli.web_server_boundary import (
+        _DEVICE_WORKER_WS_PROTOCOL,
+        _DEVICE_WORKER_WS_TICKET_PROTOCOL_PREFIX,
+    )
+
+    found = await asyncio.to_thread(_resolve_gateway, home, _dial_left(_SETTLE_S), start=False)
+    if not attachable(found):
+        raise GatewayUnavailable(f"gateway_{found.state}:{found.reason_code or 'not_ready'}", found.detail,
+                                 local=_local_owner(found))
+    try:
+        ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(home), found.endpoint,
+                                         purpose="device-worker", refuse_restart_wait=True)
+    except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
+        raise GatewayUnavailable("ticket_unavailable", type(exc).__name__) from exc
+    url, _ = gateway_ws_target(found.endpoint, ticket)
+    protocols = [_DEVICE_WORKER_WS_PROTOCOL, _DEVICE_WORKER_WS_TICKET_PROTOCOL_PREFIX + ticket, protocol]
+    headers = dict(forward_headers) if forward_headers else None
+    try:
+        gateway = await connect(url, subprotocols=protocols, additional_headers=headers,
+                                open_timeout=max(_dial_left(10.0), 0.5), proxy=None,
+                                max_size=max_size, compression=None,
+                                ping_interval=None, ping_timeout=None)
+    except (OSError, TimeoutError, ValueError) as exc:  # InvalidHandshake is neither: caught below
+        raise GatewayUnavailable("dial_failed", type(exc).__name__) from exc
+    except Exception as exc:  # health: allow BLE001 -- websockets handshake refusals (403, 1013) have no common base
+        raise GatewayUnavailable("dial_refused", type(exc).__name__) from exc
+    if gateway.subprotocol != protocol:
+        await gateway.close()
+        raise GatewayUnavailable("protocol_mismatch")
+    return gateway
+
+
 async def _client_dial(home: Path, subject: str | None):
     """``dial_gateway`` for a client's own socket, answered inside ``_CLIENT_DIAL_S``: each step gets
     the time left, and a dial still running past the grace is cut off as ``dial_timeout`` (closing any
@@ -407,6 +452,29 @@ def fix_up_old_shape(frame: str) -> str:
     else:
         return frame
     return json.dumps({**request, "params": params}, ensure_ascii=False)
+
+
+def _pipe_codec(watch: Any, raw: bool) -> tuple[Any, Any]:
+    if raw:
+        return None, None
+    from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+    return OldPromptWire(), watch
+
+
+def _translate_client_text(text: str, prompts: Any) -> tuple[str | None, str | None]:
+    if prompts is None:
+        return text, None
+    if (data := fix_up_old_shape(text)) is not text:
+        prompts.mark_old()  # this client speaks the old wire: its prompts are translated
+    return prompts.to_gateway(data)
+
+
+def _translate_gateway_frame(data: Any, prompts: Any, watch: Any) -> Any:
+    if prompts is not None and isinstance(data, str) and (data := prompts.to_client(data)) is None:
+        return None
+    if watch is not None and isinstance(data, str):
+        watch.reply(data)
+    return data
 
 
 class SessionRelay:
@@ -602,6 +670,29 @@ class SessionRelay:
         from hermes_cli.web_server_display_relay import relay_display
         await relay_display(self, ws, ticket)
 
+    async def relay_device_worker(self, ws: Any, protocol: str, *, auth_header: str, local: Any = None) -> None:
+        """Accept an authorized worker socket and pipe raw frames to the launch gateway's worker seam."""
+        if local is not None and await self._try_local_fallback(ws, self.home, local):
+            return
+        await ws.accept(subprotocol=protocol)
+        val = ws.headers.get(auth_header)
+        forward = {auth_header: val} if val is not None else None
+        token = _DIAL_DEADLINE.set(time.monotonic() + _CLIENT_DIAL_S)
+        try:
+            gateway = await dial_device_worker(self.home, protocol, forward_headers=forward)
+        except GatewayUnavailable as exc:
+            _log.warning("session relay: worker %s refused: %s", protocol, exc)
+            with contextlib.suppress(Exception):
+                await ws.close(code=CLOSE_GATEWAY_UNAVAILABLE, reason=_reason_text(f"gateway_unavailable: {exc.reason}"))
+            return
+        finally:
+            _DIAL_DEADLINE.reset(token)
+        try:
+            await self._pipe(ws, gateway, None, raw=True)
+        finally:
+            with contextlib.suppress(Exception):  # cancelled mid-pipe (shutdown): never leak the gateway socket
+                await asyncio.shield(gateway.close())
+
     async def _pipe(
         self,
         ws: Any,
@@ -610,11 +701,11 @@ class SessionRelay:
         *,
         early: list[dict] | None = None,
         reader: asyncio.Task | None = None,
+        raw: bool = False,
     ) -> None:
         from websockets.exceptions import ConnectionClosed
 
-        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
-        prompts = OldPromptWire()  # an older client's approval / clarify prompts, both ways
+        prompts, watch = _pipe_codec(watch, raw)
         ws_send_lock = asyncio.Lock()
         pending, reader = reader, None
         backlog = early if early is not None else []
@@ -648,9 +739,7 @@ class SessionRelay:
                     return client_close(msg)
                 data = msg.get("bytes")
                 if (text := msg.get("text")) is not None:
-                    if (data := fix_up_old_shape(text)) is not text:
-                        prompts.mark_old()  # this client speaks the old wire: its prompts are translated
-                    data, reply = prompts.to_gateway(data)
+                    data, reply = _translate_client_text(text, prompts)
                     if reply is not None:
                         try:
                             async with ws_send_lock:
@@ -671,10 +760,8 @@ class SessionRelay:
         async def gateway_to_client() -> tuple[str, int, str]:
             with contextlib.suppress(ConnectionClosed):
                 async for data in gateway:  # not read again until the client took the last frame
-                    if isinstance(data, str) and (data := prompts.to_client(data)) is None:
+                    if (data := _translate_gateway_frame(data, prompts, watch)) is None:
                         continue
-                    if watch is not None and isinstance(data, str):
-                        watch.reply(data)
                     try:
                         async with ws_send_lock:
                             await (ws.send_text(data) if isinstance(data, str) else ws.send_bytes(data))

@@ -666,8 +666,78 @@ def _authority_for_ticket_home(authority, home: str):
     return authority_for_home(getattr(authority, 'runner', None), home)
 
 
+async def _handle_worker_ws(ws: WebSocket, protocols: list[str]) -> None:
+    """Admit, authorize, and dispatch or relay a ``hermes-worker.<plugin>.v<N>`` socket."""
+    from hermes_cli.plugin_worker_ws import (
+        build_worker_upgrade, invoke_worker_authorize, resolve_worker_ws_handler, wrap_worker_ws,
+    )
+    from hermes_cli.web_server_boundary import (
+        _DEVICE_WORKER_WS_TICKET_PROTOCOL_PREFIX,
+        _GATEWAY_WS_TICKET_PROTOCOL_PREFIX,
+        _PLUGIN_WS_TICKET_PROTOCOL_PREFIX,
+        _WORKER_WS_PROTOCOL_PREFIX,
+    )
+    from hermes_cli.web_session_sockets import absent_origin_is_native
+    from hermes_constants import get_hermes_home
+
+    worker_protocols = [p for p in protocols if p.startswith(_WORKER_WS_PROTOCOL_PREFIX)]
+    forbidden_prefixes = (
+        _GATEWAY_WS_TICKET_PROTOCOL_PREFIX,
+        _PLUGIN_WS_TICKET_PROTOCOL_PREFIX,
+        _DEVICE_WORKER_WS_TICKET_PROTOCOL_PREFIX,
+    )
+    if (
+        not _ws_request_is_allowed(ws)
+        or not absent_origin_is_native(ws)
+        or len(worker_protocols) != 1
+        or any(p.startswith(forbidden_prefixes) for p in protocols)
+        or any(key in ws.query_params for key in ("token", "ticket", "internal"))
+        or bool(ws.headers.getlist("x-hermes-gateway-ticket"))
+    ):
+        await ws.close(code=4403)
+        return
+
+    authority = getattr(ws.app.state, "session_authority", None)
+    relay = getattr(ws.app.state, "session_relay", None)
+    profile_home = (
+        str(authority.profile_id)
+        if authority is not None
+        else str(relay.home if relay is not None else get_hermes_home())
+    )
+    async with contextlib.AsyncExitStack() as stack:
+        if authority is not None:
+            from gateway.session_authorities import async_owner_scope
+            await stack.enter_async_context(async_owner_scope(authority))
+        entry = await resolve_worker_ws_handler(worker_protocols)
+        if entry is None:
+            await ws.close(code=4401)
+            return
+        principal = await invoke_worker_authorize(entry, build_worker_upgrade(ws, entry.protocol, profile_home))
+        if principal is None:
+            await ws.close(code=4401)
+            return
+
+        async def run_local() -> None:
+            wrapped_ws = wrap_worker_ws(ws.scope, ws.receive, ws.send, entry.protocol)
+            release = ws.scope.get("hermes.release_live_ws")
+            if callable(release):
+                release()
+            await entry.handler(wrapped_ws, principal)
+
+        if relay is not None:
+            await relay.relay_device_worker(ws, entry.protocol, auth_header=entry.auth_header, local=run_local)
+            return
+        await run_local()
+
+
 @router.websocket("/api/ws")
 async def gateway_ws(ws: WebSocket) -> None:
+    from hermes_cli.web_server_boundary import _WORKER_WS_PROTOCOL_PREFIX, ws_offered_protocols
+
+    protocols = ws_offered_protocols(ws)
+    if any(proto.startswith(_WORKER_WS_PROTOCOL_PREFIX) for proto in protocols):
+        await _handle_worker_ws(ws, protocols)
+        return
     if not await _close_unless_sidecar_allowed(ws, allow_internal=True, socket=GATEWAY_SOCKET):
         return
     relay = getattr(ws.app.state, "session_relay", None)

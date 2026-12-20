@@ -268,12 +268,24 @@ _GATEWAY_WS_PROTOCOL = "hermes-gateway-v1"
 _GATEWAY_WS_TICKET_PROTOCOL_PREFIX = "hermes-gateway-ticket."
 _PLUGIN_WS_PROTOCOL = "hermes-plugin-v1"
 _PLUGIN_WS_TICKET_PROTOCOL_PREFIX = "hermes-plugin-ticket."
+_WORKER_WS_PROTOCOL_PREFIX = "hermes-worker."
+_DEVICE_WORKER_WS_PROTOCOL = "hermes-device-worker-v1"
+_DEVICE_WORKER_WS_TICKET_PROTOCOL_PREFIX = "hermes-device-worker-ticket."
+
+
+def ws_offered_protocols(ws) -> list[str]:
+    """Return every offered ``Sec-WebSocket-Protocol`` token across all header lines."""
+    headers = getattr(ws, "headers", None)
+    if headers is None:
+        return []
+    getlist = getattr(headers, "getlist", None)
+    values = getlist("sec-websocket-protocol") if callable(getlist) else [headers.get("sec-websocket-protocol", "")]
+    return [token.strip() for raw in values if raw for token in str(raw).split(",") if token.strip()]
 
 
 def _ws_subprotocol_ticket(ws, base_protocol: str, ticket_prefix: str) -> tuple[str, str]:
     """Return ``(ticket, reason)`` from an unambiguous ``Sec-WebSocket-Protocol`` set."""
-    raw = str(ws.headers.get("sec-websocket-protocol", "") or "")
-    protocols = [value.strip() for value in raw.split(",") if value.strip()]
+    protocols = ws_offered_protocols(ws)
     ticket_protocols = [value for value in protocols if value.startswith(ticket_prefix)]
     if not ticket_protocols:
         return "", "none"
@@ -291,6 +303,11 @@ def _gateway_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
 def _plugin_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
     """Return ``(ticket, reason)`` from an unambiguous plugin WebSocket protocol set."""
     return _ws_subprotocol_ticket(ws, _PLUGIN_WS_PROTOCOL, _PLUGIN_WS_TICKET_PROTOCOL_PREFIX)
+
+
+def _device_worker_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
+    """Return ``(ticket, reason)`` from an unambiguous device-worker WebSocket protocol set."""
+    return _ws_subprotocol_ticket(ws, _DEVICE_WORKER_WS_PROTOCOL, _DEVICE_WORKER_WS_TICKET_PROTOCOL_PREFIX)
 
 
 def ws_client_reason(ws, state) -> Optional[str]:

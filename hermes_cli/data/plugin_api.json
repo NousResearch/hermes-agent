@@ -151,6 +151,8 @@
         "cron.execution_identity",
         "hermes_cli.dashboard_auth",
         "hermes_cli.platform_actions",
+        "hermes_cli.plugin_worker_ws:WorkerPrincipal",
+        "hermes_cli.plugin_worker_ws:WorkerUpgrade",
         "hermes_cli.plugins:PluginContext",
         "hermes_cli.plugins_ledger:PluginRegistration",
         "hermes_cli.plugins_state:PluginState"

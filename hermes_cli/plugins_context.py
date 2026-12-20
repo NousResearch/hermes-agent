@@ -1301,6 +1301,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     from hermes_cli.plugins_content import register_automation_blueprint, register_skill
     from hermes_cli.plugin_rpc import emit_to_session, register_rpc, request_client
+    from hermes_cli.plugin_worker_ws import register_worker_ws_handler
 
     # -- scoped provider registrars ----------------------------------------------------------------
     # One method per row of plugins_registrars.py's table, which also holds each method's docstring.

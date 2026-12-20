@@ -41789,8 +41789,20 @@
       },
       "SessionControlArgs": {
         "additionalProperties": false,
-        "description": "``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``.",
+        "description": "Goal edits compare the original title before applying text; subgoal indices are 1-based.",
         "properties": {
+          "expected_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Title"
+          },
           "text": {
             "anyOf": [
               {

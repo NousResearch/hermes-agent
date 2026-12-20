@@ -263,6 +263,22 @@ class TestDispatcherBackedMutations:
         cleared = _call(server, "session.control", session_id=sid, action="goal.clear")
         assert cleared["result"]["control"]["goal"] is None
 
+    def test_edit_changes_only_goal_text_and_next_prompt(self, server, session):
+        from hermes_cli.goals import GoalManager
+
+        sid, key, _ = session
+        original = _save_goal(key, subgoals=["Keep this criterion"])
+        text = "Check the deployment\nReport any failures"
+        args = {"text": text, "expected_title": original.goal}
+        edited = _call(server, "session.control", session_id=sid, action="goal.edit", args=args)
+        assert edited["result"]["dispatch"]["type"] == "exec"
+        assert edited["result"]["control"]["goal"]["title"] == text
+        assert _error(_call(server, "session.control", session_id=sid, action="goal.edit", args=args))["code"] == 4004
+        manager = GoalManager(key)
+        original.goal = text
+        assert manager.state == original
+        assert text in manager.next_continuation_prompt()
+
     def test_loop_pause_resume_stop_mutate_real_persisted_state(self, server, session):
         sid, key, _ = session
         _save_loop(key)

@@ -1344,6 +1344,21 @@ class GoalManager:
         )
         return self._save()
 
+    def edit(self, text: str, *, expected_title: str) -> GoalState:
+        """Edit the current objective without restarting the round or replacing a concurrent update."""
+        state = self._require_goal()
+        if state.status not in ("active", "paused") or state.goal != expected_title:
+            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
+        if not text.strip():
+            raise ValueError("goal text is empty")
+        with self.unless_replaced():
+            state.goal = text.strip()
+            self._save()
+        if self.superseded:
+            self.refresh()
+            raise RuntimeError("Goal changed while saving. Try again.")
+        return state
+
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
         """Attach or replace the completion contract on the active goal."""
         if self._state is None:

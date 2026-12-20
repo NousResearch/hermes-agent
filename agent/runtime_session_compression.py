@@ -9,6 +9,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+from agent.conversation_compression_archive import compaction_storage_message
+
 
 def _handoff_rows(messages):
     """Project live compaction dicts onto the owner's closed handoff fields.
@@ -125,14 +127,17 @@ class RuntimeSessionCompressionMixin:
         # A carried message names an exact durable original (its _row_id) to rewind rather than
         # archive (#118900); the owner resolves identities against its own store. Held-row
         # coverage travels the same way: the owner proves it inside the commit transaction.
-        carried = [dict(m) for m in carried_messages or [] if isinstance(m, dict)]
-        unresolved = None if unresolved_held is None else [dict(m) for m in unresolved_held if isinstance(m, dict)]
+        carried = [compaction_storage_message(m) for m in carried_messages or [] if isinstance(m, dict)]
+        unresolved = None if unresolved_held is None else [
+            compaction_storage_message(m) for m in unresolved_held if isinstance(m, dict)]
         # The lease-less staleness fence (#124102): the owner re-verifies the caller's held rows
         # inside its commit transaction. The projection keeps the closed handoff fields plus the
         # persistence marker the CAS compare reads; anything else stays worker-local.
         cas = None if held_for_cas is None else [
-            _held_cas_row(m) for m in held_for_cas if isinstance(m, dict) and m.get('_db_persisted')]
-        payload = dict(messages=_handoff_rows(compacted_messages),
+            _held_cas_row(compaction_storage_message(m))
+            for m in held_for_cas if isinstance(m, dict) and m.get('_db_persisted')]
+        payload = dict(
+            messages=_handoff_rows([compaction_storage_message(m) for m in compacted_messages]),
             model_config_patch=model_config_patch, watermark=watermark, lock_holder=lock_holder,
             tail_count=tail_count, carried_messages=carried, covered_ids=covered_ids,
             unresolved_held=unresolved, held_for_cas=cas)

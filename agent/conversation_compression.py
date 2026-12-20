@@ -41,7 +41,8 @@ from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
 from agent.conversation_compression_scaffolding import (
-    _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
+    _merge_anchor_into_user_message, _message_text, _replace_message_content,
+    _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
     strip_stale_todo_snapshot_from_merge_prefix,
 )
@@ -2153,12 +2154,6 @@ def _compressed_has_busy_steer(messages: list) -> bool:
     )
 
 
-def _replace_message_content(message: dict, content: Any) -> None:
-    """Rewrite message content without allowing an old API sidecar to replay."""
-    from session_rules.turn_spans import rewrite_user_content
-    rewrite_user_content(message, content)  # also keeps a merged row's constituent layout when it still holds
-
-
 # Compaction re-injects the todo list verbatim but prunes skills to markers, so
 # couple them: tell the model to reload pruned skills BEFORE acting on tasks.
 # Lives after TODO_INJECTION_HEADER so it strips with the snapshot next time.
@@ -2189,30 +2184,6 @@ def _pruned_skill_reload_notice(compressed: list) -> str:
         f"them first: {calls}. After reloading, re-check that each pending "
         "task is still justified — findings recorded before the boundary may have invalidated it."
     )
-
-
-def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
-    """Fold the human anchor into an existing user-role scaffolding turn.
-    Used only when any insertion would create consecutive user turns. Anchor text leads, scaffolding follows,
-    and synthetic flags are cleared."""
-    anchor_content = anchor.get("content")
-    target_content = target.get("content")
-    if isinstance(anchor_content, list) or isinstance(target_content, list):
-
-        def _parts(content: Any) -> list:
-            return list(content) if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]
-
-        _replace_message_content(target, _parts(anchor_content) + _parts(target_content))
-    else:
-        merged = f"{anchor_content or ''}\n\n{target_content or ''}".strip()
-        _replace_message_content(target, merged)
-    for flag in _SYNTHETIC_USER_FLAGS:
-        target.pop(flag, None)
-    # The anchor's text leads the composite, so the fold keeps the anchor's uid and records the
-    # scaffolding turn's (merge witness).
-    from session_rules.turns import record_absorbed_message
-
-    record_absorbed_message(target, anchor, dropped_leads=True)
 
 
 CompressedUserTurnOutcome = Literal[

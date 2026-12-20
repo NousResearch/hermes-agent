@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from agent.conversation_compression_archive import GATEWAY_TIMESTAMP_RENDERING
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
 from session_rules.turns import HOOK_WAKE_PREFIX
@@ -53,6 +54,38 @@ def is_user_role_scaffolding(message: dict) -> bool:
         return True
     text = _message_text(message).strip()
     return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
+
+
+def _replace_message_content(message: dict, content: Any) -> None:
+    """Rewrite message content without allowing an old API sidecar to replay."""
+    from session_rules.turn_spans import rewrite_user_content
+    rewrite_user_content(message, content)  # also keeps a merged row's constituent layout when it still holds
+
+
+def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
+    """Fold the human anchor into an existing user-role scaffolding turn.
+    Used only when any insertion would create consecutive user turns. Anchor text leads, scaffolding follows,
+    and synthetic flags are cleared."""
+    anchor_content = anchor.get("content")
+    target_content = target.get("content")
+    if isinstance(anchor_content, list) or isinstance(target_content, list):
+
+        def _parts(content: Any) -> list:
+            return list(content) if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]
+
+        _replace_message_content(target, _parts(anchor_content) + _parts(target_content))
+    else:
+        merged = f"{anchor_content or ''}\n\n{target_content or ''}".strip()
+        _replace_message_content(target, merged)
+        if GATEWAY_TIMESTAMP_RENDERING in anchor:
+            target[GATEWAY_TIMESTAMP_RENDERING] = anchor[GATEWAY_TIMESTAMP_RENDERING]
+    for flag in _SYNTHETIC_USER_FLAGS:
+        target.pop(flag, None)
+    # The anchor's text leads the composite, so the fold keeps the anchor's uid and records the
+    # scaffolding turn's (merge witness).
+    from session_rules.turns import record_absorbed_message
+
+    record_absorbed_message(target, anchor, dropped_leads=True)
 
 
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such

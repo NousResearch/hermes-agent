@@ -29,7 +29,9 @@ Every failed request stays in the results file with its reason, including
 malformed replies (tool arguments that are not an object, non-string content
 or tool-call fields, odd stream chunks)
 and streams that close before `finish_reason` or `[DONE]`: those are failed
-rows, never a pass and never a lost run.
+rows, never a pass and never a lost run. The one exception is a statistics
+trailer after the answer has finished: a `{"choices": [], "usage": {...}}` (or
+`timings`) chunk is skipped, not counted as malformed.
 
 ## Guard rails
 
@@ -62,7 +64,9 @@ rows, never a pass and never a lost run.
   request on both it and the baseline succeeded with positive first-token and
   total times, its warm first-token median is at least 10% faster, peak memory
   was measured for every request and is not higher, and every server reported a
-  context window equal to `context_tokens` for the selected model. Context is
+  context window equal to `context_tokens` for the selected model on every
+  server instance (each restarted process is probed after its cold request).
+  Context is
   read only from direct fields: llama.cpp `/props` `default_generation_settings.n_ctx`
   when its `model_alias` or `model_path` file name equals `model_id`, or the
   matching `/models` entry's `context_length` / `max_model_len`. Conflicting
@@ -75,10 +79,14 @@ Without `restart_argv`, only each server's first request is labelled `cold`
 (`cold_kind: first_request`); the rest of that pass is `warmup` and counts
 toward neither median, and `runs.cold` must be 1. Restart the servers yourself
 first for a true cold start. With `restart_argv`, the harness runs it before
-every cold request and waits for `/models` to answer (`cold_kind: restarted`).
+every cold request and waits until `server_pid_file` names a new live process,
+the previous process is gone, and `/models` answers (`cold_kind: restarted`);
+after the last restart it runs one `warmup` pass over every case, so warm rounds
+start from the same state as without restarts.
 `restart_argv` is a **short-lived restart command** (an argv list): it must
 relaunch the server in the background, write the new PID to
-`server_pid_file`, and exit. It must not run the server in the foreground. The
+`server_pid_file` (required with `restart_argv`), and exit. It must not run
+the server in the foreground. The
 command and the readiness wait share one `--timeout` budget.
 
 ## Usage

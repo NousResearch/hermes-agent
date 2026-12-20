@@ -45,7 +45,7 @@ import psutil
 
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -186,9 +186,9 @@ def validate_spec(spec: dict) -> None:
         argv = backend.get("restart_argv")
         if argv is not None and not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
             errors.append(f"{name}: 'restart_argv' must be a non-empty list of strings")
-        if argv and backend.get("server_pid") and not backend.get("server_pid_file"):
-            errors.append(f"{name}: 'restart_argv' replaces the process, so give 'server_pid_file' instead of a "
-                          "fixed 'server_pid'")
+        if argv and not _nonempty_str(backend.get("server_pid_file")):
+            errors.append(f"{name}: 'restart_argv' replaces the process, so give 'server_pid_file' (not a fixed "
+                          "'server_pid'); it proves each restart started a new process")
         view = _backend_view(spec, backend)
         errors.extend(_check_required(view, name))
         views.append((name, view))
@@ -334,8 +334,13 @@ class IncompleteStream(ValueError):
     """The server closed the stream before signalling completion."""
 
 
+def _is_stats_trailer(chunk: Any, choices: Any) -> bool:
+    """An OpenAI-style ``{"choices": [], "usage": {...}}`` (or llama.cpp ``timings``) chunk."""
+    return choices == [] and any(isinstance(chunk.get(k), dict) for k in ("usage", "timings"))
+
+
 def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
-    ttft, text, calls, done = None, [], {}, False
+    ttft, text, calls, done, finished = None, [], {}, False, False
     for raw in resp:
         line = raw.decode("utf-8", "replace").strip()
         if not line.startswith("data:"):
@@ -346,6 +351,8 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
             break
         chunk = json.loads(data)
         choices = chunk.get("choices") if isinstance(chunk, dict) else None
+        if finished and _is_stats_trailer(chunk, choices):
+            continue  # usage/timings sent after the answer finished: not part of the answer
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise ValueError(f"malformed stream chunk: {data[:200]}")
         delta = choices[0].get("delta") or {}
@@ -372,7 +379,7 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
         if ttft is None and (content or tool_calls):
             ttft = time.perf_counter() - started
         if choices[0].get("finish_reason"):
-            done = True
+            done = finished = True
     if not done:
         raise IncompleteStream("stream ended before a finish_reason or [DONE]")
     return ttft, "".join(text), calls
@@ -441,25 +448,38 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
     return row
 
 
+def _alive(pid: int | None) -> bool:
+    try:
+        return pid is not None and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except (psutil.Error, OSError):
+        return False
+
+
 def _restart(backend: dict, timeout: float) -> str:
-    """Run the backend's short-lived restart command, then wait until /models answers.
+    """Run the backend's short-lived restart command, then wait for a new server process to answer.
 
     ``restart_argv`` must exit once the server has been (re)launched in the background; the
-    command and the readiness wait share one ``timeout`` budget.
+    command and the readiness wait share one ``timeout`` budget. Ready means ``server_pid_file``
+    names a live process other than the one before the restart, that old process is gone, and
+    ``/models`` answers: an early-returning command can never pass the old warm server off as cold.
     """
     argv = backend.get("restart_argv")
     if not argv:
         return "first_request"
     deadline = time.monotonic() + timeout
+    old_pid = _current_pid(backend)
     subprocess.run(argv, check=True, timeout=timeout, stdin=subprocess.DEVNULL)
     models = backend["base_url"].rstrip("/") + "/models"
     while (left := deadline - time.monotonic()) > 0:
-        try:
-            with _open(models, min(2.0, left)):
-                return "restarted"
-        except (http.client.HTTPException, OSError):
-            time.sleep(0.2)
-    raise TimeoutError(f"{backend['name']} did not come back after restart")
+        new_pid = _current_pid(backend)
+        if new_pid != old_pid and _alive(new_pid) and not _alive(old_pid):
+            try:
+                with _open(models, min(2.0, left)):
+                    return "restarted"
+            except (http.client.HTTPException, OSError):
+                pass
+        time.sleep(0.2)
+    raise TimeoutError(f"{backend['name']} did not come back as a new process after restart")
 
 
 def _positive_int(value: Any) -> int | None:
@@ -525,8 +545,8 @@ def expected_matrix(manifest: dict, cold_kind: str) -> list[list]:
     cases, runs = manifest["cases"], manifest["runs"]
     if cold_kind == "first_request":
         cells = [["cold" if i == 0 else "warmup", c, 0] for i, c in enumerate(cases)]
-    else:
-        cells = [["cold", c, r] for r in range(runs["cold"]) for c in cases]
+    else:  # every cold request on a fresh process, then one warm-up pass on the last one
+        cells = [["cold", c, r] for r in range(runs["cold"]) for c in cases] + [["warmup", c, 0] for c in cases]
     return sorted(cells + [["warm", c, r] for r in range(runs["warm"]) for c in cases])
 
 
@@ -535,13 +555,16 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
     cases = [parse_case(c, i) for i, c in enumerate(spec["cases"])]
     images = load_images(cases, spec_dir)
     restarts = bool(spec["backends"][0].get("restart_argv"))
-    rows, context = [], {}
+    rows: list[dict] = []
+    context: dict[str, list[int | None]] = {}
     for backend in spec["backends"]:
+        readings = context[backend["name"]] = []
         if not restarts:
             # Only the very first request to a server that has not been hit yet is cold;
             # the rest of that pass is warm-up and counts towards neither median.
             rows.extend(measure(spec, backend, case, images, "cold" if i == 0 else "warmup", timeout)
                         for i, case in enumerate(cases))
+            readings.append(probe_context(backend, timeout))
             continue
         for rep in range(spec["runs"]["cold"]):
             for case in cases:  # restart before every request labelled cold
@@ -549,10 +572,12 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
                     _restart(backend, timeout)
                 except (OSError, subprocess.SubprocessError, TimeoutError, InvalidComparison) as exc:
                     rows.append(_row(backend, case, "cold", rep, f"restart failed: {exc}"))
+                    readings.append(None)  # an instance that never came up has no verified context
                     continue
                 rows.append(measure(spec, backend, case, images, "cold", timeout, rep))
-    for backend in spec["backends"]:
-        context[backend["name"]] = probe_context(backend, timeout)
+                readings.append(probe_context(backend, timeout))  # every instance, not just the last
+        # The last instance serves the warm rounds: warm every case on it once, as without restarts.
+        rows.extend(measure(spec, backend, case, images, "warmup", timeout) for case in cases)
     # Warm rounds alternate backends so slow drift (thermal, background load) hits each side.
     # Rotate the starting backend each round so no side always runs first.
     for rep in range(spec["runs"]["warm"]):
@@ -568,7 +593,7 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
         "manifest": {"cases": [c.id for c in cases], "runs": {"cold": spec["runs"]["cold"], "warm": spec["runs"]["warm"]}},
         "backends": [{"name": b["name"], "model_id": b["model_id"], "definition": backend_definition(spec, b),
                       "cold_kind": "restarted" if restarts else "first_request",
-                      "context_tokens_reported": context.get(b["name"])}
+                      "context_tokens_reported": context[b["name"]]}
                      for b in spec["backends"]],
         "baseline": spec.get("baseline") or spec["backends"][0]["name"],
         "rows": rows,
@@ -594,10 +619,18 @@ def validate_results(results: Any) -> None:
         names = [b["name"] for b in results["backends"]]
         if results["baseline"] not in names or any(not b.get("definition") for b in results["backends"]):
             raise InvalidComparison("results lack a baseline or backend definitions")
+        kinds = {b["cold_kind"] for b in results["backends"]}
+        if len(kinds) != 1 or not kinds <= {"first_request", "restarted"}:
+            raise InvalidComparison(f"backends used different or unknown cold protocols: {sorted(map(str, kinds))}")
+        manifest = results["manifest"]
+        instances = 1 if kinds == {"first_request"} else manifest["runs"]["cold"] * len(manifest["cases"])
         for backend in results["backends"]:
             got = sorted([r["phase"], r["case"], r["rep"]] for r in results["rows"] if r["backend"] == backend["name"])
-            if got != expected_matrix(results["manifest"], backend["cold_kind"]):
+            if got != expected_matrix(manifest, backend["cold_kind"]):
                 raise InvalidComparison(f"{backend['name']}: samples do not match the run manifest")
+            readings = backend["context_tokens_reported"]
+            if not isinstance(readings, list) or len(readings) != instances:
+                raise InvalidComparison(f"{backend['name']}: needs one context reading per server instance")
         if any(r["backend"] not in names for r in results["rows"]):
             raise InvalidComparison("results contain rows for an undeclared backend")
     except (KeyError, TypeError) as exc:
@@ -687,7 +720,8 @@ def verdict(results: dict, summary: dict) -> dict:
         winners.append(name)
     want = (results.get("matched") or {}).get("settings", {}).get("context_tokens")
     reported = {b.get("name"): b.get("context_tokens_reported") for b in results.get("backends") or []}
-    if not want or set(reported) != set(summary) or any(v != want for v in reported.values()):
+    if not want or set(reported) != set(summary) or any(
+            not isinstance(v, list) or not v or any(x != want for x in v) for v in reported.values()):
         notes.append(f"context window not verified as {want} on every backend (reported: {reported}); "
                      "no candidate can clear the bar")
         winners = []
@@ -727,7 +761,8 @@ def main(argv: list[str] | None = None) -> int:
         spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
         validate_spec(spec)
         if args.cmd == "plan" or not args.run:
-            per_backend = len(spec["cases"]) * (int(spec["runs"]["cold"]) + int(spec["runs"]["warm"]))
+            warmup = 1 if spec["backends"][0].get("restart_argv") else 0  # restarted: one warm-up pass
+            per_backend = len(spec["cases"]) * (int(spec["runs"]["cold"]) + warmup + int(spec["runs"]["warm"]))
             print(json.dumps({"valid": True, "sent": 0, "backends": [b["name"] for b in spec["backends"]],
                               "requests_per_backend": per_backend,
                               "note": "nothing sent; pass 'run --run' to measure"}, indent=2))

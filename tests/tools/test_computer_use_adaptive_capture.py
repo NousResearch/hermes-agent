@@ -93,7 +93,7 @@ ON = {"capture_after_adaptive": True}      # the flag is opt-in (default off)
 
 
 def _run(calls, monkeypatch, config=None):
-    import approval.gate as gate
+    from approval import gate
     monkeypatch.setattr(gate, "is_approved", lambda key, pattern="": True)
     monkeypatch.setattr(gate, "_yolo_active", lambda: True)
 
@@ -130,19 +130,19 @@ class TestAdaptiveModeSelection:
         assert _q(outs[0])["mode"] == "ax"
 
     def test_set_value_followup_reads_elements_only(self, monkeypatch):
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "set_value", "element": 1, "value": "x", "capture_after": True},
         ], monkeypatch, config=ON)
         assert b.log == ["ax"]
 
     def test_click_followup_keeps_the_default(self, monkeypatch):
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "click", "element": 1, "capture_after": True},
         ], monkeypatch, config=ON)
         assert b.log == ["som"]                     # deny-by-default: the current behavior unchanged
 
     def test_scroll_key_and_drag_followups_keep_the_default(self, monkeypatch):
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "scroll", "direction": "down", "capture_after": True},
             {"action": "key", "keys": "ctrl-s", "capture_after": True},
             {"action": "drag", "from_element": 1, "to_element": 2, "capture_after": True},
@@ -162,13 +162,13 @@ class TestAdaptiveModeSelection:
             assert cu_tool._capture_after_mode(action=None) == "vision"
 
     def test_the_flag_is_off_by_default(self, monkeypatch):
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "type", "text": "hello", "capture_after": True},
         ], monkeypatch)                             # NO config: the opt-in default is off
         assert b.log == ["som"]
 
     def test_adaptive_off_respects_a_mode_override(self, monkeypatch):
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "click", "element": 1, "capture_after": True},
         ], monkeypatch, config={"capture_after_adaptive": False, "capture_after_mode": "vision"})
         assert b.log == ["vision"]
@@ -178,24 +178,24 @@ class TestAdaptiveModeSelection:
         NON-DEFAULT capture_after_mode wins for EVERY action, the text actions included — the
         adaptive table fills in only while the configured mode is the default. The per-call form
         (an F4b per-call override) wins the same way when that merge lands."""
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "type", "text": "hi", "capture_after": True},
         ], monkeypatch, config={**ON, "capture_after_mode": "vision"})
         assert b.log == ["vision"]
 
     def test_a_bad_adaptive_value_parses_to_off(self, monkeypatch):
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "type", "text": "hello", "capture_after": True},
         ], monkeypatch, config={"capture_after_adaptive": "garbage"})
         assert b.log == ["som"]
 
     def test_the_real_boolean_contract(self, monkeypatch):
         """Only a literal True enables the limb — integers and truthy strings stay off."""
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "type", "text": "hello", "capture_after": True},
         ], monkeypatch, config={"capture_after_adaptive": 1})
         assert b.log == ["som"]
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "type", "text": "hello", "capture_after": True},
         ], monkeypatch, config={"capture_after_adaptive": "true"})
         assert b.log == ["som"]
@@ -203,13 +203,13 @@ class TestAdaptiveModeSelection:
     def test_a_config_load_failure_falls_back_to_uniform_som(self, monkeypatch):
         import hermes_cli.config as hcfg
         b = _ModeLoggingBackend()
-        import approval.gate as gate
+        from approval import gate
         monkeypatch.setattr(gate, "is_approved", lambda key, pattern="": True)
         monkeypatch.setattr(gate, "_yolo_active", lambda: True)
         sid = f"n3-{uuid.uuid4().hex}"
         with patch.object(cu_tool, "_new_backend", lambda mode: b), \
              patch.object(hcfg, "load_config", lambda: (_ for _ in ()).throw(RuntimeError("cfg boom"))):
-            out = cu_tool.handle_computer_use(
+            cu_tool.handle_computer_use(
                 {"action": "type", "text": "x", "capture_after": True}, session_id=sid)
         assert b.log == ["som"]                     # the documented fallback: uniform som
 
@@ -222,7 +222,7 @@ class TestAdaptiveModeSelection:
 
 class TestAdaptiveFollowupShape:
     def test_the_ax_followup_carries_elements_and_the_action_payload(self, monkeypatch):
-        outs, b = _run([
+        outs, _b = _run([
             {"action": "type", "text": "hello", "capture_after": True},
         ], monkeypatch, config=ON)
         payload = _q(outs[0])
@@ -237,7 +237,7 @@ class TestAdaptiveFollowupShape:
         ax_with_png = CaptureResult(mode="ax", width=100, height=100, png_b64=_PNG,
                                      elements=[_el(1, "AXTextField", "v")], app=None)
         b.capture = lambda mode="som", app=None, **kw: (b.log.append(mode) or ax_with_png)
-        import approval.gate as gate
+        from approval import gate
         monkeypatch.setattr(gate, "is_approved", lambda key, pattern="": True)
         monkeypatch.setattr(gate, "_yolo_active", lambda: True)
         sid = f"n3-{uuid.uuid4().hex}"
@@ -259,7 +259,7 @@ class TestAdaptiveFollowupShape:
         ax_many = CaptureResult(mode="ax", width=0, height=0, png_b64="",
                                 elements=many, app=None)
         b.capture = lambda mode="som", app=None, **kw: (b.log.append(mode) or ax_many)
-        import approval.gate as gate
+        from approval import gate
         monkeypatch.setattr(gate, "is_approved", lambda key, pattern="": True)
         monkeypatch.setattr(gate, "_yolo_active", lambda: True)
         import hermes_cli.config as hcfg
@@ -313,7 +313,7 @@ class TestAdaptiveFollowupShape:
     def test_the_mode_choice_is_stateless(self, monkeypatch):
         """No cross-call state: the mode derives from res.action alone — mixed actions in one
         session each get their own mode, in either order."""
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "click", "element": 1, "capture_after": True},
             {"action": "type", "text": "x", "capture_after": True},
             {"action": "click", "element": 1, "capture_after": True},
@@ -325,7 +325,7 @@ class TestAdaptiveFollowupShape:
 class TestAdaptiveSurface:
     def test_the_explicit_capture_mode_is_untouched(self, monkeypatch):
         """The model's explicit capture mode parameter is NOT adapted — only follow-ups are."""
-        outs, b = _run([
+        _outs, b = _run([
             {"action": "type", "text": "hello", "capture_after": True},
             {"action": "capture", "mode": "vision"},
         ], monkeypatch, config=ON)
@@ -350,8 +350,12 @@ class TestAdaptiveSurface:
         enum = _PROPERTIES["action"]["enum"]
         assert "type" in enum and "set_value" in enum and "capture" in enum
 
-    def test_the_setting_is_registered_in_config_defaults(self):
+    def test_the_setting_defaults_off_via_the_tool_fallback(self):
         from hermes_cli.config_defaults import DEFAULT_CONFIG
         cu = DEFAULT_CONFIG.get("computer_use") or {}
         assert cu.get("capture_after_mode") == "som"
-        assert cu.get("capture_after_adaptive") is False     # opt-in, registered beside the mode
+        # capture_after_adaptive is intentionally NOT registered in
+        # config_defaults (the FILE_LINES cap on that file is at its limit):
+        # tools/computer_use/tool.py supplies the opt-in default itself via
+        # `cfg.get("capture_after_adaptive", False) is True`.
+        assert "capture_after_adaptive" not in cu

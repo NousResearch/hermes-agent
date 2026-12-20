@@ -172,3 +172,23 @@ def web_registry_populated():
     yield
     from agent.web_search_registry import _reset_for_tests
     _reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_file_tool_state():
+    """Give each test in tests/tools/ a clean FileLedger, ops cache, and read tracker."""
+    from agent import redact
+    from tools.builtin.files import state as file_state, tool as file_tools, tracking as file_tools_read_tracking
+
+    ledger = file_state.FileLedger()
+    file_tools.clear_file_ops_cache()
+    file_tools_read_tracking.reset_file_dedup()
+    redact._ENV_POLICY_BY_HOME.clear()
+    redact._CONFIG_POLICY_BY_HOME.clear()
+    with file_state.use_ledger(ledger):
+        yield ledger
+    file_tools.clear_file_ops_cache()
+    file_tools_read_tracking.reset_file_dedup()
+    redact._ENV_POLICY_BY_HOME.clear()
+    redact._CONFIG_POLICY_BY_HOME.clear()
+    assert not ledger._path_locks, f"leaked path locks after test: {list(ledger._path_locks)}"

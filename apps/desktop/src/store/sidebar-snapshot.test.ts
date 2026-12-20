@@ -2,7 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { readKey, writeKey } from '@/lib/storage'
+import { onPersistenceEvent, readKey, writeKey } from '@/lib/storage'
 import { $sessions, $sessionsLoading, mergeSessionPage, setConnection, setSessions, setSessionsLoading } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -435,5 +435,260 @@ describe('sidebar snapshot sign-out', () => {
     expect(readKey(workScope)).toBeNull()
     expect(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)).toBeNull()
     expect(readSidebarSnapshot(localScope)).toBeNull()
+  })
+})
+
+describe('sidebar snapshot write deduplication', () => {
+  it.each([false, true])('repairs a failed index write before eviction (reload: %s)', reload => {
+    const originalSetItem = window.localStorage.setItem
+    const rows = [row('a')]
+
+    window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+      if (key === `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      }
+
+      return originalSetItem.call(this, key, value)
+    }
+
+    try {
+      saveSidebarSnapshot(localScope, rows)
+    } finally {
+      window.localStorage.setItem = originalSetItem
+    }
+
+    expect(readSidebarSnapshot(localScope)).toHaveLength(1)
+
+    if (reload) {
+      _resetSidebarSnapshotForTests()
+      expect(hydrateSidebarSnapshot(localScope)).toBe(1)
+    }
+
+    saveSidebarSnapshot(localScope, rows)
+
+    for (let i = 0; i < SIDEBAR_SNAPSHOT_MAX_SCOPES; i += 1) {
+      saveSidebarSnapshot(sidebarSnapshotScopeKey('local', `other-${i}`), rows)
+    }
+
+    expect(readSidebarSnapshot(localScope)).toBeNull()
+  })
+
+  it('skips rewriting localStorage and the scope index when rows are unchanged', () => {
+    const writes: string[] = []
+    const unsubscribe = onPersistenceEvent(event => {
+      if (event.op === 'write') {
+        writes.push(event.key)
+      }
+    })
+
+    try {
+      const initial = [row('a', { last_active: 2_000, title: 'Alpha' }), row('b', { last_active: 1_000, title: 'Beta' })]
+
+      markSidebarSnapshotLive(localScope, initial)
+      expect(writes).toEqual([localScope, `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`])
+
+      writes.length = 0
+      // Periodic refresh returning identical rows (even in different input order) writes nothing.
+      markSidebarSnapshotLive(localScope, [
+        row('b', { last_active: 1_000, title: 'Beta' }),
+        row('a', { last_active: 2_000, title: 'Alpha' })
+      ])
+      expect(writes).toEqual([])
+
+      // Cold hydration seeds the dedup cache so an identical first live refresh also skips rewriting.
+      _resetSidebarSnapshotForTests()
+      setSessions([])
+      expect(hydrateSidebarSnapshot(localScope)).toBe(2)
+      writes.length = 0
+      markSidebarSnapshotLive(localScope, initial)
+      expect(writes).toEqual([])
+
+      // A real metadata change persists again.
+      markSidebarSnapshotLive(localScope, [
+        row('a', { last_active: 3_000, title: 'Alpha updated' }),
+        row('b', { last_active: 1_000, title: 'Beta' })
+      ])
+      expect(writes).toEqual([localScope, `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`])
+
+      // A cross-window storage event clears the scope's dedup entry so the next save writes.
+      writes.length = 0
+      window.dispatchEvent(new StorageEvent('storage', { key: localScope, newValue: null }))
+      saveSidebarSnapshot(localScope, [
+        row('a', { last_active: 3_000, title: 'Alpha updated' }),
+        row('b', { last_active: 1_000, title: 'Beta' })
+      ])
+      expect(writes).toEqual([localScope, `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('keeps a scope that is in use but unchanged ahead of scopes used less recently', () => {
+    vi.useFakeTimers()
+
+    try {
+      const others = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES }, (_, index) =>
+        sidebarSnapshotScopeKey('local', `other-${index}`)
+      )
+      const rows = [row('a', { last_active: 2_000, title: 'Alpha' })]
+
+      vi.setSystemTime(1_000)
+      saveSidebarSnapshot(localScope, rows)
+
+      for (const [index, scope] of others.entries()) {
+        // The open scope refreshes with the same rows, then another scope is saved.
+        vi.setSystemTime(2_000 + index * 10)
+        saveSidebarSnapshot(localScope, rows)
+        vi.setSystemTime(2_005 + index * 10)
+        saveSidebarSnapshot(scope, [row(`x${index}`, { last_active: 1_000, title: `X${index}` })])
+      }
+
+      expect(readSidebarSnapshot(localScope)?.map(session => session.id)).toEqual(['a'])
+      expect(readSidebarSnapshot(others[0])).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries saving identical rows after a failed localStorage write', () => {
+    const originalSetItem = window.localStorage.setItem
+    let failOnce = true
+
+    window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+      if (failOnce && key === localScope) {
+        failOnce = false
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      }
+
+      return originalSetItem.call(this, key, value)
+    }
+
+    try {
+      const rows = [row('a', { last_active: 2_000, title: 'Alpha' })]
+
+      saveSidebarSnapshot(localScope, rows)
+      expect(readKey(localScope)).toBeNull()
+
+      // Next refresh with identical rows must retry and succeed once storage is writable again.
+      saveSidebarSnapshot(localScope, rows)
+      expect(readSidebarSnapshot(localScope)?.map(session => session.id)).toEqual(['a'])
+    } finally {
+      window.localStorage.setItem = originalSetItem
+    }
+  })
+
+  it('evicts the oldest cached scope and retries when saving a new scope hits storage quota', () => {
+    const scopes = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES + 1 }, (_, i) =>
+      sidebarSnapshotScopeKey('local', `p-${i}`)
+    )
+    const nowSpy = vi.spyOn(Date, 'now')
+    const originalSetItem = window.localStorage.setItem
+    const originalRemoveItem = window.localStorage.removeItem
+
+    try {
+      // Fill storage up to the cap with 8 scopes.
+      for (let i = 0; i < SIDEBAR_SNAPSHOT_MAX_SCOPES; i += 1) {
+        nowSpy.mockReturnValue(1_000 + i * 100)
+        saveSidebarSnapshot(scopes[i]!, [row(`r-${i}`)])
+      }
+
+      // Simulate full storage: writing the 9th scope throws until at least one older scope is evicted.
+      let freed = false
+
+      window.localStorage.removeItem = function mockedRemoveItem(key: string) {
+        if (key === scopes[0]) {
+          freed = true
+        }
+
+        return originalRemoveItem.call(this, key)
+      }
+      window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+        if (key === scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES] && !freed) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError')
+        }
+
+        return originalSetItem.call(this, key, value)
+      }
+
+      nowSpy.mockReturnValue(9_000)
+      saveSidebarSnapshot(scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES]!, [row('r-new')])
+
+      expect(readKey(scopes[0]!)).toBeNull()
+      expect(readSidebarSnapshot(scopes[SIDEBAR_SNAPSHOT_MAX_SCOPES]!)?.map(session => session.id)).toEqual(['r-new'])
+    } finally {
+      nowSpy.mockRestore()
+      window.localStorage.setItem = originalSetItem
+      window.localStorage.removeItem = originalRemoveItem
+    }
+  })
+
+  it('repairs an identical refresh after another window drops the scope from the index', () => {
+    const nowSpy = vi.spyOn(Date, 'now')
+    const indexKey = `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`
+    const rows = [row('a')]
+    const otherScopes = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES - 1 }, (_, index) =>
+      sidebarSnapshotScopeKey('local', `other-${index}`)
+    )
+
+    try {
+      nowSpy.mockReturnValue(1_000)
+      saveSidebarSnapshot(localScope, rows)
+
+      // A second window saved its own scopes from a stale index and replaced the
+      // shared index without localScope. Its page write landed, so this window's
+      // page key never changes — only the index does.
+      for (const [index, scope] of otherScopes.entries()) {
+        nowSpy.mockReturnValue(2_000 + index)
+        writeKey(scope, JSON.stringify({ v: 1, savedAt: 2_000 + index, rows: [row(`other-${index}`)] }))
+      }
+      writeKey(
+        indexKey,
+        JSON.stringify(otherScopes.map((scope, index) => ({ key: scope, at: 2_000 + index })))
+      )
+      for (const scope of [...otherScopes, indexKey]) {
+        window.dispatchEvent(new StorageEvent('storage', { key: scope }))
+      }
+
+      const writes: string[] = []
+      const unsubscribe = onPersistenceEvent(event => {
+        if (event.op === 'write') {
+          writes.push(event.key)
+        }
+      })
+
+      try {
+        nowSpy.mockReturnValue(1_500)
+        // Identical rows must still rewrite the page and its index entry, because
+        // the page is no longer reachable from eviction.
+        saveSidebarSnapshot(localScope, rows)
+      } finally {
+        unsubscribe()
+      }
+
+      expect(writes).toEqual([localScope, indexKey])
+      expect(JSON.parse(readKey(indexKey)!).map((entry: { key: string }) => entry.key)).toContain(localScope)
+
+      // Filling the index from here must evict the restored entry, not leave a ninth page behind.
+      for (let i = 0; i < SIDEBAR_SNAPSHOT_MAX_SCOPES; i += 1) {
+        nowSpy.mockReturnValue(3_000 + i)
+        saveSidebarSnapshot(sidebarSnapshotScopeKey('local', `fresh-${i}`), rows)
+      }
+
+      const storedKeys: string[] = []
+
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i)
+
+        if (key?.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`) && key !== indexKey) {
+          storedKeys.push(key)
+        }
+      }
+
+      expect(readSidebarSnapshot(localScope)).toBeNull()
+      expect(storedKeys).toHaveLength(SIDEBAR_SNAPSHOT_MAX_SCOPES)
+      expect(JSON.parse(readKey(indexKey)!)).toHaveLength(SIDEBAR_SNAPSHOT_MAX_SCOPES)
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })

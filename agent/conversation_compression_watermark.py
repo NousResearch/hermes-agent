@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from session_rules.turns import _loaded_view_content
+
 logger = logging.getLogger("agent.conversation_compression")
 
 
@@ -130,13 +132,18 @@ def held_history_predates_commit(
             if m.get(_DB_PERSISTED_MARKER) and isinstance(m.get("message_uid"), str) and m["message_uid"]}
     if persistence is None or not (exact or uids):
         return False
+    # A summary merged into a tail row keeps that row's uid (with a fresh row id), so a held uid names the
+    # live summary only when the held copy also carries the summary's text, stored or as a load returns it.
+    held = {m["message_uid"]: m.get("content") for m in rows if m.get("message_uid") in uids}
+
     try:
         archived = bool(exact) and not exact <= set(persistence.messages.active_message_ids(session_id))
         transcript = persistence.messages.read_transcript(session_id)
         archived = archived or not uids <= {row.message_uid for row in transcript if row.message_uid}
         if not archived:
             return False
-        return any(row.compressed_summary and row.id not in named and row.message_uid not in uids
+        return any(row.compressed_summary and row.id not in named
+                   and held.get(row.message_uid) not in (row.content, _loaded_view_content(row.role, row.content))
                    for row in transcript)
     except PersistenceError as exc:
         logger.warning("held-history check for session %s failed (%s); skipping this compression cycle",

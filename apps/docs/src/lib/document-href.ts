@@ -2,8 +2,7 @@ import { localizedHref, splitLocalePath, type Locale } from './urls.ts';
 
 export type FragmentTranslations = Record<string, Record<string, string | null>>;
 
-/** Translate only verified section pairs; null retains the exact English target.
- * Unknown fragments remain untouched so the export validator still rejects them. */
+/** Translate only verified section pairs; null retains the exact English target. */
 export function documentHref(href: string, locale: Locale, pathname: string, translations: FragmentTranslations): string {
   const localized = localizedHref(href, locale);
   if (locale !== 'zh-Hans' || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return localized;

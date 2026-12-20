@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import type { CatalogEntry } from './catalog-data'
@@ -46,5 +46,19 @@ describe('featured slider', () => {
     expect(many.querySelectorAll('[aria-roledescription=slide]')).toHaveLength(3)
     expect(many.querySelectorAll('.catalog-featured-dot')).toHaveLength(3)
     expect(many.querySelectorAll('[aria-roledescription=slide]:not([inert])')).toHaveLength(1)
+  })
+})
+
+describe('Show more', () => {
+  // The only way past a shelf's first rows. As muted inline text with no box (the `text` variant) it
+  // read as a caption on the page background and went unnoticed; it is a soft-fill button now.
+  it('reads as a button, not muted inline text', () => {
+    const official = Array.from({ length: 60 }, (_, i) => entry(`p${i}`, 'tools', 'official'))
+
+    renderDiscovery(official, false)
+
+    const more = screen.getByRole('button', { name: 'Show more' })
+
+    expect(more.getAttribute('data-variant')).toBe('secondary')
   })
 })

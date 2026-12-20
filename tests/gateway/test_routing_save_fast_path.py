@@ -228,31 +228,6 @@ class TestPeerRecordConsistency:
 
 
 class TestGenerationOrdering:
-    def test_upsert_skipped_when_newer_full_snapshot_persisted(
-        self, tmp_path, monkeypatch
-    ):
-        """A full snapshot taken after our serialize point must win.
-
-        Its copy of the key is same-or-newer, so writing ours would
-        regress it. Simulated by advancing _persisted_routing_generation
-        past the generation captured at serialize time.
-        """
-        store = _make_store(tmp_path, monkeypatch)
-        entry = store.get_or_create_session(_source())
-
-        calls = []
-        monkeypatch.setattr(
-            store._routing_persistence.routing,
-            "upsert_routing_entry",
-            lambda *a, **k: calls.append((a, k)),
-        )
-        store._persisted_routing_generation = store._routing_generation + 1
-
-        store._save_entry(entry.session_key)
-
-        assert calls == []
-        store.close_all_db_handles()
-
     def test_restart_rebind_after_skipped_idempotent_write(
         self, tmp_path, monkeypatch
     ):
@@ -270,7 +245,7 @@ class TestGenerationOrdering:
             "upsert_routing_entry",
             lambda *a, **k: calls.append(a),
         )
-        store._persisted_routing_generation = store._routing_generation + 1
+        store._state.persisted_routing_generation = store._state.routing_generation + 1
         store._save_entry(entry.session_key)
         assert calls == []  # the idempotent write was skipped
         store.close_all_db_handles()
@@ -356,8 +331,8 @@ class TestDelayedWriteOrdering:
         store = _make_store(tmp_path, monkeypatch)
         entry = store.get_or_create_session(_source())
 
-        gate = _GatedSaveLock(store._save_lock)
-        store._save_lock = gate
+        gate = _GatedSaveLock(store._state.save_lock)
+        store._state.save_lock = gate
         older = threading.Thread(
             target=store.update_session,
             args=(entry.session_key,),
@@ -424,8 +399,8 @@ class TestDelayedWriteOrdering:
         monkeypatch.setattr(
             store._routing_persistence.routing, "upsert_routing_entry", counting_saver
         )
-        gate = _GatedSaveLock(store._save_lock)
-        store._save_lock = gate
+        gate = _GatedSaveLock(store._state.save_lock)
+        store._state.save_lock = gate
         older = threading.Thread(
             target=store.update_session,
             args=(entry.session_key,),

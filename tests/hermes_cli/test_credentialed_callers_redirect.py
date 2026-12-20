@@ -70,7 +70,9 @@ def _a2a_peer(base):
 
 def _voice_live(base, monkeypatch):
     from speech.voice import live as voice_live
-    monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("sk-secret", base))
+    monkeypatch.setattr(voice_live, "_chatgpt_sign_in", lambda _read_only: None)
+    monkeypatch.setattr(voice_live, "_api_key",
+                        lambda live: voice_live.LiveCredential("sk-secret", base, "api_key", voice_live.SOURCE_API_KEY))
     monkeypatch.setattr(voice_live, "_live_section", lambda voice=None: {})
     voice_live.create_webrtc_session("v=0")
 

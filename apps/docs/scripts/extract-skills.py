@@ -18,11 +18,13 @@ contains pre-baked JSON dumps, we read those (preserves behaviour from before
 the unified index existed).
 """
 
+import argparse
 import json
 import os
 import sys
 from collections import Counter
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
+from pathlib import Path
 
 # Repo root = four levels up from apps/docs/scripts/.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -33,17 +35,12 @@ LOCAL_SKILL_DIRS = [
     ("skills", "built-in"),
     ("optional-skills", "optional"),
 ]
-UNIFIED_INDEX_PATH = os.path.join(REPO_ROOT, "apps", "docs", "public", "api", "skills-index.json")
+DEFAULT_OUTPUT_DIR = Path(REPO_ROOT) / "apps/docs/public/api"
+UNIFIED_INDEX_PATH = DEFAULT_OUTPUT_DIR / "skills-index.json"
 LEGACY_INDEX_CACHE_DIR = os.path.join(REPO_ROOT, "skills", "index-cache")
-# Output to public/api/ so the file is CDN-served at /docs/api/skills.json
-# rather than bundled into the page's JS chunk. At 50k+ skills the
-# bundled payload was ~26 MB; lazy-fetch keeps the initial page load
-# fast and shrinks the JS chunk back to a few hundred KB.
-OUTPUT = os.path.join(REPO_ROOT, "apps", "docs", "public", "api", "skills.json")
 # Curated artwork ships in apps/docs/public/img/catalog/, which the docs site serves
 # from its own host under the /docs base path; one place to change if it moves.
 CATALOG_ART_URL = "https://hermes-agent.nousresearch.com/docs/img/catalog/"
-META_OUTPUT = os.path.join(REPO_ROOT, "apps", "docs", "public", "api", "skills-meta.json")
 
 CATEGORY_LABELS = {
     "apple": "Apple",
@@ -370,7 +367,7 @@ def _label_for_github_identifier(identifier: str) -> str:
     return "GitHub"
 
 
-def extract_unified_index_skills():
+def extract_unified_index_skills(index_path=None):
     """Read apps/docs/public/api/skills-index.json — the canonical multi-source index.
 
     Returns ``(skills, meta)`` where ``meta`` carries the index's
@@ -379,11 +376,12 @@ def extract_unified_index_skills():
     index file is absent or malformed (caller falls back to the legacy
     cache).
     """
-    if not os.path.isfile(UNIFIED_INDEX_PATH):
+    index_path = index_path or UNIFIED_INDEX_PATH
+    if not os.path.isfile(index_path):
         return None, None
 
     try:
-        with open(UNIFIED_INDEX_PATH, encoding="utf-8") as f:
+        with open(index_path, encoding="utf-8") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError) as e:
         print(f"[extract-skills] Failed to read unified index: {e}")
@@ -649,10 +647,11 @@ def _consolidate_small_categories(skills: list) -> list:
     return skills
 
 
-def main():
+def main(output_dir: Path = DEFAULT_OUTPUT_DIR):
     local = extract_local_skills()
 
-    unified, index_meta = extract_unified_index_skills()
+    index_path = output_dir / "skills-index.json"
+    unified, index_meta = extract_unified_index_skills(index_path)
     if unified is not None:
         external = unified
         external_source = "unified index"
@@ -662,7 +661,7 @@ def main():
         index_meta = None
         print(
             f"[extract-skills] WARNING: unified index not found at "
-            f"{UNIFIED_INDEX_PATH}; falling back to {external_source}. "
+            f"{index_path}; falling back to {external_source}. "
             f"Run `python3 scripts/build_skills_index.py` to refresh."
         )
 
@@ -676,8 +675,9 @@ def main():
         s["name"],
     ))
 
-    os.makedirs(os.path.dirname(OUTPUT), exist_ok=True)
-    with open(OUTPUT, "w", encoding="utf-8") as f:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output = output_dir / "skills.json"
+    with open(output, "w", encoding="utf-8") as f:
         # Minified — file is served over the wire, not read by humans.
         # At 50k+ skills the indented version was ~30% larger.
         json.dump(all_skills, f, separators=(",", ":"), ensure_ascii=False)
@@ -695,10 +695,10 @@ def main():
     }
     if index_meta:
         meta.update(index_meta)
-    with open(META_OUTPUT, "w", encoding="utf-8") as f:
+    with open(output_dir / "skills-meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, separators=(",", ":"), ensure_ascii=False)
 
-    print(f"Extracted {len(all_skills)} skills to {OUTPUT}")
+    print(f"Extracted {len(all_skills)} skills to {output}")
     print(f"  {len(local)} local ({sum(1 for s in local if s['source'] == 'built-in')} built-in, "
           f"{sum(1 for s in local if s['source'] == 'optional')} optional)")
     print(f"  {len(external)} from {external_source}")
@@ -711,4 +711,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    main(parser.parse_args().output_dir)

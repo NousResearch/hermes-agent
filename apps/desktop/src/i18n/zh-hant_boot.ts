@@ -6,6 +6,8 @@ import { zhHantUpdateWait } from './zh-hant_update_wait'
 export const zhHantBoot = {
   boot: {
     ready: 'Hermes Desktop 已就緒',
+    loadingDesktopHeadline: '正在載入桌面應用程式…',
+    loadingSubtitle: '代理程式就緒後即可在此開啟。這可能需要一點時間。',
     desktopBootFailedWithMessage: message => `桌面啟動失敗：${message}`,
     steps: {
       connectingGateway: '正在連線桌面閘道',
@@ -18,6 +20,7 @@ export const zhHantBoot = {
     // Webapp 的啟動文字：瀏覽器分頁不稱作桌面應用程式（lib/boot-copy）。
     webapp: {
       ready: 'Hermes 已就緒',
+      loadingHeadline: '正在載入網頁應用程式…',
       steps: {
         startingConnection: '正在啟動連線',
         startingHermes: '正在啟動 Hermes…'
@@ -370,7 +373,33 @@ export const zhHantBoot = {
     docs: provider => `${provider} 文件`,
     setupSlowTitle: '設定花費的時間比平常久。',
     setupSlowBody: 'Hermes 仍在背景中啟動。',
-    continueWithoutSetup: '略過設定並繼續'
+    continueWithoutSetup: '略過設定並繼續',
+    cliSignIn: {
+      intro: '瀏覽器會開啟登入頁面。在那裡確認後，其餘的交給 Hermes。',
+      runYourself: '習慣使用終端機？自己執行指令',
+      starting: '正在開啟登入頁面…',
+      opened: '登入頁面已在瀏覽器中開啟。在那裡確認後會自動完成。如果頁面顯示的是代碼，請貼到下面。',
+      startButton: '開啟登入頁面',
+      rowSubtitle: '在瀏覽器中登入',
+      codeLabel: '登入頁面上的代碼',
+      codePlaceholder: '貼上代碼',
+      reopen: '重新開啟登入頁面',
+      waiting: '正在等待你在瀏覽器中完成…',
+      accountAddedTitle: '已新增帳戶',
+      signedInAgainTitle: '已登入',
+      accountAdded: provider => `已新增另一個 ${provider} 帳號。某個帳號達到方案上限時，Hermes 會切換到下一個。`,
+      signedInAgain: provider => `${provider} 帳號已重新登入。`,
+      accountsTitle: '帳號',
+      accountsIntro: 'Hermes 一次使用一個帳號，達到方案上限時切換到下一個。',
+      addAccount: provider => `新增另一個 ${provider} 帳號`,
+      stateActive: '使用中',
+      stateReady: '就緒',
+      stateSignedOut: '已登出',
+      stateRateLimited: time => `已達方案上限 · ${time} 恢復`,
+      signInAgain: '重新登入',
+      remove: label => `移除 ${label}`,
+      removeDetail: 'Hermes 將停止使用此帳戶，並刪除它在這台電腦上的登入資訊。帳戶本身不受影響。'
+    }
   }
 } satisfies Pick<
   TranslationOverrides,

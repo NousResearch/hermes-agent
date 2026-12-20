@@ -28,6 +28,14 @@ const TRANSIENT = [
   // A truncated transfer (install.sh's pinned uv archive served short).
   'curl: (18) transfer closed with 21474836 bytes remaining to read',
   'Invoke-WebRequest : The remote server returned an error: (618).',
+  // A macOS runner whose network went away (rc.2-v1.0.2): a connect that never completes, from
+  // curl (install.sh's pinned uv), Python's urllib (the PM's downloads) and uv.
+  "curl: (28) Failed to connect to releases.astral.sh port 443 after 225015 ms: Couldn't connect to server",
+  'TimeoutError: [Errno 60] Operation timed out',
+  'network request failed (<urlopen error timed out>); giving up',
+  'Caused by: error sending request for url (https://files.pythonhosted.org/packages/x.whl)',
+  // An HTTP/2 stream cut mid-body (the Windows acceptance download).
+  'Invoke-WebRequest : The response ended prematurely, with at least 52428800 additional bytes expected.',
 ]
 
 // Lines from deterministic canary failures: a retry only doubles the time to the same red.
@@ -37,6 +45,11 @@ const DETERMINISTIC = [
   'connect ECONNREFUSED 127.0.0.1:41923',
   'AssertionError: plugin dirs with no discovered profile: [\'google\']',
   'Error: node 22.23.4 violates >=26',
+  // The same shapes against the leg's own loopback backend are product failures.
+  "curl: (7) Failed to connect to 127.0.0.1 port 41923 after 0 ms: Couldn't connect to server",
+  'curl: (28) Operation timed out after 2001 milliseconds with 0 bytes received',
+  'error sending request for url (http://127.0.0.1:8642/v1/chat/completions)',
+  'TimeoutError: page.waitForSelector: Timeout 30000ms exceeded.',
 ]
 
 test('failure text names a transient fault only when a fresh request could pass', () => {

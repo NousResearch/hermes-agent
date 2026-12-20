@@ -62,6 +62,7 @@ from scripts.releases.downloads_page import (
     _link,
     _page,
     _table,
+    channel_windows_appinstaller_key,
     commit_claim_rows,
     filter_names_for_version,
     parse_assets,
@@ -345,7 +346,8 @@ def write_channel_page(tag: str, assets_by_app: dict, base_url: str,
                        *, repo: str = DEFAULT_REPO, smoke_results: dict | None = None,
                        windows_autoupdate_verified: bool = False) -> str | None:
     """Publish releases/<channel>/index.html for the tag's own channel."""
-    key = r2.channel_page_key_for(r2.channel_for_tag(tag))
+    channel = r2.channel_for_tag(tag)
+    key = r2.channel_page_key_for(channel)
     if not supersedes(existing_page(key), tag):
         print(f"::warning::{key} already describes a newer release; leaving it unchanged")
         return None
@@ -358,6 +360,8 @@ def write_channel_page(tag: str, assets_by_app: dict, base_url: str,
             repo=repo,
             smoke_results=smoke_results,
             windows_autoupdate_verified=windows_autoupdate_verified,
+            windows_appinstaller_key=channel_windows_appinstaller_key(channel, assets_by_app),
+            channel_page=True,
         ),
         base_url,
     )

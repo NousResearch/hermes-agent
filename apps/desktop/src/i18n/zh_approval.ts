@@ -34,12 +34,13 @@ export const zhApproval: Partial<ApprovalCopy> = {
     alwaysDescription: '该网站将加入此档案的允许网站。Hermes 在任何对话中都不会再询问。'
   },
   device: {
-    title: '在你的电脑上运行？',
-    allowOnce: '允许一次',
-    allowSession: '在此对话中允许',
-    deny: '拒绝',
     badge: '你的电脑',
     badgeHint: '此操作在你的电脑上运行，而不是在智能体的机器上。',
-    sendFailed: '无法发送你的回答'
+    askTitle: (agent, machine) => `允许 ${machine} 上的 ${agent} 使用这台电脑吗？`,
+    askBody:
+      '它可以在这里运行命令、编辑文件和使用应用，仍需经过你平常的命令审批。选择“不允许”会为该智能体关闭此功能；之后可在它的页面重新开启。',
+    allow: '允许',
+    deny: '不允许',
+    askFailed: '无法保存你的选择'
   }
 }

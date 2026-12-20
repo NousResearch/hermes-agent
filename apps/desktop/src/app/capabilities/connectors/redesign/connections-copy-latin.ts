@@ -26,6 +26,14 @@ export const fr: ConnectionsCopy = {
     waiting: 'En attente de connexion'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Agenda, Drive et le reste de votre compte Google.'
+    },
+    'model-providers': {
+      name: 'Fournisseurs de modèles',
+      subtitle: 'Connectez-vous à un abonnement IA et utilisez ses modèles dans Hermes.'
+    },
     'customers-growth': {
       name: 'Clients et croissance',
       subtitle: 'Marketing, ventes et assistance.'
@@ -60,9 +68,16 @@ export const fr: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Comptes qui cessent de fonctionner : ${names}.`,
     body: name => `${name} cessera de fonctionner dans la conversation jusqu’à ce que vous le reconnectiez.`,
     cancel: 'Annuler',
+    chooseOne: 'Supprimer un seul compte',
+    changed: 'Les comptes ont changé depuis l’ouverture. Vérifiez la liste, puis confirmez à nouveau.',
+    loading: 'Chargement des comptes que cette déconnexion concerne…',
+    unavailable: app => `Impossible de charger les comptes ${app} : rien n’a été déconnecté.`,
     confirm: 'Déconnecter',
+    keeps: name =>
+      `La déconnexion ne supprime rien dans Hermes : les conversations et fichiers qui ont déjà utilisé ${name} restent jusqu’à ce que vous les supprimiez. Pour vérifier que ${name} ne liste plus Hermes, consultez les paramètres de sécurité de votre compte ${name}.`,
     title: name => `Déconnecter ${name} ?`
   },
   errors: {
@@ -111,6 +126,14 @@ export const fr: ConnectionsCopy = {
     subtitle: 'Les applis et outils que Hermes peut utiliser pour vous.',
     title: 'Connexions'
   },
+  provider: {
+    account: name => `Compte ${name}`,
+    chooseMainModel: 'Choisir le modèle principal',
+    descriptions: { chatgpt: 'Utilisez les modèles de votre forfait ChatGPT Plus ou Pro' },
+    disconnectBody: name => `Cela déconnecte tous les comptes ${name} enregistrés pour cet agent sur cette machine, et leurs modèles quittent le sélecteur de modèle. Les agents qui partagent la connexion ${name} de cet agent la perdent aussi. Vous pouvez vous reconnecter à tout moment.`,
+    models: 'Modèles',
+    modelsBody: name => `Les modèles ${name} sont dans le sélecteur de modèle. Choisissez-en un pour n’importe quel chat, ou faites-en votre modèle principal.`
+  },
   removeAccount: {
     body: name => `${name} sera retiré de cette connexion. L’appli reste connectée avec vos autres comptes.`,
     cancel: 'Annuler',
@@ -132,13 +155,14 @@ export const fr: ConnectionsCopy = {
     addAnotherAccount: '+ Ajouter un autre compte',
     availableLocalSubtitle: 'Désactivé, cet agent ne voit plus les outils du serveur. Il reste installé et configuré.',
     availableLocalTitle: 'Disponible pour cet agent',
-    availableSubtitle: "Désactivé, les agents connectés à ce compte ne voient plus les outils de l'app. Le compte reste connecté.",
-    availableToAgents: 'Disponible pour les agents',
+    availableSubtitle: "Désactivé, cet agent ne voit plus et n'utilise plus les outils de l'app. Le compte reste connecté et les autres agents le gardent.",
+    availableToAgents: 'Disponible pour cet agent',
     cancelConnection: 'Annuler la connexion',
     changeAfterConnect: 'Vous pourrez les modifier après la connexion.',
     close: 'Fermer',
     connected: 'Connectée',
     connectedOn: date => `Connecté le ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Impossible de déconnecter ${app}. Vérifiez votre connexion et `,
     facetDescriptions: {
       destructive: 'Suppression définitive',
@@ -170,6 +194,8 @@ export const fr: ConnectionsCopy = {
     waitingFor: app => `En attente de ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'Abonnements IA',
     'ai-media-presentations': 'IA, médias et présentations',
     'automation-ai-apis': 'Automatisation, IA et API',
     'bi-search-warehouses': 'BI, recherche et entrepôts',
@@ -228,7 +254,7 @@ export const fr: ConnectionsCopy = {
     off: 'Désactivé',
     on: 'Activé',
     pageSummary: (on, total, app) =>
-      `${on} outils sur ${total} activés. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
+      `${on} outil${on > 1 ? 's' : ''} sur ${total} activé${on > 1 ? 's' : ''}. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
     pageTitle: app => `Outils ${app}`,
     permissionChipLabel: 'Autorisation',
     searchAppTools: app => `Rechercher dans les outils ${app}`,
@@ -270,6 +296,14 @@ export const de: ConnectionsCopy = {
     waiting: 'Warten auf Anmeldung'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Kalender, Drive und der Rest deines Google-Kontos.'
+    },
+    'model-providers': {
+      name: 'Modellanbieter',
+      subtitle: 'Melde dich bei einem KI-Abo an und nutze seine Modelle in Hermes.'
+    },
     'customers-growth': {
       name: 'Kunden & Wachstum',
       subtitle: 'Marketing, Vertrieb und Support.'
@@ -304,9 +338,16 @@ export const de: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Konten, die nicht mehr funktionieren: ${names}.`,
     body: name => `${name} funktioniert nicht mehr im Chat, bis du es erneut verbindest.`,
     cancel: 'Abbrechen',
+    chooseOne: 'Stattdessen ein Konto entfernen',
+    changed: 'Die Konten haben sich seit dem Öffnen geändert. Prüfe die Liste und bestätige erneut.',
+    loading: 'Konten, die getrennt werden, werden geladen…',
+    unavailable: app => `Die ${app}-Konten konnten nicht geladen werden, daher wurde nichts getrennt.`,
     confirm: 'Trennen',
+    keeps: name =>
+      `Trennen löscht nichts in Hermes: Chats und Dateien, die ${name} bereits genutzt haben, bleiben, bis du sie löschst. Ob ${name} Hermes nicht mehr auflistet, siehst du in den Sicherheitseinstellungen deines ${name}-Kontos.`,
     title: name => `${name} trennen?`
   },
   errors: {
@@ -355,6 +396,14 @@ export const de: ConnectionsCopy = {
     subtitle: 'Apps und Werkzeuge, die Hermes für dich nutzen kann.',
     title: 'Verbindungen'
   },
+  provider: {
+    account: name => `${name}-Konto`,
+    chooseMainModel: 'Hauptmodell wählen',
+    descriptions: { chatgpt: 'Nutze die Modelle deines ChatGPT-Plus- oder -Pro-Plans' },
+    disconnectBody: name => `Das meldet alle ${name}-Konten ab, die für diesen Agenten auf diesem Rechner gespeichert sind, und ihre Modelle verschwinden aus der Modellauswahl. Agenten, die die ${name}-Anmeldung dieses Agenten mitnutzen, verlieren sie ebenfalls. Du kannst dich jederzeit wieder verbinden.`,
+    models: 'Modelle',
+    modelsBody: name => `${name}-Modelle stehen in der Modellauswahl. Wähle eines für jeden Chat oder mach es zu deinem Hauptmodell.`
+  },
   removeAccount: {
     body: name => `${name} wird aus dieser Verbindung entfernt. Die App bleibt mit deinen anderen Konten verbunden.`,
     cancel: 'Abbrechen',
@@ -376,13 +425,14 @@ export const de: ConnectionsCopy = {
     addAnotherAccount: '+ Weiteres Konto hinzufügen',
     availableLocalSubtitle: 'Wenn aus, sieht dieser Agent die Tools des Servers nicht mehr. Er bleibt installiert und konfiguriert.',
     availableLocalTitle: 'Für diesen Agenten verfügbar',
-    availableSubtitle: 'Wenn aus, sehen Agenten mit diesem Konto die Tools der App nicht mehr. Das Konto bleibt verbunden.',
-    availableToAgents: 'Für Agenten verfügbar',
+    availableSubtitle: 'Wenn aus, sieht und nutzt dieser Agent die Tools der App nicht mehr. Das Konto bleibt verbunden, andere Agenten behalten es.',
+    availableToAgents: 'Für diesen Agenten verfügbar',
     cancelConnection: 'Verbindung abbrechen',
     changeAfterConnect: 'Du kannst dies nach dem Verbinden ändern.',
     close: 'Schließen',
     connected: 'Verbunden',
     connectedOn: date => `Verbunden am ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Verbindung zu ${app} konnte nicht getrennt werden. Prüfe deine Verbindung und `,
     facetDescriptions: {
       destructive: 'Endgültig löschen',
@@ -416,6 +466,8 @@ export const de: ConnectionsCopy = {
     waitingFor: app => `Warten auf ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'KI-Abos',
     'ai-media-presentations': 'KI, Medien & Präsentationen',
     'automation-ai-apis': 'Automatisierung, KI & APIs',
     'bi-search-warehouses': 'BI, Suche & Data Warehouses',
@@ -474,7 +526,7 @@ export const de: ConnectionsCopy = {
     off: 'Aus',
     on: 'An',
     pageSummary: (on, total, app) =>
-      `${on} von ${total} Werkzeugen an. Änderungen gelten für jeden Agenten, der ${app} nutzt.`,
+      `${on} von ${total} ${total === 1 ? 'Werkzeug' : 'Werkzeugen'} an. Änderungen gelten für jeden Agenten, der ${app} nutzt.`,
     pageTitle: app => `${app}-Werkzeuge`,
     permissionChipLabel: 'Berechtigung',
     searchAppTools: app => `${app}-Werkzeuge durchsuchen`,
@@ -516,6 +568,14 @@ export const es: ConnectionsCopy = {
     waiting: 'Esperando el inicio de sesión'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Calendar, Drive y el resto de tu cuenta de Google.'
+    },
+    'model-providers': {
+      name: 'Proveedores de modelos',
+      subtitle: 'Inicia sesión en una suscripción de IA y usa sus modelos en Hermes.'
+    },
     'customers-growth': {
       name: 'Clientes y crecimiento',
       subtitle: 'Marketing, ventas y soporte.'
@@ -550,9 +610,16 @@ export const es: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Cuentas que dejarán de funcionar: ${names}.`,
     body: name => `${name} dejará de funcionar en el chat hasta que la vuelvas a conectar.`,
     cancel: 'Cancelar',
+    chooseOne: 'Quitar solo una cuenta',
+    changed: 'Las cuentas cambiaron desde que abriste esto. Revisa la lista y vuelve a confirmar.',
+    loading: 'Cargando las cuentas que se desconectarán…',
+    unavailable: app => `No se pudieron cargar las cuentas de ${app}, así que no se desconectó nada.`,
     confirm: 'Desconectar',
+    keeps: name =>
+      `Desconectar no borra nada en Hermes: los chats y archivos que ya usaron ${name} se quedan hasta que los borres. Para comprobar que ${name} ya no muestra Hermes, revisa la configuración de seguridad de tu cuenta de ${name}.`,
     title: name => `¿Desconectar ${name}?`
   },
   errors: {
@@ -601,6 +668,14 @@ export const es: ConnectionsCopy = {
     subtitle: 'Las apps y herramientas que Hermes puede usar por ti.',
     title: 'Conexiones'
   },
+  provider: {
+    account: name => `Cuenta de ${name}`,
+    chooseMainModel: 'Elegir modelo principal',
+    descriptions: { chatgpt: 'Usa los modelos de tu plan ChatGPT Plus o Pro' },
+    disconnectBody: name => `Esto cierra la sesión de todas las cuentas de ${name} guardadas para este agente en esta máquina, y sus modelos salen del selector de modelos. Los agentes que comparten el inicio de sesión de ${name} de este agente también lo pierden. Puedes volver a conectarte cuando quieras.`,
+    models: 'Modelos',
+    modelsBody: name => `Los modelos de ${name} están en el selector de modelos. Elige uno para cualquier chat o conviértelo en tu modelo principal.`
+  },
   removeAccount: {
     body: name => `${name} se quitará de esta conexión. La app seguirá conectada con tus otras cuentas.`,
     cancel: 'Cancelar',
@@ -622,13 +697,14 @@ export const es: ConnectionsCopy = {
     addAnotherAccount: '+ Añadir otra cuenta',
     availableLocalSubtitle: 'Si está desactivado, este agente deja de ver las herramientas del servidor. Sigue instalado y configurado.',
     availableLocalTitle: 'Disponible para este agente',
-    availableSubtitle: 'Si está desactivado, los agentes con esta cuenta dejan de ver las herramientas de la app. La cuenta sigue conectada.',
-    availableToAgents: 'Disponible para los agentes',
+    availableSubtitle: 'Si está desactivado, este agente deja de ver y usar las herramientas de la app. La cuenta sigue conectada y los demás agentes la conservan.',
+    availableToAgents: 'Disponible para este agente',
     cancelConnection: 'Cancelar conexión',
     changeAfterConnect: 'Puedes cambiarlas después de conectar.',
     close: 'Cerrar',
     connected: 'Conectada',
     connectedOn: date => `Conectada el ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `No se pudo desconectar ${app}. Comprueba tu conexión y `,
     facetDescriptions: {
       destructive: 'Eliminación permanente',
@@ -662,6 +738,8 @@ export const es: ConnectionsCopy = {
     waitingFor: app => `Esperando a ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'Suscripciones de IA',
     'ai-media-presentations': 'IA, medios y presentaciones',
     'automation-ai-apis': 'Automatización, IA y API',
     'bi-search-warehouses': 'BI, búsqueda y almacenes',
@@ -720,7 +798,7 @@ export const es: ConnectionsCopy = {
     off: 'Desactivada',
     on: 'Activada',
     pageSummary: (on, total, app) =>
-      `${on} de ${total} herramientas activas. Los cambios se aplican a cada agente que use ${app}.`,
+      `${on} de ${total} ${total === 1 ? 'herramienta activa' : 'herramientas activas'}. Los cambios se aplican a cada agente que use ${app}.`,
     pageTitle: app => `Herramientas de ${app}`,
     permissionChipLabel: 'Permiso',
     searchAppTools: app => `Buscar en las herramientas de ${app}`,

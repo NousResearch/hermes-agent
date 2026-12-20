@@ -55,9 +55,22 @@ export function errorCardText(
     return { body: render(copy.body, provider, model), title: render(copy.title, provider, model) }
   }
 
-  // A rate limit whose reset moment is known names it instead of "wait a moment".
+  // A rate limit on the user's own account that names its reset moment is a usage quota
+  // (a subscription window), not a busy moment: say so, and name the reset or that it passed.
+  // An upstream limit is not the user's quota, so it keeps its "busy" title.
+  if (surface?.code === 'rate_limit' && surface.resetsAt !== undefined) {
+    return {
+      body:
+        surface.resetsAt * 1000 <= Date.now()
+          ? thread.errorRateLimitQuotaResetBody(provider)
+          : thread.errorRateLimitResetBody(provider, formatResetClock(surface.resetsAt)),
+      title: thread.errorRateLimitQuotaTitle(provider)
+    }
+  }
+
+  // An upstream limit whose reset moment is known names it instead of "wait a moment".
   if (
-    (surface?.code === 'rate_limit' || surface?.code === 'upstream_rate_limit') &&
+    surface?.code === 'upstream_rate_limit' &&
     surface.resetsAt !== undefined &&
     scheduledRetryDelayMs(surface.resetsAt) !== null
   ) {

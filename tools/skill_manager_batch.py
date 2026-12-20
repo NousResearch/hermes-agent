@@ -184,9 +184,12 @@ def _validate_batch_ops(operations, default_name, tool_error, smt):
             target = "SKILL.md"
         key = (_batch_file_key(smt, nm, target, op, planned, i + 1 < len(operations))
                if multiple_names else (nm, target))
-        # Projected aliases can only add conflicts. A removed marker can make
-        # a previously resolved name disappear before the next operation.
-        keys = {(nm, target), key}
+        # Keep the original same-name guard intact, even if a removed marker
+        # makes lookup fail. Only cross-name checks use native filename rules.
+        literal = fp.strip()
+        original = ("SKILL.md" if act == "create" or full_rewrite or not literal
+                    else posixpath.normpath(literal.lstrip("/")))
+        keys = {("literal", nm, original), ("resolved", *key)}
         if (act in ("create", "write_file", "remove_file") or full_rewrite) and not touched_files.isdisjoint(keys):
             return fail(i, f": {act} on '{target}' of skill '{nm}' — an earlier op in this "
                            f"batch already touched that file, and this op would silently discard its work. "

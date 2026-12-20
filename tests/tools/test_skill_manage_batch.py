@@ -241,10 +241,17 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertTrue(self._call("", [create])["success"])
         root = home / "shared/born/SKILL.md"
         before = root.read_bytes()
-        result = self._call("", [{"action": "remove_file", "name": "born", "file_path": "SKILL.md"},
-                                 {**rewrite, "name": "born"}, other])
-        self.assertIn("silently discard", result.get("error", ""))
+        remove = {"action": "remove_file", "name": "born", "file_path": "SKILL.md"}
+        for path in ("SKILL.md ", "/SKILL.md", " ./SKILL.md ", "SKILL.md"):
+            with self.subTest(path=path):
+                replace = {"action": "write_file", "name": "born", "file_path": path,
+                           "file_content": SK.format(n="changed")}
+                result = self._call("", [remove, replace])
+                self.assertEqual(root.read_bytes(), before)
+                self.assertIn("silently discard", result.get("error", ""))
+        result = self._call("", [remove, {**rewrite, "name": "born"}, other])
         self.assertEqual(root.read_bytes(), before)
+        self.assertIn("silently discard", result.get("error", ""))
 
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back

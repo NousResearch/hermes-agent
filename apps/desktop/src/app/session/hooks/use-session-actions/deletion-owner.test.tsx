@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import { deleteSession, type SessionInfo } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -20,6 +21,7 @@ import {
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
   setActiveSessionId,
+  setConnection,
   setMessages,
   setSelectedStoredSessionId,
   setSessionOwnerHint,
@@ -547,7 +549,11 @@ describe('pin journal cleanup is scoped to the deleted owner and edit', () => {
     _lineage_root_id: lineageRoot
   })
 
-  afterEach(() => updatePinIntent(lineageRoot, null))
+  afterEach(() => {
+    updatePinIntent(lineageRoot, null)
+    updatePinIntent('delete-owner-bare', null)
+    setConnection(null)
+  })
 
   it('keeps another profile’s pending pin edit for the same lineage root (#173560)', async () => {
     updatePinIntent(lineageRoot, journalEdit('work', 1))
@@ -589,5 +595,93 @@ describe('pin journal cleanup is scoped to the deleted owner and edit', () => {
     await act(() => view.result.current.removeSession(lineageTip, removed))
 
     expect(readPinIntents()[lineageRoot]).toBeUndefined()
+  })
+})
+
+describe('bare-id and classic deletes respect the pin journal owner and revision', () => {
+  const lineageRoot = 'delete-owner-bare'
+  const lineageTip = 'delete-owner-tip'
+  const journalEdit = (profile: string, rev: number) => ({ connectionId: 'local', pinned: true, profile, rev })
+  const localConnection = { connectionId: 'local', mode: 'local' } as unknown as HermesConnection
+  const lineageRow = (owner: SessionOwnerRoute): SessionInfo => ({
+    ...row(owner),
+    id: lineageTip,
+    _lineage_root_id: 'classic-root'
+  })
+
+  afterEach(() => {
+    updatePinIntent(lineageRoot, null)
+    updatePinIntent('classic-root', null)
+    setConnection(null)
+  })
+
+  it('keeps another profile’s pending edit when the deleted row is unresolved', async () => {
+    setConnection(localConnection)
+    updatePinIntent(lineageRoot, journalEdit('work', 1))
+    const view = mountDeletion(ownerA)
+
+    await act(() => view.result.current.removeSession(lineageRoot))
+
+    expect(deleteSession).toHaveBeenCalledWith(lineageRoot, undefined)
+    expect(readPinIntents()[lineageRoot]).toEqual(journalEdit('work', 1))
+  })
+
+  it('keeps a newer revision written during an unresolved-row delete', async () => {
+    setConnection(localConnection)
+    updatePinIntent(lineageRoot, journalEdit('default', 1))
+    const pending = deferred<{ ok: boolean }>()
+    vi.mocked(deleteSession).mockReturnValue(pending.promise)
+    const view = mountDeletion(ownerA)
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(lineageRoot)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(lineageRoot, undefined))
+
+    updatePinIntent(lineageRoot, journalEdit('default', 2))
+    await act(async () => {
+      pending.resolve({ ok: true })
+      await deleting
+    })
+
+    expect(readPinIntents()[lineageRoot]).toEqual(journalEdit('default', 2))
+  })
+
+  describe('classic shell', () => {
+    beforeEach(() => $shellChoice.set(false))
+    afterEach(() => $shellChoice.set(null))
+
+    it('keeps another profile’s pending edit for the same lineage root', async () => {
+      updatePinIntent('classic-root', journalEdit('work', 1))
+      const removed = lineageRow(ownerA)
+      setSessions([removed])
+      const view = mountDeletion(ownerA)
+
+      await act(() => view.result.current.removeSession(lineageTip, removed))
+
+      expect(readPinIntents()['classic-root']).toEqual(journalEdit('work', 1))
+    })
+
+    it('keeps a newer revision written while the delete is in flight', async () => {
+      updatePinIntent('classic-root', journalEdit('default', 1))
+      const pending = deferred<{ ok: boolean }>()
+      vi.mocked(deleteSession).mockReturnValue(pending.promise)
+      const removed = lineageRow(ownerA)
+      setSessions([removed])
+      const view = mountDeletion(ownerA)
+      let deleting!: Promise<void>
+      act(() => {
+        deleting = view.result.current.removeSession(lineageTip, removed)
+      })
+      await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(lineageTip, ownerA))
+
+      updatePinIntent('classic-root', journalEdit('default', 2))
+      await act(async () => {
+        pending.resolve({ ok: true })
+        await deleting
+      })
+
+      expect(readPinIntents()['classic-root']).toEqual(journalEdit('default', 2))
+    })
   })
 })

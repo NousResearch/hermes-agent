@@ -204,6 +204,35 @@ describe('watchSessionPins', () => {
 
       expect(readPinIntents().shared).toBeUndefined()
     })
+
+    it('leaves the pin set and write guard alone for another profile’s edit', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'work', rev: 1 })
+      settleRemotePinWrite(owner, true)
+      const captured = capturePinEdits(owner)
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
+
+    it('leaves the pin set and write guard alone when a newer revision superseded the snapshot', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(owner)
+      settleRemotePinWrite(owner, true)
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 2 })
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared?.rev).toBe(2)
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
   })
 
   it('does not re-pin an older chat unpinned elsewhere once its row loads', async () => {

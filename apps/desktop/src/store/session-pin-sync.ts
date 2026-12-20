@@ -968,18 +968,22 @@ export function resetSessionPinMirror(): void {
  * not this deletion's to drop.
  */
 export function forgetPinSyncState(id: string, captured?: CapturedPinSync): void {
+  const edit = captured ? readPinIntents()[id] : undefined
+
+  // Another profile's edit, or a newer one written while the request was out, owns this id's
+  // bookkeeping too: leaving it alone keeps its pending PATCH and pin in place.
+  if (captured && edit && (captured.intents[id]?.rev !== edit.rev || !captured.matches(edit))) {
+    return
+  }
+
   mirrored.delete(id)
   pending.delete(id)
   unverified.delete(id)
   inflight.delete(id)
 
-  if (captured) {
-    const edit = readPinIntents()[id]
-
-    if (edit && captured.intents[id]?.rev === edit.rev && captured.matches(edit)) {
-      updatePinIntent(id, null, { onlyRev: edit.rev })
-    }
-  } else {
+  if (edit) {
+    updatePinIntent(id, null, { onlyRev: edit.rev })
+  } else if (!captured) {
     updatePinIntent(id, null)
   }
 

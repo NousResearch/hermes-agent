@@ -57,9 +57,11 @@ from hermes_cli.web_models import (
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
 from utils import atomic_write_bytes, atomic_write_text
 
-# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes existed.
+# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
+# credential_locations existed.
 _file_safety = importlib.import_module("agent.file_safety")
 hermes_credential_homes = getattr(_file_safety, "hermes_credential_homes", _file_safety._credential_store_dirs)
+credential_locations = getattr(_file_safety, "credential_locations", resolved_home_credential_stores)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -151,11 +153,12 @@ def _is_sensitive_path(path: PurePath) -> bool:
 
 
 def _local_stores() -> tuple[set[str], list[str], list[str]]:
-    """The resolved home credential stores and, case-folded, the Hermes-home-only store paths
-    (``<home>/backend_migration`` and ``.json``, for the active home, the root and every profile home)."""
-    files, dirs = resolved_home_credential_stores()
-    return files, dirs, [os.path.join(str(home), name).casefold()
-                         for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
+    """The resolved home and Hermes credential stores (``mcp-tokens -> ~/elsewhere`` names no store
+    once resolved) and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
+    and ``.json``, for the active home, the root and every profile home)."""
+    files, dirs = credential_locations()
+    return set(files), list(dirs), [os.path.join(str(home), name).casefold()
+                                    for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
 
 
 def _is_home_only_store(real: str, anchored: list[str]) -> bool:
@@ -628,21 +631,42 @@ async def _media_proxy_get(url: str):
     """GET ``url``, following up to ``_MEDIA_PROXY_MAX_REDIRECTS`` redirects only while each hop
     stays on the allowlist (httpx's ``follow_redirects`` would chase a 30x to any host, e.g. a
     link-local metadata or RFC1918 address). A redirect still pending after the cap is returned
-    as-is and fails the caller's 200 check."""
+    to the same status check as any other non-200 response."""
     import httpx
 
-    async with httpx.AsyncClient(timeout=_MEDIA_PROXY_TIMEOUT_S, follow_redirects=False) as client:
-        response = await client.get(url)
-        for _ in range(_MEDIA_PROXY_MAX_REDIRECTS):
-            location = response.headers.get("location")
-            if response.status_code not in _MEDIA_PROXY_REDIRECT_CODES or not location:
-                break
+    # Avoid expanding compressed chunks before we can count their bytes.
+    async with httpx.AsyncClient(
+        timeout=_MEDIA_PROXY_TIMEOUT_S, follow_redirects=False, headers={"Accept-Encoding": "identity"}
+    ) as client:
+        for hop_index in range(_MEDIA_PROXY_MAX_REDIRECTS + 1):
+            async with client.stream("GET", url) as response:
+                location = response.headers.get("location")
+                if (
+                    response.status_code not in _MEDIA_PROXY_REDIRECT_CODES
+                    or not location
+                    or hop_index == _MEDIA_PROXY_MAX_REDIRECTS
+                ):
+                    return await _read_proxy_image(response)
             url = urllib.parse.urljoin(url, location)
             hop = urllib.parse.urlparse(url)
             if hop.scheme not in ("http", "https") or not _media_proxy_host_allowed(hop.hostname or ""):
                 raise HTTPException(status_code=403, detail="Image redirect host not allowed")
-            response = await client.get(url)
-    return response
+
+
+async def _read_proxy_image(response) -> tuple[str, bytearray]:
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Image fetch returned HTTP {response.status_code}")
+    content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if content_type not in _MEDIA_CONTENT_TYPES.values():
+        raise HTTPException(status_code=415, detail="Unsupported media type")
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise HTTPException(status_code=502, detail="Unsupported image encoding")
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(data) + len(chunk) > _MEDIA_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="File too large")
+        data.extend(chunk)
+    return content_type, data
 
 
 @router.get("/api/media/proxy")
@@ -667,20 +691,11 @@ async def proxy_remote_media(url: str, request: Request):
             raise HTTPException(status_code=415, detail="Unsupported media type")
 
     try:
-        response = await _media_proxy_get(url)
+        content_type, data = await _media_proxy_get(url)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Image fetch failed: {exc}")
-
-    if response.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Image fetch returned HTTP {response.status_code}")
-    content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if content_type not in _MEDIA_CONTENT_TYPES.values():
-        raise HTTPException(status_code=415, detail="Unsupported media type")
-    data = response.content
-    if len(data) > _MEDIA_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="File too large")
 
     encoded = base64.b64encode(data).decode("ascii")
     return {"data_url": f"data:{content_type};base64,{encoded}"}

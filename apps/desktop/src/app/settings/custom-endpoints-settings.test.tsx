@@ -4,11 +4,14 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
+import { $shellChoice } from '@/store/shell-variant'
 import type { CustomEndpointsResponse } from '@/types/hermes'
 
+const deleteCustomEndpoint = vi.fn()
 const getCustomEndpoints = vi.fn()
 const saveCustomEndpoint = vi.fn()
 const validateCustomEndpoint = vi.fn()
+const confirmMock = vi.fn()
 const notify = vi.fn()
 const notifyError = vi.fn()
 const triggerHaptic = vi.fn()
@@ -25,13 +28,14 @@ vi.mock('@/store/profile', () => ({
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   activateCustomEndpoint: vi.fn(),
-  deleteCustomEndpoint: vi.fn(),
+  deleteCustomEndpoint: (...args: unknown[]) => deleteCustomEndpoint(...args),
   getCustomEndpoints: (...args: unknown[]) => getCustomEndpoints(...args),
   getProfiles: async () => ({ profiles: (await import('@/store/profile')).$profiles.get() }),
   saveCustomEndpoint: (...args: unknown[]) => saveCustomEndpoint(...args),
   setApiRequestProfile: vi.fn(),
   validateCustomEndpoint: (...args: unknown[]) => validateCustomEndpoint(...args)
 }))
+vi.mock('@/store/confirm', () => ({ confirm: (...args: unknown[]) => confirmMock(...args) }))
 vi.mock('@/lib/haptics', () => ({ triggerHaptic: (...args: unknown[]) => triggerHaptic(...args) }))
 vi.mock('@/store/notifications', () => ({
   notify: (...args: unknown[]) => notify(...args),
@@ -67,6 +71,8 @@ const savedResponse: CustomEndpointsResponse = {
   ok: true
 }
 
+const initialShellChoice = $shellChoice.get()
+
 beforeEach(() => {
   $activeGatewayProfile.set('default')
   $settingsScopeOverride.set(null)
@@ -76,6 +82,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $shellChoice.set(initialShellChoice)
   $settingsScopeOverride.set(null)
 })
 
@@ -145,6 +152,10 @@ describe('CustomEndpointsSettings', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Test' }))
     })
     fireEvent.change(screen.getByPlaceholderText('gpt-5.4'), { target: { value: 'gpt-5.6-sol-high' } })
+    expect(
+      screen.getByRole('button', { name: 'Test' }).compareDocumentPosition(screen.getByRole('button', { name: 'Save' })) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(validateCustomEndpoint).toHaveBeenCalledWith(
@@ -303,5 +314,135 @@ describe('CustomEndpointsSettings', () => {
     // Save stores form.baseUrl verbatim and chat POSTs {base_url}/chat/completions, so the
     // typed bare root would 404 every request even though the test looked green.
     expect(urlInput.value).toBe('http://h.test/v1')
+  })
+})
+
+const endpointA = savedResponse.endpoints[0]
+
+const endpointB: CustomEndpointsResponse['endpoints'][number] = {
+  base_url: 'http://profile-b.test/v1',
+  discover_models: true,
+  has_api_key: false,
+  id: 'profile-b-endpoint',
+  is_current: false,
+  model: 'model-b',
+  models: ['model-b'],
+  name: 'Profile B'
+}
+
+// Both presentations must offer the same way to add a second endpoint: the bug read the draft's
+// Provider ID as "editing", so the editor stayed on Edit Endpoint and the add action vanished.
+describe.each([
+  { portal: true, shell: 'portal' },
+  { portal: false, shell: 'classic' }
+])('multiple custom endpoints ($shell shell)', ({ portal }) => {
+  beforeEach(() => {
+    $shellChoice.set(portal)
+  })
+
+  it('adds a second endpoint from the list action without taking over the active model', async () => {
+    getCustomEndpoints.mockResolvedValue(savedResponse)
+    saveCustomEndpoint.mockResolvedValue({
+      ...savedResponse,
+      endpoints: [endpointA, endpointB],
+      id: endpointB.id
+    })
+
+    render(<CustomEndpointsSettings />)
+
+    await screen.findByText('Profile A')
+    expect(screen.getByText('Edit Endpoint')).toBeTruthy()
+
+    // The list card's own action (the first "New endpoint" in the DOM: list header, not the editor).
+    fireEvent.click(screen.getAllByRole('button', { name: 'New endpoint' })[0])
+
+    expect(screen.getByText('Add Endpoint')).toBeTruthy()
+    expect(screen.queryByText('Edit Endpoint')).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'New endpoint' })).toHaveLength(1)
+    expect(screen.getByLabelText<HTMLInputElement>('API Key').placeholder).toBe('Optional')
+
+    fireEvent.change(screen.getByPlaceholderText('axet-proxy'), {
+      target: { value: endpointB.id }
+    })
+
+    // Typing a new endpoint's Provider ID must not flip the editor back into edit mode.
+    expect(screen.getByText('Add Endpoint')).toBeTruthy()
+    expect(screen.queryByText('Edit Endpoint')).toBeNull()
+    expect(screen.getByLabelText<HTMLInputElement>('API Key').placeholder).toBe('Optional')
+    expect(screen.getByRole('checkbox', { name: 'Use for new chats' }).getAttribute('data-state')).toBe('unchecked')
+
+    fireEvent.change(screen.getByPlaceholderText('Axet Proxy'), { target: { value: 'Profile B' } })
+    fireEvent.change(screen.getByPlaceholderText('http://127.0.0.1:8081/v1'), {
+      target: { value: endpointB.base_url }
+    })
+    fireEvent.change(screen.getByPlaceholderText('gpt-5.4'), { target: { value: endpointB.model } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(saveCustomEndpoint).toHaveBeenCalledTimes(1))
+    expect(saveCustomEndpoint.mock.calls[0][0]).toMatchObject({
+      base_url: endpointB.base_url,
+      id: endpointB.id,
+      make_default: false,
+      model: endpointB.model,
+      name: 'Profile B'
+    })
+
+    await screen.findByText('Profile B')
+    expect(screen.getByText('Profile A')).toBeTruthy()
+    expect(screen.getByText('Profile B')).toBeTruthy()
+    expect(screen.getByText('Edit Endpoint')).toBeTruthy()
+  })
+
+  it('clicking a saved endpoint row returns to Edit Endpoint and marks that row selected', async () => {
+    getCustomEndpoints.mockResolvedValue({ ...savedResponse, endpoints: [endpointA, endpointB] })
+
+    render(<CustomEndpointsSettings />)
+
+    await screen.findByText('Profile A')
+    fireEvent.click(screen.getAllByRole('button', { name: 'New endpoint' })[0])
+    expect(screen.getByText('Add Endpoint')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('Profile B'))
+
+    expect(screen.getByText('Edit Endpoint')).toBeTruthy()
+    expect(screen.queryByText('Add Endpoint')).toBeNull()
+    expect(screen.getByDisplayValue('Profile B')).toBeTruthy()
+    expect(screen.getByText('Profile B').closest('[data-selected="true"]')).toBeTruthy()
+    expect(screen.getByText('Profile A').closest('[data-selected="true"]')).toBeNull()
+  })
+
+  it('keeps Use for new chats unchecked after deleting the edited endpoint while another remains', async () => {
+    confirmMock.mockResolvedValueOnce(true)
+    getCustomEndpoints.mockResolvedValue({ ...savedResponse, endpoints: [endpointA, endpointB] })
+    deleteCustomEndpoint.mockResolvedValueOnce({ ...savedResponse, endpoints: [endpointA] })
+
+    render(<CustomEndpointsSettings />)
+
+    await screen.findByText('Profile B')
+    fireEvent.click(screen.getByText('Profile B'))
+    fireEvent.change(screen.getByPlaceholderText('axet-proxy'), { target: { value: 'profile-b-renamed' } })
+
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete endpoint' })
+    fireEvent.click(deleteButtons[1])
+
+    await waitFor(() => expect(deleteCustomEndpoint).toHaveBeenCalledWith(endpointB.id, 'default'))
+    await screen.findByText('Add Endpoint')
+    expect(screen.getByRole('checkbox', { name: 'Use for new chats' }).getAttribute('data-state')).toBe('unchecked')
+  })
+
+  it('preserves editingId on Save when Provider ID is cleared while still in Edit Endpoint mode', async () => {
+    getCustomEndpoints.mockResolvedValue({ ...savedResponse, endpoints: [endpointA] })
+    saveCustomEndpoint.mockResolvedValueOnce({ ...savedResponse, endpoints: [endpointA], id: endpointA.id, ok: true })
+
+    render(<CustomEndpointsSettings />)
+
+    await screen.findByText('Profile A')
+    fireEvent.change(screen.getByPlaceholderText('axet-proxy'), { target: { value: '' } })
+    expect(screen.getByText('Edit Endpoint')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(saveCustomEndpoint).toHaveBeenCalledTimes(1))
+    expect(saveCustomEndpoint.mock.calls[0][0]).toMatchObject({ id: endpointA.id })
   })
 })

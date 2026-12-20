@@ -136,6 +136,12 @@ describe('the redesign’s settings in search', () => {
     }
   })
 
+  it('finds composer autopredict by its ghost-text names', () => {
+    for (const query of ['autopredict', 'autocomplete', 'ghost text', 'predict', 'typeahead']) {
+      expect(matchedIds(query), query).toContain(SETTING_IDS.appearance.composerAutopredict)
+    }
+  })
+
   it('names the overview’s text size the way the overview does', () => {
     expect(target(SETTING_IDS.appearance.chatTextScale).label).toBe(appearanceOverviewCopy('en').size)
   })
@@ -197,6 +203,16 @@ describe('the redesign’s deep-link anchors', () => {
 
     expect(row).not.toBeNull()
     expect(row?.textContent).toContain(appearanceOverviewCopy('en').artwork)
+  })
+
+  it('anchors composer autopredict on classic’s chat-display page', () => {
+    $shellChoice.set(false)
+    renderPage('chat-display')
+
+    const row = byId(SETTING_IDS.appearance.composerAutopredict)
+
+    expect(row).not.toBeNull()
+    expect(row?.textContent).toContain(TRANSLATIONS.en.settings.appearance.composerAutopredictTitle)
   })
 
   it('lands a deep link on the reading-width row', async () => {

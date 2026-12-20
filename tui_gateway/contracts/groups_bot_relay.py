@@ -7,7 +7,7 @@ Handlers: ``tui_gateway/methods_groups.py``, ``tui_gateway/methods_bot_relay.py`
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
@@ -610,11 +610,19 @@ class RelayAgentRow(Params):
     title: str | None = None
     description: str | None = None
     online: bool | None = None
+    #: Hash of the machine the connection reaches; rows of several Desktops that agree are one target.
+    install: str | None = None
     model_config = Params.model_config | {"extra": "allow"}
+
+
+RelayDesktopId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 class BotRelayRosterSyncParams(ProfileParams):
     agents: list[RelayAgentRow] | None = None
+    #: The publishing Desktop's relay identity (``bots/relay.py::relay_owner``); absent from a
+    #: Desktop that predates it, whose rows are the unowned set.
+    desktop: RelayDesktopId | None = None
 
 
 class BotRelayRosterSyncResult(Result):
@@ -622,11 +630,13 @@ class BotRelayRosterSyncResult(Result):
 
 
 method("bot_relay.roster.sync", params=BotRelayRosterSyncParams, result=BotRelayRosterSyncResult,
-       doc="Replace this gateway's view of agents on other connections; answers the accepted row count.")
+       doc="Replace the calling Desktop's rows in this gateway's view of agents on other connections; "
+           "answers the accepted row count.")
 
 
 class BotRelayOutboxDrainParams(ProfileParams):
-    pass
+    #: The draining Desktop's relay identity: it is handed unstamped envelopes and its own.
+    desktop: RelayDesktopId | None = None
 
 
 class RelayEnvelope(OpenModel):
@@ -647,7 +657,7 @@ class BotRelayOutboxDrainResult(Result):
 
 
 method("bot_relay.outbox.drain", params=BotRelayOutboxDrainParams, result=BotRelayOutboxDrainResult,
-       doc="Atomically claim every pending cross-connection envelope queued on this gateway.")
+       doc="Atomically claim the pending cross-connection envelopes the calling Desktop may carry: unstamped ones and its own.")
 
 
 class BotRelayDeliverParams(Params):

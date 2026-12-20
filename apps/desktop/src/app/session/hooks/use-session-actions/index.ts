@@ -30,7 +30,6 @@ import {
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
-import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
@@ -42,6 +41,7 @@ import { $gatewaySwitching } from '@/store/gateway-switch'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { flushPresenceForSubmit } from '@/store/presence'
 import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
@@ -119,7 +119,7 @@ import {
   type TileDock
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
-import { restoreSessionTodosFromSnapshot } from '@/store/todos'
+import { restoreSessionTodosFromHistory, restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
 import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResult, UsageStats } from '@/types/hermes'
@@ -176,6 +176,7 @@ import {
   ambientResumeConnectionId,
   closeSettingsRoute,
   isSameSelectedSession,
+  keepsPaintedResume,
   openResumeGateway,
   primaryResumeParams,
   rememberResolvedResumeOwner,
@@ -763,12 +764,7 @@ export function useSessionActions({
             ...state,
             messages: [
               ...state.messages,
-              {
-                id: firstMessageId,
-                role: 'user',
-                parts: [textPart(text.trim())],
-                timestamp: Date.now() / 1000
-              }
+              { id: firstMessageId, role: 'user', parts: [textPart(text.trim())], timestamp: Date.now() / 1000 }
             ],
             awaitingResponse: true,
             busy: true,
@@ -780,6 +776,7 @@ export function useSessionActions({
         // Submit the exact runtime id returned by session.create so this
         // atomic path cannot fall back to a route token (#85590).
         try {
+          flushPresenceForSubmit()
           await requestGateway('prompt.submit', { session_id: created.session_id, text })
         } catch (error) {
           // A refused prompt leaves no turn behind, so its bubble and spinner go too.
@@ -1093,12 +1090,11 @@ export function useSessionActions({
         selectedStoredSessionIdRef.current, storedSessionId, activeSessionIdRef.current,
         runtimeIdByStoredSessionIdRef.current.get(storedSessionId), sessionStateByRuntimeIdRef.current, capturedOwner
       )
-
-      // A route change is drift only when it leads AWAY from this session. A
-      // caller that navigates and resumes in one tick (branch → child) starts
-      // here on the previous route; the router commits the target route a
-      // render later, and treating that as drift abandoned the child behind a
-      // "Waking up…" overlay that never cleared.
+      const keepsPaintedTranscript = keepsPaintedResume(
+        resumedSameSelectedSession, selectedStoredSessionIdRef.current, storedSessionId, $messages.get().length,
+        activeSessionIdRef.current, runtimeIdByStoredSessionIdRef.current.get(storedSessionId), sessionStateByRuntimeIdRef.current, capturedOwner
+      )
+      // A route change is drift only when it leads AWAY from this session.
       const isCurrentResume = () =>
         resumeRequestRef.current === requestId &&
         selectedStoredSessionIdRef.current === storedSessionId &&
@@ -1173,7 +1169,7 @@ export function useSessionActions({
         busyRef.current = false
         setBusy(false)
 
-        if (!resumedSameSelectedSession) {
+        if (!keepsPaintedTranscript) {
           setMessages([])
         }
       }
@@ -1705,11 +1701,7 @@ export function useSessionActions({
               ])
 
               if (!running) {
-                restoreSessionTodosFromSnapshot(
-                  cachedRuntimeId,
-                  latestSessionTodoSnapshot(visibleActivatedMessages),
-                  false
-                )
+                restoreSessionTodosFromHistory(cachedRuntimeId, visibleActivatedMessages)
               }
 
               releaseTranscriptView()
@@ -1807,7 +1799,7 @@ export function useSessionActions({
       // session's transcript would leak into this cold resume ("switching
       // sessions shows the same messages"). Clear it so the loader/prefetch
       // paints fresh; guarded so the normal cold path (already cleared) no-ops.
-      if (!resumedSameSelectedSession && $messages.get().length > 0 && $messages.get() !== provisional.messages) {
+      if (!keepsPaintedTranscript && $messages.get().length > 0 && $messages.get() !== provisional.messages) {
         setMessages([])
       }
 
@@ -2060,11 +2052,7 @@ export function useSessionActions({
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
 
         if (!resumedRunning && prefetchApplied && prefetchMatchesResumedSession && prefetchedTranscriptMessages) {
-          restoreSessionTodosFromSnapshot(
-            resumed.session_id,
-            latestSessionTodoSnapshot(prefetchedTranscriptMessages),
-            false
-          )
+          restoreSessionTodosFromHistory(resumed.session_id, prefetchedTranscriptMessages)
         }
 
         // Crash-survivable turn progress: fold a journaled in-flight tail (persisted while the turn streamed;
@@ -2717,7 +2705,6 @@ export function useSessionActions({
   // is resolved against the exact message array that rendered the action bar.
   const branchLoadedSession = useCallback(
     async ({
-      busy,
       contextDrift,
       cwd,
       historyRowId,
@@ -2729,12 +2716,6 @@ export function useSessionActions({
     }: BranchLoadedSessionOptions) => {
       if (!runtimeId) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNeedsChat })
-
-        return false
-      }
-
-      if (busy) {
-        notify({ kind: 'warning', title: copy.sessionBusy, message: copy.branchStopCurrent })
 
         return false
       }
@@ -2823,7 +2804,6 @@ export function useSessionActions({
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
         return branchLoadedSession({
-          busy: state?.busy ?? false,
           cwd: state?.cwd,
           historyRowId,
           messageId,
@@ -2839,7 +2819,6 @@ export function useSessionActions({
       const routeToken = getRouteToken()
 
       return branchLoadedSession({
-        busy: busyRef.current,
         contextDrift: () => {
           const drift = sessionContextDrift({
             startRouteToken: routeToken,
@@ -2865,7 +2844,6 @@ export function useSessionActions({
     [
       activeSessionIdRef,
       branchLoadedSession,
-      busyRef,
       getRouteToken,
       selectedStoredSessionIdRef,
       sessionStateByRuntimeIdRef

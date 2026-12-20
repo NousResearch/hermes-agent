@@ -252,7 +252,7 @@ export function endCapture(): void {
 
 export type CaptureStep = { type: 'cancel' } | { type: 'set'; combos: string[] } | { type: 'wait' }
 
-// Capture-mode keydown. Backspace/Delete record an empty combo so a shipped
+// Capture-mode keydown. Bare Backspace/Delete record an empty combo so a shipped
 // chord (sidebar mod+b) can be unbound. Escape cancels. A modifier-only press
 // (`combo == null`) keeps waiting for a real key.
 export function captureStep(key: string, combo: string | null): CaptureStep {
@@ -260,7 +260,7 @@ export function captureStep(key: string, combo: string | null): CaptureStep {
     return { type: 'cancel' }
   }
 
-  if (key === 'Backspace' || key === 'Delete') {
+  if ((key === 'Backspace' || key === 'Delete') && !combo?.endsWith(`+${key.toLowerCase()}`)) {
     return { type: 'set', combos: [] }
   }
 

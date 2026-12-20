@@ -1006,62 +1006,104 @@ describe('mergeInFlightMessages', () => {
   })
 })
 
+function journalCuts(saved: ChatMessage[], parts: ChatMessage['parts']) {
+  const id = `saved-${saved.filter(row => row.role === 'assistant').length}`
+  return parts.flatMap((part, i) => {
+    const ends = part.type === 'reasoning' || part.type === 'text'
+      ? [{ ...part, text: part.text.slice(0, 4) }, part] : [part]
+    return ends.map(end => [...saved, assistant(id, '', { parts: [...parts.slice(0, i), end] })])
+  })
+}
+
+function* journalLayouts() {
+  for (let corrections = 0; corrections <= 3; corrections++) {
+    for (const tools of ['before', 'after', 'both', 'none']) {
+      const stored = [user('prompt', 'Look')]
+      const saved = [stored[0]]
+      const cuts = [saved.slice()]
+      for (let i = 0; i <= corrections; i++) {
+        if (i) {
+          stored.push(user(`user-inflight-correction-${i}-rt`, `Change${i}`))
+          saved.push(stored.at(-1)!)
+          cuts.push(saved.slice())
+        }
+        const sealed = i < corrections
+        const parts: ChatMessage['parts'] = [{ type: 'reasoning', text: `Thinking${i}` }]
+        if (tools === 'both' || tools === (sealed ? 'before' : 'after')) {
+          parts.push({ type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' })
+          stored.push(assistant(`history-${i}`, '', { rowId: i + 1, durableComplete: false, parts: [...parts] }))
+        }
+        const reply = assistant(sealed ? `inflight-assistant-segment-${i}-rt` : 'assistant-stream-rt', `Answer${i}`, {
+          interim: sealed, pending: !sealed
+        })
+        if (parts.length === 1) { reply.parts.unshift(parts[0]) }
+        stored.push(reply)
+        parts.push(reply.parts.at(-1)!)
+        cuts.push(...journalCuts(saved, parts))
+        saved.push(assistant(`saved-${i}`, '', { parts }))
+      }
+      yield { stored, cuts }
+    }
+  }
+
+  // The wire projects prose separately, even when it streamed between
+  // tool rounds. History can fold all rounds into one assistant bubble.
+  for (let rounds = 1; rounds <= 3; rounds++) {
+    for (let proseAt = 0; proseAt <= rounds; proseAt++) {
+      for (const folded of [false, true]) {
+        const prompt = user('prompt', 'Look')
+        const stored = [prompt]
+        const reply = assistant('assistant-stream-rt', 'Answer', { pending: true })
+        const live: ChatMessage['parts'] = []
+        for (let i = 0; i < rounds; i++) {
+          const parts: ChatMessage['parts'] = [
+            { type: 'reasoning', text: 'Review.' + ' More.'.repeat(i) },
+            { type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' }
+          ]
+          if (folded && i) {
+            stored.at(-1)!.parts.push(...parts)
+          } else {
+            stored.push(assistant(`history-${i}`, '', { rowId: i + 1, durableComplete: false, parts }))
+          }
+          live.push(...parts)
+        }
+        stored.push(reply)
+        live.splice(proseAt * 2, 0, ...reply.parts)
+        const cuts = journalCuts([prompt], live)
+        // A thought absent from the journal cannot shift later rounds.
+        if (rounds > 1) {
+          const first = live.findIndex(part => part.type === 'reasoning')
+          cuts.push(...journalCuts([prompt], live.toSpliced(first, 1)))
+        }
+        yield { stored, cuts }
+      }
+    }
+  }
+}
+
 describe('mid-turn redirect corrections', () => {
   it('renders every stored part once at every journal cut, including mid-thought and mid-answer', () => {
     const view = renderHook((rows: ChatMessage[]) => useRuntimeMessageRepository(rows), { initialProps: [] as ChatMessage[] })
-    for (let corrections = 0; corrections <= 3; corrections++) {
-      for (const tools of ['before', 'after', 'both', 'none']) {
-        const stored = [user('prompt', 'Look')]
-        const saved = [stored[0]]
-        const cuts = [saved.slice()]
-        for (let i = 0; i <= corrections; i++) {
-          if (i) {
-            stored.push(user(`user-inflight-correction-${i}-rt`, `Change${i}`))
-            saved.push(stored.at(-1)!)
-            cuts.push(saved.slice())
-          }
-          const sealed = i < corrections
-          const row = assistant(`saved-${i}`, '', { parts: [] })
-          const parts: ChatMessage['parts'] = [{ type: 'reasoning', text: `Thinking${i}` }]
-          if (tools === 'both' || tools === (sealed ? 'before' : 'after')) {
-            parts.push({ type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' })
-            stored.push(assistant(`history-${i}`, '', { rowId: i + 1, durableComplete: false, parts: [...parts] }))
-          }
-          const reply = assistant(sealed ? `inflight-assistant-segment-${i}-rt` : 'assistant-stream-rt', `Answer${i}`, {
-            interim: sealed, pending: !sealed
-          })
-          if (parts.length === 1) { reply.parts.unshift(parts[0]) }
-          stored.push(reply)
-          parts.push(reply.parts.at(-1)!)
-          for (const part of parts) {
-            if (part.type === 'text' || part.type === 'reasoning') {
-              cuts.push([...saved, { ...row, parts: [...row.parts, { ...part, text: part.text.slice(0, 4) }] }])
-            }
-            row.parts.push(part)
-            cuts.push([...saved, { ...row, parts: [...row.parts] }])
-          }
-          saved.push(row)
-        }
-        for (const cut of cuts) {
-          const { messages } = mergeInFlightMessages(stored, cut, { sameActiveTurn: true, keepPending: true })
-          expect(messages).toEqual(stored)
-          view.rerender(messages)
-          const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
-            p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
-          expect(rendered).toEqual(stored.flatMap(row => row.parts.map(p =>
-            p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type)))
-          const last = cut.at(-1)!
-          if (last.role === 'assistant') {
-            const progress = assistantWithTool('extra', '').parts[0]
-            const live = cut.with(-1, { ...last, parts: [...last.parts, progress] })
-            // For divergent live progress, distinguish stored prose from an
-            // unverified text-only backend dump (#76444).
-            const durable = stored.map((row, i) => row.pending ? { ...row, rowId: i + 1 } : row)
-            const merged = mergeInFlightMessages(durable, live, { sameActiveTurn: true, keepPending: true })
-            expect(merged.messages.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
-              ...stored.flatMap(row => row.parts), progress
-            ]))
-          }
+    for (const { stored, cuts } of journalLayouts()) {
+      for (const cut of cuts) {
+        const { messages } = mergeInFlightMessages(stored, cut, { sameActiveTurn: true, keepPending: true })
+        expect(messages).toEqual(stored)
+        view.rerender(messages)
+        const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
+          p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
+        expect(rendered).toEqual(stored.flatMap(row => row.parts.map(p =>
+          p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type)))
+        const last = cut.at(-1)!
+        if (last.role === 'assistant') {
+          const progress = assistantWithTool('extra', '').parts[0]
+          const live = cut.with(-1, { ...last, parts: [...last.parts, progress] })
+          // For divergent live progress, distinguish stored prose from an
+          // unverified text-only backend dump (#76444).
+          const durable = stored.map((row, i) => row.pending ? { ...row, rowId: i + 1 } : row)
+          const merged = mergeInFlightMessages(durable, live, { sameActiveTurn: true, keepPending: true })
+          expect(merged.messages.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
+            ...stored.flatMap(row => row.parts), progress
+          ]))
         }
       }
     }

@@ -28,7 +28,7 @@ import {
   getCurrentModelSource,
   markComposerSelectionManual,
   releaseComposerModelSelection,
-  setCurrentFastMode,
+  setCurrentFastModeTransient,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentModelTransient,
@@ -36,7 +36,7 @@ import {
   setCurrentProviderTransient,
   setCurrentReasoningEffort,
   setCurrentReasoningEffortWire,
-  setCurrentServiceTier
+  setCurrentServiceTierTransient
 } from '@/store/session'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 
@@ -188,11 +188,11 @@ function applyRollbackPolicyGlobals(policy: AuthoritativePolicySnapshot | undefi
   }
 
   if (policy.fast !== undefined) {
-    setCurrentFastMode(policy.fast)
+    setCurrentFastModeTransient(policy.fast)
   }
 
   if (policy.serviceTier !== undefined) {
-    setCurrentServiceTier(policy.serviceTier)
+    setCurrentServiceTierTransient(policy.serviceTier)
   }
 }
 

@@ -1,3 +1,4 @@
+import { getComposerSpeed } from '@/store/composer-speed'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -10,9 +11,7 @@ import {
 } from '@/store/profile'
 import {
   $currentCwdExplicit,
-  $currentFastMode,
   $currentReasoningEffort,
-  $currentServiceTier,
   composerScopeForOwner,
   getComposerModelSelection,
   getComposerSelectionScope
@@ -177,8 +176,8 @@ export async function desktopSessionCreateParams(
 
   const selection = {
     effort: $currentReasoningEffort.get().trim(),
-    fast: $currentFastMode.get(),
-    serviceTier: $currentServiceTier.get().trim(),
+    // Quick entry and split creation can run while a different chat is still visible.
+    ...getComposerSpeed(),
     model: isManualSelection ? picked.model.trim() : '',
     provider: isManualSelection ? picked.provider.trim() : ''
   }

@@ -514,7 +514,6 @@ export function useSessionActions({
       setTurnStartedAt(null)
       // Follow the user's sticky pick, not the outgoing runtime/fallback display.
       restoreComposerModelSelection()
-      // Keep effort/fast/service tier: clearing the tier could downgrade Ultrafast.
       setYoloActive(false)
       setNewChatWorkspaceTarget(hasWorkspaceTarget ? workspaceTarget : undefined)
       // #52589 provenance: only a deliberate string workspace target is an explicit

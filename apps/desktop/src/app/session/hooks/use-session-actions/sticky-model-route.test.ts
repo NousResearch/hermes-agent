@@ -4,21 +4,26 @@ import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setPrimaryGatewayConnection } from '@/store/gateway'
+import { applyModelPreset } from '@/store/model-presets'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
+  $currentFastMode,
   $currentProvider,
   $currentReasoningEffortWire,
+  $currentServiceTier,
   clearComposerSelectionOwner,
   markComposerSelectionManual,
   restoreComposerModelSelection,
   setComposerSelectionOwner,
   setConnection,
+  setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentProvider,
   setCurrentProviderTransient,
-  setCurrentReasoningEffortWire
+  setCurrentReasoningEffortWire,
+  setCurrentServiceTier
 } from '@/store/session'
 
 import { deferred } from '../../../../test/deferred'
@@ -151,6 +156,62 @@ describe('new chats launch on the picked route', () => {
     setCurrentProviderTransient(provider)
     applyStoredSessionPreviewRuntimeInfo({ model: 'runtime-model' }, 'abandoned-resume')
     await expect(desktopSessionCreateParams('')).resolves.toMatchObject(picked)
+  })
+
+  it('keeps a viewed chat’s Fast mode out of quick entry and the next draft', async () => {
+    setCurrentFastMode(false)
+    setCurrentServiceTier('normal')
+    applyRuntimeInfo({ fast: true, service_tier: 'priority' })
+    expect([$currentFastMode.get(), $currentServiceTier.get()]).toEqual([true, 'priority'])
+
+    await expect(desktopSessionCreateParams('')).resolves.toMatchObject({ ...picked, fast: false })
+    $activeSessionId.set(null)
+    restoreComposerModelSelection()
+    expect([$currentFastMode.get(), $currentServiceTier.get()]).toEqual([false, 'normal'])
+  })
+
+  it('restores an explicit Ultrafast pick even after an abandoned resume preview', async () => {
+    setCurrentFastMode(true)
+    setCurrentServiceTier('ultrafast')
+    applyStoredSessionPreviewRuntimeInfo({ model: 'other' }, 'abandoned-resume')
+    $activeSessionId.set(null)
+    restoreComposerModelSelection()
+    expect([$currentFastMode.get(), $currentServiceTier.get()]).toEqual([true, 'ultrafast'])
+    await expect(desktopSessionCreateParams('')).resolves.toMatchObject({ fast: true, service_tier: 'ultrafast' })
+  })
+
+  it.each([false, true])('does not save a refused speed change (heartbeat: %s)', async heartbeat => {
+    setCurrentFastMode(false)
+    setCurrentServiceTier('normal')
+    applyRuntimeInfo({ fast: true, service_tier: 'priority' })
+    const request = async () => {
+      if (heartbeat) {
+        applyRuntimeInfo({ fast: true, service_tier: 'priority' })
+      }
+      throw new Error('refused')
+    }
+
+    await applyModelPreset({ serviceTier: 'ultrafast' }, { sessionId: 'busy', failMessage: 'failed', request })
+    expect([$currentFastMode.get(), $currentServiceTier.get()]).toEqual([true, 'priority'])
+    expect(window.localStorage.getItem('hermes.desktop.composer.service-tier')).toBe('normal')
+    await expect(desktopSessionCreateParams('')).resolves.toMatchObject({ fast: false })
+  })
+
+  it('keeps a newer speed choice when a previous session write finishes late', async () => {
+    const started = deferred()
+    const reply = deferred()
+    const request = async <T>() => {
+      started.resolve()
+      await reply.promise
+
+      return {} as T
+    }
+    const pending = applyModelPreset({ fast: true }, { sessionId: 'busy', failMessage: 'failed', request })
+    await started.promise
+    await applyModelPreset({ fast: false }, { sessionId: null, failMessage: 'failed', request })
+    reply.resolve()
+    await pending
+    await expect(desktopSessionCreateParams('')).resolves.toMatchObject({ fast: false })
   })
 
   it('after a refused switch, which restores the pick and the runtime display separately', async () => {

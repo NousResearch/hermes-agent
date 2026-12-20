@@ -33,13 +33,13 @@ import {
   setCronSessions,
   setCurrentBranch,
   setCurrentCwdTransient,
-  setCurrentFastMode,
+  setCurrentFastModeTransient,
   setCurrentModelTransient,
   setCurrentPersonality,
   setCurrentProviderTransient,
   setCurrentReasoningEffort,
   setCurrentReasoningEffortWire,
-  setCurrentServiceTier,
+  setCurrentServiceTierTransient,
   setCurrentUsage,
   setMessagingSessions,
   setSessionOwnerHint,
@@ -2143,11 +2143,11 @@ function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
   }
 
   if (state.serviceTier !== undefined) {
-    setCurrentServiceTier(state.serviceTier)
+    setCurrentServiceTierTransient(state.serviceTier)
   }
 
   if (state.fast !== undefined) {
-    setCurrentFastMode(state.fast)
+    setCurrentFastModeTransient(state.fast)
   }
 
   if (state.yolo !== undefined) {
@@ -2237,8 +2237,8 @@ export function applyStoredSessionPreviewRuntimeInfo(
   setCurrentModelTransient(stored?.model || '')
   setCurrentProviderTransient('')
   setCurrentReasoningEffort('')
-  setCurrentServiceTier('')
-  setCurrentFastMode(false)
+  setCurrentServiceTierTransient('')
+  setCurrentFastModeTransient(false)
   setYoloActive(false)
   setCurrentPersonality('')
 

@@ -31,15 +31,15 @@ def _apply_append_system_prompt(args) -> None:
     session's ``client_env``, so it reaches only the sessions this process creates, never the shared
     gateway's other sessions."""
     resuming = getattr(args, "resume", None) or getattr(args, "continue_last", None)
-    if resuming and not getattr(args, "create_if_missing", False):
-        # The existing session has its own frozen prompt; even its launch file may be gone.
-        if getattr(args, "append_system_prompt", None) or getattr(args, "append_system_prompt_file", None):
-            print("Note: --append-system-prompt applies only if this launch creates a new session; "
-                  "a resumed session keeps the prompt it was created with.", file=sys.stderr)
-        return
-
-    parts = [getattr(args, "append_system_prompt", None) or ""]
+    text = getattr(args, "append_system_prompt", None)
     path = getattr(args, "append_system_prompt_file", None)
+    if resuming and (text or path):
+        print("Note: --append-system-prompt applies only if this launch creates a new session; "
+              "a resumed session keeps the prompt it was created with.", file=sys.stderr)
+        if not getattr(args, "create_if_missing", False):
+            return  # Even the file used to create this session may be gone.
+
+    parts = [text]
     if path:
         try:
             with open(os.path.expanduser(path), "r", encoding="utf-8-sig", errors="replace") as fh:
@@ -48,10 +48,9 @@ def _apply_append_system_prompt(args) -> None:
             print(f"Error: cannot read --append-system-prompt-file {path}: {exc}", file=sys.stderr)
             sys.exit(2)
     text = "\n\n".join(part.strip() for part in parts if part and part.strip())
-    if not text:
-        return
-    os.environ[APPEND_PROMPT_ENV] = text
-    if getattr(args, "resume", None) or getattr(args, "continue_last", None):
-        # A session's prompt additions are frozen at creation, like -s skills.
-        print("Note: --append-system-prompt applies only if this launch creates a new session; "
-              "a resumed session keeps the prompt it was created with.", file=sys.stderr)
+    if text:
+        try:
+            os.environ[APPEND_PROMPT_ENV] = text
+        except ValueError as exc:
+            print(f"Error: invalid --append-system-prompt: {exc}", file=sys.stderr)
+            sys.exit(2)

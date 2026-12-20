@@ -488,8 +488,11 @@ def recover_from_truncation(
             # Nudge the sampling so the re-issue draws a genuinely fresh sample: a fixed seed or
             # temperature 0 would otherwise reproduce the same loop. The looped partial is not
             # appended, so the messages are identical — only the sampling changes.
-            if isinstance(api_kwargs, dict):
-                api_kwargs["seed"] = random.randrange(2**31)
+            # Carry the seed through the one-shot agent field so it survives the restart that
+            # resets s.api_kwargs and the request rebuild; _build_api_kwargs_for_mode consumes
+            # it onto the retried chat-completions request. Setting it on the looped attempt's
+            # api_kwargs dict never reaches the retried request (it is rebuilt from scratch).
+            agent._ephemeral_seed = random.randrange(2**31)
             agent._vprint(
                 f"{agent.log_prefix}🔁 Repetition loop cut — retrying with fresh sampling "
                 f"({st.length_continue_retries}/3)...",

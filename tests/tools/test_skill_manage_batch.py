@@ -144,6 +144,28 @@ class TestSkillManageBatch(unittest.TestCase):
         for name in ("alpha", "gamma", "made"):
             self.assertEqual((root / name / "references" / "other.md").read_text(), "keep")
 
+    def test_rollback_tracks_both_aliases_and_linked_support_folders(self):
+        from pathlib import Path
+
+        root = Path(self.home) / "skills" / "alpha"
+        root.mkdir()
+        (root / "SKILL.md").write_text(SK.format(n="display"))
+        (root / "scripts").mkdir()
+        (root / "scripts" / "keep.md").write_text("keep")
+        try:
+            (root / "references").symlink_to("scripts", target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks unavailable")
+        result = self._call("alpha", [
+            dict(action="write_file", file_path="scripts/a.md", file_content="undo"),
+            dict(action="write_file", name="display", file_path="scripts/b.md", file_content="undo"),
+            dict(action="write_file", file_path="references/c.md", file_content="undo"),
+            dict(action="patch", old_string="missing", new_string="unused"),
+        ])
+        self.assertEqual(result["failed_index"], 3)
+        self.assertEqual(sorted(p.name for p in (root / "scripts").iterdir()), ["keep.md"])
+        self.assertTrue((root / "references").is_symlink())
+
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},

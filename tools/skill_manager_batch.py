@@ -216,13 +216,11 @@ def _restore_snapshot(pre_dir, snap, post_dir, written=()) -> None:
             target = post_dir / rel
             with suppress(OSError):
                 target.unlink()
-            for parent in target.parents:
-                if parent == post_dir or not parent.is_relative_to(post_dir):
-                    break
-                with suppress(OSError):
-                    parent.rmdir()
-        with suppress(OSError):
-            post_dir.rmdir()
+        # A failed supporting write can have created empty parents before
+        # returning an error. Only remove empty directories, never their files.
+        for directory, _, _ in os.walk(post_dir, topdown=False):
+            with suppress(OSError):
+                Path(directory).rmdir()
         return
     if not post_exists:
         shutil.copytree(snap, pre_dir, symlinks=True)
@@ -268,6 +266,17 @@ def _snapshot_owner(name, action, snapshots, owners, find_skill):
     if original is not None and original.resolve() != path:
         return None
     return owners.get(path)
+
+
+def _undo_entry(entry, owner, parsed, snapshots, create_targets):
+    """Keep the user-facing spelling separate from the path rollback must remove."""
+    undo = {**entry, "name": owner}
+    if entry["action"] == "write_file":
+        folder = (snapshots[owner][0] or create_targets[owner]).resolve()
+        actual = Path(str(parsed["path"])).resolve()
+        if actual.is_relative_to(folder):
+            undo["file_path"] = actual.relative_to(folder).as_posix()
+    return undo
 
 
 def _rollback(snapshots, create_targets, results):
@@ -346,7 +355,10 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
         applied = []
-        owners = {pre.resolve(): nm for nm, (pre, *_) in snapshots.items() if pre is not None}
+        owners = {}
+        for nm, (pre, *_) in snapshots.items():
+            if pre is not None:
+                owners.setdefault(pre.resolve(), nm)
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
         try:
@@ -387,7 +399,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                     created = Path(str(parsed["skill_md"])).parent
                     create_targets[names[i]] = created
                     owners[created.resolve()] = names[i]
-                applied.append({**entry, "name": owner})
+                applied.append(_undo_entry(entry, owner, parsed, snapshots, create_targets))
         finally:
             _smt._skill_gate_bypass.reset(token)
             if rollback_failed:

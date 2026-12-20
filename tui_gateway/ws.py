@@ -21,7 +21,7 @@ from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
-from tui_gateway.transport import FanoutBatch, accepts_encoded, serialize_frame
+from tui_gateway.transport import FanoutBatch, FanoutTransport, accepts_encoded, serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
 _log = logging.getLogger(__name__)
@@ -233,6 +233,8 @@ class WSTransport:
         self._last_token_flush = float("-inf")
         # Socket writes need an async boundary: several batches can queue on the loop during a stall.
         self._send_lock = asyncio.Lock()
+        # Share the session fanout's bounded, ordered writer and overflow disconnect policy.
+        self.global_events = FanoutTransport(self)
         self._abort_requested = False
         # One socket close per transport: the send-deadline path and abort() both reach for a 1011,
         # and under load both fire — latched on the loop thread so the peer gets a single close frame.
@@ -381,6 +383,7 @@ class WSTransport:
 
     def close(self) -> None:  # loop thread (handle_ws finally), so the TimerHandle is safe
         self._closed = True
+        self.global_events.close()
         if self._token_flush_handle is not None:
             self._token_flush_handle.cancel()
             self._token_flush_handle = None
@@ -1019,7 +1022,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         # Cross-backend liveness: a heartbeat row lets the startup orphan sweep tell "live but idle
         # backend" from "truly orphaned". Idempotent and once-per-process, like the orphan sweep (the
         # desktop app and web dashboard reach the agent via this sidecar, not entry.main()).
-        _start_backend_liveness()
+        await asyncio.to_thread(_start_backend_liveness)
         if not ready_ok:
             lanes.disconnect_reason = "ready_send_failed"
             lanes.send_failures += 1

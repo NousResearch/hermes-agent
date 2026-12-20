@@ -36,6 +36,36 @@ class _FastWS:
         self.sent.append(line)
 
 
+def test_global_broadcast_returns_while_one_peer_is_stalled(monkeypatch):
+    from tui_gateway import server
+
+    async def run():
+        slow, fast = _StalledWS(), _FastWS()
+        sent = asyncio.Event()
+
+        async def record(line):
+            fast.sent.append(line)
+            sent.set()
+
+        monkeypatch.setattr(fast, "send_text", record)
+        peers = [WSTransport(ws, asyncio.get_running_loop()) for ws in (slow, fast)]
+        monkeypatch.setattr(server, "_live_transports", set(peers))
+        try:
+            await asyncio.wait_for(asyncio.to_thread(server._broadcast_global_event, "sessions.changed", {}), 3)
+            await asyncio.wait_for(sent.wait(), 3)
+            assert json.loads(fast.sent[0])["params"]["type"] == "sessions.changed"
+            sent.clear()
+            await asyncio.wait_for(asyncio.to_thread(server._write_skin_frame, peers, {"name": "night"}), 3)
+            await asyncio.wait_for(sent.wait(), 3)
+            assert json.loads(fast.sent[1])["params"]["type"] == "skin.changed"
+        finally:
+            slow._release.set()
+            for peer in peers:
+                server.unregister_live_transport(peer)
+
+    asyncio.run(run())
+
+
 def test_stalled_send_closes_socket_and_releases_queued_reply(monkeypatch):
     # raising=False: on a base without the deadline the test must fail on the SYMPTOM (sends never terminate).
     monkeypatch.setattr("tui_gateway.ws._WS_SEND_DEADLINE_S", 0.05, raising=False)

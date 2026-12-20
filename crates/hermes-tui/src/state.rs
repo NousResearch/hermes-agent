@@ -29,6 +29,11 @@ pub const MAX_SUBAGENTS: usize = 128;
 /// Maximum superseded approval `call_id`s queued for explicit denial.
 const MAX_PENDING_DENIALS: usize = 256;
 
+/// Usage line shown when `/approvals` receives no or an unknown subcommand,
+/// matching the shared control-command contract.
+const APPROVALS_USAGE: &str =
+    "Usage: /approvals preapproved | off | disable | ask | safe | smart | yolo";
+
 /// Maximum Unicode scalar values accepted for a `/fork <label>` argument.
 pub const MAX_FORK_LABEL_CHARS: usize = 120;
 
@@ -118,6 +123,10 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "/plan",
         description: "Toggle read-only plan mode",
+    },
+    SlashCommandSpec {
+        name: "/approvals",
+        description: "Toggle preapproved-only approval behavior",
     },
     SlashCommandSpec {
         name: "/status",
@@ -248,6 +257,18 @@ pub enum TranscriptEntry {
     },
 }
 
+/// One `/approvals` subcommand, matching the shared control-command contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalsCommand {
+    /// Enable preapproved-only behavior for the active session (`preapproved`).
+    Preapproved,
+    /// Disable preapproved-only behavior (`off`, `disable`).
+    Off,
+    /// Disable preapproved-only behavior and report that the requested profile
+    /// approval mode was not applied (`ask`, `safe`, `smart`, `yolo`).
+    ProfileMode,
+}
+
 /// An action delegated by the UI to its agent or application controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiAction {
@@ -271,6 +292,8 @@ pub enum UiAction {
     ForkSession(Option<String>),
     /// Enable or disable read-only plan mode.
     SetPlanMode(bool),
+    /// Change the session-scoped preapproved-only approval behavior.
+    Approvals(ApprovalsCommand),
     /// Display active session, model, and mode status.
     ShowStatus,
     /// Display a summary of scheduled cron jobs.
@@ -1059,7 +1082,7 @@ impl AppState {
         if keep_argument_space
             && matches!(
                 command.name,
-                "/theme" | "/model" | "/steer" | "/fork" | "/plan"
+                "/theme" | "/model" | "/steer" | "/fork" | "/plan" | "/approvals"
             )
         {
             self.composer.push(' ');
@@ -1206,6 +1229,7 @@ impl AppState {
             "/undo" => self.no_arg_action(arguments, "/undo", UiAction::Undo),
             "/fork" => self.handle_fork_command(arguments),
             "/plan" => self.handle_plan_command(arguments),
+            "/approvals" => self.handle_approvals_command(arguments),
             "/status" => self.no_arg_action(arguments, "/status", UiAction::ShowStatus),
             "/cron" => self.no_arg_action(arguments, "/cron", UiAction::ShowCron),
             "/hooks" => self.no_arg_action(arguments, "/hooks", UiAction::ShowHooks),
@@ -1280,6 +1304,20 @@ impl AppState {
             }
             _ => {
                 self.set_status("warn", "Usage: /plan [on|off|status]");
+                None
+            }
+        }
+    }
+
+    fn handle_approvals_command(&mut self, arguments: &str) -> Option<UiAction> {
+        match arguments.trim().to_ascii_lowercase().as_str() {
+            "preapproved" => Some(UiAction::Approvals(ApprovalsCommand::Preapproved)),
+            "off" | "disable" => Some(UiAction::Approvals(ApprovalsCommand::Off)),
+            "ask" | "safe" | "smart" | "yolo" => {
+                Some(UiAction::Approvals(ApprovalsCommand::ProfileMode))
+            }
+            _ => {
+                self.set_status("warn", APPROVALS_USAGE);
                 None
             }
         }
@@ -1566,6 +1604,81 @@ mod tests {
             assert_ne!(state.slash_suggestions.len(), 0);
             state.accept_slash_suggestion(true);
             assert_eq!(state.composer, format!("{prefix} "));
+        }
+    }
+
+    #[test]
+    fn approvals_slash_command_lists_autocompletes_and_parses_subcommands() {
+        // Catalog listing and composer autocomplete expose the command.
+        assert!(SLASH_COMMANDS.iter().any(|spec| spec.name == "/approvals"));
+        let filtered = AppState::filtered_commands("/approvals");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "/approvals");
+
+        let mut state = test_state();
+        assert_eq!(
+            state.execute_slash_command("/approvals preapproved"),
+            Some(UiAction::Approvals(ApprovalsCommand::Preapproved))
+        );
+        for input in ["/approvals off", "/approvals disable", "/approvals OFF"] {
+            assert_eq!(
+                state.execute_slash_command(input),
+                Some(UiAction::Approvals(ApprovalsCommand::Off)),
+                "{input}"
+            );
+        }
+        for input in [
+            "/approvals ask",
+            "/approvals safe",
+            "/approvals smart",
+            "/approvals YOLO",
+        ] {
+            assert_eq!(
+                state.execute_slash_command(input),
+                Some(UiAction::Approvals(ApprovalsCommand::ProfileMode)),
+                "{input}"
+            );
+        }
+        // Valid subcommands dispatch without raising a banner.
+        assert_eq!(state.status_banner, None);
+
+        // Completion keeps a trailing space for the subcommand argument.
+        state.composer = "/approvals".to_owned();
+        state.refresh_slash_suggestions();
+        assert_eq!(state.slash_suggestions.len(), 1);
+        state.accept_slash_suggestion(true);
+        assert_eq!(state.composer, "/approvals ");
+    }
+
+    #[test]
+    fn approvals_slash_command_rejects_unknown_subcommands_without_action() {
+        let mut state = test_state();
+        for input in [
+            "/approvals",
+            "/approvals status",
+            "/approvals on",
+            "/approvals preapproved extra",
+            "/approvals off now",
+            "/approvals bogus",
+        ] {
+            assert_eq!(state.execute_slash_command(input), None, "{input}");
+            assert_eq!(
+                state
+                    .status_banner
+                    .as_ref()
+                    .map(|(level, _)| level.as_str()),
+                Some("warn"),
+                "{input}"
+            );
+            assert_eq!(
+                state
+                    .status_banner
+                    .as_ref()
+                    .map(|(_, message)| message.as_str()),
+                Some(APPROVALS_USAGE),
+                "{input}"
+            );
+            state.status_banner = None;
         }
     }
 

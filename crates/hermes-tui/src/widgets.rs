@@ -1468,16 +1468,52 @@ pub(crate) fn session_picker_lines(view: &UiView, palette: &Palette) -> Vec<Line
 /// Build the help modal content covering keyboard shortcuts and every entry in
 /// [`SLASH_COMMANDS`], translating the section headings when a localized label
 /// set is attached.
+///
+/// The layout adapts to the modal's real text area (`width` usable columns,
+/// `height` usable rows): every two-column row scales its description columns
+/// to `width` so rows never wrap, and the section stack compacts to fit
+/// `height` with the version footer pinned as the last visible row.  The
+/// hotkey section yields before any command row; below the minimum height the
+/// command list itself is truncated behind an enlargement hint.
 pub(crate) fn help_modal_lines(
     palette: &Palette,
     labels: Option<&TuiLabels>,
+    width: usize,
+    height: usize,
 ) -> Vec<Line<'static>> {
     let heading = Style::default()
         .fg(palette.accent_primary)
         .add_modifier(Modifier::BOLD);
     let secondary = Style::default().fg(palette.text_secondary);
+    let muted = Style::default().fg(palette.text_muted);
     let hotkeys = labels.map_or("Hermes keyboard shortcuts", |l| l.help_hotkeys.as_str());
-    let mut lines = vec![Line::styled(hotkeys.to_owned(), heading)];
+    let commands = labels.map_or("Slash commands", |l| l.help_common_commands.as_str());
+    // `truncate_chars` may append an ellipsis beyond its budget, so every
+    // hard width bound reserves one column for it.
+    let bounded = width.saturating_sub(1);
+    let footer = Line::styled(
+        truncate_chars(&format!("hermes-tui {}", crate::CRATE_VERSION), bounded),
+        muted,
+    );
+    let hint = Line::styled(
+        truncate_chars("… more keys and commands on a larger terminal", bounded),
+        muted,
+    );
+    if height <= 1 {
+        return vec![footer];
+    }
+
+    // Each two-column row splits the usable width into two columns separated
+    // by two spaces.  Keys and names keep their natural fixed widths; the
+    // description columns absorb the remaining space minus the column the
+    // ellipsis may occupy, so scaled rows never wrap.
+    let half = width.saturating_sub(2) / 2;
+    let key_width = 8.min(half);
+    let action_width = half.saturating_sub(key_width + 1).min(23);
+    let name_width = 10.min(half);
+    let description_width = half.saturating_sub(name_width + 1).min(19);
+
+    let mut hotkey_rows = vec![Line::styled(truncate_chars(hotkeys, bounded), heading)];
     for ((left_key, left_action), (right_key, right_action)) in [
         (("Enter", "send prompt"), ("Ctrl+K", "command palette")),
         (("Ctrl+N", "new session"), ("Ctrl+S", "switch session")),
@@ -1485,33 +1521,74 @@ pub(crate) fn help_modal_lines(
         (("Esc", "cancel / close"), ("Ctrl+C", "cancel running turn")),
         (("Ctrl+D", "quit"), ("?", "show this help")),
     ] {
-        lines.push(Line::from(vec![
-            Span::styled(format!("{left_key:<8}"), heading),
-            Span::styled(format!("{left_action:<23}"), secondary),
+        hotkey_rows.push(Line::from(vec![
+            Span::styled(padded(left_key, key_width), heading),
+            Span::styled(padded(left_action, action_width), secondary),
             Span::raw("  "),
-            Span::styled(format!("{right_key:<8}"), heading),
-            Span::styled(right_action, secondary),
+            Span::styled(padded(right_key, key_width), heading),
+            Span::styled(truncate_chars(right_action, action_width), secondary),
         ]));
     }
-    lines.push(Line::from(""));
-    let commands = labels.map_or("Slash commands", |l| l.help_common_commands.as_str());
-    lines.push(Line::styled(commands.to_owned(), heading));
+
+    let mut command_rows = vec![Line::styled(truncate_chars(commands, bounded), heading)];
     for pair in SLASH_COMMANDS.chunks(2) {
         let mut spans = Vec::with_capacity(5);
         for (column, command) in pair.iter().enumerate() {
             if column == 1 {
                 spans.push(Span::raw("  "));
             }
-            spans.push(Span::styled(format!("{:<10}", command.name), heading));
-            spans.push(Span::styled(padded(command.description, 19), secondary));
+            spans.push(Span::styled(padded(command.name, name_width), heading));
+            spans.push(Span::styled(
+                padded(command.description, description_width),
+                secondary,
+            ));
         }
-        lines.push(Line::from(spans));
+        command_rows.push(Line::from(spans));
     }
-    lines.push(Line::styled(
-        format!("hermes-tui {}", crate::CRATE_VERSION),
-        Style::default().fg(palette.text_muted),
-    ));
-    lines
+
+    assemble_help_sections(hotkey_rows, command_rows, hint, footer, height)
+}
+
+/// Compact the help sections into `height` rows with the footer pinned.
+///
+/// Section budget ladder: full layout, compact layout (no blank line),
+/// commands with a hint (hotkeys dropped first), then the truncated command
+/// prefix.  The hint and footer are always the last two rows, so the elision
+/// is explained and the version stays visible whenever any content fits.
+fn assemble_help_sections(
+    hotkey_rows: Vec<Line<'static>>,
+    command_rows: Vec<Line<'static>>,
+    hint: Line<'static>,
+    footer: Line<'static>,
+    height: usize,
+) -> Vec<Line<'static>> {
+    let full = hotkey_rows.len() + 1 + command_rows.len() + 1;
+    let compact = hotkey_rows.len() + command_rows.len() + 1;
+    let commands_only = command_rows.len() + 2;
+
+    if height >= full {
+        let mut lines = hotkey_rows;
+        lines.push(Line::from(""));
+        lines.extend(command_rows);
+        lines.push(footer);
+        lines
+    } else if height >= compact {
+        let mut lines = hotkey_rows;
+        lines.extend(command_rows);
+        lines.push(footer);
+        lines
+    } else if height >= commands_only {
+        let mut lines = command_rows;
+        lines.push(hint);
+        lines.push(footer);
+        lines
+    } else {
+        let budget = height.saturating_sub(2);
+        let mut lines: Vec<Line<'static>> = command_rows.into_iter().take(budget).collect();
+        lines.push(hint);
+        lines.push(footer);
+        lines
+    }
 }
 
 /// All slash commands for the command palette.

@@ -9,12 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hermes_agent::{AIAgent, ApprovalHandler, ApprovalRequest};
 use hermes_core::{
-    AgentEvent, ApprovalChoice, HermesError, HermesResult, SecretScope, SessionId, TokenUsage,
-    truncate_head_tail,
+    AgentEvent, ApprovalChoice, ApprovalMode, HermesError, HermesResult, SecretScope, SessionId,
+    TokenUsage, truncate_head_tail,
 };
+use hermes_security::approval::PreapprovedRegistry;
 use hermes_security::{Redactor, RiskLevel};
 use hermes_storage::StateStore;
-use hermes_tui::{DriverFuture, TuiDriver, TuiEventReceiver};
+use hermes_tui::{ApprovalsCommand, DriverFuture, TuiDriver, TuiEventReceiver};
 use tokio::sync::{RwLock as AsyncRwLock, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -279,8 +280,12 @@ impl AgentTuiDriver {
     }
 
     fn scrub_inline(&self, text: &str) -> String {
+        // Sanitizing strips bidi/control characters, which can reassemble a
+        // secret that was split by one. Redact again after sanitizing so the
+        // reassembled value never reaches the TUI.
         let redacted = Redactor::redact_text(text, Some(self.secrets.as_ref()));
-        sanitize_inline(&redacted)
+        let sanitized = sanitize_inline(&redacted);
+        Redactor::redact_text(&sanitized, Some(self.secrets.as_ref()))
     }
 
     fn scrub_error_text(&self, text: &str) -> String {
@@ -552,6 +557,10 @@ impl TuiDriver for AgentTuiDriver {
                 .agent
                 .fork_session(&source_id, title.as_deref())
                 .map_err(|err| self.redact_error(err))?;
+            // Match the gateway fork contract: the child inherits the
+            // preapproved-only overlay and its skipped report so the source
+            // stops skipping new approval requests once the fork is active.
+            self.agent.transfer_preapproved(&source_id, &session.id);
             let title = self.scrub_inline(&session.title);
             let usage = session.usage;
             let message_count = session.message_count;
@@ -692,6 +701,56 @@ impl TuiDriver for AgentTuiDriver {
                 "Plan mode disabled (standard mode)."
             };
             Ok(Some(notice.to_owned()))
+        })
+    }
+
+    fn approvals(&self, command: ApprovalsCommand) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let session_id = self.active_session.read().await.clone();
+            match command {
+                ApprovalsCommand::Preapproved => {
+                    // Session-scoped overlay only: the config file is never
+                    // written; the persisted approval mode is consulted solely
+                    // to refuse activation under a live bypass.
+                    let bypass_live = self.agent.config().approval.mode == ApprovalMode::Yolo;
+                    let outcome = self.agent.enable_preapproved(&session_id, bypass_live);
+                    let message = if outcome.refused {
+                        "Preapproved-only was not enabled because the current profile \
+                         uses YOLO approvals. Choose a non-bypass profile first; no \
+                         configuration was changed."
+                    } else if outcome.changed {
+                        "Preapproved-only enabled for this session. Existing explicit \
+                         approvals remain allowed; new approval requests will be \
+                         skipped. No configuration was changed."
+                    } else if self.agent.is_preapproved_active(&session_id) {
+                        "Preapproved-only is already active for this session. No \
+                         configuration was changed."
+                    } else {
+                        "Preapproved-only could not be enabled for this session. No \
+                         configuration was changed."
+                    };
+                    Ok(Some(message.to_owned()))
+                }
+                ApprovalsCommand::Off | ApprovalsCommand::ProfileMode => {
+                    let was_active = self.agent.is_preapproved_active(&session_id);
+                    let report = self.agent.disable_preapproved(&session_id);
+                    let mut message = if was_active {
+                        "Preapproved-only disabled for this session.".to_owned()
+                    } else {
+                        "Preapproved-only was not active for this session.".to_owned()
+                    };
+                    if matches!(command, ApprovalsCommand::ProfileMode) {
+                        message.push_str(" The requested profile mode was not applied.");
+                    }
+                    message
+                        .push_str(" The profile approval mode and config.yaml were not changed.");
+                    if let Some(report) = report.filter(|report| report.total > 0) {
+                        message.push_str("\n\n");
+                        message.push_str(&PreapprovedRegistry::format_human_report(&report));
+                    }
+                    Ok(Some(message))
+                }
+            }
         })
     }
 
@@ -894,8 +953,23 @@ mod tests {
 
     fn make_driver_with_plan_mode(
         with_checkpoints: bool,
+        secrets: SecretScope,
+        plan_mode: Option<Arc<PlanMode>>,
+    ) -> DriverFixture {
+        make_driver_with_config(
+            with_checkpoints,
+            secrets,
+            plan_mode,
+            hermes_core::HermesConfig::default(),
+        )
+    }
+
+    /// Build a driver fixture whose agent runs with a caller-provided base config.
+    fn make_driver_with_config(
+        with_checkpoints: bool,
         mut secrets: SecretScope,
         plan_mode: Option<Arc<PlanMode>>,
+        config: hermes_core::HermesConfig,
     ) -> DriverFixture {
         let dir = tempdir().unwrap();
         let home_root = dir.path().join("home");
@@ -915,7 +989,7 @@ mod tests {
         let background = Arc::new(hermes_terminal::BackgroundProcessRegistry::new(&workspace));
         let mut agent = AIAgent::new(
             hermes_agent::AgentConfig {
-                config: hermes_core::HermesConfig::default(),
+                config,
                 context_window: 128_000,
                 workspace_root: workspace.clone(),
                 home,
@@ -1038,6 +1112,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn driver_fork_transfers_preapproved_state_to_child_session() {
+        let fixture = make_driver(false, SecretScope::in_memory());
+        assert!(
+            !fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+
+        let enabled = fixture
+            .driver
+            .approvals(ApprovalsCommand::Preapproved)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(enabled.contains("Preapproved-only enabled"), "{enabled}");
+        assert!(
+            fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+
+        // Forking moves the overlay to the child so the source is not left
+        // skipping approval requests for a session the user has left.
+        fixture.driver.fork_session(None).await.unwrap();
+        let child_id = fixture.driver.active_session.read().await.clone();
+        assert_ne!(child_id, fixture.session_id);
+        assert!(fixture.driver.agent.is_preapproved_active(&child_id));
+        assert!(
+            !fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+    }
+
+    #[tokio::test]
     async fn driver_undo_handles_unconfigured_busy_empty_and_latest_checkpoint() {
         let plain = make_driver(false, SecretScope::in_memory());
         plain.driver.running.store(true, Ordering::Release);
@@ -1154,6 +1266,126 @@ mod tests {
         );
         let standard = fixture.driver.status_summary().await.unwrap().unwrap();
         assert!(standard.contains("mode: standard"), "{standard}");
+    }
+
+    #[tokio::test]
+    async fn driver_approvals_toggles_session_preapproved_without_config_writes() {
+        let fixture = make_driver(false, SecretScope::in_memory());
+        let config_file = fixture.driver.agent.agent_config().home.config_file();
+
+        assert!(
+            !fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+        let enabled = fixture
+            .driver
+            .approvals(ApprovalsCommand::Preapproved)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            enabled.contains("Preapproved-only enabled for this session."),
+            "{enabled}"
+        );
+        assert!(
+            enabled.contains("No configuration was changed."),
+            "{enabled}"
+        );
+        assert!(
+            fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+
+        // Repeating the enable is idempotent and reports the already-active state.
+        let again = fixture
+            .driver
+            .approvals(ApprovalsCommand::Preapproved)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(again.contains("already active"), "{again}");
+        assert!(
+            fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+
+        // Profile-mode words disable the overlay and never touch the profile mode.
+        let profile = fixture
+            .driver
+            .approvals(ApprovalsCommand::ProfileMode)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            profile.contains("Preapproved-only disabled for this session."),
+            "{profile}"
+        );
+        assert!(
+            profile.contains("The requested profile mode was not applied."),
+            "{profile}"
+        );
+        assert!(
+            profile.contains("The profile approval mode and config.yaml were not changed."),
+            "{profile}"
+        );
+        assert!(
+            !fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+
+        // Disabling again reports the inactive state without a skipped report.
+        let off = fixture
+            .driver
+            .approvals(ApprovalsCommand::Off)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(off.contains("was not active for this session."), "{off}");
+        assert!(!off.contains('\n'), "{off}");
+        assert!(
+            !fixture
+                .driver
+                .agent
+                .is_preapproved_active(&fixture.session_id)
+        );
+
+        // Every transition stayed session-scoped: the config file was never written.
+        assert!(!config_file.exists());
+
+        // A bypass profile refuses activation without changing anything.
+        let mut yolo_config = hermes_core::HermesConfig::default();
+        yolo_config.approval.mode = ApprovalMode::Yolo;
+        let bypass = make_driver_with_config(false, SecretScope::in_memory(), None, yolo_config);
+        let refused = bypass
+            .driver
+            .approvals(ApprovalsCommand::Preapproved)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(refused.contains("YOLO"), "{refused}");
+        assert!(
+            !bypass
+                .driver
+                .agent
+                .is_preapproved_active(&bypass.session_id)
+        );
+        assert!(
+            !bypass
+                .driver
+                .agent
+                .agent_config()
+                .home
+                .config_file()
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -1366,5 +1598,23 @@ mod tests {
             !undo_text.contains(&fixture.workspace.display().to_string()),
             "{undo_text}"
         );
+    }
+
+    #[tokio::test]
+    async fn scrub_inline_redacts_secret_reassembled_by_bidi_stripping() {
+        let secret = ["tok", "en_", "9f8e7d6c5b4a"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("SPLIT_TEST_TOKEN", &secret).unwrap();
+        let fixture = make_driver(false, secrets);
+
+        // The bidi control character splits the registered secret so the first
+        // redaction pass cannot match; sanitizing removes it and reassembles
+        // the value, which the second redaction pass must catch.
+        let input = format!("prefix {}\u{202E}{} suffix", &secret[..3], &secret[3..]);
+        let scrubbed = fixture.driver.scrub_inline(&input);
+
+        assert!(!scrubbed.contains(&secret), "{scrubbed}");
+        assert!(!scrubbed.contains('\u{202E}'), "{scrubbed}");
+        assert!(scrubbed.contains("[REDACTED]"), "{scrubbed}");
     }
 }

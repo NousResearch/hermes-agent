@@ -376,36 +376,46 @@ fn render_modal(
     let Some(modal) = view.modal else {
         return;
     };
-    let (title, width, height, lines) = match modal {
+    let (title, width, height) = match modal {
         ModalView::Approval => (
             padded_title(labels.map_or("Approval Required", |l| l.approval_title.as_str())),
             72,
             12,
-            approval_modal_lines(view, palette, labels),
         ),
         ModalView::CommandPalette => (
             padded_title(labels.map_or("Command Palette", |l| l.palette_title.as_str())),
             74,
             20,
-            command_palette_lines(view, palette),
         ),
         ModalView::SessionPicker => (
             padded_title(labels.map_or("Session Picker", |l| l.session_picker_title.as_str())),
             68,
             18,
-            session_picker_lines(view, palette),
         ),
         ModalView::Help => (
             padded_title(labels.map_or("Help", |l| l.help_title.as_str())),
             66,
-            20,
-            help_modal_lines(palette, labels),
+            21,
         ),
     };
     let modal_area = centered_rect(area, width, height);
     if modal_area.width < 4 || modal_area.height < 3 {
         return;
     }
+    // The help modal scales its content to the real modal area, which
+    // `centered_rect` shrinks on small terminals: borders plus side padding
+    // consume four columns and the borders consume two rows.
+    let lines = match modal {
+        ModalView::Approval => approval_modal_lines(view, palette, labels),
+        ModalView::CommandPalette => command_palette_lines(view, palette),
+        ModalView::SessionPicker => session_picker_lines(view, palette),
+        ModalView::Help => help_modal_lines(
+            palette,
+            labels,
+            usize::from(modal_area.width.saturating_sub(4)),
+            usize::from(modal_area.height.saturating_sub(2)),
+        ),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -646,5 +656,70 @@ mod tests {
         );
         assert!(!translated_text.contains("Enter send"));
         assert!(buffer_text(&default, width, height).contains("Enter send"));
+    }
+
+    #[test]
+    fn help_modal_keeps_every_command_and_footer_on_small_terminals() {
+        let mut state = test_state();
+        state.modal = ModalKind::Help;
+        for (width, height) in [(80_u16, 22_u16), (60, 24)] {
+            let buffer = render_state_buffer(&state, width, height);
+            let text = buffer_text(&buffer, width, height);
+            assert!(
+                text.contains("Hermes keyboard shortcuts"),
+                "{width}x{height}:\n{text}"
+            );
+            assert!(text.contains("Ctrl+K"), "{width}x{height}:\n{text}");
+            for spec in crate::state::SLASH_COMMANDS {
+                assert!(
+                    text.contains(spec.name),
+                    "{width}x{height} dropped {}:\n{}",
+                    spec.name,
+                    text
+                );
+            }
+            let quit_row = text
+                .lines()
+                .position(|line| line.contains("/quit"))
+                .unwrap_or(usize::MAX);
+            let version_row = text
+                .lines()
+                .position(|line| line.contains(crate::CRATE_VERSION))
+                .unwrap_or(usize::MAX);
+            assert!(
+                version_row > quit_row && version_row < height.into(),
+                "{width}x{height} lost the pinned version footer:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_modal_elides_gracefully_below_minimum_height() {
+        let mut state = test_state();
+        state.modal = ModalKind::Help;
+
+        // Twelve modal text rows: the hotkey section yields first and the
+        // final command row is elided behind the hint, footer still pinned.
+        let (width, height) = (80_u16, 16_u16);
+        let buffer = render_state_buffer(&state, width, height);
+        let text = buffer_text(&buffer, width, height);
+        assert!(text.contains("Slash commands"), "{text}");
+        assert!(text.contains("/help"), "{text}");
+        assert!(!text.contains("/quit"), "{text}");
+        assert!(!text.contains("Hermes keyboard shortcuts"), "{text}");
+        assert!(
+            text.contains("… more keys and commands on a larger terminal"),
+            "{text}"
+        );
+        assert!(text.contains(crate::CRATE_VERSION), "{text}");
+
+        // Degenerate sizes must render without panicking and keep the frame
+        // whole; the pinned footer survives wherever any column fits.
+        for (width, height) in [(20_u16, 6_u16), (8, 5)] {
+            let buffer = render_state_buffer(&state, width, height);
+            let text = buffer_text(&buffer, width, height);
+            assert_eq!(text.lines().count(), usize::from(height));
+            assert!(!text.contains('\u{202E}'), "{width}x{height}:\n{text}");
+        }
     }
 }

@@ -24,7 +24,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
-use crate::state::{AppState, UiAction, sanitize_terminal_inline};
+use crate::state::{AppState, ApprovalsCommand, UiAction, sanitize_terminal_inline};
 
 /// Boxed, object-safe future returned by [`TuiDriver`] methods.
 pub type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = HermesResult<T>> + Send + 'a>>;
@@ -132,6 +132,18 @@ pub trait TuiDriver: Send + Sync {
         Box::pin(async {
             Err(HermesError::Validation(
                 "Plan mode is not supported by the active driver.".to_owned(),
+            ))
+        })
+    }
+
+    /// Apply one `/approvals` subcommand to the active session's
+    /// preapproved-only approval behavior.
+    ///
+    /// Defaults to returning an informative notice when unavailable.
+    fn approvals(&self, _command: ApprovalsCommand) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async {
+            Ok(Some(
+                "Approval commands are not supported by the active driver.".to_owned(),
             ))
         })
     }
@@ -373,6 +385,9 @@ pub(crate) async fn dispatch_action(
             }
             Err(error) => report_driver_notice(state, "warn", &error.to_string()),
         },
+        UiAction::Approvals(command) => {
+            apply_optional_notice(state, driver.approvals(command).await);
+        }
         UiAction::ShowStatus => match driver.status_summary().await {
             Ok(Some(summary)) => report_driver_notice(state, "info", &summary),
             Ok(None) => {
@@ -434,9 +449,15 @@ fn apply_optional_notice(state: &mut AppState, result: HermesResult<Option<Strin
 
 /// Display a driver notice after redacting secrets and stripping C0/C1 control
 /// and Unicode bidirectional formatting characters.
+///
+/// Redaction runs on both sides of the strip: a control or bidirectional mark
+/// can split a credential-shaped value so the first pass misses it, and
+/// stripping the mark then reassembles the live credential.  The second pass
+/// catches every secret shape that only exists after normalization.
 pub(crate) fn report_driver_notice(state: &mut AppState, level: &str, message: &str) {
     let redacted = Redactor::redact_text(message, None);
-    let clean = sanitize_terminal_inline(&redacted);
+    let stripped = sanitize_terminal_inline(&redacted);
+    let clean = Redactor::redact_text(&stripped, None);
     state.apply_agent_event(AgentEvent::Status {
         level: level.to_owned(),
         message: clean,
@@ -481,4 +502,59 @@ fn spawn_input_reader() -> mpsc::Receiver<io::Result<Event>> {
         }
     });
     input_rx
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use hermes_core::{SessionId, ThemeName};
+
+    use super::*;
+
+    fn notice_state() -> AppState {
+        AppState::new(
+            "default",
+            "openai",
+            "gpt-5",
+            ThemeName::Dark,
+            false,
+            SessionId("sess-1".to_owned()),
+        )
+    }
+
+    /// Assemble a credential-shaped value at runtime so the source tree never
+    /// carries a literal token.
+    fn split_credential() -> (String, String) {
+        (
+            ["s", "k-", "abcdefghij"].concat(),
+            ["1234567890", "XYZ"].concat(),
+        )
+    }
+
+    #[test]
+    fn report_driver_notice_redacts_credentials_reassembled_by_stripping() {
+        let mut state = notice_state();
+        let (head, tail) = split_credential();
+        let message = format!("token {head}\u{202E}{tail} leaked");
+        report_driver_notice(&mut state, "info", &message);
+        let (_, notice) = state.status_banner.clone().unwrap();
+        assert!(notice.contains("[REDACTED]"), "{notice}");
+        assert!(!notice.contains(&format!("{head}{tail}")), "{notice}");
+        assert!(!notice.contains(&head), "{notice}");
+        assert!(!notice.contains(&tail), "{notice}");
+        assert!(!notice.contains('\u{202E}'), "{notice}");
+    }
+
+    #[test]
+    fn report_driver_error_inherits_the_post_strip_redaction() {
+        let mut state = notice_state();
+        let (head, tail) = split_credential();
+        let error = HermesError::Validation(format!("bad {head}\u{200F}{tail} value"));
+        report_driver_error(&mut state, &error);
+        let (level, notice) = state.status_banner.clone().unwrap();
+        assert_eq!(level, "error");
+        assert!(notice.contains("[REDACTED]"), "{notice}");
+        assert!(!notice.contains(&format!("{head}{tail}")), "{notice}");
+        assert!(!notice.contains('\u{200F}'), "{notice}");
+    }
 }

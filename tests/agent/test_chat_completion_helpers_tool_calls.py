@@ -68,3 +68,13 @@ def test_indexless_repeated_ids_resume_their_own_slots_without_redirecting_index
             ("a", '{"path":"notes"}'),
             ("b", '{"command":"ls"}'),
         ]
+
+
+def test_ambiguous_indexless_fragments_keep_the_index_zero_fallback():
+    # Open the nonzero slot first: picking the first matching ID or the first
+    # active stream would send the continuation to the wrong call.
+    for tail_id in ("duplicate", None):
+        acc = _ToolCallAccumulator()
+        for index, call_id, args in ((3, "duplicate", "{}"), (0, "duplicate", "{"), (None, tail_id, "}")):
+            acc.feed(SimpleNamespace(index=index, id=call_id, function=SimpleNamespace(arguments=args)))
+        assert [entry["function"]["arguments"] for entry in acc.materialize().values()] == ["{}", "{}"]

@@ -20,6 +20,7 @@ from tools.computer_use.cua_backend_parse import (
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
     _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
 )
+from tools.computer_use.native_ax import AXRead, parse_read
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
 
@@ -273,6 +274,51 @@ class _CaptureMixin:
         if self._session.supports_input_value("get_window_state", "tree_format", "elements"):
             args["tree_format"] = "elements"
         return args
+
+    def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
+        """Resolve a bound press on a new projection, never a cached or differential read."""
+        if (len(label) > 512 or not self._session.supports_input_value("get_window_state", "tree_format", "elements")
+                or not all(self._session.supports_input_property("get_window_state", key)
+                           for key in ("query", "include_screenshot"))):
+            return self.capture(mode="ax", app=app, pid=pid, window_id=window_id)
+        result = self.read_ax(pid=pid, window_id=window_id, query=label)
+        if result.capture is None:
+            raise ValueError("No fresh AX projection")
+        return result.capture
+
+    def read_ax(self, *, pid: int, window_id: int, query: str | None = None,
+                since: str | None = None) -> AXRead:
+        """Exact-window AX read. Only fresh, complete, token-bearing projections can arm input.
+
+        Native diffs invalidate even unchanged tokens and omit unchanged rows. Request a new
+        projection before input; never merge a diff into the action map or the notebook.
+        """
+        self._clear_active_target()
+        if any(type(i) is not int or i <= 0 for i in (pid, window_id)):
+            raise ValueError("AX read requires an exact pid and window_id")
+        target = {"pid": pid, "window_id": window_id}
+        args = {**self._gws_args(), **target, "include_screenshot": False}
+        if args.get("tree_format") != "elements":
+            raise ValueError("Structured AX reads are unavailable")
+        for key, value in (("query", query), ("since", since)):
+            if value is not None:
+                if not isinstance(value, str) or not value.strip() or len(value) > 512:
+                    raise ValueError(f"Invalid AX {key}")
+                args[key] = value
+        if not all(self._session.supports_input_property("get_window_state", k)
+                   for k in ("include_screenshot", "query", "since") if k in args):
+            raise ValueError("Unsupported native AX read")
+        # Native query walks beyond the standard node prefix. A busy Chromium
+        # tree can exhaust the driver's one-second default before reaching the page.
+        if self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
+            args["timeout_ms"] = 4000
+        out = self._call_capture_tool("get_window_state", args)
+        result = parse_read(out.get("structuredContent") or {}, args)
+        if result.capture and result.capture.elements:
+            self._set_active_target(target)
+            self._last_app = result.capture.app
+            self._snapshot_tokens = {e.index: e.element_token for e in result.capture.elements if e.element_token}
+        return result
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
         """Pixels only, ``elements`` always empty: ``(png_b64, mime, [], window_title)``. Drivers advertising the

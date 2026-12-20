@@ -12,6 +12,7 @@ import contextlib
 import importlib
 import logging
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -255,6 +256,12 @@ def _empty_discovery_reason() -> str:
                 "panel asleep) — wake the display or attach a monitor/HDMI dummy, then run `hermes computer-use doctor`")
     return "window discovery returned no windows; run `hermes computer-use doctor` (display reachability, AX capability)"
 
+
+def _x11_probe(*args: str) -> str:
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                          text=True, encoding="utf-8", timeout=0.5, env={**os.environ, "LC_ALL": "C"}).stdout
+
+
 class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
     """Default computer-use backend. Cross-platform via cua-driver MCP."""
 
@@ -402,6 +409,50 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
+
+    def _local_x11(self) -> bool:
+        return (sys.platform == "linux" and bool(os.environ.get("DISPLAY")) and not os.environ.get("WAYLAND_DISPLAY")
+                and os.environ.get("XDG_SESSION_TYPE", "x11") == "x11"
+                and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None)
+
+    def sequence_blocked(self, target: dict[str, int], *, foreground: bool) -> bool:
+        # Foreground keys can land in a different window even within the same PID.
+        if foreground:
+            return self._local_x11() and _linux_x11_active_window_id() != target["window_id"]
+        return self.focused_dialog(target) is not None
+
+    def dialog_returned(self, child: dict[str, int], parent: dict[str, int]) -> bool:
+        """A missing inventory row alone is not proof: the visible list is bounded."""
+        if (not self._local_x11() or child["pid"] != parent["pid"]
+                or _linux_x11_active_window_id() != parent["window_id"]):
+            return False
+        try:
+            clients = _x11_probe("xprop", "-root", "_NET_CLIENT_LIST")
+            ids = {int(w, 16) for w in re.findall(r"0x[0-9a-fA-F]+", clients)}
+            return (parent["window_id"] in ids and child["window_id"] not in ids
+                    and int(_x11_probe("xdotool", "getwindowfocus")) == parent["window_id"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def focused_dialog(self, target: dict[str, int]) -> Optional[dict[str, int]]:
+        """Return only a local, keyboard-focused direct transient of this exact window."""
+        if not self._local_x11():
+            return None
+        child = _linux_x11_active_window_id()
+        if not child or child == target["window_id"]:
+            return None
+
+        try:
+            props = _x11_probe("xprop", "-id", str(child), "WM_TRANSIENT_FOR", "_NET_WM_PID")
+            parent = re.fullmatch(r"WM_TRANSIENT_FOR\(WINDOW\): window id # (0x[0-9a-fA-F]+)\n"
+                                  r"_NET_WM_PID\(CARDINAL\) = ([0-9]+)\n?", props)
+            # getwindowfocus resolves a toolkit's focus proxy to its WM_CLASS ancestor.
+            if (parent and int(parent[1], 16) == target["window_id"] and int(parent[2]) == target["pid"]
+                    and int(_x11_probe("xdotool", "getwindowfocus")) == child):
+                return {"pid": target["pid"], "window_id": child}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        return None
 
     def gesture_focused(self, target: dict[str, int]) -> bool:
         # Never consult this machine's focus for a device or a sandbox's display.

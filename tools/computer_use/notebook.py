@@ -5,6 +5,17 @@ from typing import Any
 from tools.computer_use import program
 
 
+@dataclass(frozen=True)
+class Dialog:
+    """An observed direct transient, never an input destination or an implicit bind."""
+    child: dict[str, int]
+    parent: dict[str, Any]
+
+    def dismissed(self, target, windows) -> bool:
+        return (target == self.child and not lookup(windows, self.child)
+                and lookup(windows, self.parent) == self.parent)
+
+
 @dataclass
 class Notebook:
     owner: tuple[str, int | None] | None = None
@@ -12,6 +23,7 @@ class Notebook:
     target: dict[str, int] | None = None
     elements: list[dict[str, Any]] = field(default_factory=list)
     windows: list[dict[str, Any]] = field(default_factory=list)
+    dialog: Dialog | None = None
     _runtime: program.Runtime | None = None
 
     @property
@@ -26,6 +38,7 @@ class Notebook:
             worker.close()
 
     def invalidate(self) -> None:
+        self.dialog = None
         self.target = None
         self.elements = []
         self.windows = []

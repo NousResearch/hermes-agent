@@ -29,7 +29,7 @@ from approval import preapproved
 from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
-from tools.computer_use.notebook import Notebook, binding, lookup
+from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
 
 logger = logging.getLogger(__name__)
 
@@ -707,6 +707,9 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
 
 def _program_element(e: UIElement) -> dict[str, Any]:
     row = _element_to_dict(e)
+    for key in ("parent_index", "depth"):
+        if type(e.attributes.get(key)) is int:
+            row[key] = e.attributes[key]
     frame = e.attributes.get("screenshot_frame")
     if not isinstance(frame, dict):
         return row
@@ -769,14 +772,34 @@ def _initial_observation(args):
 
 def _observation_failure(backend, report, reason):
     backend._clear_active_target()
-    backend.notebook.reset_worker()
+    # A completed cell already committed its state. Losing the frame invalidates
+    # the input target, not its JS variables. A failed bind never committed.
+    if not report.get("ok", False):
+        backend.notebook.reset_worker()
+        report = {**report, "runtime_reset": True}
     error = "Window observation failed. Capture again; do not repeat delivered input."
     if not report.get("completed"):
         return json.dumps({**report, "ok": False, "error": report.get("error", error), "observation_error": reason})
     return json.dumps({**report, "observation_error": reason, "hint": error})
 
 
-def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None):
+def _observation_target(backend, windows, target, prior):
+    """Resolve a direct dialog transition for observation only, never for delivery."""
+    if prior and target == prior.child and not lookup(windows, target):
+        parent = {k: prior.parent[k] for k in ("pid", "window_id")}
+        if prior.dismissed(target, windows) and backend.dialog_returned(target, parent):
+            return parent, None
+        return None, None  # never fall back to the active window
+    probe = getattr(backend, "focused_dialog", None)
+    child = probe(target) if target and callable(probe) else None
+    if child and (anchor := lookup(windows, target)) and lookup(windows, child):
+        return child, Dialog(child, anchor)
+    if prior and prior.child == target and lookup(windows, prior.parent) == prior.parent:
+        return target, prior
+    return target, None
+
+
+def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None, prior_dialog=None):
     """Take one fresh frame, preserving the input receipt if the window has closed."""
     book = backend.notebook
     if target and args.get("capture_after") is False and not verify_pattern:
@@ -785,6 +808,13 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
     try:
         windows = observation.inventory(backend)
         fence()
+        # Only a fresh observation can switch windows. Explicit bind always stays exact.
+        original, dialog = target, None
+        prior = prior_dialog or book.dialog
+        if bind_state is None and target:
+            target, dialog = _observation_target(backend, windows, original, prior)
+            if not target:
+                return _observation_failure(backend, report, "Dialog closed without returning focus to its parent")
         window = lookup(windows, target)
         options = {**(target or {}), "mode": _capture_after_mode()}
         if window:
@@ -793,6 +823,14 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
         fence()
         if not book.target or (target and target != book.target):
             return _observation_failure(backend, report, "No matching window capture")
+        if target != original:
+            windows = observation.inventory(backend)
+            fence()
+            if _observation_target(backend, windows, original, prior) != (target, dialog):
+                return _observation_failure(backend, report, "Dialog or parent changed during capture")
+            event = "dialog_followed" if dialog else "dialog_returned"
+            report = {**report, event: {"from": original, "to": target}}
+        book.dialog = dialog
         book.windows = windows
         receipt = report if bind_state is None else {**report, "completed": 1, "bound": target}
         if bind_state is not None and not receipt["raised"]:
@@ -839,11 +877,47 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state)
 
 
+def _run_bound_press(backend, args, target, step, fence, session_id):
+    """Resolve only after approval. Never redirect a saved binding to another window."""
+    anchor = lookup(backend.notebook.windows, target)
+    label, role = step.get("label"), step.get("role")
+    result = {"ok": False, "completed": 0, "binding": "live_ax"}
+    if (not anchor or step.get("window") != anchor or not isinstance(label, str) or not label.strip()
+            or (role is not None and (not isinstance(role, str) or not role.strip()))):
+        return {**result, "error": "Expected the current bound window, exact label and optional role."}
+    click = {**target, "delivery_mode": args.get("delivery_mode")}
+    if refusal := _preflight("click", {**click, "bound_label": label}):
+        return {**result, **json.loads(refusal)}
+    fence()
+    if not _still_bound(backend, target):
+        return {**result, "error": "Bound window changed before press."}
+    try:
+        project = getattr(backend, "capture_for_press", None)
+        cap = (project(app=anchor["app"], label=label, **target) if callable(project)
+               else backend.capture(mode="ax", app=anchor["app"], **target))
+    except Exception as exc:  # health: allow BLE001 -- no input was sent; do not leak screen data
+        fence()
+        return {**result, "error": f"Fresh AX capture failed: {type(exc).__name__}"}
+    fence()
+    # _do_run_steps checks the original inventory entry again just before dispatch.
+    if (backend._last_target != target or len(cap.elements) >= cap.ax_max_elements > 0
+            or (cap.window_title and anchor["title"] and cap.window_title[:160] != anchor["title"])):
+        return {**result, "error": "Window changed or AX capture capped; cannot confirm a unique control."}
+    hits = [e for e in cap.elements if e.label == label and (role is None or e.role == role)]
+    if (len(hits) != 1 or not hits[0].element_token
+            or sum(e.index == hits[0].index for e in cap.elements) != 1):
+        return {**result, "matches": len(hits), "error": "Need one exact control with a fresh AX token."}
+    batch = {**click, "steps": [{"action": "click", "element": hits[0].index}]}
+    receipt = _do_run_steps(backend, batch, fence, session_id, expected_target=target, anchor=anchor)
+    return {**json.loads(receipt), "binding": "live_ax", "resolved_index": hits[0].index}
+
+
 def _execute_plan(backend, args, target, steps, state, output, fence, session_id):
     book = backend.notebook
     if len(steps) == 1 and steps[0].get("action") == "bind":
         return _bind_window(backend, args, steps[0], fence, session_id, state, output)
-    batch = _program_batch(backend, args, target, steps)
+    bound_press = len(steps) == 1 and steps[0].get("action") == "bound_press"
+    batch = _program_batch(backend, args, target, [] if bound_press else steps)
     if isinstance(batch, str):
         book.reset_worker()
         return batch
@@ -851,9 +925,12 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
     if not _still_bound(backend, target):
         book.reset_worker()
         return json.dumps({"error": "Capture changed during planning. Capture again.", "completed": 0})
+    prior_dialog = book.dialog  # input disarms the snapshot before the post-action observation
     verify = book.runtime.verify_pattern
     report: dict[str, Any] = {"ok": True, "completed": 0}
-    if steps:
+    if bound_press:
+        report = _run_bound_press(backend, args, target, steps[0], fence, session_id)
+    elif steps:
         batch["capture_after"] = False  # one observation below, including after partial delivery
         report = json.loads(_do_run_steps(backend, batch, fence, session_id, expected_target=target,
                                           anchor=lookup(book.windows, target)))
@@ -865,7 +942,80 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
         book.reset_worker()
         report["runtime_reset"] = True
     report["action"] = "program"
-    return _observe(backend, args, target, fence, session_id, report, verify)
+    return _observe(backend, args, target, fence, session_id, report, verify, prior_dialog=prior_dialog)
+
+
+def _live_ax(backend, target, anchor, fence):
+    """Read only this window. No screenshot, renderer or model crosses into JS."""
+    book = backend.notebook
+    fence()
+    windows = observation.inventory(backend)
+    fence()
+    if not anchor or lookup(windows, target) != anchor or backend._last_target != target:
+        raise ValueError("Window changed before live refresh")
+    app = backend._last_app
+    backend._clear_active_target()
+    cap = backend.capture(mode="ax", app=app, **target)
+    fence()
+    if backend._last_target != target or not cap.elements:
+        backend._clear_active_target()
+        raise ValueError("No fresh AX rows on the original window")
+    _remember_capture(backend, cap)
+    book.windows = windows
+    return book.target
+
+
+def _execute_live(backend, args, target, plan, fence, session_id):
+    """Only the suspended generator resumes. Each segment needs fresh admission."""
+    book = backend.notebook
+    anchor = lookup(book.windows, target)
+    runtime = book.runtime
+    prior_dialog = book.dialog
+    receipts = []
+    report = {"action": "program", "ok": False, "completed": 0, "live_ax_reads": 0, "segments": receipts}
+    try:
+        while True:
+            steps, state, output = plan
+            if report["completed"] + len(steps) > _MAX_BATCH_STEPS:
+                raise ValueError("At most 16 inputs across live segments")
+            if book.runtime.pending and report["live_ax_reads"] >= 4:
+                raise ValueError("At most four live refreshes per program")
+            if not anchor:
+                raise ValueError("Use shot() to establish a window before live refresh")
+            fence()
+            batch = _program_batch(backend, args, target, steps)
+            if isinstance(batch, str):
+                receipts.append(json.loads(batch))
+                raise ValueError(receipts[-1].get("error", "Segment refused"))
+            fence()
+            if not _still_bound(backend, target):
+                raise ValueError("Capture changed during planning")
+            if steps:
+                batch["capture_after"] = False
+                receipt = json.loads(_do_run_steps(backend, batch, fence, session_id,
+                                                   expected_target=target, anchor=anchor))
+                receipts.append({key: value for key, value in receipt.items() if key != "meta"})
+                report["completed"] += receipt.get("completed", 0)
+                if not receipt.get("ok", True) or receipt.get("completed") != len(steps):
+                    raise ValueError(receipt.get("error", "Segment stopped; inspect the receipt"))
+            fence()
+            if book.runtime is not runtime:
+                raise ValueError("Notebook reset during input")
+            if not runtime.pending:
+                book.state = state
+                report.update(ok=True, output=output)
+                break
+            target = _live_ax(backend, target, anchor, fence)
+            report["live_ax_reads"] += 1
+            plan = runtime.resume(book.elements, state, windows=book.windows, target=binding(backend))
+    except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below
+        fence()
+        report.update(error=str(exc), runtime_reset=True, hint="Inspect the result; do not replay input.")
+    finally:
+        if not report["ok"]:
+            book.reset_worker()
+    verify = book.runtime.verify_pattern if report["ok"] else None
+    return _observe(backend, args, target, fence, session_id, report, verify, prior_dialog=prior_dialog)
 
 
 def _do_program(backend, action, args, fence, session_id):
@@ -892,6 +1042,8 @@ def _do_program(backend, action, args, fence, session_id):
         book.reset_worker()
         return _observe(backend, args, target, fence, session_id,
                         {"ok": False, "action": action, "error": str(exc), "completed": 0, "runtime_reset": True})
+    if book.runtime.pending:
+        return _execute_live(backend, args, target, (steps, state, output), fence, session_id)
     fence()
     return _execute_plan(backend, args, target, steps, state, output, fence, session_id)
 
@@ -948,6 +1100,12 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
                 fence()
                 if current != anchor:
                     return stopped_at(i, error="Window changed; inspect the new capture before continuing.")
+            blocked = getattr(backend, "sequence_blocked", None)
+            if expected_target and step["action"] != "wait" and callable(blocked):
+                stop = blocked(expected_target, foreground=step.get("delivery_mode") == "foreground")
+                fence()
+                if stop:
+                    return stopped_at(i, error="Window focus changed or uncertain; inspect before sending new input.")
             res = _send_step(backend, step, fence, session_id, last and bool(args.get("capture_after")))
         except _HumanHasControl:
             raise
@@ -970,6 +1128,8 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
     where = (f" element #{args['element']}" if args.get("element") is not None
              else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
+    if not where and args.get("bound_label"):
+        where = f" named control {args['bound_label']!r} in window {args.get('window_id')}"
     return f"{action}{where}{fg}"
 
 # One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch

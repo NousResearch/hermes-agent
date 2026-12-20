@@ -55,9 +55,11 @@ _BOOTSTRAP = r"""
         Object.defineProperty(globalThis, key, {value, writable:false, configurable:false});
     }
 
-    let cell;
+    const next = (function*(){})().next;
+    const checkpoint = Symbol();
+    let cell, pending;
     const names = ['windows','target','elements','ax','tree','state','find','verify','emit',
-                   'step','shot','refresh','bind','click','double','move','press','key','type',
+                   'step','shot','refresh','live','bind','bindApp','click','double','move','press','key','type',
                    'scroll','wait','drag'];
     for (const name of names) {
         Object.defineProperty(globalThis, name, {
@@ -72,7 +74,12 @@ _BOOTSTRAP = r"""
             throw Error('expected JSON values');
         return value;
     }
-    return ({code, elements, state, windows, target}) => {
+    return ({code, elements, state, windows, target, resume}) => {
+        if (resume) {
+            if (!pending) throw Error('no suspended program');
+            return pending(elements, windows, target);
+        }
+        if (pending) throw Error('unfinished program');
         // Reject async syntax even for discarded rejections. Parse a copy
         // with invalid tokens so comments and string literals still work.
         if (/\b(async|import)\b/.test(code)) {
@@ -80,7 +87,7 @@ _BOOTSTRAP = r"""
             catch { throw Error('async programs are not supported'); }
         }
         const steps = [], output = [];
-        let verify = null, active = true;
+        let verify = null, active = true, iterator;
         function check() {
             if (!active) throw Error('inactive notebook helper');
         }
@@ -104,9 +111,9 @@ _BOOTSTRAP = r"""
         cell = {
             elements, ax:elements, state, windows, target,
             tree: elements.map(e => `- [${e.index}] ${e.role} ${e.label}`).join('\n'),
-            find: query => elements.filter(e => {
+            find: query => cell.elements.filter(e => {
                 const text = [e.role,e.label,e.description,e.value].join(' ');
-                return query instanceof RegExp ? text.search(query) >= 0
+                return query instanceof RegExp ? (String(e.label || "").search(query) >= 0 || text.search(query) >= 0)
                     : text.toLowerCase().includes(query.toLowerCase());
             }),
             verify: re => {
@@ -115,8 +122,22 @@ _BOOTSTRAP = r"""
                 verify = [re.source, re.flags];
             },
             emit: (...values) => { check(); output.push(...values); },
-            shot: () => {}, refresh: () => {}, step, drag,
+            shot: () => {}, refresh: () => iterator ? checkpoint : undefined, step, drag,
+            live: factory => {
+                check();
+                if (iterator) throw Error('use one live generator per cell');
+                iterator = factory();
+                if (!iterator) throw Error('expected live(function*(){...})');
+                active = false;  // No queued inputs after live() outside the generator.
+            },
             bind: (pid,window_id) => step({action:'bind', pid, window_id}),
+            bindApp: () => {
+                check();
+                const window = Object.freeze({...target});
+                // Use the current cell's queue, never the defining cell's stale step closure.
+                return Object.freeze({...window, press: (label, role=null) =>
+                    cell.step({action:'bound_press', window, label, role})});
+            },
             click: (x,y) => step({action:'click', coordinate:[x,y]}),
             double: (x,y) => step({action:'double_click', coordinate:[x,y]}),
             move: (x,y) => step({action:'move', coordinate:[x,y]}),
@@ -127,18 +148,41 @@ _BOOTSTRAP = r"""
             wait: ms => step({action:'wait', seconds:ms/1000}),
         };
         const result = run(code);
-        active = false;  // No more inputs, even from getters during serialization.
+        active = false;
         if (typeof result?.then === 'function') throw Error('async programs are not supported');
-        const encoded = JSON.stringify([steps, cell.state, output, verify], jsonOnly);
-        // Ordinary vars/functions are data descriptors. A global getter or
-        // inherited setter could instead run on the next variable lookup.
-        if (Object.getPrototypeOf(globalThis) !== globalProto)
-            throw Error('global prototype changes are not supported');
-        for (const key of Reflect.ownKeys(globalThis)) {
-            if (!names.includes(key) && !('value' in Object.getOwnPropertyDescriptor(globalThis, key)))
-                throw Error('global accessors are not supported');
+        function advance(rows, inventory, binding) {
+            if (pending) {
+                steps.length = 0;
+                cell.elements = cell.ax = rows;
+                cell.windows = inventory;
+                cell.target = binding;
+                cell.tree = rows.map(e => `- [${e.index}] ${e.role} ${e.label}`).join('\n');
+            }
+            active = true;
+            pending = undefined;
+            if (iterator) {
+                const part = next.call(iterator, rows);
+                if (!part.done) {
+                    if (part.value !== checkpoint) throw Error('expected yield refresh()');
+                    pending = advance;
+                }
+            }
+            active = false;  // No inputs from getters during serialization.
+            return encode();
         }
-        return encoded;
+        return advance();
+        function encode() {
+            const encoded = JSON.stringify([steps, cell.state, output, verify, !!pending], jsonOnly);
+            // Ordinary vars/functions are data descriptors. A global getter or
+            // inherited setter could instead run on the next variable lookup.
+            if (Object.getPrototypeOf(globalThis) !== globalProto)
+                throw Error('global prototype changes are not supported');
+            for (const key of Reflect.ownKeys(globalThis)) {
+                if (!names.includes(key) && !('value' in Object.getOwnPropertyDescriptor(globalThis, key)))
+                    throw Error('global accessors are not supported');
+            }
+            return encoded;
+        }
     };
 })()
 """

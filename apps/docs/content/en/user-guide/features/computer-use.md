@@ -71,9 +71,32 @@ daemon retain their own timing. An explicit
 
 On supported installations `computer_use` can run short JavaScript programs.
 The notebook starts with `shot()` and returns an updated screenshot, window
-list and current target after each program by default. A program plans actions
-against **one observation**; the driver runs them only after the checks above.
-Wait for another observation before acting on a new page, menu or dialog.
+list and current target after each program by default. Each group of actions uses one observation and goes through the same checks.
+A live program can read updated controls on the same window between groups:
+
+```js
+live(function* () {
+  const more = find(/^Show details$/)
+  if (more.length !== 1) return
+  press(more[0].index)
+  yield refresh()
+  emit(find(/^Status/).map(row => row.label))
+})
+```
+
+Each `yield refresh()` runs the preceding inputs, then refreshes `ax`, `tree`
+and `find` without a model round trip. Use at most four refreshes and 16 inputs
+in total. If a later group stops, earlier actions still count. Never replay them.
+
+Keep a window reference with `var editor = bindApp()`. In a later cell,
+`editor.press("Save")` by itself looks up a unique exact label in that same
+window. Use `parent_index` and `depth` when supplied to understand groups.
+Do not keep numeric indices across reads, even if nothing appears to change.
+
+On Linux X11 a directly owned dialog can become the next observation. When
+it closes and focus returns to the verified parent, the notebook observes
+that parent again without discarding committed variables. Queued input is
+never redirected into a new window. Inspect the new observation before acting.
 
 For example, the model can define a helper in one call and reuse it in another:
 

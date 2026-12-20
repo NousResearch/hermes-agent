@@ -128,6 +128,20 @@ def test_a_proxy_connect_error_is_unsent_and_retries():
     wrapped_only = NetworkError("httpx.ProxyError: 503 Service Unavailable")
     assert send_errors.send_error_kind(wrapped_only) == send_errors.UNSENT
 
+    # Contrast: a fronting proxy's HTML "502 Proxy Error" body (e.g. Apache mod_proxy after
+    # forwarding the POST to a self-hosted Bot API) must stay LOST and never be resent.
+    apache_502 = _chained(
+        NetworkError(
+            "Bad Gateway (502). Parsing the server response "
+            "b'<!DOCTYPE HTML><html><head><title>502 Proxy Error</title></head><body></body></html>' failed"
+        ),
+        ValueError("invalid json"),
+    )
+    assert send_errors.send_error_kind(apache_502) == send_errors.LOST
+    assert send_errors.may_have_delivered(apache_502) is True
+    assert (send_errors.rich_failure_result(apache_502, "apache 502").raw_response or {}).get("never_sent") is None
+    assert senders._telegram_retry_delay(apache_502, 0) is None
+
     # Contrast: a read error after connect remains LOST and never sets never_sent.
     read_err = _chained(
         NetworkError("httpx.ReadError: connection reset by peer"),

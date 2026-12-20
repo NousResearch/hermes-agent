@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 import re
 import subprocess
 import sys
@@ -45,13 +44,28 @@ _FULL_SCREEN_NOTE = ("full-screen capture has no interactable elements; to act o
                      "capture(app='<AppName>') for that app's clickable element list, or capture(app='desktop') for "
                      "the desktop shell (wallpaper icons / taskbar) with elements")
 
-def _linux_x11_active_window_id() -> Optional[int]:
-    """Best-effort read of ``_NET_ACTIVE_WINDOW`` via xprop. Never raises."""
-    if sys.platform != "linux" or not os.environ.get("DISPLAY"):
+def _x11_probe_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """The X11 settings of the screen cua-driver acts on (``cua_driver_child_env()``: a running Bot Desktop's
+    DISPLAY/XAUTHORITY, not the gateway's), cut to what xprop/xdotool need. Xlib falls back to
+    $HOME/.Xauthority when XAUTHORITY is unset."""
+    if env is None:
+        # health: allow PLC0415 -- cua_backend imports this mixin before defining cua_driver_child_env
+        from tools.computer_use.cua_backend import cua_driver_child_env
+        env = cua_driver_child_env()
+    out = {key: env[key] for key in ("PATH", "DISPLAY", "XAUTHORITY", "HOME") if key in env}
+    out["LC_ALL"] = "C"
+    return out
+
+def _linux_x11_active_window_id(env: Optional[dict[str, str]] = None) -> Optional[int]:
+    """Best-effort read of ``_NET_ACTIVE_WINDOW`` via xprop on the driver's screen. Never raises."""
+    if sys.platform != "linux":
+        return None
+    env = _x11_probe_env(env)
+    if not env.get("DISPLAY"):
         return None
     try:
         proc = subprocess.run(["xprop", "-root", "_NET_ACTIVE_WINDOW"], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=2, check=False, stdin=subprocess.DEVNULL)
+                              errors="replace", timeout=2, check=False, stdin=subprocess.DEVNULL, env=env)
     except Exception:
         return None
     return _parse_xprop_net_active_window(proc.stdout or "") if proc.returncode == 0 else None

@@ -7,6 +7,7 @@ import pytest
 
 from tools.computer_use import cua_backend, cua_backend_session
 from tools.computer_use.native_ax import parse_read
+from tools.computer_use.observation import resolve_press
 
 
 _FORMAT = {"type": "string", "enum": ["markdown", "elements", "both"]}
@@ -153,6 +154,20 @@ def test_only_mac_full_untruncated_snapshot_can_substitute_counts_for_completion
             parse_read({**data, **delta}, target)
     with pytest.raises(ValueError):
         parse_read(data, {**target, "query": "Increment"})
+
+
+def test_press_requires_complete_projection_and_one_fresh_exact_match():
+    target = {"pid": 101, "window_id": 202}
+    data = dict(_elements_result()["structuredContent"], **target, truncated=False, elements_complete=True,
+                element_count=2, total_element_count=2, returned_element_count=2)
+    assert resolve_press(parse_read(data, target).capture, "Increment", None) == (7, 1)
+    for change in ({"truncated": True}, {"total_element_count": 307}, {"pid": 102}, {"snapshot_id": "other"}):
+        with pytest.raises(ValueError):
+            parse_read({**data, **change}, target)
+    second = dict(_BUTTON, element_index=301, element_token="s1234abcd:301")
+    query = dict(data, total_element_count=307, elements=[_BUTTON, second])
+    cap = parse_read(query, {**target, "query": "Increment"}).capture
+    assert resolve_press(cap, "Increment", None) == (None, 2)
 
 
 def test_vision_ignores_elements_without_cli_refetch(monkeypatch):

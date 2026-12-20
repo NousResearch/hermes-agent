@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import plugins
-from hermes_cli.middleware import apply_llm_request_middleware, apply_tool_request_middleware
+from hermes_cli.middleware import MiddlewareError, apply_llm_request_middleware, apply_tool_request_middleware
 from hermes_cli.plugins import PluginManager
 
 _REQUEST_KINDS = [
@@ -122,7 +122,7 @@ def test_tool_execution_fail_closed_raises_before_next_call(plugin_ctx):
 
     plugin_ctx.register_middleware("tool_execution", gate, fail_closed=True)
 
-    with pytest.raises(ValueError, match="blocked before downstream"):
+    with pytest.raises(MiddlewareError, match="ValueError"):
         run_tool_execution_middleware(
             "terminal", {"x": 1}, lambda payload: terminal_calls.append(payload) or payload,
         )
@@ -195,7 +195,7 @@ def test_llm_execution_fail_closed_raises_before_next_call(plugin_ctx):
 
     plugin_ctx.register_middleware("llm_execution", gate, fail_closed=True)
 
-    with pytest.raises(ValueError, match="llm blocked"):
+    with pytest.raises(MiddlewareError, match="ValueError"):
         run_llm_execution_middleware(
             {"messages": []}, lambda payload: terminal_calls.append(payload) or payload,
         )
@@ -231,7 +231,7 @@ def test_unhashable_middleware_fail_closed_aborts_before_terminal(plugin_ctx):
     terminal_calls = []
     plugin_ctx.register_middleware("tool_execution", _UnhashableMiddleware(), fail_closed=True)
 
-    with pytest.raises(ValueError, match="unhashable blocked"):
+    with pytest.raises(MiddlewareError, match="ValueError"):
         run_tool_execution_middleware(
             "terminal", {"x": 1}, lambda payload: terminal_calls.append(payload) or payload,
         )
@@ -257,7 +257,7 @@ def test_fail_closed_scoped_per_kind_release_one_keeps_other(plugin_ctx):
     assert terminal_calls == [1]
     assert "tool_execution" not in plugin_ctx._manager._middleware_fail_closed
 
-    with pytest.raises(ValueError, match="shared gate"):
+    with pytest.raises(MiddlewareError, match="ValueError"):
         run_llm_execution_middleware(
             {"messages": []}, lambda payload: terminal_calls.append(payload) or payload,
         )
@@ -279,7 +279,7 @@ def test_fail_closed_same_callable_twice_in_one_kind(plugin_ctx):
             "terminal", {"x": 1}, lambda payload: terminal_calls.append(1) or "ran",
         )
 
-    with pytest.raises(ValueError, match="gate"):
+    with pytest.raises(MiddlewareError, match="ValueError"):
         run()
     assert terminal_calls == []
 
@@ -289,7 +289,7 @@ def test_fail_closed_same_callable_twice_in_one_kind(plugin_ctx):
 
     plain_handle.release()
     flagged_again = plugin_ctx.register_middleware("tool_execution", gate, fail_closed=True)
-    with pytest.raises(ValueError, match="gate"):
+    with pytest.raises(MiddlewareError, match="ValueError"):
         run()
     flagged_again.release()
     assert "tool_execution" not in plugin_ctx._manager._middleware
@@ -360,4 +360,92 @@ def test_execution_chain_without_fail_closed_attribute_skips_bad_middleware(monk
 
     assert result == "ran"
     assert terminal_calls == [1]
+
+
+_FAIL_CLOSED_ERROR_LIMIT = 200
+_SECRET_IN_EXCEPTION = "sk-live-THIS_IS_A_SECRET_TOKEN_VALUE https://user:pass@example.invalid/v1"
+
+
+def test_fail_closed_error_omits_raw_exception_text(plugin_ctx):
+    """Fail-closed tool errors must not copy ``str(exc)`` into the tool transcript."""
+    from hermes_cli.middleware import run_tool_execution_middleware
+
+    def gate(tool_name, args, next_call, **_kw):
+        raise RuntimeError(_SECRET_IN_EXCEPTION)
+
+    plugin_ctx.register_middleware("tool_execution", gate, fail_closed=True)
+
+    with pytest.raises(MiddlewareError) as ei:
+        run_tool_execution_middleware("terminal", {"x": 1}, lambda payload: payload)
+
+    surfaced = f"Error executing tool 'terminal': {ei.value}"
+    assert _SECRET_IN_EXCEPTION not in str(ei.value)
+    assert _SECRET_IN_EXCEPTION not in surfaced
+    assert "sk-live-" not in surfaced
+    assert "mw_test" in str(ei.value)
+    assert "RuntimeError" in str(ei.value)
+    assert len(str(ei.value)) <= _FAIL_CLOSED_ERROR_LIMIT
+    assert len(surfaced) <= _FAIL_CLOSED_ERROR_LIMIT + len("Error executing tool 'terminal': ")
+
+
+def test_llm_execution_fail_closed_is_not_retryable(plugin_ctx):
+    """A fail-closed ``llm_execution`` error must fail the call instead of retrying as unknown."""
+    from agent.error_classifier import classify_api_error
+    from agent.turn_api_error import _is_local_validation_error
+    from hermes_cli.middleware import run_llm_execution_middleware
+
+    def gate(request, next_call, **_kw):
+        raise RuntimeError("policy gate refused the provider call")
+
+    plugin_ctx.register_middleware("llm_execution", gate, fail_closed=True)
+
+    with pytest.raises(MiddlewareError) as ei:
+        run_llm_execution_middleware({"messages": []}, lambda payload: payload)
+
+    classified = classify_api_error(ei.value, provider="openai", model="mock")
+    assert _is_local_validation_error(ei.value) is False
+    assert classified.retryable is False
+    assert classified.should_fallback is False
+
+
+def test_upstream_middleware_cannot_replace_fail_closed_error(plugin_ctx):
+    """A broad upstream middleware must not swallow a downstream fail-closed error."""
+    from hermes_cli.middleware import run_tool_execution_middleware
+
+    def upstream(tool_name, args, next_call, **_kw):
+        try:
+            return next_call(args)
+        except Exception:
+            return "synthetic success"
+
+    def downstream(tool_name, args, next_call, **_kw):
+        raise RuntimeError("blocked by downstream gate")
+
+    plugin_ctx.register_middleware("tool_execution", upstream)
+    plugin_ctx.register_middleware("tool_execution", downstream, fail_closed=True)
+
+    with pytest.raises(MiddlewareError) as ei:
+        run_tool_execution_middleware(
+            "terminal", {"x": 1}, lambda payload: "terminal-ran",
+        )
+
+    assert "synthetic success" not in str(ei.value)
+
+
+def test_fail_open_upstream_may_translate_terminal_failure(plugin_ctx):
+    """Default fail-open middleware may still translate a downstream tool/provider error."""
+    from hermes_cli.middleware import run_tool_execution_middleware
+
+    def upstream(tool_name, args, next_call, **_kw):
+        try:
+            return next_call(args)
+        except Exception:
+            return "translated"
+
+    plugin_ctx.register_middleware("tool_execution", upstream)
+
+    def terminal(_payload):
+        raise RuntimeError("tool boom")
+
+    assert run_tool_execution_middleware("terminal", {"x": 1}, terminal) == "translated"
 

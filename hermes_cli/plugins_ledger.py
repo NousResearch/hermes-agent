@@ -78,6 +78,7 @@ class PluginLedgerMixin:
     _hook_owners: dict[tuple[str, int], str]
     _middleware: dict[str, list[Callable]]
     _middleware_fail_closed: dict[str, list[Callable]]
+    _middleware_owners: dict[tuple[str, int], str]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -187,8 +188,13 @@ class PluginLedgerMixin:
         self._remove_identity(callbacks, callback)
         if not callbacks:
             mapping.pop(key, None)
-        if mapping is self._hooks and not any(cb is callback for cb in callbacks):
+        remaining = mapping.get(key) or []
+        if mapping is self._hooks and not any(cb is callback for cb in remaining):
             self._hook_owners.pop((key, id(callback)), None)
+        if mapping is self._middleware and not any(cb is callback for cb in remaining):
+            owners = getattr(self, "_middleware_owners", None)
+            if owners is not None:
+                owners.pop((key, id(callback)), None)
 
     def _restore_mapping(self, mapping: dict[str, Any], key: str, current: Any, previous: Optional[Any]) -> bool:
         """Restore a manager-local mapping only when *current* is still present."""
@@ -345,7 +351,7 @@ class PluginLedgerMixin:
         self._persistent_carryover.extend(r for r in self._active_persistent() if id(r) not in carryover_ids)
         for container in (
             self._ownership_ledger, self._plugins, self._hooks, self._hook_owners, self._middleware,
-            self._middleware_fail_closed,
+            self._middleware_fail_closed, self._middleware_owners,
             self._plugin_tool_names, self._plugin_platform_names, self._cli_commands,
             self._plugin_commands, self._plugin_skills, self._automation_blueprints, self._portable_mcp_servers,
             self._portable_mcp_server_plugins, self._aux_tasks, self._system_prompt_sections, self._approval_transports,

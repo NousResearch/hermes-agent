@@ -881,6 +881,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             _facade().logger.warning("Plugin '%s' registered unknown %s '%s' (valid: %s)", self.manifest.name,
                                      "middleware", kind, ", ".join(sorted(valid)))
         mapping.setdefault(kind, []).append(callback)
+        owners = getattr(self._manager, "_middleware_owners", None)
+        if owners is not None:
+            owners[(kind, id(callback))] = self.manifest.name
         if fail_closed:
             self._manager._middleware_fail_closed.setdefault(kind, []).append(callback)
 

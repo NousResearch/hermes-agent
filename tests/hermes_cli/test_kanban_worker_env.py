@@ -12,6 +12,17 @@ def test_keeps_host_plumbing_and_hermes_location(tmp_path):
     assert worker_client_env(env, tmp_path / "assignee") == env
 
 
+def test_keeps_the_docker_daemon_endpoint(tmp_path):
+    """A gateway the client cold-starts runs the docker terminal backend: without the endpoint a
+    rootless daemon is unreachable and the CLI falls back to the root socket."""
+    docker = {"DOCKER_HOST": "unix:///run/user/1000/docker.sock", "DOCKER_CONTEXT": "rootless",
+              "DOCKER_CONFIG": "/home/u/.docker", "DOCKER_CERT_PATH": "/home/u/.docker/certs",
+              "DOCKER_TLS": "1", "DOCKER_TLS_VERIFY": "1"}
+    env = {"PATH": "/bin", **docker, "DOCKER_CUSTOM_HEADERS": "Authorization=Bearer t",
+           "CONTAINER_HOST": "ssh://u:secret@host/run/podman/podman.sock", "SERVICE_TOKEN": "t"}
+    assert worker_client_env(env, tmp_path / "assignee") == {"PATH": "/bin", **docker}
+
+
 def test_drops_everything_else(tmp_path):
     env = {"PATH": "/bin", "SERVICE_TOKEN": "t", "GITHUB_TOKEN": "g", "HERMES_MODEL": "m",
            "TERMINAL_ENV": "docker", "HERMES_TUI": "1", "HERMES_SESSION_PLATFORM": "telegram",

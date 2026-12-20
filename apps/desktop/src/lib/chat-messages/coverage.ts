@@ -1,4 +1,4 @@
-import { chatMessageText, normalizeWs as normalizedText } from './parts'
+import { chatMessageText, normalizeWs as normalizedText, partsText } from './parts'
 import type { ChatMessage, ChatMessagePart } from './types'
 
 /** Merge the journal's last assistant row into the base's live projection row.
@@ -59,7 +59,7 @@ export function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMe
   }
 
   if (!textReplaced) {
-    parts.push({ type: 'text', text: projectionText })
+    parts.push(...projection.parts.filter(part => part.type === 'text'))
   }
 
   return { ...merged, parts }
@@ -177,11 +177,28 @@ function mergeSnapshotSlot(part: ChatMessagePart, candidate: ChatMessagePart): C
   if (part.type === 'reasoning' && saved.startsWith(current)) { return { ...part, text: candidate.text } }
 }
 
+// A flat answer is one Markdown document. Compare the whole journal prefix
+// within this correction, not each fragment on either side of a tool. Use
+// the stored parts at the first prose position even if new progress remains.
+function projectedSnapshot(parts: ChatMessagePart[], answer: Extract<ChatMessagePart, { type: 'text' }>) {
+  const saved = parts.filter(part => part.type === 'text')
+  const source = answer.sourceRowId
+  if (source != null && saved.some(part => part.sourceRowId != null && part.sourceRowId !== source)) { return parts }
+  const prefix = partsText(saved)
+  if (!prefix.trim() || !answer.text.startsWith(prefix)) { return parts }
+  const first = parts.indexOf(saved[0])
+  return [...parts.slice(0, first), answer, ...parts.slice(first + 1).filter(part => part.type !== 'text')]
+}
+
 export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
-  const parts = saved.flatMap(row => row.parts)
+  const snapshot = saved.flatMap(row => row.parts)
   const last = rows.length - 1
-  const projectedText = rows[last].parts.every(part => part.type === 'text') &&
-    rows.slice(0, last).every(row => row.parts.every(part => part.type !== 'text'))
+  const separate = rows.slice(0, last).every(row => row.parts.every(part => part.type !== 'text'))
+  const prose = rows[last].parts.filter(part => part.type === 'text')
+  // On replay the projected row may already contain recovered tools.
+  const single = separate && prose.length === 1
+  const projectedText = single || (separate && prose.length === rows[last].parts.length)
+  const parts = single ? projectedSnapshot(snapshot, prose[0]) : snapshot
   const slot = snapshotSlots(parts, projectedText)
   const covered = new Map<ChatMessagePart, { row: number; anchor: ChatMessagePart }>()
   const stored = rows.map((row, i) => ({

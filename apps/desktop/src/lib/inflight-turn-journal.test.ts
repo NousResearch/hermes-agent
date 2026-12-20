@@ -1077,6 +1077,24 @@ function* journalLayouts() {
         }
         cuts.push(...journalCuts([prompt], live))
         yield { stored, cuts }
+
+        // The projection is one Markdown block, even when tools interrupted it.
+        if (proseAt === rounds) { continue }
+        for (const [before, after] of [
+          ['| File | Status |\n| --- | --- |', '\n| config | OK |'],
+          ['Use **blue', ' now**.'],
+          ['See [the guide]', '(https://example.org/guide).']
+        ]) {
+          const split = live.with(proseAt * 2, { type: 'text', text: before })
+          split.push({ type: 'text', text: after })
+          const answer: ChatMessage = { ...reply, parts: [{ type: 'text', text: before + after, timestamp: 1 }] }
+          const fragments = journalCuts([prompt], split)
+          yield { stored: stored.with(-1, answer), cuts: fragments }
+          // A previous recovery may already have inserted the tools into the answer row.
+          if (folded) {
+            yield { stored: [prompt, { ...answer, parts: [...stored[1].parts, ...answer.parts] }], cuts: fragments }
+          }
+        }
       }
     }
   }
@@ -1088,7 +1106,8 @@ describe('mid-turn redirect corrections', () => {
     const options = { sameActiveTurn: true, keepPending: true }
     for (const { stored, cuts } of journalLayouts()) {
       for (const cut of cuts) {
-        const { messages } = mergeInFlightMessages(stored, cut, options)
+        const { messages } = mergeInFlightMessages(structuredClone(stored), cut, options)
+        expect(messages.map(row => row.parts)).toStrictEqual(stored.map(row => row.parts))
         expect(messages).toEqual(stored)
         expect(mergeInFlightMessages(messages, cut, options).messages).toEqual(stored)
         view.rerender(messages)
@@ -1140,7 +1159,8 @@ describe('mid-turn redirect corrections', () => {
     const saved = [prompt, assistantWithTool('one', 'First. '), assistant('two', 'Second.')]
     const options = { sameActiveTurn: true, keepPending: true }
     const result = mergeInFlightMessages([prompt, sealed, steer, closed], saved, options)
-    expect(result.messages[1].parts).toEqual([...saved[1].parts, ...saved[2].parts])
+    expect(result.messages[1].parts).toEqual([saved[1].parts[0], ...sealed.parts])
+    expect(mergeInFlightMessages(result.messages, saved, options).messages).toEqual(result.messages)
     expect(result.messages).toHaveLength(4)
     expect(result.streamId).toBeNull()
 

@@ -191,11 +191,21 @@ def resolve_gateway_approval(session_key: str, choice: str,
         # ``_drop_entry`` reads ``entry.result`` under this same lock after its deadline check, so a
         # choice acked to the client here can never be popped-and-lost as a timeout (#112548).
         for entry in targets:
-            entry.result = choice
+            entry.result = _settled_choice(entry, choice)
             if reason:
                 entry.reason = reason
             entry.event.set()
     return len(targets)
+
+
+def _settled_choice(entry, choice: str) -> str:
+    """The tier an answer grants *entry*: an ``always`` for a request raised without the Always tier
+    (``allow_permanent`` false: a one-shot class, or ``shared_chat_always: false``) settles as its
+    widest offered tier, so every surface (typed ``/approve all always``, a native card, a coalesced
+    follower) reads the grant that actually applies, request by request."""
+    if choice != "always" or entry.data.get("allow_permanent", True) is not False:
+        return choice
+    return "session" if entry.data.get("allow_session", True) is not False else "once"
 
 
 def _entry_for_request(session_key: str, request_id: Optional[str]):
@@ -222,25 +232,18 @@ def restrict_gateway_approval_text_to_deny(session_key: str, request_id: Optiona
             entry.card_deny_only = entry.text_deny_only = True
 
 
-def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str]) -> Optional[int]:
-    """Settle the authorized selection, or return None if it includes a Deny-only text prompt.
+def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str]) -> Optional[list[str]]:
+    """Settle the authorized selection and return the tier each settled request got
+    (:func:`_settled_choice`), or None if it includes a Deny-only text prompt.
 
     Check the whole selection before settling any so an /approve all refusal is unambiguous.
     """
     with _lock:
-        for rid in request_ids:
-            entry = _entry_for_request(session_key, rid)
-            if entry is not None and entry.text_deny_only:
-                return None
-        return sum(resolve_gateway_approval(session_key, choice, request_id=rid) for rid in request_ids)
-
-
-def gateway_requests_allow_permanent(session_key: str, request_ids: list[str]) -> bool:
-    """False when any selected pending request was raised without the Always tier (its answer
-    covers one request), so a typed ``always`` is reported as the session grant it becomes."""
-    with _lock:
         entries = [_entry_for_request(session_key, rid) for rid in request_ids]
-    return all(e is None or e.data.get("allow_permanent", True) is not False for e in entries)
+        if any(entry is not None and entry.text_deny_only for entry in entries):
+            return None
+        return [entry.result for entry in entries if entry is not None
+                and resolve_gateway_approval(session_key, choice, request_id=entry.data.get("request_id"))]
 
 
 def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Optional[str], *,
@@ -554,13 +557,9 @@ def _shared_chat_withholds_always() -> bool:
     authority and ``approvers_only`` pin the pending entry records. The default (true) keeps Always."""
     from gateway.approval_actor import is_request_scoped  # health: allow PLC0415 -- the approval layer never imports gateway at load (see may_answer above)
 
-    config = approval_context._get_approval_config()
-    if config.get("shared_chat_always", True) is not False:
+    if approval_context._get_approval_config().get("shared_chat_always", True) is not False:
         return False
-    authority = approval_context.prompt_authority()
-    if config.get("approvers_only") is True:
-        authority["approvers_only"] = True
-    return is_request_scoped(authority)
+    return is_request_scoped(approval_context.exec_prompt_authority())
 
 
 def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
@@ -1251,8 +1250,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # always grant on its key would wave through every later command that trips the scan budget.
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
     one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
-    # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers answers
-    # this request only, so no Always rule lets every later member's identical command through.
+    # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers grants
+    # at most this chat's session, so no Always rule lets every later member's identical command through.
     allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
 
     def deny(template: str, outcome: str, **fmt) -> dict:

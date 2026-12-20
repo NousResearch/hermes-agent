@@ -129,3 +129,90 @@ async def test_shared_chat_card_names_who_answers_and_always_is_opt_out(policy, 
             assert "for this session" in reply and not _config().get("command_allowlist")
     finally:
         unregister_gateway_notify(session_key)
+
+def _pending(session_key, user_id="alice", **data):
+    """Enqueue an approval raised inside *user_id*'s group turn, its card shown whole."""
+    from approval import gate
+    from approval.gateway_wait import _ApprovalEntry
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    tokens = set_session_vars(platform="telegram", chat_id="-100group", chat_type="group", thread_id="t1",
+                              user_id=user_id, user_name=user_id.title(), session_key=session_key)
+    try:
+        entry = _ApprovalEntry({"command": "rm -rf build", **data})
+    finally:
+        clear_session_vars(tokens)
+    gate._gateway_queues.setdefault(session_key, []).append(entry)
+    gate.restrict_gateway_approval_card_to_deny(session_key, entry.data["request_id"], restricted=False)
+    return entry
+
+
+def _write_approvals(**policy):
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump(
+        {"approvals": {"mode": "manual", "timeout": 30, **policy}}), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("offered", "expected", "reply_word"), [
+    # One request without Always never downgrades the rest of an `/approve all always` batch.
+    ([True, False], ["always", "session"], "permanently"),
+    # Every selected request downgraded: the reply names the grant actually made.
+    ([False, False], ["session", "session"], "for this session"),
+])
+async def test_approve_all_always_settles_each_request_at_its_own_tier(offered, expected, reply_word):
+    _write_approvals()
+    runner = _runner()
+    session_key = runner._session_key_for_source(_event("x", "alice").source)
+    entries = [_pending(session_key, allow_permanent=permanent, allow_session=True) for permanent in offered]
+
+    reply = await runner._handle_approve_command(_event("/approve all always", "alice"))
+
+    assert [e.result for e in entries] == expected
+    assert reply_word in reply
+
+
+def test_one_shot_request_settles_always_as_once():
+    _write_approvals()
+    entry = _pending("sess-one-shot", allow_permanent=False, allow_session=False)
+    from approval.gate import approve_gateway_text_requests
+
+    assert approve_gateway_text_requests("sess-one-shot", "always", [entry.data["request_id"]]) == ["once"]
+    assert entry.result == "once"
+
+
+@pytest.mark.parametrize(("allow_session", "expected"), [(True, "session"), (False, "once")])
+def test_native_card_always_settles_as_the_widest_offered_tier(allow_session, expected):
+    """A forged or stale Always tap on a card raised without Always stores the tier that applies, so
+    the waiter, coalesced followers and the surface read the same grant."""
+    from approval.gate import resolve_gateway_approval_card
+
+    _write_approvals()
+    entry = _pending("sess-card", allow_permanent=False, allow_session=allow_session)
+    assert resolve_gateway_approval_card("sess-card", "always", entry.data["request_id"]) == 1
+    assert entry.result == expected
+
+
+def test_native_card_always_keeps_permanent_where_offered():
+    from approval.gate import resolve_gateway_approval_card
+
+    _write_approvals()
+    entry = _pending("sess-card-keep", allow_permanent=True, allow_session=True)
+    assert resolve_gateway_approval_card("sess-card-keep", "always", entry.data["request_id"]) == 1
+    assert entry.result == "always"
+
+
+def test_wildcard_approvers_only_audience_matches_who_may_approve():
+    """``approvers_only`` with the wildcard grants nobody approval by listing, but explicit admins still
+    approve, exactly as the card's audience line promises; anyone admitted may still deny."""
+    from gateway.approval_actor import audience_line, may_answer
+
+    authority = {"chat_type": "group", "approvers": ["*"], "approvers_only": True,
+                 "requester_id": "alice", "requester_name": "Alice"}
+    line = audience_line(authority)
+    assert line == "Who can approve: a listed approver or an admin. Anyone here can deny."
+    assert may_answer(authority, "boss", ("boss",), commands=("approve",))
+    assert not may_answer(authority, "alice", ("boss",), commands=("approve",))
+    assert not may_answer(authority, "bob", ("boss",), commands=("approve",))
+    assert may_answer(authority, "bob", ("boss",), commands=("deny",))

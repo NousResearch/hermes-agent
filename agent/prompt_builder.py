@@ -1444,7 +1444,7 @@ def _build_skills_system_prompt_inner(
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.
     plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets, _platform_hint or None)
-    # Managed gateway guides come from a cache the turn-start refresh rewrites, so they key the LRU too.
+    # Managed gateway guides follow the cached token's flags claim, which a refresh changes, so they key the LRU too.
     from tools.gateway_skills import cached_gateway_skill_rows
     gateway_rows = cached_gateway_skill_rows(disabled) if include_gateway_guides else []
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator

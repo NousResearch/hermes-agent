@@ -404,7 +404,7 @@ def _scoped_sid(session_id: str, device_task: Optional[str] = None) -> str:
     sid = str(session_id or "") + (f"#{device_task}" if device_task else "")
     return sid if get_hermes_home_override() is None else f"{sid}@{hermes_home_key()}"
 
-def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> ComputerUseBackend:
+def _get_backend(session_id: str = "", device_task: Optional[str] = None, *, notebook_start: bool = False) -> ComputerUseBackend:
     bare_sid, sid = str(session_id or ""), _scoped_sid(session_id, device_task)
     while True:
         with _backend_lock:
@@ -418,6 +418,8 @@ def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> Com
                     backend = device_backend(device_task, permission_mode)
                 else:
                     backend = _new_backend(permission_mode)
+                    if notebook_start and callable(prepare := getattr(backend, "prepare_notebook", None)):
+                        prepare()
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
                 return _install_backend(sid, backend, permission_mode, on_user_device=bool(device_task))
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
@@ -430,7 +432,7 @@ def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> Com
         _stop_backend(cached, stale_lock, lambda e: None)
 
 @contextlib.contextmanager
-def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -> Generator[ComputerUseBackend, None, None]:
+def _backend_for_call(session_id: str = "", device_task: Optional[str] = None, *, notebook_start: bool = False) -> Generator[ComputerUseBackend, None, None]:
     """Hold a live backend through dispatch, retrying admission but never an action.
 
     A display/mode change or release can retire a backend before lock lookup or
@@ -441,7 +443,12 @@ def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -
 
     sid = _scoped_sid(session_id, device_task)
     while True:
-        backend = _get_backend(session_id=session_id, **({"device_task": device_task} if device_task else {}))
+        if notebook_start and not device_task:
+            backend = _get_backend(session_id=session_id, notebook_start=True)
+        elif device_task:
+            backend = _get_backend(session_id=session_id, device_task=device_task)
+        else:
+            backend = _get_backend(session_id=session_id)
         with _backend_lock:
             if _backends.get(sid) is not backend:
                 continue
@@ -531,6 +538,9 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     if admitted is not None:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     epoch = admitted.epoch if admitted is not None else None
+    # Resolve before admission: the approval scope and actual delivery must agree.
+    if action == "program" and args.get("delivery_mode") is None:
+        args = {**args, "delivery_mode": "foreground"}
     snapshot = None
     if action == "run_steps" or (action == "program" and not _initial_observation(args)):
         snapshot = _admit_sequence(session_id, device_task, epoch, action, args)
@@ -542,7 +552,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
     try:
-        backend = call.enter_context(_backend_for_call(session_id, device_task))
+        startup = {"notebook_start": True} if action == "program" and not device_task else {}
+        backend = call.enter_context(_backend_for_call(session_id, device_task, **startup))
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
         hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "

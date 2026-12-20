@@ -58,7 +58,13 @@ use a regular chat instead. Mixed sessions, resumed chats, and one-shot queries
 wait for an explicit tool call. On supported drivers the model gets the
 notebook directly in a dedicated session, without searching for tools first.
 In that mode the model sends each group of inputs as one JavaScript program.
-Regular chats keep both individual actions and the notebook.
+Program inputs use the foreground by default, so they can move focus or the
+pointer. Binding a window requests permission to raise it. Regular chats keep
+both individual actions (background first) and the notebook. An explicit
+background request stays in the background; Hermes never escalates it silently.
+When a local driver starts with a notebook, Hermes requests one observation
+per cell instead of waiting for a window change after each input. An explicit
+`CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS` takes precedence.
 
 On supported installations `computer_use` can run short JavaScript programs.
 The notebook starts with `shot()` and returns an updated screenshot, window

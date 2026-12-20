@@ -35,7 +35,7 @@ def test_program_surface_is_direct_without_changing_mixed_discovery(monkeypatch)
     direct = surface(None)
     actions = direct["parameters"]["properties"]["action"]["enum"]
     assert actions == ["program"]
-    assert "code" in direct["parameters"]["properties"]
+    assert set(direct["parameters"]["properties"]) == {"action", "code"}
     assert "computer_use" not in definitions(mixed)
     raw = get_tool_definitions(enabled_toolsets=mixed, quiet_mode=True, skip_tool_search_assembly=True)
     described = json.loads(dispatch_tool_describe({"names": only}, current_tool_defs=raw))

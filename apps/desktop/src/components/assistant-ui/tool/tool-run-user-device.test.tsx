@@ -1,5 +1,5 @@
 import { type ThreadMessage } from '@assistant-ui/react'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { clearAllPrompts } from '@/store/prompts'
@@ -13,8 +13,11 @@ import { Thread } from '../thread'
 const createdAt = new Date('2026-06-03T00:00:00.000Z')
 const at = (offset: number) => createdAt.getTime() / 1000 + offset
 
-/** A settled two-call run: one terminal call on the user's computer, one on the agent's machine. */
-function hostnameRun(userDevice: boolean): ThreadMessage {
+function hostnameRun(
+  userDevice: boolean,
+  toolName = 'terminal',
+  firstExtraArgs: Record<string, unknown> = {}
+): ThreadMessage {
   const call = (id: string, args: Record<string, unknown>, offset: number, stdout: string) => ({
     args,
     argsText: JSON.stringify(args),
@@ -22,13 +25,18 @@ function hostnameRun(userDevice: boolean): ThreadMessage {
     result: { exit_code: 0, output: stdout },
     timestamp: at(offset),
     toolCallId: id,
-    toolName: 'terminal',
+    toolName,
     type: 'tool-call'
   })
 
   return {
     content: [
-      call('t1', userDevice ? { command: 'hostname', device: 'user' } : { command: 'hostname' }, 1, 'LAPTOP'),
+      call(
+        't1',
+        userDevice ? { command: 'hostname', device: 'user', ...firstExtraArgs } : { command: 'hostname', ...firstExtraArgs },
+        1,
+        'LAPTOP'
+      ),
       call('t2', { command: 'hostname' }, 3, 'hermes-cloud-vm')
     ],
     createdAt,
@@ -74,6 +82,40 @@ describe('a folded turn that acted on the user computer', () => {
     await screen.findByText(/^Worked/)
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
     expect(container.querySelectorAll('[data-slot="tool-device-badge"]')).toHaveLength(1)
+  })
+
+  it('keeps the badge for connector file transfers when folded and expanded', async () => {
+    const { container } = renderRun(
+      hostnameRun(true, 'connectors__drive__download', {
+        hermes_tool_labels: [
+          {
+            app: 'Google Drive',
+            kind: 'connector',
+            name: 'connectors__drive__download',
+            text: 'Downloading from Google Drive'
+          }
+        ]
+      })
+    )
+
+    const fold = await screen.findByText(/^Worked/)
+    expect(fold.closest('[data-slot="aui_turn-work-summary"]')?.textContent).toContain('Your computer')
+    fireEvent.click(fold)
+    const rowTitle = await screen.findByText('Downloading from Google Drive')
+    const row = rowTitle.closest('[data-tool-row]')
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('[data-slot="tool-device-badge"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-tool-row] [data-slot="tool-device-badge"]')).toHaveLength(1)
+  })
+
+  it.each(['mcp__probe__select', 'plugin_probe'])('does not mark %s as desktop execution', async toolName => {
+    const { container } = renderRun(hostnameRun(true, toolName))
+
+    const fold = await screen.findByText(/^Worked/)
+    expect(container.querySelector('[data-slot="tool-device-badge"]')).toBeNull()
+    fireEvent.click(fold)
+    expect(container.querySelector('[data-tool-row]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="tool-device-badge"]')).toBeNull()
   })
 
   it('shows no badge when every call ran on the agent machine', async () => {

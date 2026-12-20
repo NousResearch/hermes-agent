@@ -234,7 +234,8 @@ class CLIVoiceMixin:
                     return
                 self._attached_images.clear()
                 self._voice_invalidate()
-                self._pending_input.put(_VoiceInputMessage(transcript))
+                from hermes_cli.cli_loops_mixin import SubmittedPrompt
+                self._pending_input.put(_VoiceInputMessage(SubmittedPrompt(transcript)))
                 submitted = True
             elif result.get("success"):
                 _cprint(f"{_DIM}{t('cli.voice.no_speech')}{_RST}")
@@ -340,6 +341,8 @@ class CLIVoiceMixin:
                 tts_result = {}
             # The tool result is authoritative — chunked long-form output returns several files.
             play_paths = tts_result.get("file_paths") or [tts_result.get("file_path") or mp3_path]
+            if tts_result.get("success") is False:
+                self._voice_report_tts_failure(tts_result.get("error") or "speech synthesis failed")
             for play_path in play_paths if tts_result.get("success") else []:
                 if os.path.isfile(play_path) and os.path.getsize(play_path) > 0:
                     play_audio_file(play_path)
@@ -351,6 +354,12 @@ class CLIVoiceMixin:
             _cprint(f"{_DIM}{t('cli.voice.tts_failed', error=e)}{_RST}")
         finally:
             self._voice_tts_done.set()
+
+    def _voice_report_tts_failure(self, error: str) -> None:
+        """Say why a reply was not spoken (a rejected key, a dead endpoint); the text reply stands.
+        Held while the answer box streams, so the line lands under the reply, never inside it."""
+        from cli import _DIM, _RST
+        self._agent_status_print(f"{_DIM}{t('cli.voice.tts_failed', error=error)}{_RST}")  # ty: ignore[missing-attribute]
 
     def _voice_full_duplex_listener(self) -> None:
         """Full-duplex agent-turn listener: mic live for the WHOLE turn.
@@ -464,7 +473,8 @@ class CLIVoiceMixin:
                             "Dropping playback-phase barge transcript as TTS echo: %r", transcript)
                         _cprint(f"\n{_DIM}{t('cli.voice.echo_ignored')}{_RST}")
                         return
-                self._pending_input.put(_VoiceInputMessage(transcript))
+                from hermes_cli.cli_loops_mixin import SubmittedPrompt
+                self._pending_input.put(_VoiceInputMessage(SubmittedPrompt(transcript)))
                 submitted = True
             elif not result.get("success"):
                 _cprint(f"\n{_DIM}{t('cli.voice.transcription_failed', error=result.get('error') or t('cli.shared.unknown_error'))}{_RST}")
@@ -856,7 +866,7 @@ class CLIVoiceMixin:
         from cli import _BOLD, _RST, _cprint
         from speech.voice.mode import check_voice_requirements
 
-        reqs = check_voice_requirements()
+        reqs = check_voice_requirements(list_devices=True)
         _on, _off = t("cli.voice.state_on"), t("cli.voice.state_off")
         _cprint(f"\n{_BOLD}{t('cli.voice.status_title')}{_RST}")
         _cprint(t("cli.voice.label_mode", value=_on if self._voice_mode else _off))

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone, UTC
 from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.session_persistence import _apply_to_held_row, _held_row_entry
+from gateway.session_routing_state import SessionStoreHost
 from persistence.conversation.sessions import parse_model_config
 from session_rules.session_ids import new_session_id
 
@@ -77,24 +78,8 @@ def auto_continue_freshness_window() -> float:
         return float(_AUTO_CONTINUE_FRESHNESS_SECS_DEFAULT)
 
 
-class SessionLifecycleMixin:
+class SessionLifecycleMixin(SessionStoreHost):
     """SessionStore explicit boundaries and crash-recovery markers."""
-
-    if TYPE_CHECKING:
-        _lock: Any
-        _entries: dict[str, Any]
-        _rows_pending: set[str]
-        def _lazy(self, name: str, factory: Any) -> Any: ...
-        def _ensure_loaded(self) -> None: ...
-        def _ensure_loaded_locked(self) -> None: ...
-        def _save(self) -> None: ...
-        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False, revision: Optional[int] = None) -> bool: ...
-        def _persist_entry_candidate(self, session_key: str, prepare_locked: Any, publish_locked: Any) -> bool: ...
-        def _routing_data_locked(self) -> dict[str, Any]: ...
-        def _next_full_snapshot_generation_locked(self) -> int: ...
-        def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...
-        def _drop_routes_locked(self, keys: list[str]) -> None: ...
-        def _has_active_processes_safe(self, session_key: str, *, context: str) -> bool: ...
 
     def _is_session_ended_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
         """True iff state.db says the session is gone: ended (non-null end_reason), hard-deleted
@@ -203,21 +188,13 @@ class SessionLifecycleMixin:
             entry = self._entries.get(session_key)
             if entry is None or mutate(entry) is False:
                 return False
-            needs_reconcile = (
-                not getattr(self, "_routing_db_loaded", False)
-                and getattr(self, "_routing_fallback_baseline", None) is not None
-            )
-            data = None if needs_reconcile else self._routing_data_locked()
-            generation = 0 if needs_reconcile else self._next_full_snapshot_generation_locked()
-        if needs_reconcile:
-            # Reconcile recovered state.db off-lock before a full-index write so DB-only routes
-            # are never erased if state.db recovered after startup fallback.
+            save = None if self._state.awaits_db_reconcile else self._routing_save_locked()
+        if save is None:
+            # Reconcile a recovered state.db off-lock first, so the full write keeps DB-only routes.
             self._ensure_loaded()
             with self._lock:
-                data = self._routing_data_locked()
-                generation = self._next_full_snapshot_generation_locked()
-        assert data is not None
-        self._persist_routing_data(data, generation)
+                save = self._routing_save_locked()
+        self._persist_routing_data(*save)
         return True
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:
@@ -235,18 +212,20 @@ class SessionLifecycleMixin:
         return True
 
     def _update_all_entries_locked(self, mutate) -> int:
-        """Apply ``mutate(entry) -> bool`` to every entry under ``_lock``; save once if any
-        returned True. Returns the count that did."""
+        """Apply ``mutate(entry) -> bool`` to every entry under ``_lock``; save once, after
+        releasing it, if any returned True. Returns the count that did."""
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             changed = sum(1 for entry in self._entries.values() if mutate(entry))
-            held = getattr(self, "_unparsed_routes", None) or {}
+            held = self._unparsed_routes
             for key, data in list(held.items()):  # a held row gets the verdict now, on disk too
                 updated = _apply_to_held_row(data, mutate)
                 if updated is not None:
                     held[key], changed = updated, changed + 1
-            if changed:
-                self._save()
+            save = self._routing_save_locked() if changed else None
+        if save is not None:
+            self._persist_routing_data(*save)
+            self._ensure_loaded()  # a fallback-only load reconciles now: state.db takes the verdict too
         return changed
 
     def suspend_session(self, session_key: str) -> bool:
@@ -387,16 +366,18 @@ class SessionLifecycleMixin:
             return (not entry.suspended and entry.updated_at < cutoff
                     and not self._has_active_processes_safe(key, context="prune"))
 
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
-            held = getattr(self, "_unparsed_routes", None) or {}
+            held = self._unparsed_routes
             removed_keys = [key for key, entry in list(self._entries.items()) if _idle(entry.session_key, entry)]
             # A held route (platform not registered yet) expires on the same clock, or it outlives every peer.
             removed_keys += [key for key, data in held.items()
                              if key not in self._entries and _idle(key, _held_row_entry(data))]
-            self._drop_routes_locked(removed_keys)
-            if removed_keys:
-                self._save()
+            self._state.drop_routes_locked(removed_keys)
+            save = self._routing_save_locked() if removed_keys else None
+        if save is not None:
+            self._persist_routing_data(*save)
+            self._ensure_loaded()  # a fallback-only load reconciles now: state.db drops the routes too
         if removed_keys:
             logger.info("SessionStore pruned %d entries older than %d days",
                         len(removed_keys), max_age_days)

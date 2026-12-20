@@ -1,6 +1,7 @@
 import { mediaDisplayLabel, mediaMarkdownHref } from '@/lib/media'
 import { stripRuntimeStatusLines } from '@/lib/speech-text'
 
+import { textFromUnknown } from './text-coerce'
 import type { ChatMessage, ChatMessagePart } from './types'
 
 export function textPart(text: string, timestamp?: number): ChatMessagePart {
@@ -311,10 +312,12 @@ export function assistantTextPart(text: string, timestamp?: number): ChatMessage
   return rendered === text ? textPart(text, timestamp) : { ...textPart(rendered, timestamp), mediaSource: text }
 }
 
+/** The text parts joined. Each is read as text even when its `text` is not a string: this runs
+ *  inside store listeners (auto-speak, branch titles), where a throw fails the store write. */
 export function partsText(parts: ChatMessagePart[]): string {
   return parts
     .filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text')
-    .map(part => part.text)
+    .map(part => textFromUnknown(part.text))
     .join('')
 }
 
@@ -323,9 +326,10 @@ export function partsText(parts: ChatMessagePart[]): string {
 export function lastTextPartText(message: ChatMessage): string {
   for (let index = message.parts.length - 1; index >= 0; index -= 1) {
     const part = message.parts[index]
+    const text = part.type === 'text' ? textFromUnknown(part.text).trim() : ''
 
-    if (part.type === 'text' && part.text.trim()) {
-      return part.text.trim()
+    if (text) {
+      return text
     }
   }
 
@@ -406,10 +410,14 @@ export interface UnspokenTurnSpeech {
 
 export interface UnspokenBubble {
   id: string
+  /** When its message began (`ChatMessage.timestamp`, seconds), when the chat knows. */
+  startedAt?: number
   text: string
   /** How many of those rows come before this bubble: a bubble after the last one answers it. */
   correction: number
 }
+
+const emptySpeech = () => ({ bubbles: [] as UnspokenBubble[], pending: false })
 
 /**
  * Collect every unspoken assistant bubble after `lastSpokenId`, in order.
@@ -429,13 +437,17 @@ export interface UnspokenBubble {
  * rows count: a widget intent (`display_kind: hidden`) is a real turn for the
  * agent even though no bubble renders. A slice with no user row (mid-turn
  * interims only) still collects those assistants. A user row `continuesTurn` accepts (a voice
- * aside the gateway ran as its own follow-up turn) is not a boundary: the answer before it was
- * never heard either.
+ * aside the gateway ran as its own follow-up turn) is not a boundary, but it supersedes the
+ * unheard answer before it: that turn is told the answer was never heard and answers again, in
+ * full and changed by what the user said ("swap Paris for Rome" gets the Rome answer, "how far
+ * along are you?" the finished one). So the follow-up's reply alone is spoken; until it has
+ * text nothing is, and when it ends with none (`turnRunning` false) the earlier answer is.
  */
 export function collectUnspokenTurnSpeech(
   messages: ChatMessage[],
   lastSpokenId: string | null,
-  continuesTurn: (message: ChatMessage) => boolean = () => false
+  continuesTurn: (message: ChatMessage) => boolean = () => false,
+  { turnRunning = false }: { turnRunning?: boolean } = {}
 ): UnspokenTurnSpeech | null {
   let spokenIndex = lastSpokenId ? messages.findLastIndex(m => m.id === lastSpokenId) : -1
 
@@ -447,13 +459,15 @@ export function collectUnspokenTurnSpeech(
     }
   }
 
-  let pending = false
   let corrections = 0
-  const bubbles: UnspokenBubble[] = []
+  let speech = emptySpeech()
+  let superseded: null | ReturnType<typeof emptySpeech> = null
 
   for (const message of messages.slice(spokenIndex + 1)) {
     if (message.role === 'user' && continuesTurn(message)) {
       corrections += 1
+      superseded = speech.bubbles.length ? speech : superseded
+      speech = emptySpeech()
 
       continue
     }
@@ -462,24 +476,30 @@ export function collectUnspokenTurnSpeech(
       continue
     }
 
-    pending = Boolean(message.pending)
+    speech.pending = Boolean(message.pending)
     // An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken.
     const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
 
-    if (!text) {
-      continue
+    if (text) {
+      speech.bubbles.push({
+        correction: corrections,
+        id: message.id,
+        ...(message.timestamp !== undefined && { startedAt: message.timestamp }),
+        text
+      })
     }
-
-    bubbles.push({ correction: corrections, id: message.id, text })
   }
 
-  const first = bubbles[0]
+  const heard = !speech.bubbles.length && superseded && !turnRunning ? superseded : speech
+  const first = heard.bubbles[0]
 
   if (!first) {
     return null
   }
 
-  return { bubbles, corrections, id: first.id, pending, text: bubbles.map(bubble => bubble.text).join('\n\n') }
+  const text = heard.bubbles.map(bubble => bubble.text).join('\n\n')
+
+  return { bubbles: heard.bubbles, corrections, id: first.id, pending: heard.pending, text }
 }
 
 export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()

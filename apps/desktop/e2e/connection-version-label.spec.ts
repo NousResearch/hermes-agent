@@ -1,14 +1,12 @@
 /**
- * The status bar's client version label follows the ACTIVE connection.
+ * The status bar's backend version label follows the ACTIVE connection, and the
+ * client label stays this machine's own install whichever backend the window is on.
  *
  * Two loopback fake gateways registered in connections.json (v2): A is the
  * primary (reports 0.21.5), B is a second remote (reports 0.22.1, display
- * 0.22.1+72). The app boots on A, the user switches to B through the profile
- * rail, and the label must re-resolve to B's version instead of staying on A's.
- *
- * Version source: the dev build stamp has payload 'bootstrap' and no
- * displayVersion, so electron/app-version.ts lets the RUNTIME gateway version
- * (GET /api/health → displayVersion ?? version) win for appVersion.
+ * 0.22.1+72). The app boots on A, the user switches to B through the sidebar's
+ * device popover, and the backend label must re-resolve to B's version instead of staying
+ * on A's, while the client label never takes either remote's version.
  */
 
 import * as fs from 'node:fs'
@@ -140,15 +138,14 @@ async function startFakeGateway(name: string, health: Record<string, unknown>): 
   }
 }
 
-const clientLabel = (page: Page) =>
-  page.evaluate(() => {
-    const text = document.body.innerText
-    const match = text.match(/client v(\S+)/)
+const statusLabel = (page: Page, side: 'backend' | 'client') =>
+  page.evaluate(prefix => {
+    const match = document.body.innerText.match(new RegExp(`${prefix} v(\\S+)`))
 
     return match ? match[1] : null
-  })
+  }, side)
 
-test('client version label follows a switch to another connection', async () => {
+test('backend version label follows a switch to another connection; the client label stays local', async () => {
   test.setTimeout(240_000)
   allowErrorBanners()
   const a = await startFakeGateway('A', { ok: true, status: 'ok', version: '0.21.5' })
@@ -190,44 +187,44 @@ test('client version label follows a switch to another connection', async () => 
     fs.writeFileSync(outPath(`${tag}.log`), [`A hits:`, ...a.hits, '', 'B hits:', ...b.hits].join('\n'))
 
   try {
-    await expect.poll(() => clientLabel(page), { timeout: 90_000 }).toBe('0.21.5')
+    await expect.poll(() => statusLabel(page, 'backend'), { timeout: 90_000 }).toBe('0.21.5')
     await page.screenshot({ path: outPath('before-switch.png') })
     const before = await page.evaluate(() => (window as any).hermesDesktop.getVersion())
-    expect(before.appVersion, 'unscoped getVersion resolves the primary (A)').toBe('0.21.5')
+    expect(before.backendVersion, 'unscoped getVersion resolves the primary (A)').toBe('0.21.5')
+    const localVersion: string = before.appVersion
+    expect(localVersion, 'the app has a version of its own').toMatch(/^\d+\.\d+/)
+    expect(localVersion, "the app never labels itself with the remote's version").not.toBe('0.21.5')
+    const localLabel = await statusLabel(page, 'client')
+    expect(localLabel, 'the client label shows the local version').toBeTruthy()
 
-    // Real user switch: click Gateway B's default profile square on the rail.
+    // Real user switch: Gateway B's device popover in the sidebar → "Switch to this machine".
     const bHitsBefore = b.hits.filter(h => h.startsWith('GET /api/health')).length
-    await page.locator('[data-slot="profile-rail"]').getByRole('button', { name: 'default · Gateway B' }).click()
-
-    // The window re-homed onto B: B's default becomes the rail's active entry
-    // and A drops to an at-rest "default · Gateway A" door.
-    await expect(
-      page.locator('[data-slot="profile-rail"]').getByRole('button', { name: 'default · Gateway A' }),
-      'the window re-homed onto Gateway B'
-    ).toBeVisible({ timeout: 60_000 })
+    await page.getByRole('button', { name: 'Device details and actions: Gateway B' }).click()
+    await page.getByRole('button', { name: 'Switch to this machine' }).click()
 
     let label: null | string = null
-    let scopedVersion: null | string = null
+    let scoped: { appVersion?: string; backendVersion?: string } = {}
 
     try {
       await expect
-        .poll(async () => (label = await clientLabel(page)), {
-          message: 'status-bar client label follows the active connection',
+        .poll(async () => (label = await statusLabel(page, 'backend')), {
+          message: 'status-bar backend label follows the active connection',
           timeout: 20_000
         })
-        .toBe('0.22.1+72')
+        .toMatch(/^0\.22\.1/)
     } finally {
       await page.screenshot({ path: outPath('after-switch.png') })
       // The preload half of the fix: a scoped getVersion must reach main.
-      scopedVersion = (await page.evaluate(() => (window as any).hermesDesktop.getVersion({ connectionId: 'gw-b' })))
-        .appVersion
+      scoped = await page.evaluate(() => (window as any).hermesDesktop.getVersion({ connectionId: 'gw-b' }))
       fs.writeFileSync(
         outPath('after-switch.txt'),
-        `label after switch: ${label}\ngetVersion({connectionId:'gw-b'}).appVersion: ${scopedVersion}\nB /api/health hits before switch: ${bHitsBefore}, after: ${b.hits.filter(h => h.startsWith('GET /api/health')).length}\n`
+        `backend label after switch: ${label}\ngetVersion({connectionId:'gw-b'}): ${JSON.stringify(scoped)}\nB /api/health hits before switch: ${bHitsBefore}, after: ${b.hits.filter(h => h.startsWith('GET /api/health')).length}\n`
       )
     }
 
-    expect(scopedVersion, 'preload forwards the scope, so main resolves B for gw-b').toBe('0.22.1+72')
+    expect(scoped.backendVersion, 'preload forwards the scope, so main resolves B for gw-b').toBe('0.22.1+72')
+    expect(scoped.appVersion, 'the app keeps its own version on another machine').toBe(localVersion)
+    expect(await statusLabel(page, 'client'), 'the client label stays local').toBe(localLabel)
   } finally {
     dump('final')
     await app.close().catch(() => undefined)

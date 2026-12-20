@@ -48,7 +48,9 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
         return False
     try:
         from hermes_cli.config import load_config
-        threshold = float((load_config() or {}).get("fallback", {}).get("min_switch_reset_seconds") or 0)
+        from hermes_cli.config_schema import FallbackSection
+
+        threshold = FallbackSection.from_config(load_config()).min_switch_reset_seconds
     except Exception:
         return False
     if threshold <= 0:

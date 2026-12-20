@@ -125,6 +125,58 @@ export function allPaneIds(node: LayoutNode): string[] {
   return node.type === 'group' ? [...node.panes] : node.children.flatMap(allPaneIds)
 }
 
+/** Every group in the tree, pre-order — a row reads left→right and a column top→bottom, which
+ *  is the order the zones are painted in. */
+export function collectGroups(node: LayoutNode | null): GroupNode[] {
+  if (!node) {
+    return []
+  }
+
+  return node.type === 'group' ? [node] : node.children.flatMap(collectGroups)
+}
+
+/**
+ * The two matching groups that own the window's top-LEFT and top-RIGHT corners.
+ *
+ * The corners are not "first and last in reading order": in a `column` split the
+ * TOP child reaches both corners — the bar at the top-right of the window sits
+ * on that child, not down at the bottom of the stack. So a row takes its first
+ * child for leading and its last for trailing, while a column takes its first
+ * child for BOTH. Recursing with that rule keeps nested row-of-column (and
+ * column-of-row) layouts geometrically exact.
+ */
+export function edgeGroupIds(
+  node: LayoutNode | null,
+  match: (group: GroupNode) => boolean
+): { leadingId: string; trailingId: string } | null {
+  if (!node) {
+    return null
+  }
+
+  const walk = (child: LayoutNode, trailing: boolean): GroupNode | null => {
+    if (child.type === 'group') {
+      return match(child) ? child : null
+    }
+
+    const ordered = trailing && child.orientation === 'row' ? [...child.children].reverse() : child.children
+
+    for (const grandchild of ordered) {
+      const hit = walk(grandchild, trailing)
+
+      if (hit) {
+        return hit
+      }
+    }
+
+    return null
+  }
+
+  const leading = walk(node, false)
+  const trailing = walk(node, true)
+
+  return leading && trailing ? { leadingId: leading.id, trailingId: trailing.id } : null
+}
+
 /** The split whose DIRECT child carries `childId`, or null. */
 export function findParentSplit(node: LayoutNode, childId: string): SplitNode | null {
   if (node.type !== 'split') {

@@ -223,6 +223,53 @@ export function isSameSelectedSession(
   return sessionOwnerMatchesRoute(bound, requestedOwner)
 }
 
+/** A resume may keep rows already painted for the same chat: a reconnect
+ *  re-resume, or a dial that could not prove the owner while that chat was on
+ *  screen. A genuine route change moved the selection first, so it clears. */
+/** True when the runtime bound for this resume belongs to a DIFFERENT owner
+ *  than the one requested: twin stored ids across machines/profiles must never
+ *  share a transcript. No bound runtime or no requested owner is unproven. */
+export function resumeOwnerConflict(
+  activeRuntimeId: null | string,
+  mappedRuntimeId: string | undefined,
+  statesByRuntimeId: ReadonlyMap<string, ClientSessionState>,
+  requestedOwner: SessionProfileRoute | undefined
+): boolean {
+  if (!requestedOwner) {
+    return false
+  }
+
+  const runtimeId = activeRuntimeId ?? mappedRuntimeId
+
+  if (!runtimeId) {
+    return false
+  }
+
+  const bound = statesByRuntimeId.get(runtimeId)?.owner ?? runtimeSessionOwner(runtimeId)
+
+  return Boolean(bound) && !sessionOwnerMatchesRoute(bound, requestedOwner)
+}
+
+export function keepsPaintedResume(
+  resumedSameSelectedSession: boolean,
+  selectedStoredSessionIdAtEntry: null | string,
+  storedSessionId: string,
+  paintedMessageCount: number,
+  activeRuntimeId: null | string,
+  mappedRuntimeId: string | undefined,
+  statesByRuntimeId: ReadonlyMap<string, ClientSessionState>,
+  requestedOwner: SessionProfileRoute | undefined
+): boolean {
+  if (resumeOwnerConflict(activeRuntimeId, mappedRuntimeId, statesByRuntimeId, requestedOwner)) {
+    return false
+  }
+
+  return (
+    resumedSameSelectedSession ||
+    (selectedStoredSessionIdAtEntry === storedSessionId && paintedMessageCount > 0)
+  )
+}
+
 export function closeSettingsRoute(
   selectedStoredSessionId: null | string,
   activeRuntimeId: null | string | undefined,

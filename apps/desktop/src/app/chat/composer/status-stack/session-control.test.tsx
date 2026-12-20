@@ -350,6 +350,39 @@ describe('ComposerStatusStack session-control UI', () => {
     })
   })
 
+  it('offers a goal that ran out of turns another round from the card, not only a generic resume', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+
+    mockRunSessionControlAction.mockResolvedValue({
+      display: null,
+      message: 'Continue toward goal: ship it',
+      notice: null,
+      output: null,
+      type: 'send'
+    })
+
+    $sessionControlBySession.set({
+      [SID]: mockEntry({
+        snapshot: sampleSnapshot({
+          goal: sampleGoal({ max_turns: 50, paused_reason: 'turn budget exhausted (50/50)', status: 'paused', turns_used: 50 })
+        })
+      })
+    })
+
+    renderStack(SID, { onSubmit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue for 50 more turns' }))
+
+    await waitFor(() => {
+      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.resume', undefined)
+      expect(onSubmit).toHaveBeenCalledWith('Continue toward goal: ship it', { displayKind: 'hidden', sessionId: SID })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /goal actions/i }))
+    expect(await screen.findByRole('menuitem', { name: 'Continue for 50 more turns' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /resume goal/i })).toBeNull()
+  })
+
   // 21. continuation failure when onSubmit returns false
   it('reports continuation failure when onSubmit returns false or is missing', async () => {
     const onSubmit = vi.fn().mockResolvedValue(false)
@@ -453,5 +486,41 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(section?.textContent).not.toContain(label === 'Goal blocked' ? 'Goal paused' : 'Goal blocked')
     expect(icon?.classList.contains(iconClass)).toBe(true)
     expect(icon?.classList.contains('text-ds-danger')).toBe(iconClass === 'text-ds-danger')
+  })
+
+  it('offers a one-click dismiss only for a goal that died off, never a freshly paused one', async () => {
+    const nowSeconds = Date.now() / 1000
+    const deadReason = 'judge model returned unparseable output 3 turns in a row'
+    mockRunSessionControlAction.mockResolvedValue({
+      type: 'exec',
+      output: null,
+      notice: null,
+      message: null,
+      display: null
+    })
+
+    const show = (updatedAt: number) => {
+      cleanup()
+      $sessionControlBySession.set({
+        [SID]: mockEntry({
+          snapshot: sampleSnapshot({
+            goal: sampleGoal({ paused_reason: deadReason, status: 'paused', updated_at: updatedAt })
+          })
+        })
+      })
+
+      return renderStack()
+    }
+
+    show(nowSeconds - 60)
+    expect(screen.queryByRole('button', { name: 'Dismiss goal' })).toBeNull()
+
+    show(nowSeconds - 2 * 86_400 - 60)
+    expect(screen.getByText(/Goal paused · Turn 3\/20 · idle 2d/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss goal' }))
+
+    // No "this cannot be undone" confirm stands between the user and a dead goal.
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.clear', undefined))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 })

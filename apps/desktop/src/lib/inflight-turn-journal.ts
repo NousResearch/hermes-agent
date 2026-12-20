@@ -2,7 +2,8 @@ import {
   type ChatMessage,
   type ChatMessagePart,
   chatMessageText,
-  normalizeWs as normalizedText
+  normalizeWs as normalizedText,
+  textFromUnknown
 } from '@/lib/chat-messages'
 import {
   withoutCoveredAssistantPrefix,
@@ -412,6 +413,9 @@ function boundedString(value: string, maxChars: number): string {
   return value.length <= maxChars ? value : value.slice(0, maxChars)
 }
 
+// `text` is made a string before it is bounded: a part holding anything else (a row put in the
+// store without passing hydration) would otherwise throw here or be written as a snapshot the
+// reader rejects.
 function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   const timestamp =
     'timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)
@@ -421,7 +425,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   if (part.type === 'text') {
     return {
       type: 'text',
-      text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      text: boundedString(textFromUnknown(part.text), MAX_TEXT_PART_CHARS),
       ...timestamp,
       ...(part.sourceRowId === undefined ? {} : { sourceRowId: part.sourceRowId }),
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
@@ -431,7 +435,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   if (part.type === 'reasoning') {
     return {
       type: 'reasoning',
-      text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      text: boundedString(textFromUnknown(part.text), MAX_TEXT_PART_CHARS),
       ...timestamp,
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
     }
@@ -463,6 +467,10 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   return null
 }
 
+const unusableJoinText = (part: ChatMessagePart) =>
+  (part.type === 'text' || part.type === 'reasoning') &&
+  (typeof part.text !== 'string' || part.text.length > MAX_TEXT_PART_CHARS)
+
 function boundedMessages(messages: ChatMessage[]): ChatMessage[] | null {
   const bounded =
     messages.length <= MAX_JOURNALED_MESSAGES
@@ -471,18 +479,15 @@ function boundedMessages(messages: ChatMessage[]): ChatMessage[] | null {
 
   // User text and attachment refs are the recovery join key. Truncating either
   // could attach a journal tail to the wrong transcript row, so pathological
-  // prompts skip journaling instead of weakening the match.
+  // prompts skip journaling instead of weakening the match. Text that is not a
+  // string is no key at all: it is skipped the same way, not rewritten into one.
   if (
     bounded.some(message => {
       if (message.role !== 'user') {
         return false
       }
 
-      if (
-        message.parts.some(
-          part => (part.type === 'text' || part.type === 'reasoning') && part.text.length > MAX_TEXT_PART_CHARS
-        )
-      ) {
+      if (message.parts.some(unusableJoinText)) {
         return true
       }
 
@@ -684,14 +689,42 @@ function attachmentSignature(message: ChatMessage): string {
   return (message.attachmentRefs ?? []).join('\n')
 }
 
-function userMessagesMatch(left: ChatMessage, right: ChatMessage): boolean {
-  return (
-    left.role === 'user' &&
-    right.role === 'user' &&
-    (left.rowId === undefined || right.rowId === undefined || left.rowId === right.rowId) &&
-    normalizedText(chatMessageText(left)) === normalizedText(chatMessageText(right)) &&
-    attachmentSignature(left) === attachmentSignature(right)
+function promptSubmissionId(message: ChatMessage): string | undefined {
+  return message.submissionId || SUBMITTED_PROMPT_ID.exec(message.id)?.[1]
+}
+
+// A stored row the owner ran as a batch holds every batched send, the first one's id first.
+function promptHoldsSubmission(message: ChatMessage, submissionId: string): boolean {
+  return promptSubmissionId(message) === submissionId || Boolean(message.submissionIds?.includes(submissionId))
+}
+
+function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
+  const compatible = (message: ChatMessage) =>
+    message.role === 'user' &&
+    (prompt.rowId === undefined || message.rowId === undefined || message.rowId === prompt.rowId)
+  const submissionId = promptSubmissionId(prompt)
+
+  // A pasted image has a blob URL in the optimistic bubble and a retained path in history.
+  if (submissionId) {
+    const exact = messages.findLastIndex(message => compatible(message) && promptHoldsSubmission(message, submissionId))
+
+    if (exact >= 0) {
+      return exact
+    }
+  }
+
+  // Only the newest content match can stand in for a missing ID. Skipping a different
+  // submission to reach a legacy copy would let its old answer retire this turn.
+  const text = normalizedText(chatMessageText(prompt))
+  const attachments = attachmentSignature(prompt)
+  const fallback = messages.findLastIndex(
+    message =>
+      compatible(message) &&
+      normalizedText(chatMessageText(message)) === text &&
+      attachmentSignature(message) === attachments
   )
+
+  return fallback >= 0 && submissionId && promptSubmissionId(messages[fallback]) ? -1 : fallback
 }
 
 function partHasRecoverableContent(part: ChatMessagePart): boolean {
@@ -857,11 +890,12 @@ function withoutBaseIds(rows: ChatMessage[], baseMessages: ChatMessage[]): ChatM
   return rows.filter(row => !baseIds.has(row.id))
 }
 
-/** Without a matched user interval, a journal can only be stale relative to
- *  the turn that most recently committed. A live row (no durable id yet) is
- *  covered by an equal reply in that last turn; a durable row needs identity.
- *  An older turn saying the same thing does not retire this journal. */
-function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages: ChatMessage[]): boolean {
+/** Equal text in the last turn can retire a live row only if the prompts don't identify different sends. */
+function journalTailAlreadyCommitted(
+  tailAssistants: ChatMessage[],
+  baseMessages: ChatMessage[],
+  journalPrompt?: ChatMessage
+): boolean {
   const recoverable = tailAssistants.filter(assistantHasRecoverableContent)
 
   if (recoverable.length === 0) {
@@ -870,9 +904,14 @@ function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages
 
   // Hidden prompts (bots mode, slash commands) start turns too.
   const lastTurnStart = baseMessages.findLastIndex(message => message.role === 'user')
+  const lastSubmission = lastTurnStart >= 0 ? promptSubmissionId(baseMessages[lastTurnStart]) : undefined
+  const journalSubmission = journalPrompt && promptSubmissionId(journalPrompt)
+  const canMatchByText =
+    !lastSubmission || !journalSubmission || promptHoldsSubmission(baseMessages[lastTurnStart], journalSubmission)
 
   const identityCovers = (base: ChatMessage, index: number, journaled: ChatMessage) =>
-    base.id === journaled.id || (journaled.rowId === undefined ? index > lastTurnStart : base.rowId === journaled.rowId)
+    base.id === journaled.id ||
+    (journaled.rowId === undefined ? canMatchByText && index > lastTurnStart : base.rowId === journaled.rowId)
 
   return recoverable.every(message =>
     baseMessages.some(
@@ -1315,7 +1354,9 @@ function mergeUnmatchedTail(
     return truncated
   }
 
-  if (journalTailAlreadyCommitted(tailAssistants, baseMessages)) {
+  const prompt = tail.find(message => message.role === 'user')
+
+  if (journalTailAlreadyCommitted(tailAssistants, baseMessages, prompt)) {
     return { ...noop, caughtUp: true }
   }
 
@@ -1364,7 +1405,7 @@ export function mergeInFlightMessages(
       continue
     }
 
-    matchingUserIndex = baseMessages.findLastIndex(message => userMessagesMatch(message, tailUser))
+    matchingUserIndex = findPromptIndex(baseMessages, tailUser)
 
     if (matchingUserIndex >= 0) {
       tailUserIndex = index
@@ -1427,17 +1468,28 @@ export function resetInFlightTurnJournalStateForTests(): void {
   sessionStoreSwept = false
 }
 
+// An overdue write runs inside the session-state commit, before the new state is published, and
+// the timer write has no caller to catch for it. A row the journal cannot read must fail neither:
+// the write is dropped and the last good snapshot stays.
 function writeSnapshot(storedSessionId: string, state: JournalableSessionState): void {
-  const tail = recoverableTail(state.messages, state.streamId)
-
-  if (tail.length === 0) {
-    return
-  }
-
   const store = storage()
   const key = sessionStorageKey(storedSessionId)
 
   if (!store || !key) {
+    return
+  }
+
+  try {
+    journalTail(store, key, state)
+  } catch {
+    tombstoneUnlessRecoverable(store, key)
+  }
+}
+
+function journalTail(store: Storage, key: string, state: JournalableSessionState): void {
+  const tail = recoverableTail(state.messages, state.streamId)
+
+  if (tail.length === 0) {
     return
   }
 
@@ -1586,7 +1638,7 @@ export function journalFallbackAnchors(
 
   const tailUsers = tail.filter(message => message.role === 'user')
 
-  if (tailUsers.some(tailUser => baseMessages.some(message => userMessagesMatch(message, tailUser)))) {
+  if (tailUsers.some(tailUser => findPromptIndex(baseMessages, tailUser) >= 0)) {
     return empty
   }
 
@@ -1602,15 +1654,7 @@ export function journalFallbackAnchors(
     return empty
   }
 
-  const submissionIds = new Set(
-    tailUsers.flatMap(message => {
-      if (message.submissionId) {
-        return [message.submissionId]
-      }
-
-      return SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []
-    })
-  )
+  const submissionIds = new Set(tailUsers.map(promptSubmissionId).filter(id => id !== undefined))
 
   const toolCalls = new Map<string, string>()
 

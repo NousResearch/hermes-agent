@@ -29,3 +29,28 @@ it('gives up on a final transcript that does not arrive in time, so the clip can
   expect(await result).toBeNull()
   expect(session.cancel).toHaveBeenCalledOnce()
 })
+
+it('a preview stream shows words but never supplies the transcript: the clip is transcribed', async () => {
+  const partials: string[] = []
+  const session = { cancel: vi.fn(), preview: true, pushAudio: vi.fn(), stop: vi.fn(async () => 'never used') }
+  const open = vi.fn(async (_owner, _rate, onPartial?: (text: string) => void, _purpose?: string, _preview?: boolean) => {
+    onPartial?.('hello there')
+
+    return session
+  })
+
+  const stream = startUtteranceStream({
+    onPartial: text => partials.push(text),
+    open,
+    owner: { connectionId: null, profile: null },
+    preview: true,
+    sampleRate: 48_000
+  })
+  await Promise.resolve()
+
+  expect(open.mock.calls[0]?.[4]).toBe(true)
+  expect(stream.partial()).toBe('hello there')
+  expect(await stream.finish()).toBeNull()
+  expect(session.stop).not.toHaveBeenCalled()
+  expect(partials).toEqual(['hello there'])
+})

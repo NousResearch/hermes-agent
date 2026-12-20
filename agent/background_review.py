@@ -72,6 +72,9 @@ class _BackgroundReviewRun:
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
+        # The fork's model loop ran to completion: its snapshot was fully examined, so a cancel
+        # that lands afterwards (a live turn during teardown) leaves nothing to redo.
+        self.examined = False
 
     def begin_request(self, review_agent: Any) -> bool:
         """Atomically admit the first provider-capable review phase."""
@@ -1294,10 +1297,169 @@ def release_cache_parity_fork(
     return usage
 
 
+def _plugin_skips_skill_review(
+    agent: Any, review_agent: Any, routed: bool, review_memory: bool,
+) -> bool:
+    """``pre_background_review`` plugin hook, fired once per AUTOMATIC review after the fork is
+    built and before its first request. ``model``/``provider`` are the fork's resolved runtime
+    (after any aux-route fallback to the main model); the fork is built without a fallback chain,
+    so they are the only model it can call. No base_url/credentials are passed. A callback returning ``{"action": "skip_skills"}``
+    drops skill work: a skill-only review is skipped, a memory/combined review runs memory-only.
+    Fails open: a hook error never blocks the review."""
+    try:
+        from hermes_cli.plugins import invoke_hook
+        results = invoke_hook(
+            "pre_background_review",
+            model=getattr(review_agent, "model", None), provider=getattr(review_agent, "provider", None),
+            routed=routed, parent_model=getattr(agent, "model", None),
+            parent_provider=getattr(agent, "provider", None), review_memory=review_memory,
+            session_id=getattr(agent, "session_id", None), platform=getattr(agent, "platform", None),
+        )
+    except Exception:
+        logger.debug("pre_background_review hook failed; reviewing as configured", exc_info=True)
+        return False
+    return any(isinstance(r, dict) and r.get("action") == "skip_skills" for r in results or [])
+
+
+_NATIVE_MEDIA_KINDS = ("image", "audio", "video")
+
+
+class ReviewMediaUnsupported(ValueError):
+    """The review fork's model cannot take a ``/refine`` attachment natively. The fork has no
+    vision/transcription tools (its whitelist is skills/memory plus read-only file tools), so a
+    path note would reach an agent that cannot look at the file: the caller refuses instead."""
+
+
+def _media_kind_of(mime: str) -> Optional[str]:
+    return next((kind for kind in _NATIVE_MEDIA_KINDS if (mime or "").lower().startswith(f"{kind}/")), None)
+
+
+def _review_media_modes(provider: str, model: str, api_mode: str, requested_provider: str) -> dict[str, str]:
+    """``{kind: "native"|"text"}`` for a review fork on this route — the decision a turn on the same
+    route gets (``agent/image_routing.py``, ``agent/media_input.py``). Fails closed to ``text``."""
+    modes = dict.fromkeys(_NATIVE_MEDIA_KINDS, "text")
+    if api_mode == "codex_app_server":
+        return modes
+    try:
+        from agent.image_routing import decide_image_input_mode
+        from agent.media_input import decide_media_input_mode
+        from hermes_cli.config import load_config
+        cfg = load_config()
+        modes["image"] = decide_image_input_mode(provider, model, cfg, requested_provider=requested_provider)
+        for kind in ("audio", "video"):
+            modes[kind] = decide_media_input_mode(kind, provider, model, cfg, requested_provider=requested_provider,
+                                                  api_mode=api_mode)
+    except Exception:
+        logger.debug("review fork media routing decision failed; treating media as unsupported", exc_info=True)
+    return modes
+
+
+def check_review_media(agent: Any, media: list[tuple[str, str]], task_cfg: Optional[dict[str, Any]] = None) -> None:
+    """Raise :class:`ReviewMediaUnsupported` unless the review fork ``agent`` would spawn takes every
+    image/audio/video in ``media`` (``(path, mime)`` pairs) natively. Other files stay path notes the
+    fork reads with ``read_file``. Resolves the same runtime the fork does (a routed
+    ``auxiliary.background_review`` model is the one that must see the evidence)."""
+    kinds = sorted({k for _p, mime in media or [] if (k := _media_kind_of(mime))})
+    if not kinds:
+        return
+    rt = _resolve_review_runtime(agent, task_cfg)
+    requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
+    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    _refuse_missing(rt, kinds, modes)
+
+
+def _refuse_missing(rt: dict[str, Any], kinds: list[str], modes: dict[str, str]) -> None:
+    missing = [kind for kind in kinds if modes[kind] != "native"]
+    if missing:
+        raise ReviewMediaUnsupported(
+            f"the review model {rt.get('provider') or '?'}/{rt.get('model') or '?'} cannot take "
+            f"{', '.join(missing)} attachments, and the review fork has no tools to inspect them — "
+            "nothing was started; send the files in a normal turn or switch to a model that accepts them")
+
+
+class ReviewMediaUnavailable(ReviewMediaUnsupported):
+    """A ``/refine`` attachment could not be prepared (unreadable, too long, no ffmpeg...). The whole
+    review is refused rather than run on part of the evidence, so the client keeps every file."""
+
+
+_HINT_SENTINEL = "\x00review-media\x00"
+
+
+class PreparedReviewMedia(list):
+    """``/refine`` evidence already turned into native request parts: still the ``(path, mime)`` pairs
+    (a list), plus ``parts`` (the non-text parts) and ``hints`` (the text appended to the prompt). Built
+    once before the command is acknowledged; the fork sends exactly these parts, so no file is read
+    again after the client was told its attachments were used."""
+
+    def __init__(self, pairs, parts, hints):
+        super().__init__(pairs)
+        self.parts = list(parts)
+        self.hints = hints
+
+
+def _media_arg(media: Any) -> Any:
+    """A copy of ``media`` for a thread hand-off that keeps prepared parts (``list()`` would drop them)."""
+    if isinstance(media, PreparedReviewMedia):
+        return media
+    return list(media) if media else media
+
+
+def _prepare_media_parts(media: list[tuple[str, str]], modes: dict[str, str]) -> PreparedReviewMedia:
+    natives = {kind: [p for p, mime in media or [] if _media_kind_of(mime) == kind] for kind in _NATIVE_MEDIA_KINDS}
+    if not any(natives.values()):
+        return PreparedReviewMedia(media or [], [], "")
+    from agent.media_input import build_native_media_parts
+    parts, skipped = build_native_media_parts(
+        _HINT_SENTINEL, natives["image"], audio_paths=natives["audio"], video_paths=natives["video"],
+        video_audio=modes.get("audio") == "native")
+    if skipped:
+        names = "; ".join(f"{path} ({reason})" for path, reason in skipped)
+        raise ReviewMediaUnavailable(
+            f"an attachment could not be prepared for the review: {names} — nothing was started; "
+            "the files stay attached")
+    head = parts[0]["text"] if parts and parts[0].get("type") == "text" else _HINT_SENTINEL
+    hints = head[len(_HINT_SENTINEL):] if head.startswith(_HINT_SENTINEL) else f"\n\n{head}"
+    return PreparedReviewMedia(media, [part for part in parts[1:]], hints)
+
+
+def prepare_review_media(agent: Any, media: list[tuple[str, str]],
+                         task_cfg: Optional[dict[str, Any]] = None) -> PreparedReviewMedia:
+    """Check ``media`` against the review fork's route (:func:`check_review_media`) and build every
+    native part now. Raises :class:`ReviewMediaUnsupported` (route) or :class:`ReviewMediaUnavailable`
+    (any file skipped) before anything starts; callers acknowledge ``/refine`` only after this returns
+    and pass the result as the fork's ``media``."""
+    if isinstance(media, PreparedReviewMedia):
+        return media
+    kinds = sorted({k for _p, mime in media or [] if (k := _media_kind_of(mime))})
+    if not kinds:
+        return PreparedReviewMedia(media or [], [], "")
+    rt = _resolve_review_runtime(agent, task_cfg)
+    requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
+    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    _refuse_missing(rt, kinds, modes)
+    return _prepare_media_parts(list(media), modes)
+
+
+def _review_user_message(review_agent: Any, text: str, media: Optional[list[tuple[str, str]]]) -> Any:
+    """The fork's user message: ``text``, plus native parts for ``/refine`` evidence. ``media`` prepared
+    by :func:`prepare_review_media` is sent as built; raw pairs are prepared here on the fork's route
+    and a file that cannot be sent fails the review instead of running it on partial evidence."""
+    if not isinstance(media, PreparedReviewMedia):
+        if not media or not any(_media_kind_of(mime) for _p, mime in media):
+            return text
+        modes = _review_media_modes(getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
+                                    getattr(review_agent, "api_mode", "") or "",
+                                    getattr(review_agent, "requested_provider", "") or "")
+        media = _prepare_media_parts(list(media), modes)
+    if not media.parts:
+        return text
+    return [{"type": "text", "text": f"{text}{media.hints}"}, *media.parts]
+
+
 def _run_review_fork(
     agent: Any, messages_snapshot: list[dict], prompt: str, task_cfg: Optional[dict[str, Any]],
     review_run: Optional[_BackgroundReviewRun], st: _ReviewForkState, review_memory: bool = False,
-    explicit: bool = False,
+    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
 ) -> None:
     """Fork phase (inside thread-scoped silence): build the fork, run the prompt under the tool
     whitelist, snapshot its messages/usage, release its clients. Partial progress lands on ``st``
@@ -1307,22 +1469,41 @@ def _run_review_fork(
     st.review_agent, _rt, _routed = build_cache_parity_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
+    skip_skills = not explicit and _plugin_skips_skill_review(agent, st.review_agent, _routed, review_memory)
+    if skip_skills and not review_memory:
+        # Skill-only automatic review vetoed: no provider request is ever made.
+        logger.info("Background skill review skipped by a pre_background_review plugin hook (model %s/%s)",
+                    getattr(st.review_agent, "provider", None), getattr(st.review_agent, "model", None))
+        _release_fork_clients(st.review_agent)
+        st.review_agent = None
+        finish_background_review_run(agent, review_run)
+        return
+    if skip_skills:
+        prompt = getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT)
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
     review_whitelist, configured_extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)
+    if skip_skills:  # dispatch-side only: the advertised tools[] (and prompt cache) are unchanged
+        review_whitelist.discard("skill_manage")
+        configured_extra_tools.discard("skill_manage")
     extra_list = ", ".join(sorted(configured_extra_tools))
-    deny_extra = f" Configured extra tools also allowed: {extra_list}." if configured_extra_tools else ""
+    # The dispatcher formats {tool_name} later. Configured names must remain literal
+    # or a stray brace can raise during denial and the caller will fail open.
+    literal_extras = extra_list.replace("{", "{{").replace("}", "}}")
+    deny_extra = f" Configured extra tools also allowed: {literal_extras}." if configured_extra_tools else ""
     prompt_extra = f" Exception — these configured tools are also allowed: {extra_list}." if configured_extra_tools else ""
     # Keep the deny/prompt wording in sync with the whitelist: a memory-less review must not
     # tell the model that memory is available, or it will burn iterations on denied calls.
     memory_phrase_deny = " and memory for notes (add only)" if "memory" in review_whitelist else ""
     memory_phrase_prompt = "memory and skill " if "memory" in review_whitelist else "skill "
+    if skip_skills:
+        memory_phrase_prompt = "memory "
     set_thread_tool_whitelist(
         review_whitelist,
         deny_msg_fmt=(
             "Background review denied non-whitelisted tool: "
-            "{tool_name}. Allowed here: skill_view/skills_list/read_file/search_files to read, "
-            "skill_manage(action='patch'|...) to change skills"
+            "{tool_name}. Allowed here: skill_view/skills_list/read_file/search_files to read"
+            + (", skill_manage(action='patch'|...) to change skills" if "skill_manage" in review_whitelist else "")
             + memory_phrase_deny + "." + deny_extra + " Do not retry {tool_name}."
         ),
     )
@@ -1333,14 +1514,16 @@ def _run_review_fork(
     try:
         if review_run is None or review_run.begin_request(st.review_agent):
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
-            st.review_agent.run_conversation(
-                user_message=(
+            result = st.review_agent.run_conversation(
+                user_message=_review_user_message(st.review_agent, (
                     prompt + "\n\nYou can only call " + memory_phrase_prompt +
                     "management tools. Other tools will be denied "
                     "at runtime — do not attempt them." + prompt_extra
-                ),
+                ), media),
                 conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
             )
+            if review_run is not None and isinstance(result, dict) and result.get("completed"):
+                review_run.examined = True
     finally:
         clear_thread_tool_whitelist()
         # Attribute usage to the PARENT session. Snapshot BEFORE unregister/close so counters
@@ -1369,7 +1552,7 @@ def _publish_review_summary(agent: Any, actions: list[str]) -> None:
 def _run_review_in_thread(
     agent: Any, messages_snapshot: list[dict], prompt: str,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    review_memory: bool = False, explicit: bool = False,
+    review_memory: bool = False, explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
 ) -> None:
     """Daemon-thread worker: build the fork, run the prompt, surface the action summary via
     ``agent._safe_print`` / ``background_review_callback``. ``review_run`` (from
@@ -1412,7 +1595,8 @@ def _run_review_in_thread(
         # to devnull and leaves all other threads on the real streams.
         from tools.skills_tool import bind_turn_secret_capture
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
-            _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit)
+            _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
+                             media=media)
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:
@@ -1472,14 +1656,15 @@ def spawn_background_review_thread(
     agent: Any, messages_snapshot: list[dict], review_memory: bool = False,
     review_skills: bool = False, focus: Optional[str] = None,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    explicit: bool = False,
+    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
 ):
     """Return ``(target, prompt)``; the caller builds the ``threading.Thread`` so test patches of
     ``run_agent.threading.Thread`` keep working. ``focus`` (``/refine [instructions]``) is appended
     to the chosen prompt; automatic reviews pass ``None``. ``task_cfg`` is the pre-loaded
     ``auxiliary.background_review`` block; when omitted it is read once here. ``explicit``
     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
-    memory operation set."""
+    memory operation set. ``media`` (/refine evidence, ``(path, mime)`` pairs) rides the fork's
+    request as native parts; callers check it first with :func:`check_review_media`."""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
@@ -1492,9 +1677,10 @@ def spawn_background_review_thread(
         )
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
+        kwargs = {"media": _media_arg(media)} if media else {}  # (tests patch with the historical signature)
         _run_review_in_thread(
             agent, messages_snapshot, prompt, task_cfg=task_cfg, review_run=review_run,
-            review_memory=review_memory, explicit=explicit)
+            review_memory=review_memory, explicit=explicit, **kwargs)
 
     return _target, prompt
 
@@ -1503,8 +1689,13 @@ __all__ = [
     "_COMBINED_REVIEW_PROMPT",
     "_MEMORY_REVIEW_PROMPT",
     "_SKILL_REVIEW_PROMPT",
+    "PreparedReviewMedia",
+    "ReviewMediaUnavailable",
+    "ReviewMediaUnsupported",
     "build_memory_write_metadata",
+    "check_review_media",
     "load_background_review_settings",
+    "prepare_review_media",
     "spawn_background_review_thread",
     "summarize_background_review_actions",
 ]

@@ -255,7 +255,8 @@ export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?:
     return
   }
 
-  const id = toast.id
+  // Identical queued updates have the same text-derived key across machines, but distinct destinations.
+  const id = toast.action && owner ? `${toast.id}:plugins:${owner.backend}` : toast.id
 
   if (!id) {
     notify(toast)
@@ -264,7 +265,7 @@ export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?:
   }
 
   claimNotice(id, owner)
-  notify({ ...toast, onDismiss: () => noticeOwners.delete(id) })
+  notify({ ...toast, id, onDismiss: () => noticeOwners.delete(id) })
 }
 
 /**
@@ -277,6 +278,17 @@ export function clearAgentNotice(key: string | undefined, ending?: NoticeEnding)
     return
   }
 
+  if (key.startsWith('startup-warning.')) {
+    for (const id of noticeOwners.keys()) {
+      if (id.startsWith(`${key}:plugins:`)) {
+        withdrawNotice(id, ending)
+      }
+    }
+  }
+  withdrawNotice(key, ending)
+}
+
+function withdrawNotice(key: string, ending?: NoticeEnding): void {
   const backends = noticeOwners.get(key)
 
   if (ending && backends && releaseNotice(backends, ending)) {

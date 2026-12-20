@@ -985,8 +985,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _refresh_anthropic(self, entry: PooledCredential) -> PooledCredential:
         """POST the Anthropic refresh, commit to the singleton, return the rotated (unpersisted) entry."""
-        from agent.anthropic_credentials import entry_rotation_is_spent, refresh_anthropic_oauth_pure
-        from agent.anthropic_credentials import spent_rotation_source_path
+        from agent.anthropic_credentials import (
+            ClaudeCodeKeychainTooLarge, entry_rotation_is_spent, refresh_anthropic_oauth_pure,
+            renewed_claude_code_login, spent_rotation_source_path,
+        )
 
         # Never POST a refresh token another process already spent: the
         # durable sidecar verdict is what a fresh interpreter sees here.
@@ -1000,7 +1002,21 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 ),
                 store=str(source_path or "credential store"),
             ))
-        refreshed = refresh_anthropic_oauth_pure(entry.refresh_token, use_json=entry.source.endswith("hermes_pkce"))
+        refresh_token = entry.refresh_token or ""
+        try:
+            refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=entry.source.endswith("hermes_pkce"))
+        except ClaudeCodeKeychainTooLarge as blocked:
+            # No POST took place. Never retry a fresh grant or bench a local size refusal.
+            if entry.source != "claude_code":
+                raise _RefreshDone(None) from None
+            if renewed := renewed_claude_code_login(blocked, entry.access_token):
+                # The owner already committed the renewal. Never pair a bearer-only
+                # replacement with the old grant or write it back to either store.
+                synced = self._adopt(entry, persist=False, access_token=renewed["accessToken"],
+                                     refresh_token=renewed["refreshToken"] or None,
+                                     expires_at_ms=renewed["expiresAt"], **_CLEAR_STATUS)
+                raise _RefreshDone(synced) from None
+            raise _RefreshDone(None) from None
         updated = replace(
             entry,
             access_token=refreshed["access_token"],

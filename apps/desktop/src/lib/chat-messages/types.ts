@@ -201,6 +201,8 @@ export type GatewayEventPayload = {
   yolo?: boolean
   running?: boolean
   turn_started_at?: number | null
+  /** message.start: a Bot Chat brief projected as bot speech. */
+  brief_id?: string
   /** message.start / delta / interim: the prompt turn's wire identity (segment-identity.ts). */
   turn_id?: string
   segment?: number

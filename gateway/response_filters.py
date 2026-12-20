@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from agent.i18n import t
 from agent.turn_explainers import TurnExplainersMixin
+from session_rules.bot_chat_cron import is_cron_brief, project_cron_brief
 
 # Only these machinery kinds may vanish on a bare silence marker.
 from session_rules.display_kinds import (
@@ -132,6 +133,21 @@ def is_intentional_silence_response(response: Any) -> bool:
     response is not silence either — that is the empty-response failure path.
     """
     return any(c in LIVE_GATEWAY_SILENT_MARKERS for c in _canonical_silence_candidates(response))
+
+
+def hidden_silence_reply(message: dict, previous: object) -> bool:
+    """A bare silence marker answering the cron brief stored right before it has no visible reply in a
+    client transcript; a silence row anywhere else is shown as stored."""
+    return (is_cron_brief(previous) and message.get("role") == "assistant" and not message.get("tool_calls")
+            and is_intentional_silence_response(message.get("content")))
+
+
+def project_client_turn_message(message: dict, previous: object = None) -> dict:
+    """Project a brief, or hide the silence reply to one; ``previous`` is the stored row before ``message``.
+    Row positions stay stable on paginated surfaces."""
+    if hidden_silence_reply(message, previous):
+        return {**message, "content": "", "display_kind": "hidden"}
+    return project_cron_brief(message)
 
 
 def _split_trailing_line(text: str) -> tuple[str, str]:

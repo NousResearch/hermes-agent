@@ -11,6 +11,7 @@ import time
 import uuid
 
 from gateway.config import Platform
+from gateway.response_filters import project_client_turn_message
 from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, SessionActor, SessionRef, Submission,
 )
@@ -173,7 +174,8 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
     if not omit:
         # The newest todo result in the transcript, the snapshot the session's agent hydrates
         # from and its ``todo.updated`` frames carried: a viewer attaching shows the plan now.
-        return {'messages': history, 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
+        return {'messages': [project_client_turn_message(row, prev) for prev, row in zip([None, *history], history)],
+                'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.
     todo_state, count = await asyncio.to_thread(authority.unless_deleted, ref, partial(

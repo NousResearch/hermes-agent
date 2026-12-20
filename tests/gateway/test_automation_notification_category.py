@@ -76,6 +76,30 @@ async def test_bot_category_is_committed_restored_and_part_of_retry_identity(tmp
 
 
 @pytest.mark.asyncio
+async def test_bot_brief_live_id_is_the_persisted_platform_id(tmp_path, monkeypatch):
+    """Desktop dedupes the live ``message.start`` brief against the hydrated row by this one identity."""
+    from cron.scheduler_delivery import bot_chat_message
+    from gateway.session_bot import deliver
+    from gateway.session_local import create_local_session
+    from gateway.session_local_title import title_new_session
+    from gateway.session_automation import admission_display, restore_local_automation
+    _runner, authority = await _authority(tmp_path, monkeypatch)
+    actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}), 'fixture')
+    try:
+        ref = create_local_session(authority, actor, dict(request_id='bot', source='gui', model='fixture', toolsets=[]))
+        title_new_session(authority, ref, 'Bot Chat')
+        message = bot_chat_message({'name': 'news'}, 'Body')
+        admitted = await deliver(SimpleNamespace(authority=authority, actor=actor),
+                                 dict(id='b' * 32, profile='default', message=message))
+        row = admission_row(authority.persistence.admissions.get(admission_id=admitted['admission_id']))
+        # The restored event's message_id is what the turn persists as the row's platform_message_id.
+        assert restore_local_automation(authority, ref, row).message_id == 'bot:' + 'b' * 32
+        assert admission_display(row['payload'])['brief_id'] == 'bot:' + 'b' * 32
+    finally:
+        authority.runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('category', [None, [], {}, 'other'])
 async def test_bot_invalid_category_refuses_before_admission(tmp_path, monkeypatch, category):
     from gateway.session_bot import deliver

@@ -150,9 +150,10 @@ async def read_session_messages_response(adapter, request, *, coerce_bool, error
     if latest_page:
         pagination["has_more"] = page.has_more
         pagination["next_cursor"] = page.next_cursor.encode() if page.next_cursor is not None else None
+    rows = [m.as_wire_row() for m in page.rows]
     return json_response({
         "object": "list", "session_id": resolved_id,
-        "data": [adapter._message_response(m.as_wire_row()) for m in page.rows],
+        "data": [adapter._message_response(row, previous) for previous, row in zip([None, *rows], rows)],
         "pagination": pagination,
     })
 

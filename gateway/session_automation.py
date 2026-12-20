@@ -18,6 +18,8 @@ from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import admits_identity, automation_descriptor as _descriptor, encode_completion_identity
+from session_rules.bot_chat_cron import cron_brief_body
+from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND
 
 logger = logging.getLogger(__name__)
 
@@ -420,9 +422,16 @@ def admission_display(payload):
     """An automation admission's async-result card (plus its model text) for the claim's
     ``message.start``: a viewer that did not submit the turn (the classic CLI, idle while a
     background process it started finishes in the gateway) paints the same header the submitting
-    surface would. ``{}`` for every other input."""
+    surface would. Bot Chat briefs supply their own bot-authored display text."""
     descriptor = payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
     kind, text = descriptor.get('display_kind'), descriptor.get('display_text')
+    identity = descriptor.get('identity')
+    if (payload.get('local_automation_v1') and isinstance(identity, str) and identity.startswith('bot:')
+            and kind in (None, INTERNAL_NOTIFICATION_DISPLAY_KIND)):
+        body = cron_brief_body(payload.get('text'))
+        if body is not None:
+            brief = {'role': 'assistant', 'text': body, 'brief_id': identity}
+            return {**brief, **automation_notification_metadata(descriptor)}
     if not kind or kind == 'plugin_card' or not isinstance(text, str) or not text.strip():
         return {}  # a plugin card is a note, never a turn to paint a header for (``plugin.card`` shows it)
     card = {'display_kind': kind, 'display_text': text, 'text': str(payload.get('text') or '')}

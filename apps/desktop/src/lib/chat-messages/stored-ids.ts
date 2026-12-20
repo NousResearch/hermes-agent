@@ -4,9 +4,15 @@ import type { SessionMessage } from '@/types/hermes'
 export const storedRowId = (message: SessionMessage) =>
   message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
 
+export const botChatBriefRendererId = (deliveryId: string): string => `bot-chat-brief-${encodeURIComponent(deliveryId)}`
+
 // Compaction can leave two visible rows with one logical uid. Prefer the physical
 // row when available, and keep the renderer id synthetic for rewind.
 export function storedRendererId(message: SessionMessage, kind: string): string | undefined {
+  if (message.display_kind === 'cron_brief' && message.platform_message_id) {
+    return botChatBriefRendererId(message.platform_message_id)
+  }
+
   const row = storedRowId(message)
 
   if (row !== undefined) {

@@ -126,7 +126,7 @@ from agent.i18n import t
 from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
-
+from gateway.response_filters import project_client_turn_message
 from gateway.parked_route_refusal import ParkedRouteRefused
 from gateway.platforms._shared import coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import bearer_token, secrets_match
@@ -2415,8 +2415,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return payload
 
     @staticmethod
-    def _message_response(message: dict[str, Any]) -> dict[str, Any]:
-        message = _project_client_message(message)
+    def _message_response(message: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+        message = project_client_turn_message(_project_client_message(message), previous)
         safe_keys = (
             "id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name",
             "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content",

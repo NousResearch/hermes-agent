@@ -596,6 +596,22 @@ function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId
   }
 }
 
+function transcriptRowContent(message: SessionMessage) {
+  const content =
+    message.display_content !== undefined
+      ? message.display_content
+      : message.content || message.text || message.context || message.name
+
+  return {
+    content,
+    rawDisplayContent: transcriptContent(
+      message.display_kind,
+      message.role,
+      timelineDisplayContent(message, displayContentForMessage(message.role, content))
+    )
+  }
+}
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -815,17 +831,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       return
     }
 
-    const content =
-      message.display_content !== undefined
-        ? message.display_content
-        : message.content || message.text || message.context || message.name
-
-    const rawDisplayContent = transcriptContent(
-      message.display_kind,
-      message.role,
-      timelineDisplayContent(message, displayContentForMessage(message.role, content))
-    )
-
+    const { content, rawDisplayContent } = transcriptRowContent(message)
+    const isCronBrief = message.display_kind === 'cron_brief'
     const displayRole = isMachineNotice(message.display_kind) ? 'system' : message.role
 
     // Persisted user turns carry `@image:<path>` directive lines inline in
@@ -922,9 +929,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     let pendingAbsorbedRows = 0
     let foldedId: string | undefined
 
-    // A machine notice stored as an assistant row (the failed-turn boundary) is
-    // Hermes speaking: it must not join the tool-call reply it follows.
-    if (displayRole === 'assistant') {
+    // A cron brief starts a separate turn even though it displays as bot speech.
+    if (displayRole === 'assistant' && !isCronBrief) {
       if (pendingToolParts.length) {
         if (!appendPartsToActiveAssistant(pendingToolParts, message.timestamp ?? pendingToolTimestamp)) {
           parts.unshift(...pendingToolParts)
@@ -994,7 +1000,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...contentRefused
     })
 
-    activeAssistantIndex = message.role === 'assistant' ? result.length - 1 : null
+    activeAssistantIndex = message.role === 'assistant' && !isCronBrief ? result.length - 1 : null
     drawnRow(result[result.length - 1])
   })
   flushPendingTools(messages.length)

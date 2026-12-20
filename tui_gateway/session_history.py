@@ -9,6 +9,8 @@ from typing import Any
 
 from .method_ctx import bind_module
 from agent.prompt_builder import STEER_DISPLAY_KIND
+from gateway.response_filters import hidden_silence_reply
+from session_rules.bot_chat_cron import CRON_BRIEF_DISPLAY_KIND, project_cron_brief
 
 # Discord routing note (gateway/run_inbound.py::discord_triggering_note) persisted as user
 # ``content`` by gateways before the authored-text fix; presentation-only heal for those rows.
@@ -353,6 +355,14 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _history_display_fields(message: dict, role: str, text: str) -> dict:
+    kind = message.get("display_kind") or _legacy_display_kind(role, text)
+    fields = {"display_kind": kind} if kind else {}
+    if kind == CRON_BRIEF_DISPLAY_KIND and message.get("platform_message_id"):
+        fields["platform_message_id"] = message["platform_message_id"]
+    return fields
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -362,12 +372,16 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
 
     messages = []
     tool_call_args = {}
+    previous = None
     for m in history:
         if not isinstance(m, dict):
             continue
+        before, previous = previous, m
         m = project_compaction_message_for_display(m)
-        if m is None:
+        # Omitting is rewind-safe: rewind targets visibleUserOrdinal on user turns; message_count counts what is sent.
+        if m is None or hidden_silence_reply(m, before):
             continue
+        m = project_cron_brief(m)
         role = m.get("role")
         if role not in _HISTORY_ROLES:
             continue
@@ -429,9 +443,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if role == "assistant":
             msg.update((key, m[key]) for key in _HISTORY_ASSISTANT_DETAIL_KEYS if m.get(key) is not None)
         # Display-only timeline metadata (model switches, delegation events).
-        display_kind = m.get("display_kind") or _legacy_display_kind(role, content_text)
-        if display_kind:
-            msg["display_kind"] = display_kind
+        msg.update(_history_display_fields(m, role, content_text))
         if m.get("display_metadata"):
             msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
         messages.append(msg)

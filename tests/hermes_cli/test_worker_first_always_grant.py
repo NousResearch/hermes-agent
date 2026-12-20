@@ -123,6 +123,23 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 cfg_path.write_text("model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
                 recovered = perm(key)
                 print(json.dumps({"before": before, "corrupt_1": corrupt_1, "corrupt_2": corrupt_2, "recovered": recovered}))
+            elif os.environ["GRANT_ACTION"] == "transient":
+                from pathlib import Path
+                from approval import gate as approval
+                key, perm = os.environ["GRANT_KEY"], approval._is_permanently_approved
+                cfg_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+                before = perm(key)
+                cfg_path.write_text("model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
+                stat = cfg_path.stat()
+                real_read = approval.require_readable_strict_config
+                def flaky_read(path):
+                    raise OSError(5, "Input/output error", str(path))
+                approval.require_readable_strict_config = flaky_read
+                during = perm(key)
+                approval.require_readable_strict_config = real_read
+                untouched = (cfg_path.stat().st_mtime_ns, cfg_path.stat().st_size) == (stat.st_mtime_ns, stat.st_size)
+                recovered = perm(key)
+                print(json.dumps({"before": before, "during": during, "untouched": untouched, "recovered": recovered}))
             else:
                 from approval import gate as approval
                 approval._persist_choice("route-1", "always", [os.environ["GRANT_KEY"]])
@@ -207,6 +224,19 @@ def test_malformed_live_config_preserves_grant_and_recovers_on_fix(tmp_path, mon
     )
     assert KEY in snapshot["command_allowlist"]
     assert receipt == {"before": True, "corrupt_1": True, "corrupt_2": True, "recovered": False}
+    _assert_saved(on_disk, ["other"])
+
+
+def test_transient_live_config_read_error_recovers_without_a_file_edit(tmp_path, monkeypatch):
+    """A transient I/O failure reading the live config.yaml keeps the prior grant, and the next
+    check reads the file again: the failure is not cached on the unchanged mtime/size, so the
+    operator's hand removal takes effect without another edit."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, f"model:\n  default: m\ncommand_allowlist:\n- {KEY}\n- other\n",
+        action="transient",
+    )
+    assert KEY in snapshot["command_allowlist"]
+    assert receipt == {"before": True, "during": True, "untouched": True, "recovered": False}
     _assert_saved(on_disk, ["other"])
 
 

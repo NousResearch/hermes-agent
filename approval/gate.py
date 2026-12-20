@@ -574,8 +574,10 @@ def _worker_live_config() -> dict | None:
     bootstrap does); every other key stays frozen. A bypass worker (safe mode,
     ``--ignore-user-config``) never follows the profile file, at bootstrap or here.
 
-    Runs on every approval check, so the result (only ``command_allowlist``, when present) and a
-    read failure are cached on the profile + managed file signatures. Never mutate the result."""
+    Runs on every approval check, so a successful result (only ``command_allowlist``, when
+    present) is cached on the profile + managed file signatures. A read failure is not cached: a
+    transient I/O error must clear on the next check without another edit to the file, and
+    ``_sync_permanent_from_disk`` already logs each distinct failure once. Never mutate the result."""
     policy = _current_policy()
     if policy is None or policy.ignore_user_config:
         return None
@@ -583,21 +585,16 @@ def _worker_live_config() -> dict | None:
     sig = _load_config_cache_sig(path)[1]
     cached = _worker_live_cache.get(str(path))
     if sig is not None and cached is not None and cached[0] == sig:
-        if cached[2] is not None:
-            raise cached[2].with_traceback(None)
         return cached[1]
-    try:
-        effective = _effective(require_readable_strict_config(path))
-    except Exception as exc:
-        _worker_live_cache[str(path)] = (sig, None, exc)
-        raise
+    effective = _effective(require_readable_strict_config(path))
     live = {"command_allowlist": effective["command_allowlist"]} if "command_allowlist" in effective else {}
-    _worker_live_cache[str(path)] = (sig, live, None)
+    _worker_live_cache[str(path)] = (sig, live)
     return live
 
 
-# config path -> (profile + managed file signature, live ``command_allowlist`` view, read error).
-_worker_live_cache: dict[str, tuple[Any, Optional[dict], Optional[Exception]]] = {}
+# config path -> (profile + managed file signature, live ``command_allowlist`` view) of the last
+# successful read.
+_worker_live_cache: dict[str, tuple[Any, dict]] = {}
 # baseline key -> repr of the last allowlist read failure already logged.
 _permanent_read_failure: dict[str, str] = {}
 

@@ -1,7 +1,7 @@
 //! `hermes-platforms`: production-grade, pure-Rust adapters for extended chat
 //! platforms.
 //!
-//! The crate ships nine adapters on top of the shared
+//! The crate ships thirteen adapters on top of the shared
 //! [`hermes_gateway::PlatformAdapter`] contract:
 //!
 //! - [`whatsapp`]: WhatsApp Cloud API (Graph API `v21.0`) with webhook
@@ -28,7 +28,15 @@
 //!   `X-Line-Signature` verification, validated user/group/room ids, and
 //!   five-message API batches;
 //! - [`bluebubbles`]: BlueBubbles REST text delivery with validated chat GUIDs,
-//!   constant-time webhook credentials, and redacted password query handling.
+//!   constant-time webhook credentials, and redacted password query handling;
+//! - [`sms`]: Twilio Messages delivery with strict account/phone validation,
+//!   constant-time `X-Twilio-Signature` verification, and chunked form sends;
+//! - [`email`]: HTTP email-gateway delivery with header-injection defenses,
+//!   constant-time webhook secrets, and optional subject/threading fields;
+//! - [`irc`]: RFC 1459/IRCv3 parsing and formatting with strict nick/channel
+//!   grammars, byte-bounded `PRIVMSG` splitting, and a validated relay;
+//! - [`simplex`]: SimpleX bridge delivery with strict `@contact`/`#group`
+//!   targets, command-injection defenses, and `newChatItem` event parsing.
 //!
 //! [`delivery`] provides the shared outbound plumbing: UTF-8-boundary-safe
 //! text chunking, a bounded idempotent delivery ledger, a media sniffer that
@@ -55,8 +63,12 @@
 /// BlueBubbles Private/REST outbound adapter.
 pub mod bluebubbles;
 pub mod delivery;
+/// HTTP email-gateway and webhook-ingress adapter.
+pub mod email;
 /// Google Chat API v1 adapter.
 pub mod google_chat;
+/// IRC protocol parser, formatter, and relay adapter.
+pub mod irc;
 /// LINE Messaging API v2 adapter.
 pub mod line;
 /// Self-hosted Matrix Client-Server outbound adapter.
@@ -68,6 +80,10 @@ pub mod msgraph;
 pub mod ntfy;
 /// signal-cli REST bridge adapter.
 pub mod signal;
+/// SimpleX Chat bridge adapter.
+pub mod simplex;
+/// Twilio SMS adapter.
+pub mod sms;
 pub mod whatsapp;
 
 use std::fmt;
@@ -92,13 +108,17 @@ pub use delivery::{
     sanitize_attachment_stem, sniff_media_kind, validate_media_payload,
     write_long_reply_attachment,
 };
+pub use email::{EmailAdapter, EmailConfig, EmailInbound};
 pub use google_chat::{GoogleChatAdapter, GoogleChatConfig};
+pub use irc::{IrcAdapter, IrcConfig, IrcMessage};
 pub use line::{LineAdapter, LineConfig};
 pub use matrix::{MatrixAdapter, MatrixConfig};
 pub use mattermost::{MattermostAdapter, MattermostConfig};
 pub use msgraph::{MsGraphAdapter, MsGraphConfig};
 pub use ntfy::{NtfyAdapter, NtfyConfig};
 pub use signal::{SignalAdapter, SignalConfig};
+pub use simplex::{SimpleXAdapter, SimpleXConfig};
+pub use sms::{SmsAdapter, SmsConfig};
 pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};
 
 /// Crate semantic version string.
@@ -615,7 +635,7 @@ mod tests {
 
     #[test]
     fn validate_outbound_rejects_media_on_every_media_unaware_platform() {
-        for platform in [
+        let platforms = [
             "whatsapp",
             "msgraph",
             "mattermost",
@@ -625,7 +645,21 @@ mod tests {
             "google_chat",
             "line",
             "bluebubbles",
-        ] {
+            "sms",
+            "email",
+            "irc",
+            "simplex",
+        ];
+        assert_eq!(platforms.len(), 13);
+        for platform in platforms {
+            assert!(
+                validate_outbound(
+                    &OutboundMessage::new(platform, "channel-1", "summary text"),
+                    platform,
+                )
+                .is_ok(),
+                "{platform}: valid text rejected"
+            );
             let mut text_and_media = OutboundMessage::new(platform, "channel-1", "summary text");
             text_and_media
                 .media

@@ -63,6 +63,22 @@ test('large prepared sends keep distinct, bounded locks and cannot be adopted fr
   await second.removePreparedSubmission(otherSlot, 'second')
 })
 
+test.each([1024, 1025])('WebKit lock negotiation at %i UTF-16 units', async size => {
+  const request = boundedLocks()
+  const prepared = await import('./prepared-submissions')
+  const prefix = 'hermes.desktop.preparedSubmissions.v1.'
+  const parts = ['webapp::default', 'stored', '🚀']
+  const padding = size - prefix.length - JSON.stringify(parts).length
+  parts[2] += 'x'.repeat(padding)
+  const key = JSON.stringify(parts)
+  expect((prefix + key).length).toBe(size)
+  const slot = await prepared.preparedSubmissionSlot(key)
+  expect(request.mock.calls.map(([name]) => name)).toEqual(size === 1024
+    ? [prefix + key]
+    : [prefix + key, expect.stringMatching(/^hermes\.desktop\.preparedSubmissions\.v1\.sha256:[a-f0-9]{64}$/)])
+  await prepared.removePreparedSubmission(slot, 'boundary')
+})
+
 test('a legacy tab holding an oversized raw name keeps ownership on browsers that accept it', async () => {
   const prepared = await import('./prepared-submissions')
   const text = 'x'.repeat(1500)

@@ -5,15 +5,16 @@
 //! downloads, validates SHA-256 digests, runs [`SkillSecurityScanner`] over `SKILL.md`
 //! and any bundled scripts before touching disk, and maintains an atomic `skills.lock.json`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use hermes_core::{HermesError, HermesResult, ensure_private_dir};
-use hermes_security::PathPolicy;
+use hermes_security::{PathPolicy, Redactor};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use serde_yaml_ng::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -48,6 +49,12 @@ const MAX_SCAN_FILES: usize = 256;
 /// Maximum number of filesystem entries walked during an on-disk skill scan.
 const MAX_SCAN_ENTRIES: usize = 1_024;
 
+/// Maximum number of filesystem entries walked while indexing an optional-skills root.
+const MAX_OPTIONAL_SKILL_ENTRIES: usize = 16_384;
+
+/// Maximum number of `SKILL.md` documents discovered in an optional-skills root.
+const MAX_OPTIONAL_SKILL_FILES: usize = 4_096;
+
 /// Maximum cumulative bytes read during an on-disk skill scan (16 MiB).
 const MAX_SCAN_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -64,6 +71,15 @@ const SKILL_FILENAME: &str = "SKILL.md";
 
 /// Default category subdirectory used when a hub entry omits `category`.
 const DEFAULT_HUB_CATEGORY: &str = "hub";
+
+/// Environment variable naming the packaged optional-skills directory.
+const OPTIONAL_SKILLS_ENV: &str = "HERMES_OPTIONAL_SKILLS";
+
+/// Download URL prefix identifying a skill discovered in the local optional-skills directory.
+const OFFICIAL_LOCAL_DOWNLOAD_PREFIX: &str = "official://";
+
+/// Maximum number of characters retained from an optional skill's description.
+const MAX_OPTIONAL_SKILL_DESCRIPTION_CHARS: usize = 512;
 
 /// Remote Skills Hub index source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -936,6 +952,7 @@ enum IndexPayload {
 #[derive(Debug, Clone)]
 pub struct SkillsHubClient {
     sources: BTreeMap<SkillHubSource, String>,
+    optional_skills_dir: Option<PathBuf>,
     allow_private: bool,
     require_https_downloads: bool,
     max_index_bytes: usize,
@@ -958,6 +975,7 @@ impl SkillsHubClient {
     pub fn new() -> Self {
         Self {
             sources: BTreeMap::new(),
+            optional_skills_dir: optional_skills_dir_from_env(),
             allow_private: false,
             require_https_downloads: true,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
@@ -972,6 +990,7 @@ impl SkillsHubClient {
     pub fn with_sources(sources: BTreeMap<SkillHubSource, String>) -> Self {
         Self {
             sources,
+            optional_skills_dir: optional_skills_dir_from_env(),
             allow_private: false,
             require_https_downloads: true,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
@@ -980,6 +999,24 @@ impl SkillsHubClient {
             force_replace: false,
             scanner: SkillSecurityScanner::new(),
         }
+    }
+
+    /// Configure the local directory backing the [`SkillHubSource::Official`] source.
+    pub fn with_optional_skills_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.optional_skills_dir = Some(path.into());
+        self
+    }
+
+    /// Configure the [`SkillHubSource::Official`] directory from `HERMES_OPTIONAL_SKILLS`.
+    pub fn with_optional_skills_dir_from_env(mut self) -> Self {
+        self.optional_skills_dir = optional_skills_dir_from_env();
+        self
+    }
+
+    /// Disable the local optional-skills directory.
+    pub fn without_optional_skills_dir(mut self) -> Self {
+        self.optional_skills_dir = None;
+        self
     }
 
     /// Override the index URL for one [`SkillHubSource`].
@@ -1019,7 +1056,17 @@ impl SkillsHubClient {
     }
 
     /// Fetch and parse the remote JSON skill index for a single [`SkillHubSource`].
+    ///
+    /// [`SkillHubSource::Official`] resolves the packaged optional-skills directory when no
+    /// explicit index URL is configured; every other source requires a configured index URL.
     pub async fn fetch_index(&self, source: SkillHubSource) -> HermesResult<Vec<SkillHubEntry>> {
+        if source == SkillHubSource::Official && !self.sources.contains_key(&source) {
+            return Ok(self
+                .optional_skill_records()?
+                .into_iter()
+                .map(|record| record.entry)
+                .collect());
+        }
         let Some(index_url) = self.sources.get(&source) else {
             return Err(HermesError::NotFound(format!(
                 "skills hub source '{source}' is not configured"
@@ -1044,15 +1091,206 @@ impl SkillsHubClient {
         Ok(entries)
     }
 
+    #[allow(clippy::too_many_lines)]
+    fn optional_skill_records(&self) -> HermesResult<Vec<OptionalSkillRecord>> {
+        let Some(root) = self.optional_skills_dir.as_deref() else {
+            return Err(optional_skills_unconfigured_error());
+        };
+        let root_meta = match std::fs::symlink_metadata(root) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(optional_skills_unconfigured_error());
+            }
+            Err(err) => return Err(HermesError::Io(err)),
+        };
+        if root_meta.file_type().is_symlink() {
+            return Err(HermesError::Security(format!(
+                "refusing symlinked official optional skills directory '{}'",
+                root.display()
+            )));
+        }
+        if !root_meta.is_dir() {
+            return Err(optional_skills_unconfigured_error());
+        }
+        let canonical_root = std::fs::canonicalize(root)?;
+        let policy = PathPolicy::new(&canonical_root)?;
+        let mut records = Vec::new();
+        let mut entry_count = 0_usize;
+        let mut skill_count = 0_usize;
+        let mut total_bytes = 0_u64;
+
+        for entry_res in WalkDir::new(&canonical_root)
+            .follow_links(false)
+            .max_depth(MAX_SCAN_DEPTH + 1)
+            .sort_by_file_name()
+        {
+            let entry = entry_res.map_err(|err| {
+                HermesError::Io(std::io::Error::other(format!(
+                    "failed walking official optional skills directory '{}': {err}",
+                    canonical_root.display()
+                )))
+            })?;
+            entry_count = entry_count.saturating_add(1);
+            if entry_count > MAX_OPTIONAL_SKILL_ENTRIES {
+                return Err(HermesError::Security(format!(
+                    "official optional skills directory '{}' exceeds maximum walked-entry count ({MAX_OPTIONAL_SKILL_ENTRIES})",
+                    canonical_root.display()
+                )));
+            }
+            if entry.depth() == 0 {
+                continue;
+            }
+            if entry.depth() > MAX_SCAN_DEPTH {
+                return Err(HermesError::Security(format!(
+                    "official optional skills directory '{}' exceeds maximum depth ({MAX_SCAN_DEPTH})",
+                    canonical_root.display()
+                )));
+            }
+            if entry.path_is_symlink() {
+                return Err(HermesError::Security(format!(
+                    "refusing symlink '{}' inside the official optional skills directory",
+                    entry.path().display()
+                )));
+            }
+            if entry.file_type().is_dir() {
+                continue;
+            }
+            if !entry.file_type().is_file() {
+                return Err(HermesError::Security(format!(
+                    "refusing non-regular entry '{}' inside the official optional skills directory",
+                    entry.path().display()
+                )));
+            }
+            if entry.file_name().to_str() != Some(SKILL_FILENAME) {
+                continue;
+            }
+
+            skill_count = skill_count.saturating_add(1);
+            if skill_count > MAX_OPTIONAL_SKILL_FILES {
+                return Err(HermesError::Security(format!(
+                    "official optional skills directory '{}' exceeds maximum file count ({MAX_OPTIONAL_SKILL_FILES})",
+                    canonical_root.display()
+                )));
+            }
+            let relative = entry.path().strip_prefix(&canonical_root).map_err(|_| {
+                HermesError::Security(format!(
+                    "official optional skill path '{}' escapes '{}'",
+                    entry.path().display(),
+                    canonical_root.display()
+                ))
+            })?;
+            let confined = policy.check_read(relative)?;
+            let remaining = usize::try_from(
+                MAX_SCAN_TOTAL_BYTES
+                    .saturating_sub(total_bytes)
+                    .min(DEFAULT_MAX_SKILL_BYTES as u64),
+            )
+            .unwrap_or(DEFAULT_MAX_SKILL_BYTES);
+            if remaining == 0 {
+                return Err(HermesError::Security(format!(
+                    "official optional skills directory '{}' exceeds maximum total size ({MAX_SCAN_TOTAL_BYTES} bytes)",
+                    canonical_root.display()
+                )));
+            }
+            let bytes = read_file_bounded(&confined, remaining, "SKILL.md")?;
+            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+            if total_bytes > MAX_SCAN_TOTAL_BYTES {
+                return Err(HermesError::Security(format!(
+                    "official optional skills directory '{}' exceeds maximum total size ({MAX_SCAN_TOTAL_BYTES} bytes)",
+                    canonical_root.display()
+                )));
+            }
+            let Some(record) = optional_skill_record(&canonical_root, &confined, &bytes) else {
+                tracing::warn!(
+                    path = %confined.display(),
+                    "skipping optional skill with unusable metadata"
+                );
+                continue;
+            };
+            records.push(record);
+        }
+
+        records.sort_by(|a, b| {
+            a.entry
+                .name
+                .cmp(&b.entry.name)
+                .then_with(|| a.directory.cmp(&b.directory))
+        });
+        Ok(records)
+    }
+
+    async fn install_optional_skill(
+        &self,
+        entry: &SkillHubEntry,
+        target_skills_dir: &Path,
+        lock_path: &Path,
+    ) -> HermesResult<InstalledSkill> {
+        validate_slug(&entry.name, "skill")?;
+        let category = hub_category(entry)?;
+        let records = self.optional_skill_records()?;
+        let mut matching = records
+            .into_iter()
+            .filter(|record| record.entry.name == entry.name);
+        let Some(record) = matching.next() else {
+            return Err(HermesError::NotFound(format!(
+                "official optional skill '{}' is not available",
+                entry.name
+            )));
+        };
+        if matching.next().is_some() {
+            return Err(HermesError::Security(format!(
+                "official optional skills directory contains multiple skills named '{}'",
+                entry.name
+            )));
+        }
+
+        let audit_report = self.scanner.scan_directory(&record.directory)?;
+        if audit_report.is_blocked() {
+            let rules: Vec<&str> = audit_report
+                .findings
+                .iter()
+                .filter(|finding| finding.severity == SkillAuditSeverity::Critical)
+                .map(|finding| finding.rule.as_str())
+                .collect();
+            return Err(HermesError::Security(format!(
+                "skill '{}' blocked by security scanner: {}",
+                entry.name,
+                rules.join(", ")
+            )));
+        }
+
+        let bundle = local_skill_bundle(&record.directory)?;
+        let (lock_entry, installed_dir) = stage_and_commit_install(
+            entry,
+            &category,
+            bundle,
+            target_skills_dir,
+            lock_path,
+            self.force_replace,
+        )
+        .await?;
+        Ok(InstalledSkill {
+            entry: entry.clone(),
+            lock_entry,
+            audit_report,
+            installed_dir,
+        })
+    }
+
     /// Search remote index(es) case-insensitively across skill name, description, category, and tags.
     pub async fn search(
         &self,
         query: &str,
         source: Option<SkillHubSource>,
     ) -> HermesResult<Vec<SkillHubEntry>> {
-        let targets: Vec<SkillHubSource> = match source {
-            Some(specific) => vec![specific],
-            None => self.sources.keys().copied().collect(),
+        let targets: Vec<SkillHubSource> = if let Some(specific) = source {
+            vec![specific]
+        } else {
+            let mut targets: BTreeSet<SkillHubSource> = self.sources.keys().copied().collect();
+            if self.optional_skills_dir.is_some() {
+                targets.insert(SkillHubSource::Official);
+            }
+            targets.into_iter().collect()
         };
         let needle = query.trim().to_ascii_lowercase();
         let mut matches = Vec::new();
@@ -1081,14 +1319,17 @@ impl SkillsHubClient {
         target_skills_dir: &Path,
         lock_path: &Path,
     ) -> HermesResult<InstalledSkill> {
+        if entry.source == SkillHubSource::Official
+            && entry
+                .download_url
+                .starts_with(OFFICIAL_LOCAL_DOWNLOAD_PREFIX)
+        {
+            return self
+                .install_optional_skill(entry, target_skills_dir, lock_path)
+                .await;
+        }
         validate_slug(&entry.name, "skill")?;
-        let category = match entry.category.as_deref() {
-            Some(cat) if !cat.trim().is_empty() => {
-                validate_slug(cat.trim(), "skill category")?;
-                cat.trim().to_owned()
-            }
-            _ => DEFAULT_HUB_CATEGORY.to_owned(),
-        };
+        let category = hub_category(entry)?;
         let expected_sha = normalize_sha256_hex(&entry.sha256)?;
         let validated_extras = validate_bundle_extra_files(&entry.extra_files)?;
         let expected_extra_files_sha256: BTreeMap<String, String> =
@@ -1596,6 +1837,370 @@ fn install_lock_path(lock_path: &Path) -> PathBuf {
 
 fn acquire_install_lock(path: &Path) -> HermesResult<std::fs::File> {
     acquire_exclusive_lock(path, "skill install lock")
+}
+
+fn optional_skills_dir_from_env() -> Option<PathBuf> {
+    let raw = std::env::var_os(OPTIONAL_SKILLS_ENV)?;
+    if raw.is_empty() || raw.to_str().is_some_and(|value| value.trim().is_empty()) {
+        return None;
+    }
+    Some(PathBuf::from(raw))
+}
+
+fn optional_skills_unconfigured_error() -> HermesError {
+    HermesError::NotFound("skills hub source 'official' is not configured".to_owned())
+}
+
+fn hub_category(entry: &SkillHubEntry) -> HermesResult<String> {
+    match entry.category.as_deref() {
+        Some(category) if !category.trim().is_empty() => {
+            validate_slug(category.trim(), "skill category")?;
+            Ok(category.trim().to_owned())
+        }
+        _ => Ok(DEFAULT_HUB_CATEGORY.to_owned()),
+    }
+}
+
+struct OptionalSkillRecord {
+    entry: SkillHubEntry,
+    directory: PathBuf,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OptionalSkillFrontmatter {
+    name: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    version: Option<Value>,
+    author: Option<String>,
+    category: Option<String>,
+    #[serde(default)]
+    tags: Option<Value>,
+    metadata: Option<OptionalSkillMetadata>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OptionalSkillMetadata {
+    hermes: Option<OptionalSkillHermesMetadata>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OptionalSkillHermesMetadata {
+    category: Option<String>,
+    #[serde(default)]
+    tags: Option<Value>,
+}
+
+fn optional_skill_record(
+    root: &Path,
+    skill_markdown_path: &Path,
+    bytes: &[u8],
+) -> Option<OptionalSkillRecord> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let frontmatter = parse_optional_skill_frontmatter(text);
+    let directory = skill_markdown_path.parent()?;
+    let relative_dir = directory.strip_prefix(root).ok()?;
+    let relative_id = relative_slash_path(relative_dir)?;
+    let fallback_name = directory.file_name().and_then(|name| name.to_str())?;
+    let candidate = frontmatter
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter(|name| validate_slug(name, "skill").is_ok());
+    let name = match candidate {
+        Some(name) => name.to_owned(),
+        None if validate_slug(fallback_name, "skill").is_ok() => fallback_name.to_owned(),
+        None => return None,
+    };
+    let description: String = frontmatter
+        .description
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(MAX_OPTIONAL_SKILL_DESCRIPTION_CHARS)
+        .collect();
+    let category = optional_skill_category(&frontmatter, relative_dir);
+    let mut tags = frontmatter_tags(frontmatter.tags.as_ref());
+    let metadata_tags = frontmatter
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.hermes.as_ref())
+        .and_then(|hermes| hermes.tags.as_ref());
+    tags.extend(frontmatter_tags(metadata_tags));
+    tags.sort();
+    tags.dedup();
+    let author = frontmatter
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|author| !author.is_empty())
+        .map(str::to_owned);
+
+    Some(OptionalSkillRecord {
+        entry: SkillHubEntry {
+            name,
+            version: frontmatter_version(frontmatter.version.as_ref()),
+            description,
+            source: SkillHubSource::Official,
+            download_url: format!("{OFFICIAL_LOCAL_DOWNLOAD_PREFIX}{relative_id}"),
+            sha256: Redactor::sha256_hex(bytes),
+            category: Some(category),
+            tags,
+            author,
+            extra_files: Vec::new(),
+        },
+        directory: directory.to_path_buf(),
+    })
+}
+
+fn optional_skill_category(frontmatter: &OptionalSkillFrontmatter, relative_dir: &Path) -> String {
+    let explicit = frontmatter
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.hermes.as_ref())
+        .and_then(|hermes| hermes.category.as_deref())
+        .or(frontmatter.category.as_deref());
+    if let Some(category) = explicit
+        .map(str::trim)
+        .filter(|category| !category.is_empty())
+        && validate_slug(category, "skill category").is_ok()
+    {
+        return category.to_owned();
+    }
+
+    let mut components = relative_dir.components();
+    if let Some(Component::Normal(category)) = components.next()
+        && components.next().is_some()
+        && let Some(category) = category.to_str()
+        && validate_slug(category, "skill category").is_ok()
+    {
+        return category.to_owned();
+    }
+    DEFAULT_HUB_CATEGORY.to_owned()
+}
+
+fn frontmatter_tags(value: Option<&Value>) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let mut tags = Vec::new();
+    match value {
+        Value::Sequence(items) => {
+            for item in items {
+                if let Some(tag) = item.as_str() {
+                    let tag = tag.trim();
+                    if !tag.is_empty() {
+                        tags.push(tag.to_owned());
+                    }
+                }
+            }
+        }
+        Value::String(raw) => {
+            for tag in raw.split(',') {
+                let tag = tag.trim();
+                if !tag.is_empty() {
+                    tags.push(tag.to_owned());
+                }
+            }
+        }
+        _ => {}
+    }
+    tags
+}
+
+fn frontmatter_version(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(version)) if !version.trim().is_empty() => version.trim().to_owned(),
+        Some(Value::Number(number)) => serde_yaml_ng::to_string(number)
+            .map_or_else(|_| "0.0.0".to_owned(), |text| text.trim().to_owned()),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => "0.0.0".to_owned(),
+    }
+}
+
+fn parse_optional_skill_frontmatter(text: &str) -> OptionalSkillFrontmatter {
+    let Some(yaml) = split_frontmatter(text) else {
+        return OptionalSkillFrontmatter::default();
+    };
+    match serde_yaml_ng::from_str(yaml) {
+        Ok(frontmatter) => frontmatter,
+        Err(error) => {
+            tracing::warn!(%error, "skipping unreadable optional skill frontmatter");
+            OptionalSkillFrontmatter::default()
+        }
+    }
+}
+
+fn split_frontmatter(text: &str) -> Option<&str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let opening = lines.next()?;
+    if opening.trim() != "---" {
+        return None;
+    }
+    let body_start = opening.len();
+    let mut offset = body_start;
+    for line in lines {
+        if line.trim() == "---" {
+            return Some(&text[body_start..offset]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn relative_slash_path(path: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_str()?.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn local_skill_bundle(skill_dir: &Path) -> HermesResult<VerifiedSkillBundle> {
+    reject_symlink(skill_dir)?;
+    let policy = PathPolicy::new(skill_dir)?;
+    let mut skill_bytes = None;
+    let mut downloaded_extras = Vec::new();
+    let mut verified_extra_files_sha256 = BTreeMap::new();
+    let mut entry_count = 0_usize;
+    let mut file_count = 0_usize;
+    let mut total_bytes = 0_usize;
+
+    for entry_res in WalkDir::new(skill_dir)
+        .follow_links(false)
+        .max_depth(MAX_SCAN_DEPTH + 1)
+        .sort_by_file_name()
+    {
+        let entry = entry_res.map_err(|err| {
+            HermesError::Io(std::io::Error::other(format!(
+                "failed walking skill directory '{}': {err}",
+                skill_dir.display()
+            )))
+        })?;
+        entry_count = entry_count.saturating_add(1);
+        if entry_count > MAX_SCAN_ENTRIES {
+            return Err(HermesError::Security(format!(
+                "skill directory '{}' exceeds maximum walked-entry count ({MAX_SCAN_ENTRIES})",
+                skill_dir.display()
+            )));
+        }
+        if entry.depth() == 0 {
+            continue;
+        }
+        if entry.depth() > MAX_SCAN_DEPTH {
+            return Err(HermesError::Security(format!(
+                "skill directory '{}' exceeds maximum depth ({MAX_SCAN_DEPTH})",
+                skill_dir.display()
+            )));
+        }
+        if entry.path_is_symlink() {
+            return Err(HermesError::Security(format!(
+                "refusing symlink '{}' inside a skill bundle",
+                entry.path().display()
+            )));
+        }
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            return Err(HermesError::Security(format!(
+                "refusing non-regular entry '{}' inside a skill bundle",
+                entry.path().display()
+            )));
+        }
+
+        file_count = file_count.saturating_add(1);
+        if file_count > MAX_SCAN_FILES {
+            return Err(HermesError::Security(format!(
+                "skill directory '{}' exceeds maximum file count ({MAX_SCAN_FILES})",
+                skill_dir.display()
+            )));
+        }
+        let relative = entry.path().strip_prefix(skill_dir).map_err(|_| {
+            HermesError::Security(format!(
+                "skill bundle path '{}' escapes '{}'",
+                entry.path().display(),
+                skill_dir.display()
+            ))
+        })?;
+        let relative_text = relative_slash_path(relative).ok_or_else(|| {
+            HermesError::Security(format!(
+                "skill bundle path '{}' is not a safe relative path",
+                entry.path().display()
+            ))
+        })?;
+        validate_safe_relative_path(&relative_text, "skill bundle file")?;
+        let confined = policy.check_read(relative)?;
+        let remaining = MAX_TOTAL_BUNDLE_BYTES
+            .saturating_sub(total_bytes)
+            .min(MAX_SKILL_SCAN_FILE_BYTES);
+        if remaining == 0 {
+            return Err(HermesError::Security(format!(
+                "skill bundle '{}' exceeds maximum total size ({MAX_TOTAL_BUNDLE_BYTES} bytes)",
+                skill_dir.display()
+            )));
+        }
+        let bytes = read_file_bounded(&confined, remaining, "skill bundle file")?;
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > MAX_TOTAL_BUNDLE_BYTES {
+            return Err(HermesError::Security(format!(
+                "skill bundle '{}' exceeds maximum total size ({MAX_TOTAL_BUNDLE_BYTES} bytes)",
+                skill_dir.display()
+            )));
+        }
+
+        if relative_text == SKILL_FILENAME {
+            if skill_bytes.is_some() {
+                return Err(HermesError::Security(format!(
+                    "skill bundle '{}' contains duplicate {SKILL_FILENAME}",
+                    skill_dir.display()
+                )));
+            }
+            skill_bytes = Some(bytes);
+        } else {
+            if downloaded_extras.len() >= MAX_EXTRA_FILES {
+                return Err(HermesError::Security(format!(
+                    "skill bundle '{}' exceeds maximum companion-file count ({MAX_EXTRA_FILES})",
+                    skill_dir.display()
+                )));
+            }
+            let digest = Redactor::sha256_hex(&bytes);
+            verified_extra_files_sha256.insert(relative_text.clone(), digest);
+            downloaded_extras.push((relative_text, bytes));
+        }
+    }
+
+    let skill_bytes = skill_bytes.ok_or_else(|| {
+        HermesError::Validation(format!(
+            "skill directory '{}' has no {SKILL_FILENAME}",
+            skill_dir.display()
+        ))
+    })?;
+    let verified_sha = Redactor::sha256_hex(&skill_bytes);
+    let skill_markdown = String::from_utf8(skill_bytes).map_err(|err| {
+        HermesError::Validation(format!(
+            "{SKILL_FILENAME} in '{}' is not valid UTF-8: {err}",
+            skill_dir.display()
+        ))
+    })?;
+    Ok(VerifiedSkillBundle {
+        skill_markdown,
+        verified_sha,
+        downloaded_extras,
+        verified_extra_files_sha256,
+    })
 }
 
 fn entry_matches_query(entry: &SkillHubEntry, needle: &str) -> bool {

@@ -717,11 +717,14 @@ fn skills_hub_client(
     force: bool,
 ) -> SkillsHubClient {
     let client = SkillsHubClient::new()
+        .with_optional_skills_dir_from_env()
         .with_require_https_downloads(require_https)
         .with_force_replace(force);
     if let (Some(source), Some(index_url)) = (source, index_url) {
         client.with_source_url(source.as_ecosystem(), index_url)
     } else {
+        // The official source resolves packaged optional skills without an index URL;
+        // the other sources remain unconfigured and fail clearly.
         client
     }
 }

@@ -34,8 +34,9 @@ RUN apt-get update \
     && chmod 1777 /tmp
 
 ENV HERMES_HOME=/var/lib/hermes \
-    HERMES_SKILLS_DIR=/usr/share/hermes/skills \
-    HERMES_LOCALES_DIR=/usr/share/hermes/locales \
+    HERMES_BUNDLED_SKILLS=/usr/share/hermes/skills \
+    HERMES_OPTIONAL_SKILLS=/usr/share/hermes/optional-skills \
+    HERMES_BUNDLED_LOCALES=/usr/share/hermes/locales \
     HERMES_WEB_DIST_DIR=/usr/share/hermes/web \
     RUST_LOG=hermes=info \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
@@ -45,6 +46,7 @@ COPY --from=builder --chmod=0755 /src/target/release/hermes /usr/local/bin/herme
 COPY --from=web-builder --chown=65532:65532 /web/dist /usr/share/hermes/web
 COPY --chmod=0644 SOUL.md cli-config.yaml.example /etc/hermes/
 COPY skills /usr/share/hermes/skills
+COPY optional-skills /usr/share/hermes/optional-skills
 COPY locales /usr/share/hermes/locales
 
 USER 65532:65532

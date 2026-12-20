@@ -1,5 +1,6 @@
 //! Shared profile resolution and agent construction.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +16,8 @@ use hermes_browser::{
 };
 use hermes_core::{
     AgentEvent, ApprovalMode, DEFAULT_PROFILE, HermesConfig, HermesError, HermesHome, HermesResult,
-    Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, ThemeName, TokenUsage,
-    ToolsetsConfig,
+    I18nCatalog, Role, SecretScope, SessionId, SessionMetadata, TerminalBackendKind, ThemeName,
+    TokenUsage, ToolsetsConfig, normalize_language,
 };
 use hermes_cron::{JobDispatchResult, JobExecutor, JobFuture};
 use hermes_ecosystem::KanbanTool;
@@ -41,6 +42,35 @@ use crate::Cli;
 
 /// Timeout for one MCP server's tool discovery during agent construction.
 const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Environment variable naming the packaged bundled-skills directory.
+const BUNDLED_SKILLS_ENV: &str = "HERMES_BUNDLED_SKILLS";
+
+/// Environment variable naming the packaged bundled-locales directory.
+const BUNDLED_LOCALES_ENV: &str = "HERMES_BUNDLED_LOCALES";
+
+/// Resolve an optional directory override from a raw environment value.
+fn configured_directory(value: Option<OsString>) -> Option<PathBuf> {
+    value
+        .filter(|raw| !raw.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+}
+
+/// Return the configured additional bundled-skills roots.
+fn bundled_skills_roots_from(value: Option<OsString>) -> Vec<(SkillSource, PathBuf)> {
+    configured_directory(value).map_or_default(|path| vec![(SkillSource::Bundled, path)])
+}
+
+/// Return the configured additional bundled-skills roots from the environment.
+fn bundled_skills_roots() -> Vec<(SkillSource, PathBuf)> {
+    bundled_skills_roots_from(std::env::var_os(BUNDLED_SKILLS_ENV))
+}
+
+/// Return the configured bundled-locales directory from the environment.
+fn bundled_locales_dir() -> Option<PathBuf> {
+    configured_directory(std::env::var_os(BUNDLED_LOCALES_ENV))
+}
 
 /// Loaded, profile-scoped inputs shared by CLI commands.
 pub(crate) struct Environment {
@@ -113,14 +143,11 @@ impl Environment {
 
     /// Construct the profile's skill manager.
     ///
-    /// When `HERMES_SKILLS_DIR` names an existing directory (for example
+    /// When `HERMES_BUNDLED_SKILLS` names an existing directory (for example
     /// `/usr/share/hermes/skills` inside the Containerfile), it is mounted as
     /// an additional bundled skills root.
     pub(crate) fn skills(&self) -> Arc<SkillManager> {
-        let extra_roots = std::env::var_os("HERMES_SKILLS_DIR")
-            .map(PathBuf::from)
-            .filter(|path| path.is_dir())
-            .map_or_default(|path| vec![(SkillSource::Bundled, path)]);
+        let extra_roots = bundled_skills_roots();
         Arc::new(SkillManager::new(&self.home, extra_roots))
     }
 
@@ -854,7 +881,46 @@ pub(crate) fn initial_tui_state(
         };
         state.transcript.push(entry);
     }
-    Ok(state)
+    let bundled_locales = bundled_locales_dir();
+    Ok(attach_tui_i18n_catalog(
+        state,
+        home,
+        bundled_locales.as_deref(),
+        &config.display.language,
+    ))
+}
+
+/// Attach the terminal UI translation catalog, falling back to English when the
+/// configured language catalog cannot be loaded.
+fn attach_tui_i18n_catalog(
+    state: AppState,
+    home: &HermesHome,
+    bundled_locales_dir: Option<&Path>,
+    language: &str,
+) -> AppState {
+    match I18nCatalog::load_with_tui_overlay(home, bundled_locales_dir, language) {
+        Ok(catalog) => state.with_i18n_catalog(catalog),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                language,
+                "failed to load terminal UI translation catalog"
+            );
+            if normalize_language(language) == "en" {
+                return state;
+            }
+            match I18nCatalog::load_with_tui_overlay(home, bundled_locales_dir, "en") {
+                Ok(catalog) => state.with_i18n_catalog(catalog),
+                Err(english_error) => {
+                    tracing::warn!(
+                        %english_error,
+                        "failed to load English terminal UI translation catalog"
+                    );
+                    state
+                }
+            }
+        }
+    }
 }
 
 /// Scheduled-job executor that runs prompts through a dedicated
@@ -1042,7 +1108,26 @@ fn validate_session_id(id: &str) -> HermesResult<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use hermes_core::{HermesHome, SessionId, ThemeName};
+    use hermes_tui::AppState;
+    use tempfile::tempdir;
+
+    fn test_tui_state() -> AppState {
+        AppState::new(
+            "default",
+            "test-provider",
+            "test-model",
+            ThemeName::Dark,
+            true,
+            SessionId("test-session".to_owned()),
+        )
+    }
+
     #[test]
     fn whitespace_only_mcp_token_environment_name_is_absent() {
         let mut server = hermes_core::McpServerConfig {
@@ -1056,5 +1141,58 @@ mod tests {
             super::mcp_token_env("server", &server),
             Some("HERMES_MCP_TOKEN".to_owned())
         );
+    }
+
+    #[test]
+    fn bundled_skills_root_uses_upstream_env_name() {
+        assert_eq!(super::BUNDLED_SKILLS_ENV, "HERMES_BUNDLED_SKILLS");
+
+        let dir = tempdir().unwrap();
+        let roots = super::bundled_skills_roots_from(Some(dir.path().as_os_str().to_os_string()));
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].0, super::SkillSource::Bundled);
+        assert_eq!(roots[0].1.as_path(), dir.path());
+
+        assert_eq!(
+            super::bundled_skills_roots_from(Some(OsString::from(""))),
+            [] as [(super::SkillSource, PathBuf); 0]
+        );
+        assert_eq!(
+            super::bundled_skills_roots_from(Some(OsString::from(
+                dir.path().join("missing").as_os_str()
+            ))),
+            [] as [(super::SkillSource, PathBuf); 0]
+        );
+    }
+
+    #[test]
+    fn tui_state_attaches_catalog_for_configured_language() {
+        let root = tempdir().unwrap();
+        let bundled = root.path().join("bundled");
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("en.yaml"), "greeting: Hello\n").unwrap();
+        std::fs::write(bundled.join("fr.yaml"), "greeting: Bonjour\n").unwrap();
+        let profile = root.path().join("profile");
+        let home = HermesHome::resolve(Some(profile.as_path()), None).unwrap();
+
+        let state = super::attach_tui_i18n_catalog(test_tui_state(), &home, Some(&bundled), "fr");
+
+        assert_eq!(state.translate("greeting", "fallback"), "Bonjour");
+    }
+
+    #[test]
+    fn tui_state_keeps_english_when_catalog_fails_to_load() {
+        let root = tempdir().unwrap();
+        let bundled = root.path().join("bundled");
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("en.yaml"), "greeting: Hello\n").unwrap();
+        std::fs::write(bundled.join("fr.yaml"), "greeting: [unterminated\n").unwrap();
+        let profile = root.path().join("profile");
+        let home = HermesHome::resolve(Some(profile.as_path()), None).unwrap();
+
+        let state = super::attach_tui_i18n_catalog(test_tui_state(), &home, Some(&bundled), "fr");
+
+        assert_eq!(state.translate("greeting", "fallback"), "Hello");
+        assert_eq!(state.translate("missing", "fallback"), "fallback");
     }
 }

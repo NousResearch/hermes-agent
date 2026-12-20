@@ -9,6 +9,8 @@ from typing import Any
 
 from .method_ctx import bind_module
 from agent.prompt_builder import STEER_DISPLAY_KIND
+from gateway.response_filters import hidden_silence_reply
+from session_rules.bot_chat_cron import CRON_BRIEF_DISPLAY_KIND, project_cron_brief
 
 # Discord routing note (gateway/run_inbound.py::discord_triggering_note) persisted as user
 # ``content`` by gateways before the authored-text fix; presentation-only heal for those rows.

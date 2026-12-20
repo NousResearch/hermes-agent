@@ -1627,14 +1627,14 @@ def _classify_400(c: _Ctx) -> Verdict:
 
 
 def _tail_400(c: _Ctx, size_text: str) -> Verdict:
-    """The 400 tail: provider rules, the usage-limit quota split (#181661), probable overflow, else format_error."""
+    """Check provider, quota and relay errors before inferring overflow from a bare 400 on a large session."""
     if (verdict := _first_match(size_text, _400_TAIL_RULES)) is not None:
         return verdict
-    # A usage-limit wall in a 400 ("Subscription Sharing usage limit … try again after the limit resets") takes
-    # the 402/429 split: wording plus a reset/retry signal is a periodic quota (#181661); reset-less stays format_error.
+    # As on 402/429, a usage limit needs a reset or retry signal to count as a periodic quota (#181661).
     if any(p in c.msg for p in _USAGE_LIMIT_PATTERNS) and _has_usage_limit_transient_signal(c.msg, c.body, c.headers):
         return _V_RATE_LIMIT
-    # Proxy shapes are read so a descriptive rejection is not a "bare" one.
+    if "upstream_error" in (c.code, str(_error_payload(c.body).get("type") or "").strip().lower()):
+        return _V_SERVER_ERROR
     bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (
         size_text == c.msg or not (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg))

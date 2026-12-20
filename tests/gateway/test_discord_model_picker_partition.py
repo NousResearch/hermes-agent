@@ -10,6 +10,9 @@ fell off the 25-option cliff.
 """
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 from gateway.platforms.base import utf16_len
 from plugins.platforms.discord.adapter import ModelPickerView
@@ -223,3 +226,40 @@ def test_a_provider_within_one_page_has_no_page_buttons():
     view = _paged_view([f"model/{i}" for i in range(75)])
     view._build_model_select("experientiallabs")
     assert _page_buttons(view) == {}
+
+
+@pytest.mark.asyncio
+async def test_next_and_prev_page_buttons_actually_move_the_page():
+    """The pager buttons must move the view, not merely rebuild it: ``_flip_model_page`` adds
+    ``delta`` to ``_model_page``. Calling ``_build_model_select`` directly would still pass if
+    the delta were dropped (buttons become no-ops), so this drives the button callbacks."""
+    models = [f"model/{i}" for i in range(242)]
+    view = _paged_view(models)
+    view._build_model_select("experientiallabs")
+
+    edits = []
+
+    async def edit_message(**kwargs):
+        edits.append(kwargs["embed"])
+
+    interaction = SimpleNamespace(
+        user=SimpleNamespace(id=123),
+        channel_id=456,
+        data={"values": []},
+        response=SimpleNamespace(
+            defer=AsyncMock(), send_message=AsyncMock(),
+            edit_message=AsyncMock(side_effect=edit_message),
+        ),
+        edit_original_response=AsyncMock(),
+    )
+
+    await view._on_next_page(interaction)
+    assert view._model_page == 1
+    assert _all_options(view)[0][1] == "model/75"
+    assert "76–150 of 242" in edits[-1].description
+    assert "page 2/4" in edits[-1].description
+
+    await view._on_prev_page(interaction)
+    assert view._model_page == 0
+    assert _all_options(view)[0][1] == "model/0"
+    assert "1–75 of 242" in edits[-1].description

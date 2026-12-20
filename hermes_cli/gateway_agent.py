@@ -850,9 +850,13 @@ class GatewayAgent:
         return {**pending, **({"reasoning": reasoning} if reasoning else {})}
 
     def _give_back_turn_route(self):
+        """Nothing was admitted: what building this submit consumed (the ``/model --once`` pick, the
+        opening observation) is still owed to the resend."""
         taken, self._taken_turn_route = getattr(self, "_taken_turn_route", None), None
         if taken and self._turn_route is None:
             self._turn_route, self._turn_reasoning = taken
+        if getattr(self, "_taken_observation", False):
+            self._taken_observation, self._observe_computer = False, True
 
     def set_turn_attachments(self, paths):
         """The local files the user attached to the next turn (main's composer / ``--image`` list): the
@@ -907,6 +911,7 @@ class GatewayAgent:
         else:
             self._drain_stale()
             self._taken_turn_route = None
+            self._taken_observation = False
             try:
                 # Inside the try: staging an image is a gateway call, and its failure is a failed turn.
                 # Building the params consumes a ``/model --once`` pick (``_take_turn_route``).
@@ -915,8 +920,8 @@ class GatewayAgent:
                     return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
                 if not history and getattr(self, "_observe_computer", False) and not params.get("finite"):
-                    params["observe_computer"] = True
-                    self._observe_computer = False
+                    params["observe_computer"] = self._taken_observation = True
+                    self._observe_computer = False  # spent unless the owner provably never admitted it
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
                 self._state().mark_own(params["submission_id"])

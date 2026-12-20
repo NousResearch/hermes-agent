@@ -74,6 +74,17 @@ async def test_a_plain_follower_never_rides_a_quoted_head():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("observing", [0, 1])
+async def test_an_opening_observation_never_shares_a_batch_as_head_or_follower(observing):
+    """The one opening observation belongs to its own admission: joined to another prompt it would
+    either open that prompt's turn too or be dropped with the follower's flags."""
+    pending = [_row('a', 'first'), _row('b', 'second')]
+    pending[observing]['payload']['cli_turn_v1'] = {'observe_computer': True}
+
+    assert await ready_batch(None, None, _live(), pending) == []
+
+
+@pytest.mark.asyncio
 async def test_plain_prompts_still_batch_together():
     """The regression guard: the boundary is the quote, not every local prompt."""
     pending = [_row('a', 'first'), _row('b', 'second')]

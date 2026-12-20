@@ -377,7 +377,14 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         _store.connecting.discard(key)
         _store.connect_errors.pop(key, None)
     _adopt_server(name, server)
-    registered_names = _registration._register_server_tools(name, server, config)
+    try:
+        registered_names = _registration._register_server_tools(name, server, config)
+    except BaseException:
+        with _store.lock:
+            if _store.servers.get(key) is server:
+                _store.servers.pop(key, None)
+        await server.shutdown()
+        raise
     server._registered_tool_names = list(registered_names)
     logger.info("MCP server '%s' (%s): registered %d tool(s): %s", name,
                 "HTTP" if "url" in config else "stdio", len(registered_names), ", ".join(registered_names))

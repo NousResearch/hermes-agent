@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { lockImporters } from '../../../scripts/build/pnpm-lock.mjs'
 import { isMain } from './utils.mjs'
-import { publishPackagingInputs, treeDigest } from './prepared-packaging.mjs'
+import { publishPackagingInputs, readPackagingInputs, treeDigest } from './prepared-packaging.mjs'
 import { ensureWindowsBundleTools } from './windows-bundle-tools.mjs'
 import { prepareDmgbuild } from './prepare-dmgbuild.mjs'
 import { prepareElectronRuntime } from '../../../scripts/build/electron-runtime.mjs'
@@ -105,21 +105,35 @@ export function markIconsToolsetCommonJS(out) {
 /**
  * Acquire bytes without signing credentials. Builder modules are loaded only
  * after the explicit cache root has been selected, before their lazy state runs.
- * @param {{ source: string, out: string, cache: string, target?: string, formats?: string[], dmgbuild?: string }} options
+ * @param {{ source: string, out: string, cache: string, target?: string, formats?: string[], dmgbuild?: string, reuse?: boolean }} options
  * @returns {Promise<string>}
  */
-async function preparePackagingTools({ source, out, cache, target = `${process.platform}-${process.arch}`, formats, dmgbuild }) {
+async function preparePackagingTools({ source, out, cache, target = `${process.platform}-${process.arch}`, formats, dmgbuild, reuse = false }) {
   source = fs.realpathSync(source)
   out = path.resolve(out)
   cache = path.resolve(cache)
   fs.mkdirSync(out, { recursive: true })
-  fs.rmSync(path.join(out, 'prepared.json'), { force: true })
   packagingTargetArch(target)
+  formats ??= process.platform === 'win32' ? ['msix'] : process.platform === 'darwin' ? ['dmg', 'zip'] : ['AppImage']
+  const manifest = path.join(out, 'prepared.json')
+  const needWindowsTools = requiresWindowsSigningTools(formats)
+  if (reuse && target === `${process.platform}-${process.arch}` && isUnpackedOnly(formats) && !process.env.CUSTOM_DMGBUILD_PATH) {
+    try {
+      const prepared = readPackagingInputs(manifest, source, target)
+      if (isUnpackedOnly(prepared.formats)
+          && Boolean(prepared.windows) === needWindowsTools
+          && fs.lstatSync(prepared.electron).isDirectory()) {
+        return fs.realpathSync(manifest)
+      }
+    } catch {
+      // Stale, missing, or damaged receipts fall through to fresh preparation below.
+    }
+  }
+  fs.rmSync(manifest, { force: true })
   const builderRoot = pinnedPackageRoot(source, 'app-builder-lib')
   pinnedPackageRoot(source, 'electron-builder')
   const require = createRequire(path.join(source, 'apps/desktop/package.json'))
   const config = require(path.join(source, 'apps/desktop/electron-builder.config.cjs'))
-  formats ??= process.platform === 'win32' ? ['msix'] : process.platform === 'darwin' ? ['dmg', 'zip'] : ['AppImage']
   if (process.env.CUSTOM_DMGBUILD_PATH) throw new Error('Preparation must select the pinned dmgbuild supplier, not CUSTOM_DMGBUILD_PATH')
   const supported = process.platform === 'win32' ? ['dir', 'msix', 'zip'] : process.platform === 'darwin' ? ['dir', 'dmg', 'zip'] : ['dir', 'AppImage', 'deb', 'rpm', 'zip']
   if (formats.some(format => !supported.includes(format))) throw new Error(`Unsupported prepared package formats: ${formats.join(', ')}`)
@@ -210,8 +224,8 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
     source: { type: 'string' }, out: { type: 'string' }, cache: { type: 'string' }, target: { type: 'string' },
-    format: { type: 'string', multiple: true }, dmgbuild: { type: 'string' },
+    format: { type: 'string', multiple: true }, dmgbuild: { type: 'string' }, reuse: { type: 'boolean', default: false },
   } })
-  if (!values.source || !values.out || !values.cache) throw new Error('Usage: prepare-packaging-tools.mjs --source REPO --out WORK/packager --cache CACHE/packager [--target same-OS-target] [--format FORMAT] [--dmgbuild PM_BINARY]')
-  console.log(await preparePackagingTools({ source: values.source, out: values.out, cache: values.cache, target: values.target, formats: values.format, dmgbuild: values.dmgbuild }))
+  if (!values.source || !values.out || !values.cache) throw new Error('Usage: prepare-packaging-tools.mjs --source REPO --out WORK/packager --cache CACHE/packager [--target same-OS-target] [--format FORMAT] [--dmgbuild PM_BINARY] [--reuse]')
+  console.log(await preparePackagingTools({ source: values.source, out: values.out, cache: values.cache, target: values.target, formats: values.format, dmgbuild: values.dmgbuild, reuse: values.reuse }))
 }

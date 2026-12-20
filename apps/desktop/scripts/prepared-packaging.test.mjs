@@ -115,6 +115,14 @@ test('an unpacked build prepares from the lock-pinned install with every release
 
     const versionFile = path.join(inputs.electron, 'version')
     const before = fs.statSync(versionFile)
+    const manifestBefore = fs.statSync(manifestPath)
+    const reused = await runPrepare(out, ['--reuse'])
+    assert.equal(reused.status, 0, reused.stderr)
+    assert.deepEqual(requests, [])
+    assert.equal(fs.statSync(versionFile).ino, before.ino)
+    assert.equal(fs.statSync(versionFile).mtimeMs, before.mtimeMs)
+    assert.equal(fs.statSync(manifestPath).mtimeMs, manifestBefore.mtimeMs)
+
     const synced = await runPrepare(out)
     assert.equal(synced.status, 0, synced.stderr)
     assert.deepEqual(requests, [])
@@ -124,12 +132,58 @@ test('an unpacked build prepares from the lock-pinned install with every release
 
     const originalVersion = fs.readFileSync(versionFile, 'utf8')
     fs.writeFileSync(versionFile, 'tampered')
-    const repaired = await runPrepare(out)
+    const repaired = await runPrepare(out, ['--reuse'])
     assert.equal(repaired.status, 0, repaired.stderr)
     assert.equal(fs.readFileSync(versionFile, 'utf8'), originalVersion)
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
+})
+
+test('source dir preparation with --reuse admits a valid manifest offline and drops damaged or signing-mismatched ones', async () => {
+  const { source, out } = fixture()
+  const electron = path.join(out, 'electron')
+  fs.mkdirSync(electron, { recursive: true })
+  fs.writeFileSync(path.join(electron, 'version'), 'v44.12.1')
+  const target = `${process.platform}-${process.arch}`
+  const writeManifest = () => prepared.publishPackagingInputs({
+    source, out, target, formats: ['dir'], electron, toolsets: {},
+  })
+  const runPrepare = (env = unsignedEnv(), outDir = out) => spawnSync(process.execPath, [
+    path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'),
+    '--source', source, '--out', outDir, '--cache', path.join(source, 'cache'), '--format', 'dir', '--reuse',
+  ], { encoding: 'utf8', env })
+
+  const manifest = await writeManifest()
+  const reused = runPrepare()
+  assert.equal(reused.status, 0, reused.stderr)
+  assert.equal(reused.stdout.trim(), manifest)
+
+  const outLink = path.join(path.dirname(out), 'out-link')
+  let linked = false
+  try {
+    fs.symlinkSync(out, outLink, process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+  } catch {
+    linked = false
+  }
+  if (linked) {
+    const reusedViaLink = runPrepare(unsignedEnv(), outLink)
+    assert.equal(reusedViaLink.status, 0, reusedViaLink.stderr)
+    assert.equal(reusedViaLink.stdout.trim(), manifest)
+  }
+
+  if (process.platform === 'win32') {
+    const signed = runPrepare({ ...unsignedEnv(), AZURE_SIGN_ENDPOINT: 'https://test.invalid', AZURE_CLIENT_ID: 'client' })
+    assert.notEqual(signed.status, 0)
+    assert.equal(fs.existsSync(manifest), false)
+    await writeManifest()
+  }
+
+  fs.writeFileSync(path.join(electron, 'version'), 'tampered')
+  const damaged = runPrepare()
+  assert.notEqual(damaged.status, 0)
+  assert.equal(fs.existsSync(manifest), false)
 })
 
 test('unpacked win32 dir manifests admit without Windows signing tools while packaged win32 formats still require them', async () => {

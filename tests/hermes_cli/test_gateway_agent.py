@@ -839,8 +839,13 @@ def test_the_opening_observation_is_owed_to_the_resend_only_when_nothing_was_adm
     try:
         agent = GatewayAgent(connection=conn, session_id=SID)
         agent._observe_computer = True
-        for _attempt in range(2):
-            assert agent.run_conversation("look", conversation_history=[])["failed"] is True
+        first = agent.run_conversation("look", conversation_history=[])
+        assert first["failed"] is True
+        assert agent._observe_computer is owed
+        if owed:
+            assert first["messages"] == [] and first["admitted"] is False
+        retry = agent.run_conversation("look", conversation_history=first["messages"])
+        assert retry["failed"] is True
         submits = [params.get("observe_computer") for method, params in client.calls if method == "prompt.submit"]
         assert submits == ([True, True] if owed else [True, None])
     finally:

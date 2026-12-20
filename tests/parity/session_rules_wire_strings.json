@@ -1,5 +1,11 @@
 {
   "upstream_sha": "41a682ef336b99a71e80a30ea09641415caa6876",
+  "upstream_paths": [
+    "agent/subagents/continuation.py",
+    "session_rules/turns.py",
+    "session_rules/tool_result_order.py"
+  ],
+  "derivation": "Derived from upstream continuation and result-ordering wire contracts.",
   "family": "session_rules_wire_strings",
   "description": "Ordered continuation reason wire identifiers.",
   "cases": [

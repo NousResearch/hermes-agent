@@ -821,6 +821,8 @@ struct GoldenFixture {
     upstream_paths: Vec<String>,
     family: String,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     session_id: String,
     reply: String,
     requests: Vec<Value>,

@@ -15,7 +15,11 @@ use time::format_description::well_known::Rfc3339;
 struct GoldenFixture {
     family: String,
     upstream_sha: String,
+    #[allow(dead_code)]
+    upstream_paths: Vec<String>,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     base_utc: String,
     cases: Vec<ContractCase>,
 }

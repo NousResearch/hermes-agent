@@ -1,6 +1,12 @@
 {
   "family": "cron_schedule_contract",
   "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "upstream_paths": [
+    "cron/jobs.py",
+    "cron/scheduler.py",
+    "cron/occurrences.py"
+  ],
+  "derivation": "Derived from upstream cron job, scheduler, and occurrence wire contracts.",
   "description": "Deterministic translation and canonical parsing of supported five-field cron and natural-language schedules with exact next UTC occurrences.",
   "base_utc": "2026-01-15T12:00:00Z",
   "cases": [

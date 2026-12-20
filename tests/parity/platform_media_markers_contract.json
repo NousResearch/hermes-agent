@@ -1,5 +1,11 @@
 {
   "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "upstream_paths": [
+    "gateway/platforms/base.py",
+    "gateway/media_policy.py",
+    "gateway/platforms/docker_media_paths.py"
+  ],
+  "derivation": "Derived from upstream media marker and delivery policy contracts with Rust boundary cases.",
   "family": "platform_media_markers_contract",
   "description": "Fail-closed MEDIA marker extraction with exact text stripping, first-seen deduplication, and policy filtering for remote, local, credential, traversal, and Hermes-store targets.",
   "homes": [

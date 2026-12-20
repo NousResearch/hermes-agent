@@ -1,5 +1,12 @@
 {
   "upstream_sha": "db233300833e0a3db4927e59171af5df15e2b3fd",
+  "upstream_paths": [
+    "agent/i18n.py",
+    "agent/i18n_layers.py",
+    "locales/fr.tui.yaml",
+    "locales/zh-hant.tui.yaml"
+  ],
+  "derivation": "Derived from upstream TUI localization layers and locale catalog contracts.",
   "family": "i18n_panel_localization_contract",
   "description": "Panel and modal chrome localization through the layered TUI overlay loader: default English chrome, real fr and zh-hant TUI overlays, missing-key fallback, ANSI/OSC/bidi/control stripping, and profile overlay precedence.",
   "cases": [

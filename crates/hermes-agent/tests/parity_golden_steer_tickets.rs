@@ -20,8 +20,12 @@ const UPSTREAM_SHA: &str = "ed4f0e502b7bd81fc336b909868b1aa76098d07b";
 #[serde(deny_unknown_fields)]
 struct GoldenFixture {
     upstream_sha: String,
+    #[allow(dead_code)]
+    upstream_paths: Vec<String>,
     family: String,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     cases: Vec<ContractCase>,
 }
 

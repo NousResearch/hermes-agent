@@ -1,5 +1,11 @@
 {
   "upstream_sha": "db233300833e0a3db4927e59171af5df15e2b3fd",
+  "upstream_paths": [
+    "agent/i18n.py",
+    "agent/i18n_layers.py",
+    "tui_gateway/methods_i18n.py"
+  ],
+  "derivation": "Derived from upstream TUI localization layers and runtime hint contracts.",
   "family": "i18n_runtime_hints_contract",
   "description": "Optional I18nCatalog keybinding-hint translation, missing-key fallback, and terminal control/bidi stripping for single-line hints.",
   "cases": [

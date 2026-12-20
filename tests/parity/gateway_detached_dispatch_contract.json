@@ -1,5 +1,11 @@
 {
   "upstream_sha": "98bed1c3bc8191beb32c3b0373f823d86ed593e3",
+  "upstream_paths": [
+    "gateway/run.py",
+    "gateway/delivery_ledger.py",
+    "gateway/session_detached.py"
+  ],
+  "derivation": "Derived from upstream detached session routing and delivery-ledger contracts with Rust boundary cases.",
   "family": "gateway_detached_dispatch_contract",
   "description": "Deterministic detached route-key construction with Unicode-whitespace rejection, canonical payload hashing, lease deferral, atomic exactly-once delivery, display-kind persistence across reopen, redact-before-truncate byte boundaries, and retention pruning.",
   "cases": [

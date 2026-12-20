@@ -23,9 +23,13 @@ const BACKUP_TIMESTAMP_RADIUS_SECONDS: i64 = 60;
 #[serde(deny_unknown_fields)]
 struct GoldenFixture {
     upstream_sha: String,
+    #[allow(dead_code)]
+    upstream_paths: Vec<String>,
     version: u32,
     family: String,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     cases: Vec<ContractCase>,
 }
 

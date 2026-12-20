@@ -1,5 +1,11 @@
 {
   "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "upstream_paths": [
+    "agent/verify/recipes.py",
+    "agent/verify/runner.py",
+    "agent/verify/environment.py"
+  ],
+  "derivation": "Derived from upstream verification recipe, runner, and environment contracts.",
   "family": "project_verify_contract",
   "description": "Exact argv-only recipe, loopback readiness URL, and Compose output parsing contracts.",
   "cases": [

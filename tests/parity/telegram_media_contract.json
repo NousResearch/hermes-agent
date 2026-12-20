@@ -1,5 +1,11 @@
 {
   "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "upstream_paths": [
+    "plugins/platforms/telegram/telegram_media_fetch.py",
+    "plugins/platforms/telegram/adapter.py",
+    "gateway/media_policy.py"
+  ],
+  "derivation": "Derived from upstream messaging media fetch and delivery policy contracts.",
   "family": "telegram_media_contract",
   "description": "Telegram getFile path validation and inbound media reference extraction contracts.",
   "cases": [

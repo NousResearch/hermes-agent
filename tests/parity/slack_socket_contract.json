@@ -1,5 +1,10 @@
 {
   "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "upstream_paths": [
+    "plugins/platforms/slack/adapter_socket_lifecycle.py",
+    "plugins/platforms/slack/adapter.py"
+  ],
+  "derivation": "Derived from upstream socket-mode lifecycle and platform adapter contracts.",
   "family": "slack_socket_contract",
   "description": "Slack Socket Mode envelope parsing and fail-closed interactive clicker allowlist contracts.",
   "cases": [

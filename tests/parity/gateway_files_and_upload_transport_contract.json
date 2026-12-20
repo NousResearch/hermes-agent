@@ -1,5 +1,11 @@
 {
   "upstream_sha": "98bed1c3bc8191beb32c3b0373f823d86ed593e3",
+  "upstream_paths": [
+    "gateway/platforms/base_image_sniff.py",
+    "plugins/platforms/telegram/adapter.py",
+    "gateway/media_policy.py"
+  ],
+  "derivation": "Media classification and dispatch follow upstream image sniffing, delivery policy, and Telegram outbound send contracts; multipart wire boundary and body cases are Rust-native deterministic transport vectors.",
   "family": "gateway_files_and_upload_transport_contract",
   "description": "Deterministic Telegram outbound media classification and multipart framing. Each classify case feeds fixed bytes to the media classifier; each multipart case materializes one fixed file inside an ephemeral workspace, verifies it through the outbound upload scanner, and frames it with an injected constant boundary. Expected multipart bodies are rebuilt from the ordered part strings below, where the {{file}} token is replaced by the case's decoded bytes. No case depends on wall-clock time, randomness, the network, or ambient environment variables.",
   "cases": [

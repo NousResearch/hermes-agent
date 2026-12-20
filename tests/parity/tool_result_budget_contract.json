@@ -1,5 +1,11 @@
 {
-  "upstream_sha": "0dee5cb273541b60aa9b55bf97223f08371c7399",
+  "upstream_sha": "89d051cef4283d8006fb52186e751282c05f9d42",
+  "upstream_paths": [
+    "agent/tool_executor.py",
+    "tools/results.py",
+    "session_rules/tool_result_order.py"
+  ],
+  "derivation": "Derived from upstream execution, result budgeting, and ordering contracts.",
   "family": "tool_result_budget_contract",
   "description": "Deterministic per-result and aggregate tool-result pruning contract.",
   "cases": [

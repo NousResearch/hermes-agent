@@ -1,6 +1,12 @@
 {
   "family": "browser_exec_harness_contract",
   "upstream_sha": "1a58f0916756f0d91688f363e3fba24e8f45ae8e",
+  "upstream_paths": [
+    "tools/browser_tool.py",
+    "tools/browser_harness_dirs.py",
+    "tools/browser_harness_lease.py"
+  ],
+  "derivation": "Derived from upstream browser harness and lease contracts with Rust boundary cases.",
   "description": "Pure-state and explicitly mock-only sidecar, confined-read, positive-ownership, grant, bounded-output, and timeout/cancel contract vectors; real-process coverage lives in exec_harness_security.rs.",
   "cases": [
     {

@@ -1,5 +1,11 @@
 {
   "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "upstream_paths": [
+    "agent/file_safety.py",
+    "tools/path_security.py",
+    "tools/user_device/paths.py"
+  ],
+  "derivation": "Derived from upstream outbound path-safety contracts with Rust security boundary cases.",
   "family": "outbound_safety_contract",
   "description": "Fail-closed outbound path validation for broad roots, home credential locations, Hermes stores, invalid device forms, and benign absolute files.",
   "homes": [

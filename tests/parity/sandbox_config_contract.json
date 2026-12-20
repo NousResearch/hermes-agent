@@ -1,6 +1,12 @@
 {
   "family": "sandbox_config_contract",
   "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "upstream_paths": [
+    "terminal_backends/modal.py",
+    "terminal_backends/daytona.py",
+    "agent/environment_probe.py"
+  ],
+  "derivation": "Derived from upstream sandbox backend and environment probe contracts.",
   "description": "Fail-closed code-language parsing metadata plus Modal and Daytona endpoint and sandbox identifier validation.",
   "cases": [
     {

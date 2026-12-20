@@ -1,6 +1,12 @@
 {
   "family": "updater_semver_contract",
   "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
+  "upstream_paths": [
+    "scripts/releases/semver.py",
+    "scripts/releases/versioning.py",
+    "hermes_cli/version_info.py"
+  ],
+  "derivation": "Derived from upstream release versioning and SemVer parsing contracts.",
   "description": "Strict major.minor.patch SemVer parsing, single lowercase v tag prefix stripping, and numeric component ordering.",
   "cases": [
     {

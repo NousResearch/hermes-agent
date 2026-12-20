@@ -1,5 +1,9 @@
 {
   "upstream_sha": "41a682ef336b99a71e80a30ea09641415caa6876",
+  "upstream_paths": [
+    "agent/error_classifier.py"
+  ],
+  "derivation": "Derived from upstream provider error classification and response-size masking contracts.",
   "family": "mask_response_size_phrases",
   "description": "Exact response-only size phrase masking boundaries.",
   "cases": [

@@ -1,6 +1,11 @@
 {
   "family": "browser_url_policy_contract",
   "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "upstream_paths": [
+    "tools/browser_url_policy.py",
+    "tools/browser_tool.py"
+  ],
+  "derivation": "Derived from upstream browser URL policy contracts with Rust security boundary cases.",
   "description": "Fail-closed browser navigation admission rejects non-HTTP(S) schemes, embedded credentials, and private literal hosts, while domain allowlists and denylists match exact and subdomain hosts.",
   "cases": [
     {

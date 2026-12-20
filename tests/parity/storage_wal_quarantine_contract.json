@@ -1,6 +1,12 @@
 {
   "version": 1,
   "upstream_sha": "a0e9591e6389a553c9f9d8c483babbefe271c882",
+  "upstream_paths": [
+    "hermes_state.py",
+    "persistence/sqlite/_state/repair.py",
+    "sqlite_support.py"
+  ],
+  "derivation": "Derived from upstream state-store repair and WAL recovery contracts.",
   "family": "storage_wal_quarantine_contract",
   "description": "Golden closed-store WAL quarantine, recovery, and integrity behavior.",
   "cases": [

@@ -1,5 +1,11 @@
 {
   "upstream_sha": "98bed1c3bc8191beb32c3b0373f823d86ed593e3",
+  "upstream_paths": [
+    "agent/file_safety.py",
+    "tools/builtin/files/guards.py",
+    "agent/trace_upload.py"
+  ],
+  "derivation": "Derived from upstream file-safety and upload-inspection contracts with Rust boundary cases.",
   "family": "file_safety_and_upload_scan_contract",
   "description": "Deterministic file-safety path classification, workspace read/write guards, and outbound upload content scanning. Every relative case is materialized under an ephemeral workspace with fixed role names; no case depends on wall-clock time, randomness, the network, or ambient environment variables.",
   "cases": [

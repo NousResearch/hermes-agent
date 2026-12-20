@@ -16,8 +16,12 @@ const UPSTREAM_SHA: &str = "41a682ef336b99a71e80a30ea09641415caa6876";
 #[serde(deny_unknown_fields)]
 struct WireFixture {
     upstream_sha: String,
+    #[allow(dead_code)]
+    upstream_paths: Vec<String>,
     family: String,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     cases: Vec<WireCase>,
 }
 

@@ -1,5 +1,11 @@
 {
   "upstream_sha": "a32374f7c1ece2fa0895527fe6bf1fefee31b9ba",
+  "upstream_paths": [
+    "agent/turn_failure_copy.py",
+    "agent/turn_retry_state.py",
+    "agent/turn_recovery.py"
+  ],
+  "derivation": "Derived from upstream failed-turn recovery and retry guidance contracts.",
   "family": "turn_policy_retry_guidance_contract",
   "description": "Deterministic failed-turn message suffix selection and retry guidance contract.",
   "cases": [

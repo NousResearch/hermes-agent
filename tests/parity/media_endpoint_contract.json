@@ -1,6 +1,11 @@
 {
   "family": "media_endpoint_contract",
   "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "upstream_paths": [
+    "speech/audio_container.py",
+    "utils/url_safety.py"
+  ],
+  "derivation": "Derived from upstream URL safety screening and audio container sniffing contracts with Rust boundary cases.",
   "description": "Fail-closed media endpoint URL validation without DNS or network access, plus fixed magic-byte audio container sniffing.",
   "cases": [
     {

@@ -1,5 +1,11 @@
 {
   "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "upstream_paths": [
+    "persistence/sqlite/conversation/_store/detached_results.py",
+    "hermes_state.py",
+    "sqlite_support.py"
+  ],
+  "derivation": "Derived from upstream detached-result store and SQLite state contracts.",
   "family": "storage_wal_dedupe_contract",
   "description": "Detached-result insert-once dedupe, presence lookup, timestamp pruning, key validation, and SQLite quick_check contracts on an in-memory state store.",
   "cases": [

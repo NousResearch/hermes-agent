@@ -29,7 +29,11 @@ use tempfile::TempDir;
 struct GoldenFixture {
     family: String,
     upstream_sha: String,
+    #[allow(dead_code)]
+    upstream_paths: Vec<String>,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     cases: Vec<ContractCase>,
 }
 

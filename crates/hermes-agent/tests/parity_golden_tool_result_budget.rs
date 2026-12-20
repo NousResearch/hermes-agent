@@ -10,14 +10,18 @@ use hermes_agent::{PruneReport, prune_tool_results_to_budget};
 use hermes_core::{Message, Role};
 use serde::Deserialize;
 
-const UPSTREAM_SHA: &str = "0dee5cb273541b60aa9b55bf97223f08371c7399";
+const UPSTREAM_SHA: &str = "89d051cef4283d8006fb52186e751282c05f9d42";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GoldenFixture {
     upstream_sha: String,
+    #[allow(dead_code)]
+    upstream_paths: Vec<String>,
     family: String,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     cases: Vec<ContractCase>,
 }
 

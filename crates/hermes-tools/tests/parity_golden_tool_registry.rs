@@ -36,6 +36,8 @@ struct GoldenFixture {
     upstream_sha: String,
     upstream_paths: Vec<String>,
     description: String,
+    #[allow(dead_code)]
+    derivation: String,
     cases: Vec<ContractCase>,
 }
 

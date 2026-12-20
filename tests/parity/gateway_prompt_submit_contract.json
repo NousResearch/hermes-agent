@@ -5,6 +5,7 @@
     "tui_gateway/contracts/sessions.py",
     "tui_gateway/contracts/events.py"
   ],
+  "derivation": "Derived from upstream TUI prompt, session, and event wire contracts.",
   "family": "gateway_prompt_submit_contract",
   "description": "A scripted submission with an immediate streaming result and ordered message events.",
   "session_id": "golden-session",

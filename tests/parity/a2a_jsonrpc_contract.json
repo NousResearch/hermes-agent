@@ -1,5 +1,11 @@
 {
   "upstream_sha": "2c772fda02709747d85929a7cde7559b9e8b3d20",
+  "upstream_paths": [
+    "plugins/platforms/a2a/adapter.py",
+    "plugins/platforms/a2a/protocol.py",
+    "plugins/platforms/a2a/security.py"
+  ],
+  "derivation": "Derived from upstream a2a adapter, protocol, and security contracts.",
   "family": "a2a_jsonrpc_contract",
   "description": "A2A bearer validation, agent-card wire metadata, and deterministic JSON-RPC validation responses.",
   "cases": [

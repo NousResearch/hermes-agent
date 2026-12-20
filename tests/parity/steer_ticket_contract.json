@@ -1,5 +1,11 @@
 {
   "upstream_sha": "ed4f0e502b7bd81fc336b909868b1aa76098d07b",
+  "upstream_paths": [
+    "agent/interrupt_control.py",
+    "gateway/run_busy.py",
+    "gateway/session_pending_controls.py"
+  ],
+  "derivation": "Derived from upstream steering queue and interrupt control contracts.",
   "family": "steer_ticket_contract",
   "description": "Deterministic ticketed steering queue lifecycle, refusal, and capacity contract.",
   "cases": [

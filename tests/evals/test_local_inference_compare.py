@@ -12,6 +12,7 @@ import http.server
 import json
 import threading
 import time
+import uuid
 
 import pytest
 
@@ -332,7 +333,7 @@ def _results(host, rss=(100.0, 90.0), context=4096):
         for phase, rep in (("cold", 0), ("warm", 0), ("warm", 1)):
             rows.append({"backend": name, "case": "c", "kind": "text", "phase": phase, "rep": rep, "ok": True,
                          "ttft_s": ttft, "total_s": ttft, "peak_rss_mb": mem, "error": None})
-    return {"schema": harness.SCHEMA_VERSION, "host": host, "baseline": "base", "cases_fingerprint": "f",
+    return {"schema": harness.SCHEMA_VERSION, "run_id": uuid.uuid4().hex, "host": host, "baseline": "base", "cases_fingerprint": "f",
             "manifest": {"cases": ["c"], "runs": {"cold": 1, "warm": 2}},
             "matched": {"hardware": {"chip": "synthetic", "memory_gb": 16},
                         "model": {"family": "test", "quantization": "4bit"},
@@ -369,7 +370,7 @@ def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
 
 
 @pytest.mark.parametrize("mutate, reason", [
-    (lambda r: r.__setitem__("schema", 7), "schema"),
+    (lambda r: r.__setitem__("schema", 8), "schema"),
     (lambda r: r.pop("manifest"), "metadata"),
     (lambda r: r["matched"].pop("hardware"), "matched"),
     (lambda r: r["matched"].pop("model"), "matched"),
@@ -487,6 +488,27 @@ def test_tool_args_must_be_a_serialized_object_with_expected_keys():
     assert harness.score(case, "", {0: {"name": "f", "arguments": "{}"}})[0] is False  # key absent, not null
     empty = harness.Case(id="t", kind="tool", prompt="p", tool={"name": "f"}, expect_tool="f", expect_args={})
     assert harness.score(empty, "", {0: {"name": "f", "arguments": ""}}) == (False, "tool arguments were not valid JSON")
+
+
+def test_duplicate_run_cannot_reweight_a_report():
+    first = _results(_APPLE_HOST)
+    with pytest.raises(harness.InvalidComparison, match="duplicate run"):
+        harness.merge_results([first, _results(_APPLE_HOST), copy.deepcopy(first)])
+
+
+def test_first_request_comparisons_require_distinct_servers(tmp_path, servers):
+    import os
+
+    (fast, fast_hits), (slow, slow_hits) = servers
+    spec = _spec(tmp_path, fast, fast)
+    with pytest.raises(harness.InvalidComparison, match="distinct"):
+        harness.validate_spec(spec)
+    spec = _spec(tmp_path, fast, slow)
+    for backend in spec["backends"]:
+        backend["server_pid"] = os.getpid()
+    with pytest.raises(harness.InvalidComparison, match="distinct"):
+        harness.run(spec, tmp_path)
+    assert not fast_hits and not slow_hits
 
 
 def test_first_request_mode_pins_pid_through_warm_rounds(tmp_path, servers, monkeypatch):

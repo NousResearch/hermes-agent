@@ -39,6 +39,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -48,7 +49,7 @@ import psutil
 
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -101,6 +102,11 @@ def _is_loopback(base_url: str) -> bool:
         return host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _endpoint(base_url: str) -> tuple[str, int]:
+    url = urllib.parse.urlsplit(base_url)
+    return url.hostname or "", url.port or (443 if url.scheme == "https" else 80)
 
 
 def _backend_view(spec: dict, backend: dict) -> dict:
@@ -177,6 +183,17 @@ def _int_at_least(value: Any, minimum: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
 
 
+def _restart_errors(backend: dict, name: str) -> list[str]:
+    errors = []
+    argv = backend.get("restart_argv")
+    if argv is not None and not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
+        errors.append(f"{name}: 'restart_argv' must be a non-empty list of strings")
+    if argv and not _nonempty_str(backend.get("server_pid_file")):
+        errors.append(f"{name}: 'restart_argv' replaces the process, so give 'server_pid_file' (not a fixed "
+                      "'server_pid'); it proves each restart started a new process")
+    return errors
+
+
 def validate_spec(spec: dict) -> None:
     """Raise InvalidComparison listing every reason the spec is not a matched comparison."""
     errors: list[str] = []
@@ -191,18 +208,19 @@ def validate_spec(spec: dict) -> None:
     if not all(_nonempty_str(n) for n in names) or len(set(names)) != len(names):
         errors.append("every backend needs a unique 'name'")
     views = []
+    endpoints = set()
     for backend in backends:
         name = backend.get("name") or "?"
         if not _nonempty_str(backend.get("base_url")) or not _nonempty_str(backend.get("model_id")):
             errors.append(f"{name}: 'base_url' and 'model_id' are required")
         elif not _is_loopback(backend["base_url"]):
             errors.append(f"{name}: base_url must be a loopback host (127.0.0.1, ::1, localhost)")
-        argv = backend.get("restart_argv")
-        if argv is not None and not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
-            errors.append(f"{name}: 'restart_argv' must be a non-empty list of strings")
-        if argv and not _nonempty_str(backend.get("server_pid_file")):
-            errors.append(f"{name}: 'restart_argv' replaces the process, so give 'server_pid_file' (not a fixed "
-                          "'server_pid'); it proves each restart started a new process")
+        else:
+            endpoint = _endpoint(backend["base_url"])
+            if endpoint in endpoints:
+                errors.append("backends must use distinct server endpoints")
+            endpoints.add(endpoint)
+        errors.extend(_restart_errors(backend, name))
         view = _backend_view(spec, backend)
         errors.extend(_check_required(view, name))
         views.append((name, view))
@@ -276,6 +294,8 @@ class _PeakRss:
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=3)
+            if self._thread.is_alive():
+                self.failed = True
 
     @property
     def peak_mb(self) -> float | None:
@@ -473,8 +493,7 @@ def _serves(pid: int | None, base_url: str, *, deadline: float | None = None) ->
     """
     if not pid or not _is_loopback(base_url):
         return False
-    url = urllib.parse.urlsplit(base_url)
-    port = url.port or (443 if url.scheme == "https" else 80)
+    host, port = _endpoint(base_url)
     wait = threading.Event()
     if deadline is None:
         deadline = time.monotonic() + 2.0
@@ -483,7 +502,7 @@ def _serves(pid: int | None, base_url: str, *, deadline: float | None = None) ->
         left = deadline - time.monotonic()
         if left <= 0:
             return False
-        with socket.create_connection((url.hostname, port), timeout=min(2.0, left)) as probe:
+        with socket.create_connection((host, port), timeout=min(2.0, left)) as probe:
             ours = (_ip(probe.getsockname()[0]), probe.getsockname()[1])
             for _ in range(50):  # the server accepts the probe asynchronously
                 if time.monotonic() >= deadline:
@@ -727,13 +746,20 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
     rows: list[dict] = []
     context: dict[str, list[int | None]] = {}
     instances: dict[str, dict] = {}  # retain one instance across context checks and warm rounds
+    if not restarts:
+        seen = set()
+        for backend in spec["backends"]:
+            if backend.get("server_pid_file") or backend.get("server_pid") is not None:
+                identity = _identity(_current_pid(backend))
+                if identity is not None:
+                    if identity in seen:
+                        raise InvalidComparison("first-request backends must use distinct server processes")
+                    seen.add(identity)
+                instances[backend["name"]] = {**backend, _INSTANCE: identity}
     for backend in spec["backends"]:
         readings = context[backend["name"]] = []
         if not restarts:
-            if backend.get("server_pid_file") or backend.get("server_pid") is not None:
-                initial: dict = {**backend, _INSTANCE: _identity(_current_pid(backend))}
-                instances[backend["name"]] = initial
-                backend = initial
+            backend = instances.get(backend["name"], backend)
             # Only the very first request to a server that has not been hit yet is cold;
             # the rest of that pass is warm-up and counts towards neither median.
             rows.extend(measure(spec, backend, case, images, "cold" if i == 0 else "warmup", timeout)
@@ -764,6 +790,7 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
             rows.extend(measure(spec, bound, case, images, "warm", timeout, rep) for case in cases)
     return {
         "schema": SCHEMA_VERSION,
+        "run_id": uuid.uuid4().hex,
         "label": spec.get("label", ""),
         "host": host_info(),
         "matched": {key: _backend_view(spec, spec["backends"][0])[key] for key in MATCHED_KEYS},
@@ -799,6 +826,8 @@ def validate_results(results: Any) -> None:
             raise InvalidComparison("invalid matched hardware, model or settings")
         if not all(_nonempty_str(host.get(k)) for k in ("system", "arch")):
             raise InvalidComparison("invalid host metadata")
+        if not _nonempty_str(results.get("run_id")):
+            raise InvalidComparison("missing run identifier")
         apple = host["system"] == "darwin" and host["arch"] == "arm64"
         if host.get("apple_silicon") is not apple:
             raise InvalidComparison("inconsistent host eligibility")
@@ -808,6 +837,8 @@ def validate_results(results: Any) -> None:
         if results["baseline"] not in names or any(
                 not _nonempty_str(b.get(k)) for b in results["backends"] for k in ("definition", "model_id", "name")):
             raise InvalidComparison("results lack a baseline or backend definitions")
+        if len({b["definition"] for b in results["backends"]}) != len(names):
+            raise InvalidComparison("backend definitions must be distinct")
         kinds = {b["cold_kind"] for b in results["backends"]}
         if len(kinds) != 1 or not kinds <= {"first_request", "restarted"}:
             raise InvalidComparison(f"backends used different or unknown cold protocols: {sorted(map(str, kinds))}")
@@ -856,6 +887,8 @@ def merge_results(results: list[dict]) -> dict:
                 raise InvalidComparison(f"results differ on '{key}'; they are not a matched comparison")
         if _fingerprint(other.get("host")) != _fingerprint(first.get("host")):
             raise InvalidComparison("results come from different hosts")
+    if len({r["run_id"] for r in results}) != len(results):
+        raise InvalidComparison("duplicate run: each measurement file may contribute only once")
     merged = dict(first)
     merged["rows"] = [row for r in results for row in r.get("rows", [])]
     return merged

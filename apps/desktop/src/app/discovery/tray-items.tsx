@@ -108,6 +108,8 @@ export interface TrayCardData {
   publishedAt?: string
   badge?: { label: string; tone: FreeTierNoticeTone }
   cta?: { label: string; run: () => void; emphasis?: TrayCtaEmphasis; external?: boolean }
+  /** Optional second action beside the primary CTA (e.g. Hermes Cloud transfer on mobile promo). */
+  secondaryCta?: { label: string; run: () => void; emphasis?: TrayCtaEmphasis; external?: boolean }
   /** An item with its own way out (it answers a question, say) overrides the tray's clear. */
   dismiss?: { label: string; run: () => void }
   dismissible?: boolean
@@ -145,19 +147,6 @@ function TrayCardHeading({
 }) {
   const copy = useDiscoveryCopy()
 
-  const actionButton = ({ label, run }: { label: string; run: () => void }) => (
-    <Button
-      className="discovery-check-in-action discovery-tray-card-action"
-      key={label}
-      onClick={run}
-      size="inline"
-      variant="text"
-    >
-      {label}
-      <Codicon aria-hidden className="discovery-check-in-chevron" name="chevron-right" />
-    </Button>
-  )
-
   return (
     <div className="discovery-tray-card-head">
       <h3 className="discovery-tray-card-title">
@@ -186,22 +175,31 @@ function TrayCardFoot({
   cta,
   emphasis,
   onRun,
+  onSecondaryRun,
   publishedAt,
+  secondaryCta,
+  secondaryEmphasis,
   sent
 }: {
   cta?: TrayCardData['cta']
   emphasis: TrayCtaEmphasis
   onRun: () => void
+  onSecondaryRun?: () => void
   publishedAt?: string
+  secondaryCta?: TrayCardData['secondaryCta']
+  secondaryEmphasis?: TrayCtaEmphasis
   sent: string
 }) {
-  if (!cta && !sent) {
+  if (!cta && !secondaryCta && !sent) {
     return null
   }
 
   return (
     <div className="discovery-tray-card-foot">
       {cta && <TrayCta cta={cta} emphasis={emphasis} onRun={onRun} />}
+      {secondaryCta && onSecondaryRun && (
+        <TrayCta cta={secondaryCta} emphasis={secondaryEmphasis ?? 'secondary'} onRun={onSecondaryRun} />
+      )}
       {sent && (
         <time className="discovery-tray-card-when" dateTime={publishedAt}>
           {sent}
@@ -249,7 +247,17 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
             read?.()
             data.cta?.run()
           }}
+          onSecondaryRun={
+            data.secondaryCta
+              ? () => {
+                  read?.()
+                  data.secondaryCta?.run()
+                }
+              : undefined
+          }
           publishedAt={data.publishedAt}
+          secondaryCta={data.secondaryCta}
+          secondaryEmphasis={unseen || data.strongWhenRead ? (data.secondaryCta?.emphasis ?? 'secondary') : 'tertiary'}
           sent={sent}
         />
       </div>
@@ -712,27 +720,29 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
 
   return (
     <TrayCard
-      action={{
-        label: copy.action,
-        run: () => {
-          close()
-          openExternalLink(HERMES_MOBILE_URL)
-        }
-      }}
-      description={offerCloud ? copy.cloudDescription : copy.description}
-      glyph="device-mobile"
-      secondaryAction={
-        offerCloud
+      data={{
+        category: 'mobile',
+        cta: {
+          external: true,
+          label: copy.action,
+          run: () => {
+            close()
+            openExternalLink(HERMES_MOBILE_URL)
+          }
+        },
+        headline: copy.title,
+        secondaryCta: offerCloud
           ? {
+              emphasis: 'secondary',
               label: copy.cloudAction,
               run: () => {
                 close()
                 void navigate(TRANSFER_SETTINGS_HREF)
               }
             }
-          : undefined
-      }
-      title={copy.title}
+          : undefined,
+        summary: offerCloud ? copy.cloudDescription : copy.description
+      }}
       unseen={unseen}
     />
   )

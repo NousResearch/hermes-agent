@@ -261,7 +261,7 @@ describe('the Hermes Mobile item in the notifications tray', () => {
 
     expect(await within(row()).findByRole('button', { name: copy.mobileApp.cloudAction })).toBeTruthy()
     expect(within(row()).getByText(copy.mobileApp.cloudDescription)).toBeTruthy()
-    fireEvent.click(within(row()).getByRole('button', { name: copy.mobileApp.action }))
+    fireEvent.click(within(row()).getByRole('button', { name: new RegExp(copy.mobileApp.action) }))
     expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/mobile')
 
     fireEvent.click(bell())
@@ -294,7 +294,7 @@ describe('the Hermes Mobile item in the notifications tray', () => {
     fireEvent.click(bell())
 
     await act(async () => {})
-    expect(within(row()).getByRole('button', { name: copy.mobileApp.action })).toBeTruthy()
+    expect(within(row()).getByRole('button', { name: new RegExp(copy.mobileApp.action) })).toBeTruthy()
     expect(within(row()).getByText(copy.mobileApp.description)).toBeTruthy()
     expect(cloudAction()).toBeNull()
 

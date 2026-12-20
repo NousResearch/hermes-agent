@@ -114,14 +114,6 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
     })
   )
 
-  /** Seen or cleared tokens of `keepWhileAbsent` items that are away now: kept through a prune. */
-  const away = (tokens: readonly string[], states: readonly (null | TrayItemState)[]) =>
-    tokens.filter(token => {
-      const index = items.findIndex(item => item.keepWhileAbsent && tokenItemId(token) === item.id)
-
-      return index >= 0 && !states[index]
-    })
-
   const currentTokens = (states: readonly (null | TrayItemState)[]) =>
     items.flatMap((item, index) => {
       const news = states[index]?.news
@@ -146,14 +138,28 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
     $listed,
     $unseen,
     markAllSeen: () => {
-      const tokens = currentTokens($states.get()).map(({ token }) => token)
+      const states = $states.get()
+      const tokens = currentTokens(states).map(({ token }) => token)
+      const live = new Set<null | string>(tokens)
       const seen = $traySeen.get()
+      const kept = seen.filter(token => {
+        const owner = tokenItemId(token)
 
-      if (tokens.every(token => seen.includes(token))) {
+        if (!owner || !ids.has(owner) || live.has(token)) {
+          return true
+        }
+
+        const index = items.findIndex(item => item.id === owner)
+
+        return index >= 0 && Boolean(items[index]?.keepWhileAbsent) && !states[index]
+      })
+      const next = addTokens(kept, tokens)
+
+      if (next.length === seen.length && next.every((token, index) => token === seen[index])) {
         return
       }
 
-      $traySeen.set(addTokens(seen, tokens))
+      $traySeen.set(next)
     },
     markItemSeen: id => {
       const states = $states.get()
@@ -173,7 +179,20 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
         return
       }
 
-      $trayCleared.set(addTokens($trayCleared.get(), [token]))
+      const live = new Set(items.map((_, index) => announced(states, index)))
+      const kept = $trayCleared.get().filter(existing => {
+        const owner = tokenItemId(existing)
+
+        if (!owner || !ids.has(owner) || live.has(existing)) {
+          return true
+        }
+
+        const index = items.findIndex(item => item.id === owner)
+
+        return index >= 0 && Boolean(items[index]?.keepWhileAbsent) && !states[index]
+      })
+
+      $trayCleared.set(addTokens(kept, [token]))
     }
   }
 }

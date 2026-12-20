@@ -4,14 +4,21 @@ An elevated gateway refuses every normal Hermes window (``gateway_elevated``), s
 sits on "connecting". Two starts hand a detached gateway an elevated token while the user's
 desktop runs filtered: the logon Scheduled Task on the built-in Administrator with Admin Approval
 Mode on (``FilterAdministratorToken=1``), where the task engine hands out the full token despite
-``RunLevel=LeastPrivilege``; and ``hermes gateway install|start`` approved through UAC or run from
-an administrator prompt, whose detached spawn inherits the caller's token.
+``RunLevel=LeastPrivilege``; and ``hermes gateway install`` approved through UAC or run from an
+administrator prompt (or a start with no console to choose, such as the Desktop's or a script's),
+whose detached spawn inherits the caller's token.
 
 Such a gateway starts itself again as a child of the desktop shell (``GetShellWindow``), so the
 new process inherits the shell's token (``PROC_THREAD_ATTRIBUTE_PARENT_PROCESS``), and exits. Only
 the same user's shell in the same session, and only one that is not elevated, is used: with
 nothing filtered to lock out (UAC off, or the built-in Administrator without Admin Approval Mode,
 where every window is elevated and attaches) the gateway runs as it is.
+
+An elevated token is kept when the user picked it: ``hermes gateway run`` typed into an
+administrator console, or ``hermes gateway start`` typed there. Such a gateway's replacements carry
+``--keep-elevation`` on their command line (never a file or setting), so ``/restart`` and later
+restarts keep it, while a restart, start or update of a gateway that runs normally never upgrades
+it: the flag is only honoured on a gateway whose own token is elevated.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ import sys
 from ctypes import wintypes
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 _PROCESS_CREATE_PROCESS = 0x0080
@@ -53,6 +61,86 @@ class ShellProcess:
     elevated: bool | None
     #: Open while the decision and the spawn use it, so the PID cannot be recycled in between.
     handle: int = field(default=0, repr=False, compare=False)
+
+
+#: ``gateway run``/``gateway restart`` (hidden): the starter chose this elevated token; keep it.
+KEEP_ELEVATION_FLAG = "--keep-elevation"
+
+#: This gateway process kept an elevated token its starter chose (set once at boot, in memory only).
+_elevation_kept = False
+
+#: This CLI command chose to keep its elevated token for the gateway it starts (``keeping_elevation``).
+_keep_requested: ContextVar[bool] = ContextVar("hermes_keep_elevation", default=False)
+
+
+def kept_elevation() -> bool:
+    """True when this gateway runs elevated because its starter chose it, so ``/restart`` keeps it."""
+    return _elevation_kept
+
+
+@contextmanager
+def keeping_elevation(keep: bool) -> Iterator[None]:
+    """Within the block, gateways this process starts keep its token when *keep* (and elevated)."""
+    token = _keep_requested.set(bool(keep))
+    try:
+        yield
+    finally:
+        _keep_requested.reset(token)
+
+
+def caller_chose_elevation() -> bool:
+    """An elevated Windows command typed at an interactive console: its user picked that token.
+    Desktop, the dashboard and scripts run commands with no console to answer, so never count."""
+    if sys.platform != "win32":
+        return False
+    from hermes_cli.gateway_windows import _console_can_answer
+    from hermes_dir_acl import process_elevation
+
+    return bool(process_elevation()) and _console_can_answer()
+
+
+def restart_keeps_elevation(*, target_pid: int | None, target_argv, target_elevated: bool | None,
+                            requested: bool) -> bool:
+    """Whether a restart's replacement keeps the caller's elevated token.
+
+    A live gateway decides for itself: it keeps elevation only when it is elevated now and was
+    started with ``--keep-elevation``, so an administrator restarting a normal gateway never
+    upgrades it and an accidentally elevated one (logon task, install) still moves to the desktop's
+    token. With no live gateway (``/restart`` waits for it to exit) the request stands."""
+    if target_pid:
+        return target_elevated is True and KEEP_ELEVATION_FLAG in (target_argv or ())
+    return requested
+
+
+def live_restart_keeps_elevation(live_pids: list[int]) -> bool:
+    """``restart_keeps_elevation`` for the first of *live_pids*, read before it is stopped."""
+    from hermes_cli.gateway import _capture_gateway_argv
+
+    target = live_pids[0] if live_pids else None
+    return restart_keeps_elevation(target_pid=target, target_argv=_capture_gateway_argv(target) if target else None,
+                                   target_elevated=pid_elevated(target) if target else None,
+                                   requested=_keep_requested.get())
+
+
+def replacement_argv(old_pid: int, run_argv: list[str]) -> list[str]:
+    """*run_argv* for the gateway replacing *old_pid* (``hermes update``): it carries
+    ``--keep-elevation`` exactly when the old gateway runs elevated with it, so a rebuilt command
+    keeps the choice and a replayed one never upgrades a gateway that runs normally."""
+    from hermes_cli.gateway import _capture_gateway_argv
+
+    if sys.platform != "win32":
+        return run_argv
+    argv = [arg for arg in run_argv if arg != KEEP_ELEVATION_FLAG]
+    kept = pid_elevated(old_pid) is True and KEEP_ELEVATION_FLAG in (_capture_gateway_argv(old_pid) or ())
+    return [*argv, KEEP_ELEVATION_FLAG] if kept else argv
+
+
+def keep_elevation_args() -> list[str]:
+    """Extra ``gateway run`` arguments for a spawn: the flag when ``keeping_elevation`` is on and
+    this process is elevated, so a normal process never hands it on."""
+    from hermes_dir_acl import process_elevation
+
+    return [KEEP_ELEVATION_FLAG] if _keep_requested.get() and process_elevation() else []
 
 
 def should_hand_to_shell(*, own_elevated: bool, own_session: int | None, shell: ShellProcess | None) -> bool:
@@ -219,6 +307,21 @@ def spawn_as_child_of(parent_process: int, argv: list[str], *, cwd: str, env: di
             k.DuplicateHandle(parent, dup, None, None, 0, False, _DUPLICATE_CLOSE_SOURCE)
 
 
+def pid_elevated(pid: int) -> bool | None:
+    """``TokenElevation`` of process *pid*; None off Windows or when it cannot be read."""
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    k = _kernel32()
+    process = k.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid) or 0
+    if not process:
+        return None
+    try:
+        facts = _token_facts(k, process)
+        return None if facts is None else bool(facts[1])
+    finally:
+        k.CloseHandle(process)
+
+
 def _stdio_log() -> str:
     """Where a detached spawn's stray stdout/stderr go (``gateway_windows._spawn_detached``)."""
     from hermes_constants import get_hermes_home
@@ -232,15 +335,29 @@ def exit_if_handed_to_shell(exit_diag) -> None:
     """Relaunch an elevated detached gateway under the desktop shell's token and exit 0 (the logon
     task's launcher reads 0 as a clean stop); return to run as it is otherwise.
 
-    *exit_diag* records the decision in ``logs/gateway-exit-diag.log`` for every elevated start, so
-    a gateway that stays elevated says why."""
-    if sys.platform != "win32" or os.environ.get("HERMES_GATEWAY_DETACHED") != "1":
+    ``gateway run --keep-elevation`` (or ``keeping_elevation``) means its starter chose the elevated
+    token; a foreground run typed at an administrator console chose it too. Both stay elevated and
+    remember it for ``/restart``. *exit_diag* records the decision in ``logs/gateway-exit-diag.log``
+    for every elevated start, so a gateway that stays elevated says why."""
+    global _elevation_kept
+    if sys.platform != "win32":
         return
-    from gateway.runtime_bootstrap_windows import _session_of
     from hermes_dir_acl import process_elevation
 
+    keep = _keep_requested.get() or KEEP_ELEVATION_FLAG in sys.orig_argv[1:]  # gateway run --keep-elevation
+    _keep_requested.set(False)  # this boot's decision: never this gateway's own later spawns
+    detached = os.environ.get("HERMES_GATEWAY_DETACHED") == "1"
+    if not (keep or detached):
+        _elevation_kept = caller_chose_elevation()
+        return
     if not process_elevation():
         return
+    if keep:
+        _elevation_kept = True
+        exit_diag("gateway.elevated_start", outcome="runs elevated: its starter chose it")
+        return
+    from gateway.runtime_bootstrap_windows import _session_of
+
     with desktop_shell() as shell:
         if not should_hand_to_shell(own_elevated=True, own_session=_session_of(os.getpid()), shell=shell):
             exit_diag("gateway.elevated_start", shell=repr(shell), outcome="runs elevated: no filtered desktop shell")

@@ -1023,16 +1023,15 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
     (the watcher would die with the CLI console), so ``windows_detach_popen_kwargs()`` supplies flags."""
     if old_pid <= 0 or not run_argv:
         return False
-    run_argv, host = settle_host_respawn(run_argv, host, pid=old_pid, home=home)
+    from hermes_cli.gateway_windows_unelevated import replacement_argv  # keeps a chosen elevation only
+    run_argv, host = settle_host_respawn(replacement_argv(old_pid, run_argv), host, pid=old_pid, home=home)
     from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway, windows_detach_popen_kwargs
 
-    # Windows: ``run_argv`` leads with the venv's console ``python.exe`` — the interpreter we want:
-    # the watcher respawns it under CREATE_NO_WINDOW detach flags so the gateway owns one hidden
-    # console all descendants inherit and nothing flashes (#54220/#56747). The spec helper
-    # normalizes the interpreter and captures a stable cwd + env overlay (HERMES_HOME,
-    # VIRTUAL_ENV, PYTHONPATH) so the respawn doesn't depend on the watcher's cwd. No-op on POSIX.
+    # Windows: ``run_argv`` leads with the venv's console ``python.exe`` — the interpreter we want: the
+    # watcher respawns it under CREATE_NO_WINDOW so the gateway owns one hidden console all descendants
+    # inherit and nothing flashes (#54220/#56747). ``windowless_gateway_restart_spec`` normalizes it and
+    # captures a stable cwd + env overlay (HERMES_HOME, VIRTUAL_ENV, PYTHONPATH). No-op on POSIX.
     respawn_cwd = ""
-    # See gateway_windows.windowless_gateway_restart_spec. See #54220, #56747.
     respawn_env_overlay: dict[str, str] = {}
     if sys.platform == "win32":
         try:
@@ -5114,7 +5113,9 @@ def _cmd_start(args):
             _no_backend_exit("start", "termux")
         backend = _service_backend()
         if backend is not None:
-            _service_call(backend, "start", system)
+            from hermes_cli.gateway_windows_unelevated import caller_chose_elevation, keeping_elevation
+            with keeping_elevation(caller_chose_elevation()):  # Windows: typed at an administrator console
+                _service_call(backend, "start", system)
         else:
             _handle_no_backend("start", wsl=True, s6=False)
 
@@ -5253,9 +5254,8 @@ def _cmd_restart(args):
     system = getattr(args, "system", False)
     restart_all = getattr(args, "all", False)
     force = getattr(args, "force", False)
-    # `--all` targets the ONE host multiplexer and _restart_all does its own ownership check with
-    # the right one-liner; running the generic named-profile guard first made that branch
-    # unreachable for `-p X gateway restart --all` (it printed a bare `gateway restart` instead).
+    # `--all` targets the ONE host multiplexer and _restart_all checks ownership with the right one-liner;
+    # the generic named-profile guard first made `-p X gateway restart --all` print a bare `gateway restart`.
     if not restart_all:
         _guard_named_profile_under_multiplexer(force=force)
     from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
@@ -5268,29 +5268,30 @@ def _cmd_restart(args):
         _restart_all(system, getattr(args, "detach", False))
         return
 
-    # Reap orphans only past the refusal guards above (#125394): the Desktop backend used to reap
-    # before spawning this command, so a refused restart still cost the profile its gateway. From
-    # here every path restarts (service manager, external-supervisor hand-back, manual fallback),
-    # and the reap stays best-effort: a scan failure must not abort the restart (#77276).
+    # Reap orphans only past the refusal guards above (#125394): a Desktop reap before a refused restart
+    # still cost the profile its gateway. From here every path restarts (service manager, external-supervisor
+    # hand-back, manual fallback), and the reap stays best-effort: a scan failure must not abort it (#77276).
     try:
         _reap_unsupervised_gateway_orphans()
     except Exception as exc:
         logger.debug("orphan reap before gateway restart failed: %s", exc)
 
-    # The Windows restart path handles both registered installs and detached restarts.
+    # The Windows restart path handles both registered installs and detached restarts; its keep_elevation
+    # counts only with no live gateway (/restart's), a live one decides (restart_keeps_elevation).
     kind = _installed_service_kind_for(is_windows)
     service_configured = kind is not None and (kind != "windows" or _gw_windows().is_installed())
     if kind is not None:
         swallow = (RuntimeError, OSError) if kind == "windows" else ()
+        from hermes_cli.gateway_windows_unelevated import caller_chose_elevation, keeping_elevation
         try:
-            _service_call(kind, "restart", system)
+            with keeping_elevation(getattr(args, "keep_elevation", False) or caller_chose_elevation()):
+                _service_call(kind, "restart", system)
             return
         except (subprocess.CalledProcessError, *swallow):
             pass
 
-    # Linger only explains a FAILED systemd unit restart. Without an installed unit the
-    # detached run below is the restart; bailing here left `hermes gateway restart` a
-    # silent exit-0 no-op on any Linux login session (Desktop read it as success).
+    # Linger only explains a FAILED systemd unit restart. Without a unit the detached run below is the
+    # restart; bailing here left it a silent exit-0 no-op on any Linux login (Desktop read it as success).
     if kind == "systemd" and supports_systemd_services():
         linger_ok, _detail = get_systemd_linger_status()
         if linger_ok is not True:
@@ -5311,9 +5312,8 @@ def _cmd_restart(args):
         )
         sys.exit(1)
 
-    # A gateway that declares an external supervisor (custom launchd agent / unit running
-    # `gateway run --external-supervisor`) restarts by exiting back to it: the stop + foreground
-    # run below would stamp this CLI's PID as the gateway and wedge every respawn (#110637).
+    # A gateway declaring an external supervisor (`gateway run --external-supervisor`) restarts by exiting
+    # back to it: the stop + foreground run below would stamp this CLI's PID and wedge every respawn (#110637).
     from gateway.status import get_running_pid
     from hermes_cli.gateway_supervised_restart import (
         gateway_declares_external_supervisor, refuse_restart_of_service_managed_gateway,

@@ -8,8 +8,43 @@ import sys
 
 import pytest
 
-from hermes_cli.gateway_windows_unelevated import ShellProcess, should_hand_to_shell
+from hermes_cli.gateway_windows_unelevated import (
+    KEEP_ELEVATION_FLAG, ShellProcess, restart_keeps_elevation, should_hand_to_shell)
 from tests.waiting import wait_until
+
+
+_KEPT = ["python", "-m", "hermes_cli.main", "gateway", "run", KEEP_ELEVATION_FLAG]
+_PLAIN = ["python", "-m", "hermes_cli.main", "gateway", "run"]
+
+
+@pytest.mark.parametrize(("target_pid", "argv", "elevated", "requested", "expected"), [
+    (7, _PLAIN, False, True, False),   # an administrator's restart never upgrades a normal gateway
+    (7, _KEPT, False, True, False),    # nor one carrying the flag but running normally (replayed)
+    (7, _PLAIN, True, True, False),    # an accidental elevation (logon task, install) still moves
+    (7, _PLAIN, None, True, False),    # an unreadable token keeps nothing
+    (7, _KEPT, True, False, True),     # a gateway whose starter chose elevation keeps it
+    (None, None, None, True, True),    # /restart: the old gateway exited and vouched for itself
+    (None, None, None, False, False),  # Desktop / dashboard / scripts start at the normal level
+])
+def test_a_restart_keeps_only_the_elevation_the_replaced_gateway_chose(target_pid, argv, elevated, requested,
+                                                                        expected):
+    assert restart_keeps_elevation(target_pid=target_pid, target_argv=argv, target_elevated=elevated,
+                                   requested=requested) is expected
+
+
+def test_the_keep_flag_reaches_the_restart_and_the_respawned_run():
+    """``/restart`` runs ``gateway restart --keep-elevation`` and the replacement runs ``gateway run
+    --keep-elevation``: a parser that refused either would leave the gateway down after the stop."""
+    import argparse
+
+    from hermes_cli.subcommands import gateway as gateway_subcommands
+
+    parser = argparse.ArgumentParser()
+    gateway_subcommands.build_gateway_parser(parser.add_subparsers(dest="command"), cmd_gateway=lambda *_: None,
+                                             cmd_proxy=lambda *_: None, cmd_gateway_enroll=lambda *_: None)
+    for verb in ("restart", "run"):
+        assert parser.parse_args(["gateway", verb, KEEP_ELEVATION_FLAG]).keep_elevation is True
+        assert parser.parse_args(["gateway", verb]).keep_elevation is False
 
 
 @pytest.mark.parametrize(("own_elevated", "shell", "expected"), [

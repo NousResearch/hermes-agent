@@ -121,6 +121,8 @@ def _add_gateway_run_parser(gateway_subparsers) -> None:
     # Internal: the dashboard's session relay starts its on-demand gateway with this, so a user who
     # never started a gateway does not wake messaging bots or the cron ticker (gateway.run_sessions_only).
     _flag(gateway_run, "--sessions-only", help=argparse.SUPPRESS)
+    # Internal (Windows): its starter chose an elevated token; keep it (gateway_windows_unelevated).
+    _flag(gateway_run, "--keep-elevation", dest="keep_elevation", help=argparse.SUPPRESS)
     add_accept_hooks_flag(gateway_run)
 
 
@@ -227,6 +229,8 @@ def build_gateway_parser(
     _flag(gateway_restart, "--detach", help=(
         "Without an installed service, start the replacement in the background (as `gateway ensure` "
         "does) instead of in this terminal; used by apps that run the restart as a short-lived client"))
+    # Internal (Windows): an elevated gateway's own /restart keeps the elevation its starter chose.
+    _flag(gateway_restart, "--keep-elevation", dest="keep_elevation", help=argparse.SUPPRESS)
     _add_compat_platform_flag(gateway_restart)
 
     gateway_status = gateway_subparsers.add_parser("status", help="Show gateway status")

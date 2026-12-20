@@ -893,11 +893,12 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     if not _still_bound(backend, target):
         return {**result, "error": "Bound window changed before press."}
     try:
-        project = getattr(backend, "capture_for_press", None)
-        cap = (project(app=anchor["app"], label=label, **target) if callable(project)
-               else backend.capture(mode="ax", app=anchor["app"], **target))
+        cap = backend.capture_for_press(app=anchor["app"], label=label, **target)
     except Exception as exc:  # health: allow BLE001 -- no input was sent; do not leak screen data
         fence()
+        if isinstance(exc, ValueError):
+            return {**result, "error": "Could not verify a complete control list for this window. "
+                    "No click sent. Inspect a fresh screenshot before choosing a target."}
         return {**result, "error": f"Fresh AX capture failed: {type(exc).__name__}"}
     fence()
     # A valid zero-row query leaves the backend disarmed; it is not evidence of a window change.

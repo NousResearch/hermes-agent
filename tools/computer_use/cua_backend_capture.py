@@ -286,15 +286,11 @@ class _CaptureMixin:
 
     def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
         """Resolve a bound press on a new projection, never a cached or differential read."""
-        # A full Mac read neither sends the label nor requires query support. Never
-        # drop its count and token checks just because the label exceeds the query limit.
-        local_mac = self._local_mac()
-        if not local_mac and (len(label) > 512
-                or not self._session.supports_input_value("get_window_state", "tree_format", "elements")
-                or not all(self._session.supports_input_property("get_window_state", key)
-                           for key in ("query", "include_screenshot"))):
-            return self.capture(mode="ax", app=app, pid=pid, window_id=window_id)
-        result = self.read_ax(pid=pid, window_id=window_id, query=None if local_mac else label)
+        # Filtering is optional; a complete, token-validated structured read is not.
+        # A generic capture can silently omit a second match beyond the driver's cap.
+        can_filter = (not self._local_mac() and len(label) <= 512
+                      and self._session.supports_input_property("get_window_state", "query"))
+        result = self.read_ax(pid=pid, window_id=window_id, query=label if can_filter else None)
         if result.capture is None:
             raise ValueError("No fresh AX projection")
         return result.capture

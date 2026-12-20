@@ -71,7 +71,8 @@ async function composer() {
   )
 
   return {
-    send: (text: string) => act(async () => hook.result.current(text)),
+    send: (text: string, options?: { composerScope: string; submission_id: string }) =>
+      act(async () => hook.result.current(text, options)),
     submitted,
     state: () => state
   }
@@ -94,7 +95,19 @@ it('a long prompt under WebKit lock-name limits reaches prompt.submit with its f
   expect(ui.submitted.map(params => params.text)).toEqual([text])
 })
 
-it('a refused Web Lock ends the send with a visible error instead of a pending composer', async () => {
+it('a typed composer send stays accepted when its background lock is refused', async () => {
+  const locks = webkitLocks(new DOMException('Lock access refused', 'SecurityError'))
+  const request = vi.spyOn(locks, 'request')
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+  const ui = await composer()
+  const text = 'a long pasted paragraph '.repeat(400).trim()
+  expect(await ui.send(text, { composerScope: 'stored-a', submission_id: 'typed' })).toBe(true)
+  expect(request).toHaveBeenCalled()
+  expect(ui.submitted.map(params => params.text)).toEqual([text])
+  expect(ui.state().messages.some(message => message.error)).toBe(false)
+})
+
+it('a refused Web Lock ends a journal-required send with a visible error instead of a pending composer', async () => {
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
     value: webkitLocks(new DOMException('Lock access refused', 'SecurityError'))

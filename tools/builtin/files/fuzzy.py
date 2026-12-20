@@ -488,7 +488,8 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             old_string=old_string if strategy_name != "exact" else None,
             unicode_plan=(_unicode_edit_plan(old_string, effective_new)
                           if strategy_name == "unicode_normalized" else None),
-            keep_line_endings=keep_line_endings)
+            keep_line_endings=keep_line_endings,
+            keep_unchanged_lines=strategy_name in _LINE_ALIGNED_STRATEGIES)
         _note_edit_match(strategy_name)
         return new_content, len(matches), strategy_name, None
     return None
@@ -788,6 +789,34 @@ def _preserve_unicode_in_replacement(file_region: str, new_string: str,
     return "".join(result_parts)
 
 
+# Strategies whose span is a run of whole lines, one per old_string line (the span of a line-wise
+# comparison after trimming, tab/space collapsing or Unicode folding). The others (hard-wrap
+# collapsing, literal-escape decoding) may split the text at different breaks.
+_LINE_ALIGNED_STRATEGIES = frozenset({
+    "line_trimmed", "whitespace_normalized", "indentation_flexible", "trimmed_boundary",
+    "unicode_normalized", "block_anchor", "context_aware"})
+
+
+def _keep_unchanged_lines(file_region: str, old_string: str, new_string: str, replacement: str) -> str:
+    """``replacement`` with every line the edit leaves alone taken from ``file_region`` verbatim.
+
+    The model retypes its context lines, so a line identical in old_string and new_string
+    was not meant to change, but its retyped form differs from the file's (trailing spaces, tabs,
+    smart quotes, dashes) and splicing the retyped form would silently rewrite it.
+    ``replacement`` is ``new_string`` after re-indentation/Unicode shaping, so it has one line per
+    ``new_string`` line; unchanged lines are swapped back for the file's own."""
+    old_lines, new_lines = old_string.split("\n"), new_string.split("\n")
+    file_lines, out = file_region.split("\n"), replacement.split("\n")
+    if len(file_lines) != len(old_lines) or len(out) != len(new_lines):
+        return replacement
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag == "equal":
+            # A CR is a line ending, not text: it stays exactly as the replacement already has it.
+            out[j1:j2] = [kept.removesuffix("\r") + ("\r" if ours.endswith("\r") else "")
+                          for kept, ours in zip(file_lines[i1:i2], out[j1:j2])]
+    return "\n".join(out)
+
+
 def _paired_row_edit(content: str, start: int, end: int, replacement: str,
                      pairs: list[Optional[int]]) -> tuple[int, int, str]:
     """Include the last row's terminator independently of where the first match starts."""
@@ -809,10 +838,13 @@ def _paired_row_edit(content: str, start: int, end: int, replacement: str,
 def _apply_replacements(content: str, matches: list[Span],
                         new_string: str, old_string: Optional[str] = None,
                         unicode_plan: Optional[tuple[str, list]] = None,
-                        keep_line_endings: KeepEndings = False) -> str:
+                        keep_line_endings: KeepEndings = False,
+                        keep_unchanged_lines: bool = False) -> str:
     """Splice ``new_string`` over each span (end-to-start so offsets stay valid);
     ``old_string`` non-None (non-exact match) re-indents it per region,
-    ``unicode_plan`` (unicode_normalized match) keeps each region's typography, and
+    ``unicode_plan`` (unicode_normalized match) keeps each region's typography,
+    ``keep_unchanged_lines`` (line-aligned match) keeps the file's own text for lines old_string and
+    new_string share, and
     ``keep_line_endings`` gives it the endings of the lines it replaces (a list is the
     explicit ``kept_lines`` pairing of ``fuzzy_find_and_replace``)."""
     result = content
@@ -829,6 +861,8 @@ def _apply_replacements(content: str, matches: list[Span],
                 region, old_string, adjusted,
                 match_starts_mid_line=_match_starts_mid_line(content, start, end),
             )
+            if keep_unchanged_lines:
+                adjusted = _keep_unchanged_lines(region, old_string, new_string, adjusted)
         if keep_line_endings is not False:
             # An LF at the start of a nonempty match owns the entire CRLF,
             # even when the replacement joins the two lines or deletes text.

@@ -78,3 +78,35 @@ async def test_follow_profile_session_runs_the_profiles_current_route_and_a_pick
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_follow_profile_session_uses_backup_when_local_server_is_down(monkeypatch):
+    from gateway import run
+    from gateway.run_turn_prepare import GatewayTurnPrepareMixin
+    from hermes_cli.local_runtime import detect
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(run, '_hermes_home', home)
+    monkeypatch.setattr(detect, 'detect_server', lambda extra_ports=(): None)
+    _profile(home, 'starting-model', 43210, 'test-key')
+    store, runner, authority, owner = _owner(home)
+    try:
+        follow = await _create(owner, authority, home, 'follow')
+        backup_url = 'http://127.0.0.1:43211/v1'
+        (home / 'config.yaml').write_text(json.dumps({
+            'model': {'provider': 'llamacpp', 'default': 'local-model'},
+            'local_runtime': {'enabled': True},
+            'fallback_providers': [{'provider': 'custom', 'model': 'backup-model',
+                                    'base_url': backup_url, 'api_key': 'backup-key'}],
+        }))
+
+        assert _route(runner, follow) == ('backup-model', backup_url, 'backup-key')
+        with pytest.raises(LocalRuntimeUnavailableError):
+            GatewayTurnPrepareMixin._resolve_session_agent_runtime(runner, source=follow.source, fallback=False)
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

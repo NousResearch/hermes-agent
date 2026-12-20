@@ -110,6 +110,35 @@ def store(tmp_path, monkeypatch):
     return s
 
 
+@pytest.mark.parametrize("route", ["patch", "replace", "batch"])
+def test_edit_to_existing_fact_matches_reload(store, route):
+    for entry in ("Rae reviews Monday", "Notes", "Ray reviews Monday"):
+        assert store.add("memory", entry)["success"]
+    if route == "batch":
+        result = store.apply_batch("memory", [{"action": "patch", "old_text": "Rae", "content": "Ray"}])
+    elif route == "patch":
+        result = store.patch("memory", "Rae", "Ray")
+    else:
+        result = store.replace("memory", "Rae", "Ray reviews Monday")
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert result["success"] and result["entry_count"] == 2
+    assert store._entries_for("memory") == fresh._entries_for("memory") == ["Ray reviews Monday", "Notes"]
+    assert store.committed_version("memory") == fresh.committed_version("memory")
+
+
+def test_batch_counts_only_distinct_final_entries(store):
+    store = MemoryStore(memory_char_limit=22)
+    fact = "Ray reviews Monday"
+    assert store.add("memory", "R")["success"]
+    assert store.add("memory", fact)["success"]
+    merge = {"action": "patch", "old_text": "R", "content": fact}
+    assert store.resolve_batch_entries("memory", [merge])["success"]
+    # The second operation still sees both copies and removes only the first.
+    assert store.apply_batch("memory", [merge, {"action": "remove", "old_text": fact}])["success"]
+    assert store._entries_for("memory") == [fact]
+
+
 class TestMemoryFileLockPermissions:
     def test_new_lock_file_is_owner_only_under_permissive_umask(self, tmp_path):
         memory_path = tmp_path / "MEMORY.md"

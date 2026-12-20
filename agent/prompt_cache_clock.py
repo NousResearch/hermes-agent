@@ -530,8 +530,8 @@ def _learn(previous: Optional[CacheEvent], provider: str, base_url: str, model: 
            read: int, write: int, at: float, *, upstream: Optional[str] = None, session_id: str = "") -> None:
     """Feed the cross-session route store (``agent.prompt_cache_routes``) with this response: its gap
     since the same prefix was last touched, against the tier the clock held for it, and what that touch
-    cached (read + write: a first write read nothing, yet cached it all). A reply from another
-    upstream than the one that cached the prefix teaches nothing about how long that cache lives."""
+    left cached (:func:`_previous_cached`). A reply from another upstream than the one that cached the
+    prefix teaches nothing about how long that cache lives."""
     from agent.prompt_cache_routes import observe
 
     if previous is not None and upstream_switched(previous.upstream, upstream):
@@ -541,7 +541,19 @@ def _learn(previous: Optional[CacheEvent], provider: str, base_url: str, model: 
             read=read, write=write, gap_s=(at - previous.sent_at) if previous is not None else None, tier_s=tier_s,
             replay=bool(attempt.get("replay")), session_id=session_id,
             prefix_tokens=attempt.get("stable_prefix_tokens"),
-            previous_cached=(previous.read_tokens + previous.write_tokens) if previous is not None else None)
+            previous_cached=_previous_cached(previous))
+
+
+def _previous_cached(previous: Optional[CacheEvent]) -> Optional[int]:
+    """What the previous touch left cached: its read plus its write (a first write read nothing, yet cached
+    it all), but its read alone when it re-wrote what it read (that prefix is cached once, not twice)."""
+    from agent.prompt_cache_routes import rewrote_what_it_read
+
+    if previous is None:
+        return None
+    if rewrote_what_it_read(previous.read_tokens, previous.write_tokens):
+        return previous.read_tokens
+    return previous.read_tokens + previous.write_tokens
 
 
 def _learn_silent_miss(agent: Any, usage: Any, *, model: str, provider: str, base_url: str,

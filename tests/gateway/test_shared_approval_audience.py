@@ -7,6 +7,7 @@ opted in, an Always answer covers this chat's session only and leaves ``command_
 """
 
 import asyncio
+import concurrent.futures
 import threading
 import time
 from types import SimpleNamespace
@@ -216,3 +217,92 @@ def test_wildcard_approvers_only_audience_matches_who_may_approve():
     assert not may_answer(authority, "alice", ("boss",), commands=("approve",))
     assert not may_answer(authority, "bob", ("boss",), commands=("approve",))
     assert may_answer(authority, "bob", ("boss",), commands=("deny",))
+
+
+AUDIENCE = "Who can answer: Alice, a listed approver or an admin."
+
+
+def test_capped_card_keeps_the_audience_line_within_the_cap():
+    """The audience line is charged against a hard card cap, so a long command shortens and the line stays."""
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.platforms.base_exec_approval import render_exec_approval
+
+    class Capped(BasePlatformAdapter):
+        _EA_CARD_CAP = 1024
+        connect = disconnect = get_chat_info = send = None
+
+    adapter = object.__new__(Capped)
+    text, truncated = render_exec_approval(adapter, "echo " + "A" * 5000, "flagged", False, False, audience=AUDIENCE)
+    assert truncated and AUDIENCE in text
+    assert adapter.message_len_fn(text) <= Capped._EA_CARD_CAP
+
+
+def test_cutting_text_prompt_keeps_the_audience_line_when_the_command_is_shortened():
+    from gateway.run_turn_runner_approval_text import approval_text_prompt
+
+    class Cutting:
+        splits_long_messages = False
+
+        def max_message_length_for_chat(self, _chat_id):
+            return 800
+
+        def message_len_fn_for_chat(self, _chat_id):
+            return len
+
+    entry = _pending("sess-cut")
+    text = approval_text_prompt(Cutting(), "chat", "sess-cut", entry.data["request_id"], "echo " + "A" * 5000,
+                                "flagged", "/", audience=AUDIENCE)
+    assert "Preview shortened" in text and len(text) <= 800
+    assert AUDIENCE in text
+
+
+@pytest.mark.parametrize("card_ok", [True, False], ids=["card", "text-fallback"])
+def test_turn_runner_passes_the_audience_to_the_card_and_the_text_fallback(card_ok, monkeypatch):
+    """The audience pinned on the pending request reaches ``send_exec_approval`` and, when the card fails,
+    the plain-text prompt."""
+    from gateway import run_turn_runner_approval_settle
+    from gateway.platforms.base import SendResult
+    from gateway.run_turn_runner import TurnRunner
+
+    _write_approvals(approvers=[])
+    monkeypatch.setattr(run_turn_runner_approval_settle, "register_timeout_notice", lambda *_a, **_k: None)
+    entry = _pending("sess-turn")
+
+    class Cards:
+        def __init__(self):
+            self.cards, self.texts = [], []
+
+        def pause_typing_for_chat(self, _chat_id):
+            pass
+
+        async def send_exec_approval(self, **kwargs):
+            self.cards.append(kwargs)
+            return SendResult(success=card_ok, message_id="card", error=None if card_ok else "boom")
+
+        async def send(self, chat_id, content, metadata=None):
+            self.texts.append(content)
+            return SendResult(success=True, message_id="text")
+
+    adapter = Cards()
+    loop = asyncio.new_event_loop()
+    turn = object.__new__(TurnRunner)
+    turn._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id="-100group", session_key="sess-turn",
+                                _status_thread_metadata=None, _run_still_current=lambda: True)
+
+    def schedule(coro, _message):
+        done = concurrent.futures.Future()
+        done.set_result(loop.run_until_complete(coro))
+        return done
+    turn._schedule = schedule
+    turn._close_native_stream_boundary = lambda *_a, **_k: True
+    try:
+        turn._render_approval_sync({"command": "rm -rf build", "description": "recursive delete",
+                                    "request_id": entry.data["request_id"]})
+    finally:
+        loop.close()
+
+    assert [card.get("audience") for card in adapter.cards] == [AUDIENCE]
+    if card_ok:
+        assert adapter.texts == []
+    else:
+        assert len(adapter.texts) == 1 and AUDIENCE in adapter.texts[0]

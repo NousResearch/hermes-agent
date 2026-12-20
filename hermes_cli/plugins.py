@@ -223,11 +223,17 @@ VALID_HOOKS: set[str] = {
     # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
     # memory-only (skill_manage undispatchable). Fail-open.
     "pre_background_review",
+    # summary_route: before a compression summary call whose route nothing else chose (no stall pin,
+    # summary_model, main-model fallback latch, or auxiliary.<task> pin). Kwargs: session_id, task,
+    # provider, model, api_mode (the main route; no base URL, key or content). First valid
+    # {"model": str, "service_tier"?: str} runs the summary on the MAIN provider/endpoint/key with that
+    # model; service_tier is kept only when Hermes's fast-mode table agrees. Fail-open.
+    "summary_route",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "summary_route"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

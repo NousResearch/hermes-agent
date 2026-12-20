@@ -481,6 +481,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `post_compaction` | Observer | Once per committed compaction, on every path: automatic and manual compaction in the agent loop (CLI, TUI, Desktop, gateway hygiene, overflow recovery), the gateway's `/compress` (`session.mutate compress`), Codex app-server compactions, micro-compaction and proactive tool-result pruning. Not fired for attempts that changed nothing (aborted, blocked, refused). Timeout-bounded; return ignored. | `session_id`, `old_session_id`, `kind`, `reason`, `before_tokens`, `after_tokens`, `messages_removed` | Identifiers and counts only. |
 | `post_curator_run` | Observer | After a curator pass wrote its per-run report (`logs/curator/<run>/run.json` + `REPORT.md`), in the process that ran the pass. Return ignored. | `run_dir`, `run_json_path`, `report_md_path`, `dry_run` | Local filesystem paths; the report names skills. |
 | `pre_background_review` | Directive/control | Once per automatic memory/skill review (never `/refine`), after the review fork is built and before its first request. Python plugins only; fail-open. | `model`, `provider`, `routed`, `parent_model`, `parent_provider`, `review_memory`, `session_id`, `platform` | Model routing identifiers only; no conversation content, base URL or credentials. |
+| `summary_route` | Directive/control | Before a context-compression summary call whose route nothing else chose (no `auxiliary.compression` pin, `summary_model` override, stall pin or main-model fallback). Python plugins only; fail-open. | `session_id`, `task`, `provider`, `model`, `api_mode` | Main-route identifiers only; no conversation content, base URL or credentials. |
 | `agent_loop_stopped` | Observer | Immediately after a real running agent is interrupted — gateway `_interrupt_and_clear_session` or TUI/desktop `session.interrupt`; return ignored. | `session_key`, `platform`, `reason`, `invalidation_reason` | Session/routing identifiers and interruption reasons; no message body. |
 | `on_skill_lifecycle` | Observer | After an authoritative skill-usage state change; return ignored. | `action`, `skill_name`, `provenance`, `task_id`, `session_id`, `use_count`, `reused`, `reuse_after_patch` | Exposes the local skill name and provenance. |
 | `subagent_start` | Observer | Child constructed and about to run; return ignored. | `parent_session_id`, `parent_turn_id`, `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`, `child_goal` | Child goal may contain user/project content. |
@@ -1258,6 +1259,38 @@ def register(ctx):
         if model and "mini" in model:
             return {"action": "skip_skills"}
     ctx.register_hook("pre_background_review", no_skills_on_small_models)
+```
+
+### `summary_route`
+
+Fires before a context-compression summary call (automatic, manual, prepared-ahead and micro-compaction summaries) when nothing else has chosen the summary route: `auxiliary.compression` is on `provider: auto` with no model or base URL, no `summary_model` override is set, no stall pin is active and the session has not fallen back to the main model. Use it to summarize on a cheaper model of the **same** account the conversation already uses, per session, without changing the profile's `auxiliary.compression`.
+
+**Callback signature:**
+
+```python
+def my_callback(session_id: str, task: str, provider: str, model: str, api_mode: str, **kwargs):
+```
+
+`provider`/`model`/`api_mode` describe the conversation's main route. `task` is the auxiliary task name (`compression`). No base URL, API key or conversation content is passed.
+
+**Return:** `{"model": "<model id>"}`, optionally with `"service_tier": "<tier>"`. The first valid result wins; anything else (including `None`, or a dict with other keys such as `provider`) changes nothing.
+
+| Field | Effect |
+|-------|--------|
+| `model` | The summary runs on the main route's provider, endpoint, key and wire mode with this model. A plugin chooses a model, never an account or endpoint. |
+| `service_tier` | Kept only when Hermes's fast-mode table resolves the same tier for that model on this route (for example `priority` on Codex); otherwise dropped. |
+
+If the summary on the chosen model fails, compression takes its usual one-shot retry on the main model; the hook is not asked for that retry, and is asked again at the next compaction. A user pin on `auxiliary.compression` always wins: the hook is not called. A hook that raises or times out is ignored and the summary runs as configured.
+
+```python
+CHEAP = {"openai-codex": "gpt-6.1-terra", "anthropic": "claude-haiku-5-5"}
+
+def register(ctx):
+    def cheap_summary(provider, model, **kwargs):
+        pick = CHEAP.get(provider)
+        if pick and pick != model:
+            return {"model": pick, "service_tier": "priority"} if provider == "openai-codex" else {"model": pick}
+    ctx.register_hook("summary_route", cheap_summary)
 ```
 
 ### `post_curator_run`

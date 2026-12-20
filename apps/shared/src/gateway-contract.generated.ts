@@ -3346,6 +3346,7 @@ export interface PendingApproval {
   smart_denied?: boolean | null
   choices?: string[] | null
   tool_name?: string | null
+  runs_on?: string | null
   [key: string]: unknown
 }
 export interface ApprovalReceivedParams {
@@ -6256,6 +6257,7 @@ export interface ApprovalRequestParams {
   host?: string | null
   label?: string | null
   risk?: string | null
+  runs_on?: string | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network'

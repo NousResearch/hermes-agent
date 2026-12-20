@@ -225,7 +225,25 @@ def test_empty_scheme_relative_authority_has_no_metadata_target(literal):
     "//.;)@169.254.169.254/",
     "//# sourceURL=http://169.254.169.254/a.js",
     "//# sourceMappingURL=//169.254.169.254/a.map",
+    "//#sourceURL=http://169.254.169.254/a.js",
+    "//#sourceMappingURL=http://169.254.169.254/a.map",
+    "//#sourceURL=//169.254.169.254/a.js",
+    "//#sourceURL=///169.254.169.254/a.js",
+    r"//#sourceURL=\\169.254.169.254/a.js",
+    "//#http://169.254.169.254/",
+    "///#sourceURL=http://169.254.169.254/a.js",
+    "//?next=http://169.254.169.254/",
+    "//?next=//169.254.169.254/",
+    "//foo@#http://169.254.169.254/",
+    "//foo@?http://169.254.169.254/",
+    "//foo@//169.254.169.254/",
+    "//.;)@http://169.254.169.254/",
+    "//#x=1;fetch(http://169.254.169.254/)",
     "//\x01169.254.169.254",
+    "//\x01@",
+    "//a\x01@",
+    "//#\x01",
+    "//?\x01",
 ])
 def test_empty_scheme_relative_authority_filter_keeps_metadata_floor(cdp_guard, source):
     verdict = cdp_guard(method="Page.addScriptToEvaluateOnNewDocument", params={"source": source})
@@ -233,10 +251,31 @@ def test_empty_scheme_relative_authority_filter_keeps_metadata_floor(cdp_guard, 
 
 
 @pytest.mark.parametrize("local_backend", [False, True])
+def test_hostless_scheme_relative_prefix_keeps_embedded_private_url(cdp_guard, local_backend):
+    verdict = cdp_guard(
+        method="Page.addScriptToEvaluateOnNewDocument",
+        params={"source": "//#sourceURL=http://127.0.0.1:8080/a.js"},
+    )
+    assert (verdict is None) == local_backend
+
+
+@pytest.mark.parametrize("literal", ["//\x01@", "//a\x01@", "//#\x01", "//?\x01"])
+def test_empty_scheme_relative_authority_with_control_char_stays_blocked(literal):
+    from tools.browser_url_policy import literal_targets_metadata, url_literals
+
+    assert url_literals(literal, protocol_relative=True) == [literal]
+    assert literal_targets_metadata(literal) is True
+
+
+@pytest.mark.parametrize("local_backend", [False, True])
 def test_raw_cdp_resource_url_checks_scheme_relative_authority(cdp_guard):
     method = "Network.loadNetworkResource"
     metadata = cdp_guard(method=method, params={"frameId": "F", "url": "//169.254.169.254/latest/"})
     assert metadata is not None and "cloud metadata" in metadata
+    embedded = cdp_guard(method=method, params={"frameId": "F", "url": "//#sourceURL=http://169.254.169.254/a.js"})
+    assert embedded is not None and "cloud metadata" in embedded
+    control = cdp_guard(method=method, params={"frameId": "F", "url": "//\x01@"})
+    assert control is not None and "cloud metadata" in control
     hostless = cdp_guard(method=method, params={"frameId": "F", "url": "//#"})
     assert hostless is None or "cloud metadata" not in hostless
 

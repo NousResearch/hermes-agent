@@ -1456,7 +1456,7 @@ def policy_scope(policy, *, authority=None, home=None):
             project_name = shared_projects_root(profile_home)[1]
             project_board = project_board_for_path(
                 policy.cwd, home=profile_home, profile=project_name)
-        except Exception:
+        except (ImportError, OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
             logger.debug("Could not resolve session Project board", exc_info=True)
     if policy.config_secret_ref is not None:
         from gateway.session_policy_credentials import recover_config_secrets

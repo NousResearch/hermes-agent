@@ -85,6 +85,7 @@ def test_session_project_board_is_injected_per_terminal_spawn_only(monkeypatch, 
     terminal.env = {}
     terminal._secret_handoff = None
     terminal._snapshot_path = None
+    terminal._snapshot_passthrough_names = set()
     assert "HERMES_KANBAN_BOARD" in terminal._snapshot_excluded_passthrough_names()
 
 

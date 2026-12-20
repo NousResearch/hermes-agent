@@ -32,7 +32,7 @@ def fresh_home(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     try:
         import hermes_constants
-        hermes_constants._cached_default_hermes_root = None  # type: ignore[attr-defined]
+        monkeypatch.setattr(hermes_constants, "_cached_default_hermes_root", None)
     except Exception:
         pass
     kb._INITIALIZED_PATHS.clear()

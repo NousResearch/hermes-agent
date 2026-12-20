@@ -64,6 +64,7 @@ def test_foreign_gateways_do_not_suppress_cold_start(monkeypatch, host_gateways)
     monkeypatch.setattr(gateway_mod, "find_gateway_pids",
                         lambda **_kw: [host_gateways["foreign"], host_gateways["foreign_default"]])
     spawned = []
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: False)  # no task: direct spawn (#173403)
     monkeypatch.setattr(gateway_windows, "_spawn_detached", lambda: spawned.append(4242) or 4242)
     monkeypatch.setattr(gateway_windows, "_wait_for_gateway_ready", lambda *_a, **_kw: [4242])
     monkeypatch.setattr(gateway_windows, "_write_start_attestation", lambda *_a, **_kw: None)

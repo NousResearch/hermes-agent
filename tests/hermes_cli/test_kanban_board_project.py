@@ -227,4 +227,3 @@ def test_gateway_profile_path_resolves_projects_profile_name(fresh_home, tmp_pat
     assert kb.project_board_for_path(
         str(repo), home=profile_home, profile=profile_name,
     ) == "alpha-workspace-board"
-\n

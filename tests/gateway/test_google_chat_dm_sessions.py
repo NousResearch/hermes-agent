@@ -5,8 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.gateway.test_google_chat import _FakeHttpError, _make_chat_envelope
-from tests.gateway.test_google_chat import adapter as adapter
+from tests.gateway.test_google_chat import _FakeHttpError, _make_chat_envelope, adapter
 
 
 @pytest.mark.asyncio

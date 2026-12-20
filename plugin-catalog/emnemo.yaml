@@ -1,26 +1,31 @@
 name: emnemo
 title: emnemo
 repo: https://github.com/toarchkumar/mnemo
-sha: c390fd3abad68a73a91da2264b8be9147bf50031
+sha: 889252384631b05744d256d7ce310e30b7f7b87e
 subdir: integrations/hermes
-version: "0.31.0"
+version: "0.31.1"
 description: >-
   Encrypted, single-file local memory & decision provenance provider with built-in 384-dim CPU
-  embeddings and zero cloud API keys (`mnemo-engine==0.31.0`, Apache-2.0). Exposes `emnemo_recall`,
+  embeddings and zero cloud API keys (`mnemo-engine==0.31.1`, Apache-2.0). Exposes `emnemo_recall`,
   `emnemo_remember`, `emnemo_why`, and `emnemo_forget` tools, profile-scoped capture and recall,
   and live inspection or Obsidian/GitHub Markdown wiki mirroring (`mnemo render --wiki`) while
-  Hermes runs. Disclosure — stores one AES-256-GCM encrypted `.mnemo` brain (plus an optional
-  profile-scoped `0o600` `.key` fallback when `MNEMO_PASSPHRASE`, `MNEMO_KEY`, and OS keychain
-  are unavailable) strictly under `$HERMES_HOME/emnemo/`. Zero cloud LLM API keys, zero background
-  daemon, zero telemetry, zero self-updater, and zero network calls after the one-time
-  SHA-256-verified built-in CPU embedding model download (`Snowflake/snowflake-arctic-embed-xs`).
-  Non-primary contexts (`subagent`, `cron`, `flush`) skip durable writes automatically.
+  Hermes runs. Disclosure — by default stores one AES-256-GCM encrypted `.mnemo` brain (and an
+  optional profile-scoped `0o600` `.key` fallback when `MNEMO_PASSPHRASE`, `MNEMO_KEY`, and OS
+  keychain are unavailable) under `$HERMES_HOME/emnemo/`, or at a user-configured custom `db_path`
+  / `MNEMO_HERMES_DB` (in which case the brain and optional `0o600` `.key` file live at/beside that
+  configured path, still refusing git checkouts by default unless `allow_git_keyfile` is enabled).
+  Profile secrets and config are resolved profile-scoped (`<hermes_home>/.env` and Hermes's
+  scope-aware reader, never falling back to process-wide `os.environ` inside Hermes). Zero cloud
+  LLM API keys, zero background daemon, zero telemetry, zero self-updater, and zero network calls
+  after the one-time SHA-256-verified built-in CPU embedding model download
+  (`Snowflake/snowflake-arctic-embed-xs`). Non-primary contexts (`subagent`, `cron`, `flush`) skip
+  durable writes automatically.
 maintainer: toarchkumar
 tier: community
 category: memory
 requires_hermes: ">=0.19.0"
-docs_url: https://github.com/toarchkumar/mnemo/blob/c390fd3abad68a73a91da2264b8be9147bf50031/integrations/hermes/README.md
-image: https://raw.githubusercontent.com/toarchkumar/mnemo/c390fd3abad68a73a91da2264b8be9147bf50031/docs/img/social-preview.png
+docs_url: https://github.com/toarchkumar/mnemo/blob/889252384631b05744d256d7ce310e30b7f7b87e/integrations/hermes/README.md
+image: https://raw.githubusercontent.com/toarchkumar/mnemo/889252384631b05744d256d7ce310e30b7f7b87e/docs/img/social-preview.png
 readme: true
 platforms: [linux, macos, windows]
 capabilities:

@@ -702,8 +702,9 @@ class TestPageableText:
         assert _pageable_text(json.dumps({"result": valid})).content == valid
 
     @pytest.mark.parametrize("ending", ["", "\n"])
-    def test_xml_root_named_like_metadata_stays_parseable(self, ending):
-        text = ('<?xml version="1.0"?>\n<mcp-result-metadata>\n{part one}\n' + '<entry>example</entry>\n' * 2500
+    @pytest.mark.parametrize("gap", ["\n", "\n\n"])
+    def test_xml_root_named_like_metadata_stays_parseable(self, ending, gap):
+        text = ('<?xml version="1.0"?>' + gap + '<mcp-result-metadata>\n{part one}\n' + '<entry>example</entry>\n' * 2500
                 + '{part two}\n</mcp-result-metadata>' + ending)
         for report in (text, text.replace("{part one}", '{\n "structuredContent": ').replace("{part two}", "}")):
             page = _pageable_text(json.dumps({"result": report}))

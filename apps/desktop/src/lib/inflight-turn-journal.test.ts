@@ -1209,6 +1209,13 @@ describe('mid-turn redirect corrections', () => {
     expect(result.messages).toHaveLength(4)
     expect(result.streamId).toBeNull()
 
+    // A sealed document is no longer a target for post-tool deltas.
+    const link = assistant(sealed.id, 'See [the guide](https://example.org).', { interim: true })
+    const split = [prompt, assistant('intro', 'See [the guide]'), assistantWithTool('end', '(https://example.org).')]
+    const linked = mergeInFlightMessages([prompt, link, steer, closed], split, options)
+    expect(linked.messages[1].parts).toEqual([...link.parts, split[2].parts[0]])
+    expect(mergeInFlightMessages(linked.messages, split, options).messages).toEqual(linked.messages)
+
     for (const unmatched of [
       { ...sealed, id: 'other' },
       { ...sealed, id: 'durable', interim: false },

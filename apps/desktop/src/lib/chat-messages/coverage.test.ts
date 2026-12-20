@@ -125,4 +125,24 @@ describe('withoutCoveredAssistantPrefix', () => {
     expect(withoutCoveredAssistantPrefix(durable, local)).toEqual([assistant([newReasoning], 'live')])
   })
 
+  // The anchor is run-level, not per-row: within an already matched interval,
+  // one shared tool occurrence proves the ordered prefix, so equal prose in a
+  // later row folds against the durable copy the caller renders anyway — even
+  // when the tool after it diverges. That differing tool is the new tail and
+  // survives; without the shared occurrence, nothing folds (guard above).
+  it('folds later equal prose on an earlier shared tool occurrence, keeping the divergent tool', () => {
+    const call = (tool_id: string) => upsertToolPart([], { name: 'terminal', tool_id }, 'complete', 2)[0]
+
+    const durable = [
+      assistant([assistantTextPart('First check'), call('shared')], 'stored-first'),
+      assistant([assistantTextPart('Done.'), call('stored-call')], 'stored-second')
+    ]
+
+    const local = [
+      assistant([assistantTextPart('First check'), call('shared')], 'live-first'),
+      assistant([assistantTextPart('Done.'), call('new-call')], 'live-second')
+    ]
+
+    expect(withoutCoveredAssistantPrefix(durable, local)).toEqual([assistant([call('new-call')], 'live-second')])
+  })
 })

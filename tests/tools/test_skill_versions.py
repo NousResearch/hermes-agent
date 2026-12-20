@@ -217,3 +217,34 @@ def test_snapshot_preserves_writable_mode_and_skips_linked_skill_edit(tmp_path, 
     result = apply_skill_pending({"action": "edit", "name": "demo", "content": content + "Changed\n"})
     assert json.loads(result)["success"], result
     assert list_skill_versions("demo") == previous
+
+
+def test_oversized_flat_approval_remains_editable(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    root = tmp_path / "skills" / "demo"
+    root.mkdir(parents=True)
+    content = "---\nname: demo\ndescription: Example skill\n---\n# Original\n"
+    (root / "SKILL.md").write_text(content)
+    for index in range(3):
+        (root / f"asset{index}").write_bytes(b"x" * 800_000)
+    result = apply_skill_pending({"action": "edit", "name": "demo", "content": content + "Changed\n"})
+    assert json.loads(result)["success"], result
+    assert "Changed" in (root / "SKILL.md").read_text()
+    assert list_skill_versions("demo") == []
+
+
+def test_empty_package_and_foreign_record_are_isolated(tmp_path, monkeypatch):
+    from approval.skill_versions import _history_dir
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    root = tmp_path / "empty"
+    root.mkdir()
+    version = snapshot_skill("empty", root)
+    other = _history_dir("empty-")
+    other.mkdir()
+    filename = version["version_id"] + ".json"
+    (other / filename).write_bytes((_history_dir("empty") / filename).read_bytes())
+    assert list_skill_versions("empty-") == []
+    (root / "extra").write_text("changed")
+    rollback_skill("empty", root, version["version_id"])
+    assert not list(root.iterdir())

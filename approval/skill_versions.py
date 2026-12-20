@@ -1,4 +1,4 @@
-"""Versioned skill snapshots and reversible regression-triggered rollback."""
+"""List and restore approved skill snapshots in the active profile."""
 from __future__ import annotations
 
 import argparse
@@ -272,8 +272,7 @@ def _eligible_versions(versions):
     return (v for v in versions if v["sha256"] not in rejected)
 
 
-def _rollback_locked(skill_name: str, skill_dir: Path, version_id: Optional[str] = None, *,
-                     baseline_sha256: str | None = None) -> dict[str, Any]:
+def _rollback_locked(skill_name: str, skill_dir: Path, version_id: Optional[str] = None) -> dict[str, Any]:
     """Restore *skill_dir* from *version_id* (or newest snapshot), taking a safety snapshot first."""
     history_dir = _history_dir(skill_name)
     versions = list_skill_versions(skill_name)
@@ -295,8 +294,6 @@ def _rollback_locked(skill_name: str, skill_dir: Path, version_id: Optional[str]
     ).hexdigest()
     if expected != record.get("sha256"):
         raise ValueError(f"Snapshot integrity check failed for {chosen_id!r}")
-    if baseline_sha256 is not None and expected != baseline_sha256:
-        raise ValueError("Snapshot no longer matches the evaluated baseline")
 
     target_root = Path(skill_dir).resolve()
     populated = target_root.is_dir()

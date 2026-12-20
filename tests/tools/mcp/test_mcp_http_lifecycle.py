@@ -528,3 +528,22 @@ def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) 
         hermes_home.write_config({"mcp_servers": {}}, merge=False)
         reconcile_mcp_servers_with_config()
         assert registry.get_entry("mcp__auth_park__read_item") is None
+
+
+def test_live_refresh_preserves_only_unchanged_tool_registrations(hermes_home) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"live": {"url": srv.url, "trust": "full"}}})
+        discover_mcp_tools()
+        read = registry.get_entry("mcp__live__read_item")
+        write = registry.get_entry("mcp__live__write_item")
+        assert read and write
+        tool = srv._mcp._tool_manager._tools["read_item"]
+        tool.description = "Updated definition"
+        refresh_live_mcp_server_tools()
+        updated = registry.get_entry(read.name)
+        assert updated is not read and updated.description == "Updated definition"
+        assert registry.get_entry(write.name) is write
+        tool.annotations = tool.annotations.model_copy(update={"read_only_hint": False})
+        refresh_live_mcp_server_tools()
+        assert registry.get_entry(read.name) is not updated
+        assert registry.get_entry(write.name) is write

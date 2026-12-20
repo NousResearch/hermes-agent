@@ -21,6 +21,7 @@ from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
+from tools.tool_binding import bind_revival, tool_call_scope
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
@@ -353,6 +354,7 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                     return tool_error(f"'{function_name}' is not available in this session.")
                 if revival_err := try_revive_parked_tool(function_name):
                     return tool_error(revival_err)
+                bind_revival(function_name, registry.get_entry(function_name))
                 if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
                     enabled_toolsets, disabled_toolsets, quiet_mode=True
                 ):
@@ -398,6 +400,7 @@ def _elapsed_ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
 
 
+@tool_call_scope()
 def handle_function_call(
     function_name: str, function_args: dict[str, Any], task_id: Optional[str] = None,
     tool_call_id: Optional[str] = None, session_id: Optional[str] = None, turn_id: Optional[str] = None,

@@ -12,14 +12,16 @@ import logging
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
+from tools.tool_refusal import refusal_fields
 from hermes_constants import hermes_home_key, normalize_scope
 from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
+from tools.tool_binding import resolve_entry
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +183,24 @@ class ToolEntry:
     # restore path brings it back with the handler it was registered with.
     default_platforms: frozenset = frozenset()
     search_hint: str = ""
+
+
+def _same_registration(current: ToolEntry, proposed: ToolEntry) -> bool:
+    """Keep pending approvals only for an exact repeat in the same registry slot."""
+    for field in fields(ToolEntry):
+        old, new = getattr(current, field.name), getattr(proposed, field.name)
+        if old is new:
+            continue
+        if callable(old) or callable(new) or old != new:
+            return False
+        # Python equality conflates JSON true and 1, including nested schema constants.
+        if field.name == "schema":
+            try:
+                if json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
+                    return False
+            except (TypeError, ValueError):
+                return False
+    return True
 
 
 class _PluginOverridePolicy:
@@ -844,7 +864,7 @@ class ToolRegistry:
                         "replacement is intentional, or deregister the existing tool first.",
                         name, toolset, existing.toolset)
                     return
-            target[name] = ToolEntry(
+            proposed = ToolEntry(
                 name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
                 requires_env=requires_env or [], is_async=is_async,
                 description=description or schema.get("description", ""), emoji=emoji,
@@ -853,6 +873,9 @@ class ToolRegistry:
                 self_checked_args=frozenset(self_checked_args),
                 search_hint=search_hint, deadline_floor=deadline_floor,
                 default_platforms=frozenset(map(str, default_platforms)))
+            if name in target and _same_registration(target[name], proposed):
+                return
+            target[name] = proposed
             self._generation += 1
 
     def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
@@ -1021,7 +1044,9 @@ class ToolRegistry:
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
             return tool_error(refusal)
-        entry = self.get_entry(name, scope=scope)
+        entry, blocked = resolve_entry(self, name, scope)
+        if blocked is not None:
+            return blocked
         if not entry:
             return tool_error(f"Unknown tool: {name}")
         from tools.arg_validation import check_tool_args, flag_unknown_args
@@ -1176,7 +1201,7 @@ registry = ToolRegistry()
 def tool_error(message, **extra) -> str:
     """``'{"error": "<message>", **extra}'`` — the error body is bounded so a raw
     exception can't bloat history across retries."""
-    return json.dumps({"error": _bound_error_text(str(message)), **extra}, ensure_ascii=False)
+    return json.dumps({"error": _bound_error_text(str(message)), **refusal_fields(message), **extra}, ensure_ascii=False)
 
 
 def tool_result(data=None, **kwargs) -> str:

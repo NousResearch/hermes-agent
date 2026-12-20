@@ -45,6 +45,7 @@ from agent.inline_tool_executors import (
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
+from tools.tool_refusal import refusal_fields
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
@@ -56,6 +57,7 @@ from agent.tool_dispatch_helpers import (
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
+from tools.tool_binding import tool_call_scope
 from tools.context import propagate_context_to_thread
 from tools.results import (
     result_environment,
@@ -486,11 +488,6 @@ class _ConcurrentToolAuthorizationGate:
     of the human wait (``approval.gate.human_wait_seconds``), NOT as gate residency —
     residency-based exclusion let a wedged plugin keep the deadline from ever firing.
 
-    Serialization keeps concurrent approval prompts from interleaving on the user's screen. The acquire is
-    BOUNDED: a worker wedged inside the gate (a hanging ``pre_tool_call`` plugin, or an approval round-trip
-    to a client that went away) must not park every other worker forever. On expiry the worker runs its
-    prompt unserialized — worst case is interleaved prompts, strictly better than permanent starvation (same
-    tradeoff as the start-order gate, #79705).
     Gate residency is arbitrary code — using it as the exclusion signal let a wedged plugin grow the
     exclusion 1:1 with wall clock, keeping the batch deadline's ``remaining`` constant so it never fired and
     the turn hung forever (#79719). A wedged plugin now contributes nothing to the exclusion and the batch
@@ -655,6 +652,7 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         return None, ref.args
 
 
+@tool_call_scope()
 def _dispatch_authorized_once(
     agent, state: _ManagedToolResult, ref: _ToolCallRef, *,
     execute, scope_block: str | None, display_index: int | None, begin_execution,
@@ -689,7 +687,7 @@ def _dispatch_authorized_once(
         resolve = lambda: _pre_tool_block(agent, ref)
         block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
-    block_body = None if block_message is None else {"error": block_message}
+    block_body = None if block_message is None else {"error": block_message, **refusal_fields(block_message)}
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an

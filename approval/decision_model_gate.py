@@ -8,6 +8,7 @@ is unchanged. Nothing here raises into the gate.
 from __future__ import annotations
 
 import logging
+import re
 
 from agent.redact import redact_sensitive_text
 from approval import context as approval_context
@@ -82,6 +83,102 @@ def _statement_texts(command: str) -> list[str]:
     return [text.strip() for text in statements if text.strip()]
 
 
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Shell reserved words and grouping characters delimit simple commands like a statement separator.
+_RESERVED_WORDS = frozenset({
+    "if", "then", "elif", "else", "fi", "while", "until", "for", "do", "done", "in", "!",
+    "{", "}", "(", ")", ";;"})
+# Wrappers whose first non-option word runs the real command.
+_WRAPPERS = frozenset({
+    "env", "sudo", "time", "nohup", "exec", "command", "builtin", "nice", "ionice", "xargs",
+    "/usr/bin/time"})
+
+
+def _split_quote_aware(text: str, separators: tuple[str, ...]) -> list[str]:
+    """Split *text* on unquoted separators (longest first), keeping quotes in their parts."""
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i, n = 0, len(text)
+    seps = sorted(separators, key=len, reverse=True)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if quote == '"' and ch == "\\" and i + 1 < n:
+                buf.append(text[i:i + 2])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(text[i:i + 2])
+            i += 2
+            continue
+        for sep in seps:
+            if text.startswith(sep, i):
+                parts.append("".join(buf))
+                buf = []
+                i += len(sep)
+                break
+        else:
+            buf.append(ch)
+            i += 1
+    parts.append("".join(buf))
+    return parts
+
+
+def _pipeline_stages(statement: str) -> list[str]:
+    """The quote-aware pipeline stages of one statement, split on unquoted ``|`` / ``|&``."""
+    return [stage.strip() for stage in _split_quote_aware(statement, ("|&", "|")) if stage.strip()]
+
+
+def _stage_words(stage: str) -> list[str]:
+    """Quote-aware words of one pipeline stage; grouping parens separate words like spaces."""
+    return [word for word in _split_quote_aware(stage, (" ", "\t", "\r", "\n", "(", ")")) if word]
+
+
+def _strip_quotes(word: str) -> str:
+    if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
+        return word[1:-1]
+    return word
+
+
+def _expansion_in_command_position(command: str) -> bool:
+    """True when a ``$`` expansion stands where the command word of a simple command would be.
+
+    ``C=curl; $C … | sh`` and ``X=rm -rf; $X victim`` hide the command word behind a variable: the
+    detector needs the literal verb, so the class behind the expansion is invisible to this scan.
+    After leading assignments and reserved words, a first word that starts with ``$`` is such a
+    case. A stage that starts with a wrapper (``sudo``, ``env``, ``time``, ``xargs`` and the like)
+    takes options, option arguments and assignments before the real command word, and this scan
+    cannot tell an option argument from the command word (``sudo -u root $X``), so any expansion
+    word in a wrapper's stage counts. An expansion after a literal command word is an argument
+    (``rm -rf $BUILD``) and changes nothing.
+    """
+    for statement in _statement_texts(command):
+        for stage in _pipeline_stages(statement):
+            words = [_strip_quotes(word) for word in _stage_words(stage)]
+            while words and (words[0] in _RESERVED_WORDS or _ASSIGNMENT_RE.match(words[0])):
+                words.pop(0)
+            if not words:
+                continue
+            if words[0] in _WRAPPERS:
+                if any(word.startswith("$") for word in words):
+                    return True
+                continue
+            if words[0].startswith("$"):
+                return True
+    return False
+
+
 _SCAN_SENTINEL_DESCRIPTIONS = frozenset({
     _patterns._PARSER_LIMIT_DESCRIPTION, _patterns._SCAN_INCOMPLETE_DESCRIPTION})
 
@@ -149,6 +246,11 @@ def dangerous_class_scan(command: str) -> tuple[set[str], bool]:
         # class inside the substitution would be hidden from an auto-pass test keyed on the outer
         # class. A process substitution (``<(…)`` / ``>(…)``) runs a command the same way. Never
         # call such a scan complete, so no class listing can wave it through.
+        complete = False
+    if _expansion_in_command_position(text):
+        # ``C=curl; $C …`` hides the command word behind a variable: the detector needs the
+        # literal verb, so the class behind the expansion is invisible to this scan. Never call
+        # such a scan complete, so no class listing can wave it through.
         complete = False
     return keys, complete
 

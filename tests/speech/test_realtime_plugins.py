@@ -141,3 +141,46 @@ async def test_bundled_provider_duplex_and_cleanup(install):
     assert {tool["name"] for tool in update["session"]["tools"]} == {
         "ask_hermes", "steer_hermes", "cancel_hermes",
     }
+
+
+@pytest.mark.asyncio
+async def test_hangup_during_setup_releases_the_provider(install, monkeypatch):
+    """The user hung up while the server was silent. Do not hold a call until the setup timeout."""
+    from contextlib import asynccontextmanager
+
+    from speech.voice.plugin_stream import run_call
+
+    install(8765)
+    opened, closed = asyncio.Event(), asyncio.Event()
+    incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+
+    class Silent:
+        async def send(self, update):
+            opened.set()
+
+        async def recv(self):
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def open_session():
+        owner = asyncio.current_task()
+        try:
+            yield Silent()
+        finally:
+            assert asyncio.current_task() is owner
+            closed.set()
+
+    async def read():
+        frame = await incoming.get()
+        if frame is None:
+            raise ConnectionResetError
+        return frame
+
+    monkeypatch.setattr(provider_for(MODE), "open_session", open_session)
+    await incoming.put(json.dumps({"engine": MODE}))
+    call = asyncio.create_task(run_call(read, outgoing.put))
+    await asyncio.wait_for(opened.wait(), 3)
+    await incoming.put(None)
+    with pytest.raises(ConnectionResetError):
+        await asyncio.wait_for(call, 1)
+    assert closed.is_set() and outgoing.empty()

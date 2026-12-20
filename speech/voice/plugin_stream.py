@@ -58,12 +58,12 @@ def _prepare(hello: dict[str, Any]) -> tuple[RealtimeVoiceProvider, str]:
     return provider, json.dumps({"type": "session.update", "session": session})
 
 
-async def _upstream(read: _Read, session: RealtimeVoiceSession) -> None:
+async def _upstream(read: _Read, ready: asyncio.Future[RealtimeVoiceSession]) -> None:
     while True:
         frame = await read()
-        if _parse(frame).get("type") not in _CLIENT_EVENTS:
+        if not ready.done() or _parse(frame).get("type") not in _CLIENT_EVENTS:
             raise ValueError("Unsupported client event")
-        await session.send(frame)
+        await ready.result().send(frame)
 
 
 async def _downstream(session: RealtimeVoiceSession, write: _Write) -> None:
@@ -86,30 +86,42 @@ async def _downstream(session: RealtimeVoiceSession, write: _Write) -> None:
             await write(frame)
 
 
+async def _open(hello: dict[str, Any], stack: AsyncExitStack) -> RealtimeVoiceSession:
+    provider, update = await asyncio.to_thread(_prepare, hello)
+    session = await stack.enter_async_context(provider.open_session())
+    await session.send(update)
+    reply = _parse(await session.recv())
+    if reply.get("type") == "session.created":
+        reply = _parse(await session.recv())
+    if reply.get("type") != "session.updated":
+        raise ValueError("Voice setup failed")
+    return session
+
+
 async def run_call(read: _Read, write: _Write) -> None:
-    """Both pumps have backpressure. Either end closing also stops the other and exits the provider."""
-    async with AsyncExitStack() as stack:
-        async with asyncio.timeout(12):
-            hello = _parse(await read())
-            provider, update = await asyncio.to_thread(_prepare, hello)
-            session = await stack.enter_async_context(provider.open_session())
-            await session.send(update)
-            reply = _parse(await session.recv())
-            if reply.get("type") == "session.created":
-                reply = _parse(await session.recv())
-            if reply.get("type") != "session.updated":
-                raise ValueError("Voice setup failed")
-            # Never forward an echo of the session instructions or provider configuration.
-            await write('{"type":"session.updated"}')
-        tasks = {
-            asyncio.create_task(_upstream(read, session)),
-            asyncio.create_task(_downstream(session, write)),
-        }
-        try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+    """Watch for hangup even during setup. Either end closing also stops the other."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 12
+    async with asyncio.timeout_at(deadline):
+        hello = _parse(await read())
+    ready: asyncio.Future[RealtimeVoiceSession] = loop.create_future()
+
+    async def serve() -> None:
+        # Enter and exit a plugin's context on the same task, even on cancellation.
+        async with AsyncExitStack() as stack:
+            async with asyncio.timeout_at(deadline):
+                session = await _open(hello, stack)
+                ready.set_result(session)
+                # Never forward an echo of the session instructions or provider configuration.
+                await write('{"type":"session.updated"}')
+            await _downstream(session, write)
+
+    tasks = {asyncio.create_task(_upstream(read, ready)), asyncio.create_task(serve())}
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

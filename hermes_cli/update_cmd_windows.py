@@ -1131,6 +1131,8 @@ def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
     if not running_pids:
         return _cold_start_pause_token(adopted, claims)
     unmapped_pids = [pid for pid in running_pids if pid not in profile_processes and pid not in service_gateway_pids]
+    from hermes_cli.gateway_windows_unelevated import remember_kept_elevation
+    remember_kept_elevation(running_pids)  # each gateway's chosen elevation, read while it still runs
     from gateway.status import get_process_start_time
     from hermes_cli.update_fleet_scope import gateway_pid_home
     born = {int(pid): get_process_start_time(int(pid)) for pid in running_pids}  # the processes discovered

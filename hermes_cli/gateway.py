@@ -5264,6 +5264,8 @@ def _cmd_restart(args):
         return
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):
         return
+    from hermes_cli.gateway_windows_unelevated import decide_cli_restart
+    decide_cli_restart(args)  # Windows: the replacement keeps only the replaced gateway's chosen elevation
     if restart_all:
         _restart_all(system, getattr(args, "detach", False))
         return
@@ -5276,16 +5278,13 @@ def _cmd_restart(args):
     except Exception as exc:
         logger.debug("orphan reap before gateway restart failed: %s", exc)
 
-    # The Windows restart path handles both registered installs and detached restarts; its keep_elevation
-    # counts only with no live gateway (/restart's), a live one decides (restart_keeps_elevation).
+    # The Windows restart path handles both registered installs and detached restarts.
     kind = _installed_service_kind_for(is_windows)
     service_configured = kind is not None and (kind != "windows" or _gw_windows().is_installed())
     if kind is not None:
         swallow = (RuntimeError, OSError) if kind == "windows" else ()
-        from hermes_cli.gateway_windows_unelevated import caller_chose_elevation, keeping_elevation
         try:
-            with keeping_elevation(getattr(args, "keep_elevation", False) or caller_chose_elevation()):
-                _service_call(kind, "restart", system)
+            _service_call(kind, "restart", system)
             return
         except (subprocess.CalledProcessError, *swallow):
             pass

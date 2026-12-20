@@ -423,7 +423,8 @@ def _bypass_honoured(approval_mode: str) -> bool:
     """yolo or ``approvals.mode: off`` approves without asking, except in a preapproved-only chat: a bypass
     turned on after it (``/yolo``, a restored ``--yolo`` launch, ``off`` written from another chat) must not
     silently lift a restriction the chat still reports as on."""
-    if preapproved.is_active(get_current_session_key(default="")):
+    # Same key the gate below asks under (and the CLI's ``default`` chat enables under).
+    if preapproved.is_active(get_current_session_key()):
         return False
     return _yolo_active() or approval_mode == "off"
 

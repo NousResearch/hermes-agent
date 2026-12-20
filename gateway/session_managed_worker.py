@@ -1045,7 +1045,9 @@ async def _pump(authority, ref, row, worker, process, scope):
                 raise AuthorityRefusal('invalid_worker_result') from exc
             live = authority.sessions[ref.session_id]
             # What the child skipped joins this chat's report, which /approvals reads here.
-            preapproved.absorb(live.route, accepted.pop('preapproved_skipped', None))
+            skipped_report = accepted.pop('preapproved_skipped', None)
+            if route := getattr(live, 'route', None):
+                preapproved.absorb(route, skipped_report)
             live.controls.snapshot(ref.session_id, None)
             await asyncio.to_thread(worker.send, {'type': 'finish'})
             continue

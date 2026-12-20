@@ -122,6 +122,26 @@ def transfer(old_key: str, new_key: str) -> None:
         _record(new_key, _skipped.pop(old_key, []), _total.pop(old_key, 0))
 
 
+def held(session_key: str) -> Skipped | None:
+    """The chat's report while the mode is on; None when off. Pair with :func:`resume` across a boundary
+    that clears session state but continues the same conversation (gateway ``/branch``)."""
+    with _lock:
+        if session_key not in _active:
+            return None
+        return Skipped(tuple(_skipped.get(session_key, [])), _total.get(session_key, 0))
+
+
+def resume(session_key: str, report: Skipped | None) -> None:
+    """Re-arm the mode under *session_key* with *report* (from :func:`held`); no-op for None."""
+    if report is None or not session_key:
+        return
+    with _lock:
+        _active.add(session_key)
+        _skipped[session_key] = []
+        _total[session_key] = 0
+        _record(session_key, [dict(i) for i in report.items], report.total)
+
+
 def export(session_key: str) -> str | None:
     """A managed worker's skipped items as one bounded JSON string for its result frame; None when the
     mode is off. Oldest items are dropped to fit; the total still counts them."""

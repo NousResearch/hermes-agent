@@ -230,3 +230,47 @@ def test_managed_worker_inherits_the_mode_and_returns_what_it_skipped():
                 pass
     finally:
         preapproved.disable(route)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text, thread", [("/branch --here side quest", False), ("/branch side quest", True)])
+async def test_gateway_branch_keeps_preapproved_only_and_new_ends_it(tmp_path, text, thread):
+    """A gateway ``/branch`` continues the conversation (in place or in a sibling thread), so the chat stays
+    preapproved-only with its report; ``/new`` starts a fresh one and ends the mode."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource, SessionStore
+    from tests.fixtures.storage_seed import seed_messages
+    from tests.gateway.test_branch_thread_command import _runner, _ThreadAdapter
+
+    store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    source = SessionSource(platform=Platform.DISCORD, chat_id="123", chat_type="group", user_id="u1",
+                           user_name="ann", scope_id="g9")
+    entry = store.get_or_create_session(source)
+    seed_messages(store.persistence, entry.session_id, {"role": "user", "content": "hello"},
+                  {"role": "assistant", "content": "world"})
+    runner = _runner(store, _ThreadAdapter())
+    key = runner._session_key_for_source(source)
+    thread_key = runner._session_key_for_source(SessionSource(
+        platform=Platform.DISCORD, chat_id="777000", chat_type="thread", thread_id="777000",
+        parent_chat_id="123", user_id="u1", scope_id="g9"))
+    dest = thread_key if thread else key
+    try:
+        preapproved.enable(key)
+        preapproved.refuse(key, kind="command", target="git push --force origin main")
+
+        await runner._handle_branch_command(MessageEvent(text=text, source=source))
+
+        assert preapproved.is_active(dest)
+        assert preapproved.skipped(dest).total == 1
+        assert preapproved.refuse(dest, kind="command", target="rm -rf build") is not None
+        # A sibling thread leaves the origin chat as it was.
+        assert preapproved.is_active(key)
+
+        runner._clear_conversation_scope(dest, reason="session_reset")
+        assert not preapproved.is_active(dest)
+        assert preapproved.skipped(dest).total == 0
+    finally:
+        preapproved.disable(key)
+        preapproved.disable(thread_key)
+        store.close_all_db_handles()

@@ -509,7 +509,9 @@ def execute(frame, channel, controls_in=None):
     from run_agent import AIAgent
     from approval.gate import register_gateway_notify, unregister_gateway_notify
     from approval.context import set_current_session_key
-    set_current_session_key(frame['route'])
+    # Bound before the attachment rebinding below widens ``frame``'s inferred value type.
+    route: str = frame['route']
+    set_current_session_key(route)
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
@@ -566,7 +568,7 @@ def execute(frame, channel, controls_in=None):
                       **run_worker_turns(agent, frame, history)}
             # A preapproved-only chat's skips happened in this process; the owner keeps the chat's report.
             from approval.preapproved import export as export_preapproved_skipped
-            if (skipped_report := export_preapproved_skipped(frame['route'])) is not None:
+            if (skipped_report := export_preapproved_skipped(route)) is not None:
                 result['preapproved_skipped'] = skipped_report
             turn_done.set()
             result['_turn_input_tokens'] = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])

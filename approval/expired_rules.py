@@ -114,10 +114,33 @@ def _take(session_key: str, request_id: str) -> tuple[str, dict | None]:
         record = (_expired.get(session_key) or {}).get(request_id)
         if record is None:
             return "unknown", None
+        if record["state"] == "saved":
+            return "already_saved", record
         if record["state"] != "expired":
             return "already_saved", None
         record["state"] = "saving"
         return "ok", record
+
+
+def _reclaim(record: dict) -> bool:
+    """Claim a saved record again for a re-save (its rule is gone from the allowlist)."""
+    with _lock:
+        if record["state"] != "saved":
+            return False
+        record["state"] = "saving"
+        return True
+
+
+def _still_covered(record: dict) -> bool:
+    """Whether the profile that asked still allows every key this record saved. A deleted profile
+    counts as covered: there is nothing left to save into."""
+    from approval import gate
+
+    home = record["home_override"]
+    if home and named_profile_is_deleted(home):
+        return True
+    with bind_profile_scope(home, hydrate_secrets=False) if home else nullcontext():
+        return gate.permanently_covers(list(record["proposal"]["pattern_keys"]))
 
 
 def _release(record: dict, state: str) -> None:
@@ -130,8 +153,8 @@ def _authority_permits(record: dict, actor_id, admin_ids, extra) -> bool:
 
     A request that never offered ``always`` cannot gain it by expiring. An identified *actor_id*
     must pass the request's own authority as an ``approve`` answer. With no identity (a local
-    client), a request whose policy (then or now) limits answers to listed approvers is refused:
-    nothing here can show the caller is one."""
+    client), a request whose policy (then or now) sets ``approvers_only`` or narrows ``approvers``
+    (a list without ``"*"``) is refused: nothing here can show the caller is one."""
     from approval import context as approval_context
 
     if not record["allow_permanent"]:
@@ -140,8 +163,13 @@ def _authority_permits(record: dict, actor_id, admin_ids, extra) -> bool:
     if actor_id is not None:
         from gateway.approval_actor import may_answer
         return may_answer(authority, actor_id, admin_ids, extra, ("approve",))
-    return not (authority.get("approvers_only") is True
-                or approval_context._get_approval_config().get("approvers_only") is True)
+    from gateway.slash_access import _coerce_id_list
+    cfg = approval_context._get_approval_config()
+    if authority.get("approvers_only") is True or cfg.get("approvers_only") is True:
+        return False
+    # A narrowed list (``[]`` or ids, no ``"*"``) names who may answer; an unidentified caller is none of them.
+    return not any(approvers is not None and "*" not in _coerce_id_list(approvers)
+                   for approvers in (authority.get("approvers"), cfg.get("approvers")))
 
 
 def save_rule(session_key: str, request_id: str, *, actor_id=None, admin_ids=(), extra=None) -> dict:
@@ -149,7 +177,7 @@ def save_rule(session_key: str, request_id: str, *, actor_id=None, admin_ids=(),
 
     ``status``: ``saved`` | ``already_covered`` (the profile already allows every key) |
     ``pending`` (still waiting: answer the prompt instead) | ``unknown`` (no such expired request in
-    this session, or too old) | ``already_saved`` | ``not_allowed`` (current policy or the request's
+    this session, or too old) | ``already_saved`` (the rule it saved still applies) | ``not_allowed`` (current policy or the request's
     authority no longer permits remembering it) | ``profile_gone`` (the profile that asked was
     deleted) | ``not_saved`` (the config write failed or is refused; nothing changed, retry later).
     *actor_id* / *admin_ids* / *extra* identify the caller as for ``gateway.approval_actor.may_answer``."""
@@ -158,7 +186,12 @@ def save_rule(session_key: str, request_id: str, *, actor_id=None, admin_ids=(),
     if gate.has_pending_request(session_key, request_id):
         return {"status": "pending"}
     status, record = _take(session_key, request_id or "")
-    if record is None:
+    if status == "already_saved" and record is not None:
+        # A spent record whose rule another write lost (or the operator removed) is saveable again,
+        # so ``already_saved`` never reports a rule the next check would not find.
+        if _still_covered(record) or not _reclaim(record):
+            return {"status": "already_saved"}
+    elif record is None:
         return {"status": status}
     # Released on every exit, an exception included, so a failure never strands the record as spent.
     final = "expired"

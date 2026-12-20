@@ -54,6 +54,9 @@ _YOLO_MODE_FROZEN: bool = is_truthy_value(os.getenv("HERMES_YOLO_MODE", ""))
 # --- Per-session approval state (thread-safe) -----------------------------------------------------------------------
 
 _lock = threading.RLock()  # re-entrant: a card settle checks and resolves under one hold
+# Serializes every ``command_allowlist`` read-modify-write (load, merge, save, baseline) across sessions,
+# so one save's stale read cannot drop another's grant. Taken before ``_lock``, never while holding it.
+_allowlist_write_lock = threading.RLock()
 _session_approved: dict[str | tuple[str, str], set] = {}
 _session_yolo: set[str] = set()
 # Session keys whose launch YOLO (`hermes chat --yolo` session policy) was already seeded by
@@ -532,9 +535,10 @@ def save_permanent_grants(pattern_keys: list[str]) -> bool:
     """Write *pattern_keys* to the active profile's ``command_allowlist`` and only then let them
     govern. False (nothing activated) when the write failed or a managed install refuses config
     writes, so a caller never reports a rule saved that the next check would not find on disk."""
-    with _lock:
-        grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
-    return save_permanent_allowlist(grants | set(pattern_keys))
+    with _allowlist_write_lock:
+        with _lock:
+            grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
+        return save_permanent_allowlist(grants | set(pattern_keys))
 
 
 def load_permanent(patterns: set):
@@ -556,9 +560,10 @@ def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
             # Pass only this process's grants, taken against the baseline of the same snapshot. A
             # check that syncs a hand removal before the save runs advances the baseline, so a
             # removed entry left in a full snapshot would pass for a new grant and be written back.
-            with _lock:
-                grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
-            save_permanent_allowlist(grants)
+            with _allowlist_write_lock:
+                with _lock:
+                    grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
+                save_permanent_allowlist(grants)
 
 
 # --- Config persistence for permanent allowlist ---------------------------------------------------------------------
@@ -637,18 +642,19 @@ def save_permanent_allowlist(patterns: set) -> bool:
         if is_managed():
             # save_config would refuse silently; report it rather than advance the baseline.
             return False
-        config = load_config()
-        on_disk = set(config.get("command_allowlist", []) or [])
-        with _lock:
-            key = _baseline_key()
-            baseline = _permanent_baseline_by_home.get(key, set())
-            merged = on_disk | (set(patterns) - baseline)
-            config["command_allowlist"] = sorted(merged)
-            save_config(config)
-            _permanent_baseline_by_home[key] = set(merged)
-            governing = _permanent_set()
-            governing.clear()
-            governing.update(merged)
+        with _allowlist_write_lock:
+            config = load_config()
+            on_disk = set(config.get("command_allowlist", []) or [])
+            with _lock:
+                key = _baseline_key()
+                baseline = _permanent_baseline_by_home.get(key, set())
+                merged = on_disk | (set(patterns) - baseline)
+                config["command_allowlist"] = sorted(merged)
+                save_config(config)
+                _permanent_baseline_by_home[key] = set(merged)
+                governing = _permanent_set()
+                governing.clear()
+                governing.update(merged)
     except Exception as e:
         logger.warning("Could not save allowlist: %s", e)
         return False

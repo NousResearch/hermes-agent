@@ -181,3 +181,139 @@ def test_save_needs_the_authority_always_needed(gateway_session, monkeypatch):
     assert not _keys_active(["recursive delete"])
     # A refusal leaves the record for the person who may save it.
     assert expired_rules.save_rule(SESSION_KEY, "approvers-only", actor_id="alice")["status"] == "saved"
+
+
+@pytest.mark.parametrize("where", ["recorded", "current"])
+@pytest.mark.parametrize("approvers", [["u1"], []])
+def test_unidentified_save_refused_under_a_narrowed_approvers_list(gateway_session, monkeypatch, where, approvers):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    if where == "current":
+        monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual", "approvers": approvers})
+        _record(SESSION_KEY, "narrowed", authority={"approvers": ["*"]})
+    else:
+        _record(SESSION_KEY, "narrowed", authority={"approvers": approvers})
+    assert expired_rules.save_rule(SESSION_KEY, "narrowed", actor_id=None) == {"status": "not_allowed"}
+    assert not _keys_active(["recursive delete"])
+
+
+def test_unidentified_save_allowed_under_the_wildcard_default(gateway_session, monkeypatch):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "anyone", authority={"approvers": ["*"]})
+    assert expired_rules.save_rule(SESSION_KEY, "anyone")["status"] == "saved"
+
+
+def test_pending_request_is_answered_not_saved(gateway_session):
+    prompts, seen = [], threading.Event()
+
+    def notify(data):
+        prompts.append(data)
+        seen.set()
+    gate.register_gateway_notify(SESSION_KEY, notify)
+    worker = threading.Thread(target=gate.check_all_command_guards, args=("rm -rf build/", "local"))
+    worker.start()
+    try:
+        assert seen.wait(5)
+        assert expired_rules.save_rule(SESSION_KEY, prompts[0]["request_id"]) == {"status": "pending"}
+    finally:
+        gate.resolve_gateway_approval(SESSION_KEY, "deny")
+        worker.join(5)
+    assert not _keys_active(prompts[0]["pattern_keys"])
+
+
+def test_deleted_profile_is_reported_and_nothing_saved(gateway_session, monkeypatch):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    monkeypatch.setattr(expired_rules, "_home_override", lambda: "/nonexistent/profiles/gone")
+    _record(SESSION_KEY, "gone")
+    monkeypatch.setattr(expired_rules, "named_profile_is_deleted", lambda home: home == "/nonexistent/profiles/gone")
+    assert expired_rules.save_rule(SESSION_KEY, "gone") == {"status": "profile_gone"}
+    assert not _keys_active(["recursive delete"])
+
+
+def test_rule_the_profile_already_allows_is_already_covered(gateway_session, monkeypatch):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    assert gate.save_permanent_grants(["recursive delete"])
+    _record(SESSION_KEY, "covered")
+    assert expired_rules.save_rule(SESSION_KEY, "covered") == {"status": "already_covered",
+                                                              "pattern_keys": ["recursive delete"]}
+
+
+def test_save_under_another_home_is_refused(gateway_session, monkeypatch):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "elsewhere")
+    expired_rules._expired[SESSION_KEY]["elsewhere"]["home_key"] = "some-other-home"
+    assert expired_rules.save_rule(SESSION_KEY, "elsewhere") == {"status": "not_allowed"}
+    assert not _keys_active(["recursive delete"])
+
+
+def test_record_bounds_fields_and_session_end(gateway_session, monkeypatch):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    for missing in ("request_id", "rule_proposal"):
+        data = {"request_id": "r", "allow_permanent": True, "rule_proposal": {"pattern_keys": ["recursive delete"]}}
+        del data[missing]
+        expired_rules.record_expired(SESSION_KEY, data)
+    expired_rules.record_expired("", {"request_id": "r", "rule_proposal": {"pattern_keys": ["recursive delete"]}})
+    assert not expired_rules._expired
+
+    for n in range(expired_rules._PER_SESSION + 2):
+        _record(SESSION_KEY, f"r{n}")
+    assert expired_rules.save_rule(SESSION_KEY, "r0") == {"status": "unknown"}
+    assert expired_rules.save_rule(SESSION_KEY, "r1") == {"status": "unknown"}
+    assert next(iter(expired_rules._expired[SESSION_KEY])) == "r2"
+
+    gate.clear_session(SESSION_KEY)
+    assert expired_rules.save_rule(SESSION_KEY, f"r{expired_rules._PER_SESSION + 1}") == {"status": "unknown"}
+
+
+def test_concurrent_saves_from_two_sessions_keep_both_rules(gateway_session, monkeypatch):
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    cfg = config.load_config()
+    cfg["command_allowlist"] = ["test"]
+    config.save_config(cfg)
+    gate.load_permanent_allowlist()
+    key_a, key_b = sorted(expired_rules._known_keys() - {"recursive delete"})[:2]
+    for session, key in (("chat-a", key_a), ("chat-b", key_b)):
+        expired_rules.record_expired(session, {"request_id": "r", "allow_permanent": True, "rule_proposal": {
+            "kind": "command_patterns", "scope": "profile", "pattern_keys": [key]}})
+
+    # Save A pauses after reading the config; save B runs meanwhile.
+    real_load, a_read, release = config.load_config, threading.Event(), threading.Event()
+
+    def load_config(*args, **kwargs):
+        loaded = real_load(*args, **kwargs)
+        if threading.current_thread().name == "save-a":
+            a_read.set()
+            release.wait(5)
+        return loaded
+    monkeypatch.setattr(config, "load_config", load_config)
+    results = {}
+    save_a = threading.Thread(name="save-a", target=lambda: results.update(a=expired_rules.save_rule("chat-a", "r")))
+    save_b = threading.Thread(target=lambda: results.update(b=expired_rules.save_rule("chat-b", "r")))
+    save_a.start()
+    assert a_read.wait(5)
+    save_b.start()
+    save_b.join(0.3)
+    release.set()
+    save_a.join(5)
+    save_b.join(5)
+    monkeypatch.setattr(config, "load_config", real_load)
+
+    assert results["a"]["status"] == results["b"]["status"] == "saved"
+    assert {"test", key_a, key_b} <= _saved_rules()
+    assert gate.permanently_covers([key_a, key_b])
+    assert expired_rules.save_rule("chat-b", "r") == {"status": "already_saved"}
+
+
+def test_already_saved_rule_that_left_the_allowlist_is_saved_again(gateway_session, monkeypatch):
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "lost")
+    assert expired_rules.save_rule(SESSION_KEY, "lost")["status"] == "saved"
+    cfg = config.load_config()
+    cfg["command_allowlist"] = [k for k in cfg.get("command_allowlist") or [] if k != "recursive delete"]
+    config.save_config(cfg)
+    assert not _keys_active(["recursive delete"])
+
+    assert expired_rules.save_rule(SESSION_KEY, "lost")["status"] == "saved"
+    assert _keys_active(["recursive delete"]) and "recursive delete" in _saved_rules()
+    assert expired_rules.save_rule(SESSION_KEY, "lost") == {"status": "already_saved"}

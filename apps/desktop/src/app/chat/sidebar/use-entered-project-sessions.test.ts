@@ -7,6 +7,7 @@ import { fetchProjectSessions } from '@/store/projects'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
+  removedFromProjectSnapshot,
   sessionRemovalIntersected,
   takeSessionRemovalOwners,
   tombstoneSessions,
@@ -143,7 +144,20 @@ it('keeps an archived chat out while the entered project waits for its refreshed
     expect(sessionRemovalIntersected(beforeArchive, 'archived-chat')).toBe(true)
     rerender({ tree: [node('p', 1)] })
     expect(visibleIds()).toEqual(['kept-chat'])
-    act(() => untombstoneSessions(['archived-chat']))
+
+    // A second archive and Undo of the same id belong only to beta. Neither
+    // should change the held alpha page or invalidate a newer alpha fetch.
+    const afterAlpha = captureSessionTombstoneGenerations()
+    const alphaRow = { id: 'archived-chat', profile: 'alpha', connection_id: 'studio' }
+    const beta = { ...owner, profile: 'beta' }
+    act(() => tombstoneSessions(['archived-chat'], beta))
+    takeSessionRemovalOwners(['archived-chat'])
+    act(() => $removedSessionIds.set(new Set()))
+    expect(visibleIds()).toEqual(['kept-chat'])
+    expect(removedFromProjectSnapshot(alphaRow, afterAlpha, $removedSessionIds.get())).toBe(false)
+    act(() => untombstoneSessions(['archived-chat'], beta))
+    expect(visibleIds()).toEqual(['kept-chat'])
+    act(() => untombstoneSessions(['archived-chat'], owner))
     expect(visibleIds()).toEqual(['kept-chat', 'archived-chat'])
   } finally {
     await act(async () => refresh.resolve(hydrated(['kept-chat'])))

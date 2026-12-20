@@ -377,7 +377,7 @@ def test_agent_follows_mains_session_id_switch(make_agent):
     agent.connection.state("local-other").info = {"model": "other-model"}
     agent.session_id = "local-other"
     assert agent.session_id == "local-other"
-    assert ("session.resume", {"session_id": "local-other"}) in client.calls
+    assert ("session.resume", {"session_id": "local-other", "omit_messages": True}) in client.calls
     agent.connection.state("local-other").apply_usage({"api_calls": 3, "input_tokens": 9})
     assert agent.session_api_calls == 3
 
@@ -1129,7 +1129,9 @@ def test_a_session_switch_drops_the_previous_sessions_figures(make_agent):
             return {"api_calls": 3, "input_tokens": 9}
         return await original(method, _timeout=_timeout, **params)
     client.rpc = rpc
-    agent.connection.state("local-other").messages = [{"role": "user", "content": "earlier"}]  # resumed
+    agent.connection.state("local-other").adopt_snapshot(
+        {"messages": [], "messages_omitted": True, "message_count": 1}
+    )
     agent.session_id = "local-other"
     agent.reset_session_state()
     assert (agent.session_api_calls, agent.session_input_tokens, agent.session_output_tokens) == (3, 9, 0)

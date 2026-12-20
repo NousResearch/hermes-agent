@@ -1768,7 +1768,7 @@ def terminal_tool(
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
             guard_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
-            stand_in = SimpleNamespace(cwd=plan.cwd, host_cwd=plan.host_cwd)  # a sandbox not started yet
+            stand_in = SimpleNamespace(cwd=plan.cwd, host_cwd=getattr(plan, "host_cwd", None))  # a sandbox not started yet
             _bounded_pre_exec_block(command, env=stand_in if env is None else env, plan=plan, workdir=workdir,
                                     session_key=cwd_key, timeout=guard_timeout)
             # Pre-exec security checks (floors + dangerous command detection);

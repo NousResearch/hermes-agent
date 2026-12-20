@@ -94,8 +94,7 @@ async def _goal_mutation(connection, ref, params, action, args):
             raise AuthorityRefusal('goal_not_active', detail=t('gateway.subgoal.no_goal'))
         try:
             if action == 'goal.edit':
-                from gateway.run_goals import goal_round_key
-                mgr.edit(**args, round_key=goal_round_key(mgr.state))
+                mgr.edit(**args)
                 return {'type': 'exec'}
             if action == 'subgoal.add':
                 added = mgr.add_subgoal(args['text'].strip())

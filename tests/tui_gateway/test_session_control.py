@@ -275,9 +275,18 @@ class TestDispatcherBackedMutations:
         assert edited["result"]["control"]["goal"]["title"] == text
         assert _error(_call(server, "session.control", session_id=sid, action="goal.edit", args=args))["code"] == 4004
         manager = GoalManager(key)
+        from gateway.run_goals import goal_round_key
+        original.edited_round_key = goal_round_key(original)
         original.goal = text
         assert manager.state == original
         assert text in manager.next_continuation_prompt()
+        manager.pause()
+        args = {"text": "Paused revision", "expected_title": text}
+        paused = _call(server, "session.control", session_id=sid, action="goal.edit", args=args)
+        assert paused["result"]["control"]["goal"]["status"] == "paused"
+        GoalManager(key).mark_done("finished")
+        args["expected_title"] = args["text"]
+        assert _error(_call(server, "session.control", session_id=sid, action="goal.edit", args=args))["code"] == 4004
 
     def test_loop_pause_resume_stop_mutate_real_persisted_state(self, server, session):
         sid, key, _ = session

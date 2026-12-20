@@ -1,12 +1,17 @@
-"""The Windows Startup-folder login item: the small ``.vbs`` in the user's Startup folder that runs
-``<home>\\gateway-service\\<task>.vbs`` at logon when ``schtasks`` refused to register the task.
+"""The Windows Startup-folder login item's relaunch policy.
 
-That launcher waits for the gateway and quits with its exit code. A gateway asks to be started again
-by exiting 75 (``GATEWAY_SERVICE_RESTART_EXIT_CODE``: the loop-liveness watchdog, a lost host lock,
-a dependency or runtime change), and systemd, s6 and launchd all relaunch it. The Startup folder has
-no supervisor, so the entry is one (#156780). It only waits, sleeps and launches; every decision is
-Hermes's own, asked once per launch through ``<task>.decide.vbs`` (``hermes gateway
-relaunch-decision``, :func:`decide`), which is rendered and repaired with the gateway launchers:
+The Startup folder holds ``<task>.lnk``, which runs ``gateway_windows_launcher.py
+--startup <home>\\gateway-service\\<task>.launcher.json`` via the GUI-subsystem
+launcher (``pythonw.exe -I`` or the per-package MSIX ``hermes-gateway.exe`` alias)
+when ``schtasks`` refused to register the task.
+
+That launcher waits for the gateway and quits with its mapped exit code. A gateway
+asks to be started again by exiting 75 (``GATEWAY_SERVICE_RESTART_EXIT_CODE``: the
+loop-liveness watchdog, a lost host lock, a dependency or runtime change), and
+systemd, s6 and launchd all relaunch it. The Startup folder has no supervisor, so
+the launcher loop acts as one (#156780). It only waits, sleeps and launches; every
+decision is Hermes's own, asked once per launch through ``hermes gateway
+relaunch-decision`` (:func:`decide`):
 
 * **A stop wins.** The entry reads the stop generation once, at logon, and passes it in.
   ``hermes gateway stop`` bumps it (:func:`cancel_pending_relaunches`) under the same lock the
@@ -35,10 +40,11 @@ import contextlib
 import logging
 import math
 import os
-import subprocess
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
+
+from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, task_base_path
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +75,24 @@ def update_marker_for(target: str | Path) -> Path:
     return get_default_hermes_root(home=os.path.dirname(os.path.dirname(str(target)))) / MARKER_NAME
 
 
+def _base(script_path: Path) -> Path:
+    return Path(task_base_path(str(script_path)))
+
+
+def _sidecar(script_path: Path, suffix: str) -> Path:
+    base = _base(script_path)
+    return base.with_name(base.name + suffix)
+
+
+def legacy_decision_launcher_path(script_path: Path) -> Path:
+    """Pre-GUI-launcher ``<task>.decide.vbs``, kept only for cleanup of older installs."""
+    return _sidecar(script_path, ".decide.vbs")
+
+
 @contextlib.contextmanager
 def _locked(script_path: Path) -> Iterator[None]:
     """The OS-owned lock every decision and every stop takes (the kernel drops it with the process)."""
-    lock = script_path.with_suffix(".relaunch-lock")
+    lock = _sidecar(script_path, ".relaunch-lock")
     with open(lock, "ab+") as handle:
         if os.name == "nt":
             import msvcrt
@@ -108,7 +128,7 @@ def _parse_generation(text: str) -> str | None:
 def _generation(script_path: Path) -> str | None:
     """The record's generation (:func:`_parse_generation`), or None when it cannot be read."""
     try:
-        raw = script_path.with_suffix(".relaunch-generation").read_bytes()[:64]
+        raw = _sidecar(script_path, ".relaunch-generation").read_bytes()[:64]
     except FileNotFoundError:
         return ""
     except OSError:
@@ -130,7 +150,7 @@ def cancel_pending_relaunches(script_path: Path) -> None:
     try:
         with _locked(script_path):
             current = _generation(script_path)
-            _replace(script_path.with_suffix(".relaunch-generation"),
+            _replace(_sidecar(script_path, ".relaunch-generation"),
                      f"{int(current) + 1 if current and len(current) < 18 else 1}\r\n")  # damaged: replaced
     except Exception as exc:  # health: allow BLE001 -- the stop that called this must go on draining
         print(f"⚠ Could not cancel the login item's pending gateway relaunch: {exc}")
@@ -226,7 +246,13 @@ def decide(script_path: Path, generation: str, phase: str) -> int:
     is ``logon`` (the logon's first question), ``wait:<n>`` / ``wait:`` (asking again while an update
     holds the install, with the lowest generation read so far, or none) or ``relaunch`` (after an
     exit 75: any difference from the entry's copy stops)."""
-    target = script_path.with_suffix(".vbs")
+    spec = _sidecar(script_path, LAUNCHER_SUFFIX)
+    legacy_vbs = _sidecar(script_path, ".vbs")
+    # Accept a legacy .vbs caller still running across an upgrade.
+    if script_path.suffix.lower() == ".vbs":
+        target = legacy_vbs if legacy_vbs.exists() else spec
+    else:
+        target = spec if spec.exists() else legacy_vbs
     try:
         carried = phase.removeprefix("wait:") if phase.startswith("wait:") else None
         if carried and not carried.isdigit():
@@ -248,114 +274,12 @@ def decide(script_path: Path, generation: str, phase: str) -> int:
                 return WAIT_KNOWN + lowest if lowest is not None and lowest <= _KNOWN_MAX else WAIT
             if phase != "relaunch":
                 return LAUNCH
-            return LAUNCH if _grant_relaunch(script_path.with_suffix(".relaunches")) else STOP
+            return LAUNCH if _grant_relaunch(_sidecar(script_path, ".relaunches")) else STOP
     except (OSError, ValueError):  # no lock, no ledger, no phase: no answer, never a stop main would not make
         return UNAVAILABLE
 
 
 def cmd_relaunch_decision(args) -> None:
-    """``hermes gateway relaunch-decision <launcher.vbs> g<generation> <phase>``: the login item's one
+    """``hermes gateway relaunch-decision <launcher> g<generation> <phase>``: the login item's one
     question about the launcher it chains (the ``g`` keeps an empty generation a real argument)."""
     raise SystemExit(decide(Path(args.script), args.generation.removeprefix("g"), args.phase))
-
-
-def decision_launcher_path(script_path: Path) -> Path:
-    """``<task>.decide.vbs``: rendered with the gateway launchers (same interpreter, env, alias guard),
-    so every repair of them repairs it too; the login item carries no interpreter of its own."""
-    return script_path.with_name(script_path.stem + ".decide.vbs")
-
-
-def build_decision_launcher(settings: tuple[str, str, str, str], quote: Callable[[str], str]) -> str:
-    """``wscript <task>.decide.vbs <launcher.vbs> <gen> <phase>`` quits with :func:`decide`'s answer,
-    or 0 (no answer) when the Store alias is gone."""
-    from hermes_cli import gateway_windows as w
-    from hermes_cli.gateway_windows_store import logon_program
-
-    python_path, working_dir, hermes_home, profile_arg = settings
-    python_exe, venv_dir, extra = w._resolve_detached_python(python_path)
-    program = logon_program(python_exe)
-    argv = [*program.argv, *(profile_arg.split() if profile_arg else []), "gateway", "relaunch-decision"]
-    env = [("HERMES_HOME", hermes_home), *w._GATEWAY_ENV, ("VIRTUAL_ENV", w._preserve_hermes_home_path(venv_dir)),
-           ("PYTHONPATH", os.pathsep.join(w._launcher_pythonpath_entries(extra)))]
-    lines = [
-        "' Hermes gateway login item: asks Hermes whether to launch the gateway",
-        "Option Explicit",
-        "Dim sh, env",
-        'Set sh = CreateObject("WScript.Shell")',
-        'Set env = sh.Environment("PROCESS")',
-        *[f"env.Item({quote(k)}) = {quote(v)}" for k, v in env],
-        f"sh.CurrentDirectory = {quote(working_dir)}",
-        *program.vbs_guard(),
-        f'WScript.Quit sh.Run({quote(subprocess.list2cmdline(argv))} & " """ & WScript.Arguments(0) & """ ""g" & '
-        'WScript.Arguments(1) & """ " & WScript.Arguments(2), 0, True)',
-    ]
-    return "\r\n".join(lines) + "\r\n"
-
-
-def build_startup_launcher(script_path: Path, description: str, quote: Callable[[str], str]) -> str:
-    """The Startup-folder ``.vbs`` (CRLF-terminated): wait for the launcher, ask, sleep, launch.
-    Quits silently if the target is gone so a stale entry doesn't error on every login."""
-    from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
-
-    target = str(script_path.with_suffix(".vbs"))
-    generation = quote(str(script_path.with_suffix(".relaunch-generation")))
-    lines = [
-        f"' {description}",
-        "Option Explicit",
-        "Dim fso, sh, target, decider, gen, phase, decision, code, waited, retry, i",
-        # Migration and ownership discovery read the chained launcher from this exact line (and every
-        # quoted launcher path in the entry, so the decision launcher's is derived, not spelled).
-        f"target = {quote(target)}",
-        'decider = Left(target, Len(target) - 4) & ".decide.vbs"',  # decision_launcher_path
-        'Set fso = CreateObject("Scripting.FileSystemObject")',
-        "If Not fso.FileExists(target) Then WScript.Quit 0",
-        'Set sh = CreateObject("WScript.Shell")',
-        # The stop generation as of this logon, passed raw ("=<first line>", "" when there is no
-        # record) for Hermes to parse with the same rule as the record (_entry_generation).
-        'gen = ""',
-        f'If fso.FolderExists({generation}) Then',
-        '  gen = "=?"',  # a record that is a directory: damaged, as Hermes reads it
-        f"ElseIf fso.FileExists({generation}) Then",
-        "  On Error Resume Next",
-        "  gen = Null",
-        f"  gen = fso.OpenTextFile({generation}, 1).Read(64)",
-        '  If Err.Number <> 0 Or IsNull(gen) Then gen = "?"',
-        "  On Error GoTo 0",
-        "  i = InStr(Replace(gen, vbCr, vbLf), vbLf)",
-        "  If i > 0 Then gen = Left(gen, i - 1)",
-        '  gen = "=" & Replace(gen, Chr(34), "?")',
-        "End If",
-        'phase = "logon"',
-        "code = 0",
-        "waited = 0",
-        "retry = True",
-        "Do",
-        # No decision launcher (written by an older install, or not at all): no answer.
-        "  If Not fso.FileExists(decider) Then",
-        "    decision = 0",
-        "  Else",
-        # Batch mode: a script error must never raise a dialog that holds the logon.
-        '    decision = sh.Run("wscript.exe //B //Nologo """ & decider & """ """ & target & """ """ & gen & """ " & '
-        "phase, 0, True)",
-        "  End If",
-        f"  If (decision = {WAIT} Or decision >= {WAIT_KNOWN}) And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
-        f"    WScript.Sleep {UPDATE_POLL_MS}",
-        f'    If decision >= {WAIT_KNOWN} Then phase = "wait:" & (decision - {WAIT_KNOWN}) Else phase = "wait:"',
-        f"    waited = waited + {UPDATE_POLL_MS}",
-        f"  ElseIf decision = {STOP} Then",
-        "    Exit Do",
-        f'  ElseIf decision <> {LAUNCH} And phase = "relaunch" Then',
-        "    Exit Do",  # no answer after a 75: main's entry never relaunched either
-        "  Else",
-        # No answer at logon (or an update outlasting the wait): main's one launch, no relaunches.
-        f"    If decision <> {LAUNCH} Then retry = False",
-        # Window style 0, bWaitOnReturn True: the launcher quits with the gateway's (mapped) code.
-        f"    code = sh.Run({quote(subprocess.list2cmdline(['wscript.exe', target]))}, 0, True)",
-        f"    If code <> {GATEWAY_SERVICE_RESTART_EXIT_CODE} Or Not retry Then Exit Do",
-        '    phase = "relaunch"',
-        f"    WScript.Sleep {RESTART_DELAY_MS}",
-        "  End If",
-        "Loop",
-        "WScript.Quit code",
-    ]
-    return "\r\n".join(lines) + "\r\n"

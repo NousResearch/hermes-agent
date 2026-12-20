@@ -270,7 +270,16 @@ def _definition_homes(definition: Path, *, machine_wide: bool, follow: bool = Tr
     from hermes_cli.gateway_service_owner import service_definition_homes, service_definition_launchers
 
     try:
-        text = launcher_text(_read_bytes(definition))
+        raw = _read_bytes(definition)
+        if definition.suffix.lower() == ".lnk":
+            from hermes_cli.gateway_migrate_backends_windows import lnk_command
+
+            cmd = lnk_command(raw)
+            if cmd is None:
+                return
+            text = " ".join(f'"{part}"' for part in cmd)
+        else:
+            text = launcher_text(raw)
     except (OSError, UnicodeError, ValueError):
         return
     account = _unit_account(text) or ("root" if machine_wide else None)

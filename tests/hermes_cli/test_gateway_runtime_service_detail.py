@@ -34,11 +34,31 @@ def _installed_vbs(home, configured, *, extra_env="", extra_line=""):
     return script
 
 
+def _legacy_vbs_task_xml(name: str, vbs: Path, user: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        f'  <RegistrationInfo><URI>\\{name}</URI></RegistrationInfo>\n'
+        f'  <Principals><Principal id="Author"><UserId>{user}</UserId>'
+        '<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n'
+        '  <Settings>\n'
+        '    <Enabled>true</Enabled>\n'
+        '    <Hidden>false</Hidden>\n'
+        '  </Settings>\n'
+        '  <Actions Context="Author">\n'
+        '    <Exec>\n'
+        '      <Command>wscript.exe</Command>\n'
+        f'      <Arguments>//B //Nologo "{vbs}"</Arguments>\n'
+        '    </Exec>\n'
+        '  </Actions>\n'
+        '</Task>\n'
+    )
+
+
 def _windows_refusal(tmp_path, monkeypatch, *, xml_rc=0, whoami=None, launcher_env="", run_level="",
                      launcher_home=None, launcher_line="", launcher_edit=None,
                      xml_error="ERROR: Access is denied.\r\n"):
     from hermes_cli import gateway_runtime_service as service
-    from hermes_cli.gateway_windows import _build_scheduled_task_xml
 
     home = tmp_path / "profile"
     home.mkdir()
@@ -47,7 +67,7 @@ def _windows_refusal(tmp_path, monkeypatch, *, xml_rc=0, whoami=None, launcher_e
         script.write_text(script.read_text(encoding="utf-8").replace(*launcher_edit), encoding="utf-8")
     name = "Hermes_Gateway_" + service.service_suffix(home)
     account, sid = "DESKTOP-1\\owner", "S-1-5-21-123"
-    xml = _build_scheduled_task_xml(name, script, account)
+    xml = _legacy_vbs_task_xml(name, script, account)
     if run_level:
         xml = xml.replace("<RunLevel>LeastPrivilege</RunLevel>", f"<RunLevel>{run_level}</RunLevel>")
     answers = {

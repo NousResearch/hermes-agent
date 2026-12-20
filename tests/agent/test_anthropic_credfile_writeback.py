@@ -49,6 +49,14 @@ def claude_dir(tmp_path, monkeypatch):
     return tmp_path / ".claude"
 
 
+def _configure_anthropic(monkeypatch, claude_dir):
+    home = claude_dir.parent / "hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("model:\n  provider: anthropic\n  default: claude-sonnet-4-6\n")
+    return home
+
+
 def _write_creds(claude_dir, oauth):
     (claude_dir / ".credentials.json").write_text(json.dumps({"claudeAiOauth": oauth}))
 
@@ -168,10 +176,7 @@ def test_rotation_during_oversize_preflight(monkeypatch, claude_dir, token_endpo
     """Only a verifiable renewal of the same login can rescue the current attempt."""
     from agent.credential_pool import load_pool
 
-    home = claude_dir.parent / "hermes"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    (home / "config.yaml").write_text("model:\n  provider: anthropic\n  default: claude-sonnet-4-6\n")
+    home = _configure_anthropic(monkeypatch, claude_dir)
     old = {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1, "accountUuid": "acct-A"}
     new = {**old, "accessToken": "A1", "refreshToken": "R1", "expiresAt": int(time.time() * 1000) + 3600000}
     new.update({
@@ -242,10 +247,7 @@ def test_oversize_preflight_after_locked_bearer_sync(monkeypatch, claude_dir, to
     """The owner renewed just before sync, not during preflight. Never retry the rejected bearer."""
     from agent.credential_pool import load_pool
 
-    home = claude_dir.parent / "hermes"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    (home / "config.yaml").write_text("model:\n  provider: anthropic\n  default: claude-sonnet-4-6\n")
+    _configure_anthropic(monkeypatch, claude_dir)
     now = int(time.time() * 1000)
     old = {"accessToken": "A0", "refreshToken": "R0", "accountUuid": "acct-A",
            "expiresAt": 1 if source == "keychain" else now + 1800000}
@@ -267,6 +269,133 @@ def test_oversize_preflight_after_locked_bearer_sync(monkeypatch, claude_dir, to
     mirror.assert_not_called()
     assert selected is not None
     assert (selected.id, selected.access_token, selected.refresh_token) == (row_id, "A1", "R0")
+
+
+@pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("timing", ["before", "during", "unchanged"])
+def test_oversize_prefers_newest_owner_bearer(monkeypatch, claude_dir, token_endpoint, timing):
+    """The Keychain bearer differs from the rejected one, but predates even the failed request."""
+    from agent.credential_pool import load_pool
+
+    _configure_anthropic(monkeypatch, claude_dir)
+    now = int(time.time() * 1000)
+    old = {"accessToken": "A0", "refreshToken": "R0", "accountUuid": "acct-A", "expiresAt": now + 1200000}
+    item = ("example", {"claudeAiOauth": old, "mcpOAuth": {"padding": "x" * 4096}})
+    mirror = _keychain(monkeypatch, item)
+    _write_creds(claude_dir, {**old, "accessToken": "A1", "expiresAt": now + 1800000})
+    pool = load_pool("anthropic")
+    assert pool.entry_id_for_api_key("A1")
+    fresh = {**old, "accessToken": "A2", "expiresAt": now + 3600000}
+    if timing == "before":
+        _write_creds(claude_dir, fresh)
+    elif timing == "during":
+        def renew():
+            _write_creds(claude_dir, fresh)
+            return item
+        monkeypatch.setattr(ac, "_find_claude_code_keychain_item", renew)
+
+    selected = pool.try_refresh_matching(api_key_hint="A1")
+    assert token_endpoint["posts"] == 0
+    mirror.assert_not_called()
+    assert (selected.access_token if selected else None) == (None if timing == "unchanged" else "A2")
+
+
+@pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("path", ["direct", "reactive", "bound"])
+@pytest.mark.parametrize("change", ["account", "null_org_account", "organization", "missing", "same"])
+def test_owner_at_selection_binds_renewal(monkeypatch, claude_dir, token_endpoint, path, change):
+    """The login can change before the lock is acquired, not only between preflight reads."""
+    from agent.credential_pool import load_pool
+    from agent.credential_pool_bound_refresh import refresh_bound_entry
+
+    _configure_anthropic(monkeypatch, claude_dir)
+    old = {"accessToken": "A0", "refreshToken": "R0", "accountUuid": "acct-A",
+           "organizationUuid": None if change == "null_org_account" else "org-A", "expiresAt": 1}
+    item = ("example", {"claudeAiOauth": old, "mcpOAuth": {"padding": "x" * 4096}})
+    mirror = _keychain(monkeypatch, item)
+    initial = ac.read_claude_code_credentials()
+    pool = load_pool("anthropic")
+    row_id = pool.entry_id_for_api_key("A0")
+    assert row_id
+    fresh = {**old, "accessToken": "A1", "refreshToken": "R1", "expiresAt": int(time.time() * 1000) + 3600000}
+    if change in ("account", "null_org_account"):
+        fresh["accountUuid"] = "acct-B"
+    elif change == "organization":
+        fresh["organizationUuid"] = "org-B"
+    elif change == "missing":
+        fresh.pop("accountUuid")
+    item[1]["claudeAiOauth"] = fresh
+    if path == "direct":
+        token = ac._refresh_oauth_token(initial)
+    else:
+        row = (refresh_bound_entry(pool, row_id) if path == "bound" else
+               pool.try_refresh_matching(credential_id=row_id, api_key_hint="A0"))
+        token = row.access_token if row else None
+    assert token_endpoint["posts"] == 0
+    mirror.assert_not_called()
+    assert token == ("A1" if change == "same" else None)
+    if change != "same":
+        assert pool.entry_id_for_api_key("A0") == row_id
+    assert "acct-A" not in json.dumps(pool.entries()[0].to_dict())
+
+
+@pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("replacement", ["fresh", "expired", "different_owner", "same_bearer", "unknown", "no_expiry"])
+def test_rejected_grant_does_not_quarantine_its_replacement(monkeypatch, claude_dir, replacement):
+    """The owner rotates just before the first preflight. Only the old grant was rejected."""
+    from agent.credential_pool import load_pool
+
+    _configure_anthropic(monkeypatch, claude_dir)
+    future = int(time.time() * 1000) + 3600000
+    old = {"accessToken": "A0", "refreshToken": "R0", "accountUuid": "acct-A", "expiresAt": 1}
+    if replacement == "unknown":
+        del old["accountUuid"]
+    if replacement == "no_expiry":
+        old["expiresAt"] = future  # A local expiry is not evidence about the next bearer.
+    item = ("example", {"claudeAiOauth": old, "mcpOAuth": {"padding": "x" * 4096}})
+    mirror = _keychain(monkeypatch, item)
+    pool = load_pool("anthropic")
+    assert pool.entry_id_for_api_key("A0")
+    new = {**old, "accessToken": "A1", "refreshToken": "R1", "expiresAt": future}
+    new.update({"fresh": {}, "expired": {"expiresAt": 1}, "different_owner": {"accountUuid": "acct-B"},
+                "same_bearer": {"accessToken": "A0"}, "unknown": {}, "no_expiry": {"expiresAt": 0}}[replacement])
+
+    def rotate():
+        item[1]["claudeAiOauth"] = new
+        return item
+
+    def reject(body, **kwargs):
+        assert b"refresh_token=R0" in body
+        raise ac.AnthropicOAuthError(400, "invalid_grant", "old grant already spent", what="refresh")
+
+    post = MagicMock(side_effect=reject)
+    monkeypatch.setattr(ac, "_find_claude_code_keychain_item", rotate)
+    monkeypatch.setattr(ac, "_post_oauth_token", post)
+    selected = pool.try_refresh_matching(api_key_hint="A0")
+    post.assert_called_once()
+    mirror.assert_not_called()
+    assert pool.entries()[0].last_status is None
+    if replacement == "fresh":
+        assert selected is not None and (selected.access_token, selected.refresh_token) == ("A1", "R1")
+    else:
+        assert selected is None
+
+
+@pytest.mark.allow_macos_keychain
+def test_rotating_only_the_grant_does_not_replay_a_failed_bearer(monkeypatch, claude_dir, token_endpoint):
+    from agent.credential_pool import load_pool
+
+    _configure_anthropic(monkeypatch, claude_dir)
+    old = {"accessToken": "A0", "refreshToken": "R0", "accountUuid": "acct-A",
+           "expiresAt": int(time.time() * 1000) + 3600000}
+    item = ("example", {"claudeAiOauth": old, "mcpOAuth": {"padding": "x" * 4096}})
+    mirror = _keychain(monkeypatch, item)
+    pool = load_pool("anthropic")
+    assert pool.entry_id_for_api_key("A0")
+    item[1]["claudeAiOauth"] = {**old, "refreshToken": "R1"}
+    assert pool.try_refresh_matching(api_key_hint="A0") is None
+    assert token_endpoint["posts"] == 0
+    mirror.assert_not_called()
 
 
 @pytest.mark.allow_macos_keychain

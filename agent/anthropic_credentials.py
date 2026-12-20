@@ -117,7 +117,9 @@ def _claude_owner(oauth: Any) -> Optional[tuple[str, str]]:
     """The Keychain account names the macOS user, not the Anthropic login."""
     if not isinstance(oauth, dict):
         return None
-    account, org = oauth.get("accountUuid"), oauth.get("organizationUuid", "")
+    account, org = oauth.get("accountUuid"), oauth.get("organizationUuid")
+    if org is None:  # Both an omitted and a null organization leave the account identity intact.
+        org = ""
     if not isinstance(account, str) or not account.strip() or not isinstance(org, str):
         return None
     return account, org
@@ -142,36 +144,36 @@ def renewed_claude_code_login(blocked: ClaudeCodeKeychainTooLarge, access: str) 
         item = _find_claude_code_keychain_item()
         # A missing item can mean the owner moved to the file. An unreadable
         # item or a different login must not be bypassed via a stale file.
+        keychain = None
         if item is not None:
             if item[0] != blocked.account or _claude_owner(item[1].get("claudeAiOauth")) != blocked.owner:
                 return None
-            # Compare with the selected bearer: renewal can precede the preflight snapshot.
-            if renewed := _usable_claude_renewal(_claude_oauth_record(item[1], "macos_keychain"), access):
-                return renewed
+            keychain = _claude_oauth_record(item[1], "macos_keychain")
         data = _load_json_if_exists(claude_code_credentials_path(), "Claude Code credentials")
-        if not isinstance(data, dict) or _claude_owner(data.get("claudeAiOauth")) != blocked.owner:
-            return None
-        return _usable_claude_renewal(_claude_oauth_record(data, "claude_code_credentials_file"), access)
+        file = None
+        if isinstance(data, dict) and _claude_owner(data.get("claudeAiOauth")) == blocked.owner:
+            file = _claude_oauth_record(data, "claude_code_credentials_file")
+        # Rank before excluding the rejected bearer: the other store may still
+        # contain an older, locally valid login even when nothing was renewed.
+        valid = (row for row in (keychain, file) if row and _usable_claude_record(row))
+        newest = max(valid, key=lambda row: (row["expiresAt"], row["accessToken"] != access), default=None)
+        return newest if newest and newest["accessToken"] != access else None
     except (KeychainUnreadableError, OSError, ValueError):
         return None
 
 
-def _usable_claude_renewal(creds: Optional[dict[str, Any]], access: str) -> Optional[dict[str, Any]]:
-    if not creds or not creds["expiresAt"] or not is_claude_code_token_valid(creds):
-        return None
-    # An owner can re-issue just the bearer. A changed refresh token alone
-    # must never cause us to send the same failed bearer again.
-    if creds["accessToken"] == access:
-        return None
+def _usable_claude_record(creds: dict[str, Any]) -> bool:
+    if not creds["expiresAt"] or not is_claude_code_token_valid(creds):
+        return False
     values = [creds["accessToken"]]
     if creds["refreshToken"] not in (None, ""):
         values.append(creds["refreshToken"])
     for value in values:
         if not isinstance(value, str) or not value.strip():
-            return None
+            return False
         if is_rotation_consumed_uncommitted(value, source_path=claude_code_credentials_path()):
-            return None
-    return creds
+            return False
+    return True
 
 
 # The public token resolver is fail-soft and can still find another source. Keep just
@@ -333,6 +335,7 @@ def _claude_oauth_record(data: Any, source: str) -> Optional[dict[str, Any]]:
     return {
         "accessToken": access_token, "refreshToken": oauth_data.get("refreshToken", ""),
         "expiresAt": _stored_expires_at_ms(oauth_data.get("expiresAt")), "source": source,
+        "_owner": _claude_owner(oauth_data),
     }
 
 
@@ -618,6 +621,8 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
         with _auth_store_lock(timeout_seconds=lock_timeout_seconds, target_path=cred_path):
             # Adopt only a DIFFERENT token with a real future expiry (0/absent expiresAt = managed key/unknown).
             current = read_claude_code_credentials() or {}
+            if current and current.get("_owner") != creds.get("_owner"):
+                return None  # The operator changed logins after this request selected its credential.
             current_token = current.get("accessToken", "")
             if (current_token and current_token != creds.get("accessToken", "")
                     and (current.get("expiresAt", 0) or 0) > 0 and is_claude_code_token_valid(current)):
@@ -642,7 +647,7 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
             except ClaudeCodeKeychainTooLarge as blocked:
                 # The locked read may itself have switched accounts since selection.
                 selected = creds.get("accessToken", "")
-                if refresh_token == creds.get("refreshToken"):
+                if refresh_token == creds.get("refreshToken") and blocked.owner == creds.get("_owner"):
                     renewed = renewed_claude_code_login(blocked, current_token or selected)
                     if renewed and renewed["accessToken"] != selected:
                         return renewed["accessToken"]

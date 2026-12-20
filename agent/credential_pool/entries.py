@@ -177,6 +177,8 @@ class PooledCredential:
     model_cooldowns: Optional[dict[str, float]] = None
     model_cooldown_kinds: Optional[dict[str, str]] = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # Runtime binding for the borrowed login. Never copy account IDs into auth.json.
+    claude_owner: Optional[tuple[str, str]] = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.extra is None:
@@ -214,7 +216,7 @@ class PooledCredential:
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for field_def in fields(self):
-            if field_def.name in {"provider", "extra"}:
+            if field_def.name in {"provider", "extra", "claude_owner"}:
                 continue
             value = getattr(self, field_def.name)
             if value is not None or field_def.name in _CLEAR_STATUS:

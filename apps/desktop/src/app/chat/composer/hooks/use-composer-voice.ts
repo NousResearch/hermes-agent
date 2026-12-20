@@ -816,7 +816,7 @@ export function useComposerVoice({
         }
 
         handoffRef.current = null
-        void finishDictationRef.current()
+        void finishDictationRef.current(true)
 
         if (voiceActiveRef.current) {
           setVoiceConversationActive(false)

@@ -396,7 +396,18 @@ export function useVoiceRecorder({
 
   /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
    *  take's transcript is in the draft, or at once when nothing is being dictated. Never sends. */
-  const finishDictation = (): Promise<void> => stop(false, true)
+  const finishDictation = (superseded = false): Promise<void> => {
+    // A different composer already owns voice. Retire a pending open now, before
+    // it can publish `recording` and reclaim the mic. An open take still goes
+    // to its original draft, as does a same-composer handoff to Talk.
+    if (superseded && dictationRef.current?.opening) {
+      cancel()
+
+      return Promise.resolve()
+    }
+
+    return stop(false, true)
+  }
 
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {

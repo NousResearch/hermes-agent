@@ -377,13 +377,13 @@ def _format_live_approvals_output(sid: str, session: dict | None, arg: str) -> s
     a ``preapproved`` it turned on (or ended) would only change the worker's memory, never this session's gate."""
     from hermes_cli.approval_mode import CHAT_APPROVAL_MODE, run_approval_mode_command
     session = session or {}
-    if session and arg.strip().lower() == CHAT_APPROVAL_MODE and _session_uses_compute_host(session):
+    if session and arg.strip().lower() == CHAT_APPROVAL_MODE and _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
         # An isolated turn runs in the compute host, which never sees this process's chat-local mode.
         return "Preapproved-only is not available while this chat's turns run on an isolated compute host."
     with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
         result = run_approval_mode_command(arg or None, session_key=session.get("session_key") or "")
     if arg:
-        broadcast_session_info()
+        broadcast_session_info()  # ty: ignore[unresolved-reference]  # rebound from server.py
     return result.message
 
 
@@ -499,6 +499,11 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
         return "\n".join(filter(None, [fb["headline"], fb["token_line"], fb.get("note")]))
 
 
+def _mirror_approvals(sid, session, agent, arg) -> None:
+    if arg:  # a slash worker that ran /approvals persisted approvals.mode out of band; the bare form only reads
+        broadcast_session_info()
+
+
 def _mirror_personality(sid, session, agent, arg) -> None:
     if arg and agent:
         pname, new_prompt = _validate_personality(arg, _load_cfg())
@@ -540,7 +545,7 @@ def _mirror_autoprune(sid, session, agent, arg) -> str:
 _SLASH_MIRRORS = {
     "model": lambda sid, session, agent, arg: (
         _apply_model_switch(sid, session, arg).get("warning", "") if arg and agent else ""),
-    "personality": _mirror_personality,
+    "approvals": _mirror_approvals, "personality": _mirror_personality,
     "compress": lambda sid, session, agent, arg: (
         _compress_live_with_feedback(sid, session, agent, arg, snapshot_kwargs=False) if agent else ""),
     "fast": _mirror_fast,

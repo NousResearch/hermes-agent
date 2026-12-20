@@ -183,6 +183,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
           // read as a failure.
           const queued = queueKickoffIfSessionBusy({
             displayText: dispatch.display ?? undefined,
+            goalResume: dispatch.goalResume,
             sessionId,
             text: dispatch.message
           })
@@ -196,6 +197,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
 
           const submitted = await onSubmit(dispatch.message, {
             displayKind: 'hidden',
+            ...(dispatch.goalResume && { goalResume: dispatch.goalResume, attachments: [] }),
             sessionId
           })
 

@@ -263,4 +263,5 @@ async def control(connection, ref, params):
         result = await execute_command(connection, ref, {**scope, 'name': name, 'arg': arg}, dispatch=True)
     from gateway.session_ancillary import read
     snapshot = await read(connection, ref, scope, kind='control')
-    return {**snapshot, 'dispatch': {key: result.get(key) for key in _ENVELOPE}}
+    return {**snapshot, 'dispatch': {key: result.get(key) for key in _ENVELOPE},
+            **({'goal_resume': result['goal_resume']} if result.get('goal_resume') else {})}

@@ -324,7 +324,9 @@ def _(rid, params: dict) -> dict:
     # through the one publisher that records the revision the tool-completion gate compares against.
     if action not in _ACTION_COMMAND_MAP:
         _publish_session_control_snapshot(params.get("session_id") or "", session)
-    return _ok(rid, {"control": control, "dispatch": _dispatch_envelope(action_result)})
+    token = action_result["result"].get("goal_resume")
+    return _ok(rid, {"control": control, "dispatch": _dispatch_envelope(action_result),
+                     **({"goal_resume": token} if token else {})})
 
 
 def _validate_action_args(rid, action: str, args: dict):

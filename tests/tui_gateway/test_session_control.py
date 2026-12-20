@@ -263,6 +263,25 @@ class TestDispatcherBackedMutations:
         cleared = _call(server, "session.control", session_id=sid, action="goal.clear")
         assert cleared["result"]["control"]["goal"] is None
 
+    def test_local_resume_follows_only_the_same_goal_and_round(self, server, session):
+        from hermes_cli.goals import GoalManager
+
+        sid, key, entry = session
+        manager = GoalManager(key)
+        manager.set("before")
+        manager.pause()
+        reply = _call(server, "session.control", session_id=sid, action="goal.resume")["result"]
+        original, token = reply["dispatch"]["message"], reply["goal_resume"]
+        manager.refresh()
+        manager.edit("edited", expected_title="before")
+        assert server._resolved_resume_text(entry, original, token) == manager.next_continuation_prompt()
+        assert server._resolved_resume_text(entry, original + " mine", token) == original + " mine"
+        other = GoalManager("other")
+        other.set("unrelated")
+        assert server._resolved_resume_text({"session_key": "other"}, original, token) == original
+        manager.resume()
+        assert server._resolved_resume_text(entry, original, token) == original
+
     def test_edit_changes_only_goal_text_and_next_prompt(self, server, session):
         from hermes_cli.goals import GoalManager
 

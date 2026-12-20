@@ -884,42 +884,13 @@ class TestBackslashDoublingDrift:
         assert result == "print('hello there')\nrest = 1\n"
 
 
-class TestEdittoolShapeSingleLineFailLoud:
-    """Edit-tool shape audit (#111116), smallest slice: single-line wrong
-    anchors must fail loud, not apply via similarity drift."""
-
-    def test_wrong_token_single_line_refused(self):
-        from tools.fuzzy_match import fuzzy_find_and_replace
-
-        content = "def f(v):\n    return value.strip()\n"
-        new, count, strategy, err = fuzzy_find_and_replace(
-            content, "    return value.trim()", "    return value.fixed()"
-        )
-        assert count == 0, f"wrong anchor applied via {strategy}: {new!r}"
-        assert err is not None and "Could not find" in err
-        assert content == "def f(v):\n    return value.strip()\n"
-
-    def test_exact_single_line_still_applies(self):
-        from tools.fuzzy_match import fuzzy_find_and_replace
-
-        content = "def f(v):\n    return value.strip()\n"
-        new, count, _strategy, err = fuzzy_find_and_replace(
-            content, "    return value.strip()", "    return value.fixed()"
-        )
-        assert count == 1 and err is None
-        assert "return value.fixed()" in new
-
-    def test_wrong_token_single_line_trailing_newline_refused(self):
-        from tools.fuzzy_match import fuzzy_find_and_replace
-
-        content = "def f(v):\n    return value.strip()\n"
-        for old in (
-            "    return value.trim()\n",
-            "    return value.trim()\r\n",
-        ):
-            new, count, strategy, err = fuzzy_find_and_replace(
-                content, old, "    return value.fixed()"
-            )
-            assert count == 0, f"wrong anchor via {strategy} for {old!r}: {new!r}"
-            assert err is not None and "Could not find" in err
-            assert new == content
+def test_missing_numeric_record_never_rewrites_a_similar_row():
+    for sep in ('\t', '|', ','):
+        for frame in ('{}', '{}\n', '{}\r\n', 'header\n{}\nfooter'):
+            content = frame.format(f'41{sep}Alice')
+            old = frame.format(f'42{sep}Alice')
+            new = frame.format(f'42{sep}Bob')
+            for replace_all in (False, True):
+                result, count, _, error = fuzzy_find_and_replace(content, old, new, replace_all)
+                assert result == content and count == 0 and error
+                assert fuzzy_find_and_replace(old, old, new, replace_all) == (new, 1, 'exact', None)

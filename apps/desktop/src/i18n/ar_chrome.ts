@@ -203,7 +203,8 @@ export const arChrome = {
       messaging: 'المراسلة',
       artifacts: 'العناصر',
       cron: 'المهام المجدولة',
-      inbox: 'صندوق الوارد'
+      inbox: 'صندوق الوارد',
+      missions: 'المهام'
     },
     searchAria: 'البحث في الجلسات',
     searchPlaceholder: 'البحث في الجلسات...',

@@ -6698,6 +6698,7 @@
     "sidebar.nav.cron",
     "sidebar.nav.inbox",
     "sidebar.nav.messaging",
+    "sidebar.nav.missions",
     "sidebar.nav.new-session",
     "sidebar.newSessionIn",
     "sidebar.noFilterMatches",

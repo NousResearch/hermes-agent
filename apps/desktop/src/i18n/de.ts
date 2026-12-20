@@ -3963,7 +3963,8 @@ export const deOverrides = {
       messaging: 'Messaging',
       artifacts: 'Artefakte',
       cron: 'Geplante Jobs',
-      inbox: 'Posteingang'
+      inbox: 'Posteingang',
+      missions: 'Missionen'
     },
     searchAria: 'Sessions durchsuchen',
     searchPlaceholder: 'Sessions durchsuchen…',

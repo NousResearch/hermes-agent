@@ -788,6 +788,8 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
             return _observation_failure(backend, report, "No matching window capture")
         book.windows = windows
         receipt = report if bind_state is None else {**report, "completed": 1, "bound": target}
+        if bind_state is not None and not receipt["raised"]:
+            receipt["hint"] = "Bound only, not raised. To leave visible use bind with foreground permission."
         result = observation.format_response(response, windows=windows, target=binding(backend), report=receipt,
                                              elements=book.elements, verify_pattern=verify_pattern)
         fence()
@@ -826,8 +828,7 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
         if not res.ok:
             return _text_response(res)
     report = {"action": "program", "completed": 0, "output": output, "raised": raise_window}
-    if not raise_window:
-        report["hint"] = "Bound only, not raised. To leave visible use bind with foreground permission."
+
     return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state)
 
 

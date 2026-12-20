@@ -18,6 +18,7 @@ import time
 from typing import Any, Optional
 
 from tools import context as tool_context, schema_sanitizer
+from tools.computer_use.schema import notebook_definition
 from tools.registry import (
     CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
     registry)
@@ -371,6 +372,7 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
         # Never infer this selection from availability (mixed tools can be offline).
         if set(enabled_toolsets or ()) - {"context_engine"} == {"computer_use"}:
             ts_cfg = replace(ts_cfg, defer_tools=ts_cfg.effective_defer_tools - {"computer_use"})
+            filtered_tools = [notebook_definition(td) for td in filtered_tools]
         if not skip_tool_search_assembly and ts_cfg.enabled != "off":
             assembly = assemble_tool_defs(filtered_tools, context_length=_resolve_active_context_length(), config=ts_cfg)
             if assembly.activated and not quiet_mode:

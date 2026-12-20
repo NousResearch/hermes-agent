@@ -2,9 +2,16 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import type { SessionInfo } from '@/hermes'
 import { fetchProjectSessions } from '@/store/projects'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  sessionRemovalIntersected,
+  tombstoneSessions
+} from '@/store/session-removal'
 
-import type { SidebarProjectTree } from './projects/workspace-groups'
+import { overlayLiveLanes, type SidebarProjectTree } from './projects/workspace-groups'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 
 vi.mock('@/store/projects', () => ({ fetchProjectSessions: vi.fn() }))
@@ -79,4 +86,51 @@ it('ignores departed drill-ins and clears failure on retry', async () => {
   act(() => result.current.retry())
   await waitFor(() => expect(result.current.loading).toBe(false))
   expect(result.current.failed).toBe(false)
+})
+
+it('keeps an archived chat out while the entered project waits for its refreshed rows', async () => {
+  const overview = node('p', 2)
+  const hydrated = (ids: string[]): SidebarProjectTree => ({
+    ...overview,
+    sessionCount: ids.length,
+    repos: [
+      {
+        id: 'repo',
+        label: 'repo',
+        path: '/p',
+        sessionCount: ids.length,
+        groups: [{ id: 'lane', label: 'main', path: '/p', sessions: ids.map(id => ({ id, title: id }) as SessionInfo) }]
+      }
+    ]
+  })
+  const refresh = Promise.withResolvers<SidebarProjectTree>()
+  vi.mocked(fetchProjectSessions)
+    .mockReset()
+    .mockResolvedValueOnce(hydrated(['kept-chat', 'archived-chat']))
+    .mockReturnValueOnce(refresh.promise)
+
+  const { result, rerender } = renderHook(({ tree }) => useEnteredProjectSessions('p', true, tree, 'default'), {
+    initialProps: { tree: [overview] }
+  })
+  const visibleIds = () =>
+    result.current.project &&
+    overlayLiveLanes(result.current.project, [], $removedSessionIds.get()).repos.flatMap(repo =>
+      repo.groups.flatMap(group => group.sessions.map(session => session.id))
+    )
+
+  try {
+    await waitFor(() => expect(visibleIds()).toEqual(['kept-chat', 'archived-chat']))
+    const beforeArchive = captureSessionTombstoneGenerations()
+    act(() => tombstoneSessions(['archived-chat']))
+    expect(visibleIds()).toEqual(['kept-chat'])
+
+    // The overview settles the archive before the separately fetched drill-in.
+    $removedSessionIds.set(new Set())
+    expect(sessionRemovalIntersected(beforeArchive, 'archived-chat')).toBe(true)
+    rerender({ tree: [node('p', 1)] })
+    await waitFor(() => expect(visibleIds()).toEqual(['kept-chat']))
+  } finally {
+    await act(async () => refresh.resolve(hydrated(['kept-chat'])))
+    $removedSessionIds.set(new Set())
+  }
 })

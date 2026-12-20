@@ -715,11 +715,15 @@ fn skills_hub_client(
     source: Option<SkillHubSourceArgument>,
     index_url: Option<&str>,
     force: bool,
+    index_cache_dir: Option<&Path>,
 ) -> SkillsHubClient {
-    let client = SkillsHubClient::new()
+    let mut client = SkillsHubClient::new()
         .with_optional_skills_dir_from_env()
         .with_require_https_downloads(require_https)
         .with_force_replace(force);
+    if let Some(dir) = index_cache_dir {
+        client = client.with_index_cache_dir(dir);
+    }
     if let (Some(source), Some(index_url)) = (source, index_url) {
         client.with_source_url(source.as_ecosystem(), index_url)
     } else {
@@ -729,42 +733,60 @@ fn skills_hub_client(
     }
 }
 
+/// Execute `hermes skills hub search`.
+async fn run_skills_hub_search(
+    client: SkillsHubClient,
+    query: &str,
+    source: Option<SkillHubSourceArgument>,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let entries = client
+        .search(query, source.map(SkillHubSourceArgument::as_ecosystem))
+        .await?;
+    if printer.json {
+        printer.value(&json!({
+            "count": entries.len(),
+            "entries": entries,
+        }))
+    } else if entries.is_empty() {
+        printer.line("No matching skills found in Skills Hub.")
+    } else {
+        for entry in entries {
+            printer.line(&format!(
+                "{:<24} {:<10} [{:<9}] {}",
+                entry.name, entry.version, entry.source, entry.description
+            ))?;
+        }
+        Ok(())
+    }
+}
+
 /// Dispatch `hermes skills hub` subcommands.
 pub(crate) async fn run_skills_hub(
     cli: &Cli,
     command: &SkillsHubCommand,
     printer: &mut Printer<'_>,
 ) -> HermesResult<()> {
-    let require_https = Environment::load(cli)?
+    let environment = Environment::load(cli)?;
+    let require_https = environment
         .effective_config(cli)?
         .security
         .require_https_downloads;
+    let index_cache_dir = environment.home.cache_dir().join("skills-hub");
     match command {
         SkillsHubCommand::Search {
             query,
             source,
             index_url,
         } => {
-            let client = skills_hub_client(require_https, *source, index_url.as_deref(), false);
-            let entries = client
-                .search(query, source.map(SkillHubSourceArgument::as_ecosystem))
-                .await?;
-            if printer.json {
-                printer.value(&json!({
-                    "count": entries.len(),
-                    "entries": entries,
-                }))
-            } else if entries.is_empty() {
-                printer.line("No matching skills found in Skills Hub.")
-            } else {
-                for entry in entries {
-                    printer.line(&format!(
-                        "{:<24} {:<10} [{:<9}] {}",
-                        entry.name, entry.version, entry.source, entry.description
-                    ))?;
-                }
-                Ok(())
-            }
+            let client = skills_hub_client(
+                require_https,
+                *source,
+                index_url.as_deref(),
+                false,
+                Some(&index_cache_dir),
+            );
+            run_skills_hub_search(client, query, *source, printer).await
         }
         SkillsHubCommand::Audit { path } => {
             let scanner = SkillSecurityScanner::new();
@@ -835,9 +857,15 @@ pub(crate) async fn run_skills_hub(
             index_url,
             force,
         } => {
-            let environment = Environment::load(cli)?;
             environment.home.ensure_layout()?;
-            let client = skills_hub_client(require_https, *source, index_url.as_deref(), *force);
+            let install_cache_dir = environment.home.cache_dir().join("skills-hub");
+            let client = skills_hub_client(
+                require_https,
+                *source,
+                index_url.as_deref(),
+                *force,
+                Some(&install_cache_dir),
+            );
             let entries = client
                 .search(name, source.map(SkillHubSourceArgument::as_ecosystem))
                 .await?;

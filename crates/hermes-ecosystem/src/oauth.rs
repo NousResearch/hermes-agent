@@ -21,6 +21,21 @@ use crate::support::{
     DEFAULT_HTTP_TIMEOUT_SECS, read_bounded_bytes, reject_redirect, resolve_and_build_client,
 };
 
+/// Default Client ID Metadata Document (CIMD) URL used as the MCP OAuth `client_id`.
+pub const MCP_CIMD_CLIENT_METADATA_URL: &str = "https://hermesagent.com/oauth/client-metadata.json";
+
+/// Legacy CIMD URL retained so existing saved MCP server logins keep working.
+pub const LEGACY_MCP_CIMD_CLIENT_METADATA_URL: &str =
+    "https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json";
+
+/// Returns `true` when `url` is exactly one of the supported MCP CIMD document URLs.
+///
+/// Matching is deliberately exact: lookalike hosts, query strings, fragments, and
+/// plain-HTTP variants are not valid client identifiers.
+pub fn is_supported_mcp_cimd_url(url: &str) -> bool {
+    url == MCP_CIMD_CLIENT_METADATA_URL || url == LEGACY_MCP_CIMD_CLIENT_METADATA_URL
+}
+
 /// PKCE code challenge method (always SHA-256 per RFC 7636).
 pub const PKCE_METHOD_S256: &str = "S256";
 
@@ -1005,6 +1020,44 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn mcp_cimd_urls_accept_default_and_legacy_but_reject_lookalikes() {
+        assert_eq!(
+            MCP_CIMD_CLIENT_METADATA_URL,
+            "https://hermesagent.com/oauth/client-metadata.json"
+        );
+        assert_eq!(
+            LEGACY_MCP_CIMD_CLIENT_METADATA_URL,
+            "https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json"
+        );
+        assert!(is_supported_mcp_cimd_url(MCP_CIMD_CLIENT_METADATA_URL));
+        assert!(is_supported_mcp_cimd_url(
+            LEGACY_MCP_CIMD_CLIENT_METADATA_URL
+        ));
+
+        for rejected in [
+            "",
+            "https://hermesagent.com/oauth/client-metadata.json/",
+            "https://hermesagent.com/oauth/client-metadata.json?x=1",
+            "https://hermesagent.com/oauth/client-metadata.json#fragment",
+            "http://hermesagent.com/oauth/client-metadata.json",
+            "https://hermesagent.com.evil.example/oauth/client-metadata.json",
+            "https://evil-hermesagent.com/oauth/client-metadata.json",
+            "https://hermesagent.com@evil.example/oauth/client-metadata.json",
+            "https://nousresearch.github.io.evil.example/hermes-agent/docs/oauth/client-metadata.json",
+            "https://evil-nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json",
+            "https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json?x=1",
+            "http://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json",
+            " https://hermesagent.com/oauth/client-metadata.json",
+            "https://hermesagent.com/oauth/client-metadata.json ",
+        ] {
+            assert!(
+                !is_supported_mcp_cimd_url(rejected),
+                "{rejected:?} must not be accepted as a CIMD client_id"
+            );
+        }
+    }
 
     fn public_oauth_config() -> OAuthConfig {
         OAuthConfig {

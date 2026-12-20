@@ -726,6 +726,72 @@ pub(crate) async fn read_bounded_bytes(
     Ok(bytes)
 }
 
+/// Outcome of a bounded HTTP GET that may carry an `If-None-Match` validator.
+pub(crate) enum ConditionalHttpGet {
+    /// A successful response with its bounded body and optional `ETag`.
+    Fetched {
+        bytes: Vec<u8>,
+        etag: Option<String>,
+    },
+    /// The server confirmed the supplied validator with `304 Not Modified`.
+    NotModified,
+}
+
+/// Perform a bounded download with explicit HTTPS transport policy and an optional
+/// `If-None-Match` validator.
+///
+/// The request uses the same SSRF validation, DNS pinning, no-redirect policy, and
+/// body bound as [`http_get_bounded_with_policy`]. Compression is requested as
+/// `identity` so no streaming decoder (notably Brotli) is negotiated. A `304` is
+/// returned as [`ConditionalHttpGet::NotModified`] only when a validator was sent;
+/// an unconditional `304` remains a protocol failure.
+pub(crate) async fn http_get_bounded_conditional_with_policy(
+    raw_url: &str,
+    allow_private: bool,
+    timeout_secs: u64,
+    max_bytes: usize,
+    require_https: bool,
+    if_none_match: Option<&str>,
+) -> HermesResult<ConditionalHttpGet> {
+    enforce_https_download(raw_url, require_https)?;
+    let (url, client) = resolve_and_build_client(raw_url, allow_private, timeout_secs).await?;
+    let conditional = if_none_match.filter(|etag| !etag.is_empty());
+    let sent_conditional = conditional.is_some();
+    let mut request = client
+        .get(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity");
+    if let Some(etag) = conditional {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let response = request.send().await.map_err(|err| {
+        let detail = Redactor::redact_text(&err.without_url().to_string(), None);
+        HermesError::Protocol(format!("HTTP GET failed: {detail}"))
+    })?;
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        if sent_conditional {
+            return Ok(ConditionalHttpGet::NotModified);
+        }
+        return Err(HermesError::Protocol(format!(
+            "HTTP GET failed with status {}",
+            response.status()
+        )));
+    }
+    reject_redirect(&response)?;
+    if !response.status().is_success() {
+        return Err(HermesError::Protocol(format!(
+            "HTTP GET failed with status {}",
+            response.status()
+        )));
+    }
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let bytes = read_bounded_bytes(response, max_bytes).await?;
+    Ok(ConditionalHttpGet::Fetched { bytes, etag })
+}
+
 /// Perform a bounded download with explicit HTTPS transport policy.
 pub(crate) async fn http_get_bounded_with_policy(
     raw_url: &str,
@@ -734,20 +800,21 @@ pub(crate) async fn http_get_bounded_with_policy(
     max_bytes: usize,
     require_https: bool,
 ) -> HermesResult<Vec<u8>> {
-    enforce_https_download(raw_url, require_https)?;
-    let (url, client) = resolve_and_build_client(raw_url, allow_private, timeout_secs).await?;
-    let response = client.get(url).send().await.map_err(|err| {
-        let detail = Redactor::redact_text(&err.without_url().to_string(), None);
-        HermesError::Protocol(format!("HTTP GET failed: {detail}"))
-    })?;
-    reject_redirect(&response)?;
-    if !response.status().is_success() {
-        return Err(HermesError::Protocol(format!(
-            "HTTP GET failed with status {}",
-            response.status()
-        )));
+    match http_get_bounded_conditional_with_policy(
+        raw_url,
+        allow_private,
+        timeout_secs,
+        max_bytes,
+        require_https,
+        None,
+    )
+    .await?
+    {
+        ConditionalHttpGet::Fetched { bytes, .. } => Ok(bytes),
+        ConditionalHttpGet::NotModified => Err(HermesError::Protocol(
+            "unconditional HTTP GET unexpectedly returned 304 Not Modified".to_owned(),
+        )),
     }
-    read_bounded_bytes(response, max_bytes).await
 }
 
 /// Enforce `security.require_https_downloads` without forbidding explicit

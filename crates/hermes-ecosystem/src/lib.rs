@@ -22,8 +22,9 @@ pub use kanban::{
     KanbanBoard, KanbanCard, KanbanCardPatch, KanbanColumn, KanbanPriority, KanbanStore, KanbanTool,
 };
 pub use oauth::{
-    AuthorizationRequest, DeviceCodeResponse, OAuthClient, OAuthConfig, OAuthTokenSet,
-    PkceChallenge, clear_tokens, load_tokens, persist_tokens,
+    AuthorizationRequest, DeviceCodeResponse, LEGACY_MCP_CIMD_CLIENT_METADATA_URL,
+    MCP_CIMD_CLIENT_METADATA_URL, OAuthClient, OAuthConfig, OAuthTokenSet, PkceChallenge,
+    clear_tokens, is_supported_mcp_cimd_url, load_tokens, persist_tokens,
 };
 pub use plugins::{
     DiscoveredPlugin, PluginCapability, PluginGuard, PluginLockEntry, PluginLockFile,
@@ -31,8 +32,8 @@ pub use plugins::{
 };
 pub use secret_store::ExclusiveSecretStoreLoader;
 pub use skills_hub::{
-    InstalledSkill, SkillAuditFinding, SkillAuditReport, SkillAuditSeverity, SkillAuditVerdict,
-    SkillHubEntry, SkillHubFile, SkillHubSource, SkillLockEntry, SkillLockFile,
+    InstalledSkill, SKILLS_INDEX_TTL_SECS, SkillAuditFinding, SkillAuditReport, SkillAuditSeverity,
+    SkillAuditVerdict, SkillHubEntry, SkillHubFile, SkillHubSource, SkillLockEntry, SkillLockFile,
     SkillSecurityScanner, SkillsHubClient,
 };
 pub use updater::{

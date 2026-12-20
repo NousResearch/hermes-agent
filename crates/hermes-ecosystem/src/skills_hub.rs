@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_core::{HermesError, HermesResult, ensure_private_dir, reject_yaml_aliases};
 use hermes_security::{PathPolicy, Redactor};
@@ -19,13 +20,23 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::support::{
-    DEFAULT_HTTP_TIMEOUT_SECS, acquire_exclusive_lock, atomic_write_private,
-    http_get_bounded_with_policy, normalize_sha256_hex, read_file_bounded, read_to_string_bounded,
-    reject_symlink, validate_safe_relative_path, validate_slug, verify_sha256_hex,
+    ConditionalHttpGet, DEFAULT_HTTP_TIMEOUT_SECS, acquire_exclusive_lock, atomic_write_private,
+    http_get_bounded_conditional_with_policy, http_get_bounded_with_policy, normalize_sha256_hex,
+    read_file_bounded, read_to_string_bounded, reject_symlink, validate_safe_relative_path,
+    validate_slug, verify_sha256_hex,
 };
 
 /// Default maximum response size for a remote skills index JSON document (2 MiB).
 pub const DEFAULT_MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
+
+/// Freshness window for a cached remote skills index before conditional revalidation.
+pub const SKILLS_INDEX_TTL_SECS: u64 = 6 * 3600;
+
+/// Maximum bytes accepted for an index confirmation sidecar (16 KiB).
+const MAX_INDEX_CONFIRMATION_BYTES: usize = 16 * 1024;
+
+/// Maximum accepted clock skew into the future for a confirmation timestamp.
+const MAX_INDEX_CONFIRMATION_FUTURE_SKEW_SECS: f64 = 300.0;
 
 /// Default maximum response size for a single skill document or script (1 MiB).
 pub const DEFAULT_MAX_SKILL_BYTES: usize = 1024 * 1024;
@@ -965,11 +976,175 @@ enum IndexPayload {
     Envelope { skills: Vec<SkillHubEntry> },
 }
 
+/// On-disk confirmation binding a cached index body to the URL and ETag that served it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct IndexConfirmation {
+    url: String,
+    etag: String,
+    at: f64,
+    sha256: String,
+}
+
+/// Parsed cached index plus the metadata needed for freshness and revalidation.
+struct CachedIndex {
+    entries: Vec<SkillHubEntry>,
+    mtime_secs: f64,
+    confirmation: Option<IndexConfirmation>,
+}
+
+fn index_entries(source: SkillHubSource, payload: IndexPayload) -> Vec<SkillHubEntry> {
+    let mut entries = match payload {
+        IndexPayload::List(list) => list,
+        IndexPayload::Envelope { skills } => skills,
+    };
+    for entry in &mut entries {
+        entry.source = source;
+    }
+    entries
+}
+
+fn index_cache_paths(dir: &Path, source: SkillHubSource) -> (PathBuf, PathBuf) {
+    let stem = match source {
+        SkillHubSource::Official => "official",
+        SkillHubSource::GitHub => "github",
+        SkillHubSource::ClawHub => "clawhub",
+        SkillHubSource::SkillsSh => "skillssh",
+    };
+    (
+        dir.join(format!("{stem}-index.json")),
+        dir.join(format!("{stem}-index.confirmed.json")),
+    )
+}
+
+fn is_valid_index_etag(etag: &str) -> bool {
+    !etag.is_empty()
+        && etag != "*"
+        && etag
+            .bytes()
+            .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
+}
+
+fn confirmation_is_valid(
+    confirmation: &IndexConfirmation,
+    index_url: &str,
+    digest: &str,
+    now: f64,
+) -> bool {
+    confirmation.url.as_str() == index_url
+        && is_valid_index_etag(&confirmation.etag)
+        && confirmation.at.is_finite()
+        && confirmation.at >= 0.0
+        && confirmation.at <= now + MAX_INDEX_CONFIRMATION_FUTURE_SKEW_SECS
+        && Redactor::constant_time_eq(confirmation.sha256.as_bytes(), digest.as_bytes())
+}
+
+/// Return whether a cached index may be served without revalidation.
+///
+/// A confirmed cache is judged by its confirmation timestamp; otherwise the cache file's
+/// mtime is used. Both timestamps must be finite, non-negative, within the permitted
+/// future-skew window, and inside the TTL, so a tampered or future-dated mtime can never
+/// keep an unconfirmed cache alive indefinitely.
+fn cached_index_is_fresh(cached: &CachedIndex, now: f64, ttl_secs: f64) -> bool {
+    let freshness = cached
+        .confirmation
+        .as_ref()
+        .map_or(cached.mtime_secs, |confirmation| confirmation.at);
+    freshness.is_finite()
+        && freshness >= 0.0
+        && freshness <= now + MAX_INDEX_CONFIRMATION_FUTURE_SKEW_SECS
+        && now - freshness <= ttl_secs
+}
+
+fn unix_now_secs() -> HermesResult<f64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64())
+        .map_err(|error| {
+            HermesError::Protocol(format!("system clock is before the Unix epoch: {error}"))
+        })
+}
+
+fn system_time_secs(time: SystemTime) -> f64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64())
+}
+
+/// Return whether `dir` exists and every component below the trusted OS prefix is a real
+/// directory. Missing directories are reported as `false`; symlinks fail closed.
+fn index_cache_dir_exists(dir: &Path) -> HermesResult<bool> {
+    if dir.as_os_str().is_empty() {
+        return Err(HermesError::Validation(
+            "skills hub index cache directory must not be empty".to_owned(),
+        ));
+    }
+    let (anchor, tail) = hermes_core::paths::split_trusted_os_prefix(dir);
+    let mut current = anchor;
+    let mut saw_component = false;
+    for component in tail.components() {
+        match component {
+            Component::Normal(part) => {
+                saw_component = true;
+                current.push(part);
+                match std::fs::symlink_metadata(&current) {
+                    Ok(metadata) => {
+                        if metadata.file_type().is_symlink() {
+                            return Err(HermesError::Security(format!(
+                                "refusing symlinked skills hub index cache directory '{}'",
+                                current.display()
+                            )));
+                        }
+                        if !metadata.is_dir() {
+                            return Err(HermesError::Validation(format!(
+                                "skills hub index cache path '{}' is not a directory",
+                                current.display()
+                            )));
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(HermesError::Security(format!(
+                    "skills hub index cache directory '{}' contains a forbidden path component",
+                    dir.display()
+                )));
+            }
+        }
+    }
+    if !saw_component {
+        return Ok(current.is_dir());
+    }
+    Ok(true)
+}
+
+/// Read an optional regular cache artifact, refusing symlinks and non-regular files.
+fn read_optional_cache_artifact(
+    path: &Path,
+    max_bytes: usize,
+    kind: &str,
+) -> HermesResult<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HermesError::Security(format!(
+            "refusing symlink {kind} '{}'",
+            path.display()
+        ))),
+        Ok(_) => read_file_bounded(path, max_bytes, kind).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Client for searching remote Skills Hub indexes and installing verified skills atomically.
 #[derive(Debug, Clone)]
 pub struct SkillsHubClient {
     sources: BTreeMap<SkillHubSource, String>,
     optional_skills_dir: Option<PathBuf>,
+    index_cache_dir: Option<PathBuf>,
+    index_cache_ttl_secs: u64,
     allow_private: bool,
     require_https_downloads: bool,
     max_index_bytes: usize,
@@ -993,6 +1168,8 @@ impl SkillsHubClient {
         Self {
             sources: BTreeMap::new(),
             optional_skills_dir: optional_skills_dir_from_env(),
+            index_cache_dir: None,
+            index_cache_ttl_secs: SKILLS_INDEX_TTL_SECS,
             allow_private: false,
             require_https_downloads: true,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
@@ -1008,6 +1185,8 @@ impl SkillsHubClient {
         Self {
             sources,
             optional_skills_dir: optional_skills_dir_from_env(),
+            index_cache_dir: None,
+            index_cache_ttl_secs: SKILLS_INDEX_TTL_SECS,
             allow_private: false,
             require_https_downloads: true,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
@@ -1033,6 +1212,18 @@ impl SkillsHubClient {
     /// Disable the local optional-skills directory.
     pub fn without_optional_skills_dir(mut self) -> Self {
         self.optional_skills_dir = None;
+        self
+    }
+
+    /// Persist and revalidate remote indexes under `dir`, created privately on first write.
+    pub fn with_index_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.index_cache_dir = Some(dir.into());
+        self
+    }
+
+    /// Override the cached-index freshness window in seconds (default [`SKILLS_INDEX_TTL_SECS`]).
+    pub fn with_index_cache_ttl_secs(mut self, ttl_secs: u64) -> Self {
+        self.index_cache_ttl_secs = ttl_secs;
         self
     }
 
@@ -1089,6 +1280,9 @@ impl SkillsHubClient {
                 "skills hub source '{source}' is not configured"
             )));
         };
+        if let Some(cache_dir) = self.index_cache_dir.as_deref() {
+            return self.fetch_cached_index(source, index_url, cache_dir).await;
+        }
         let bytes = http_get_bounded_with_policy(
             index_url,
             self.allow_private,
@@ -1098,14 +1292,198 @@ impl SkillsHubClient {
         )
         .await?;
         let payload: IndexPayload = serde_json::from_slice(&bytes)?;
-        let mut entries = match payload {
-            IndexPayload::List(list) => list,
-            IndexPayload::Envelope { skills } => skills,
+        Ok(index_entries(source, payload))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn fetch_cached_index(
+        &self,
+        source: SkillHubSource,
+        index_url: &str,
+        cache_dir: &Path,
+    ) -> HermesResult<Vec<SkillHubEntry>> {
+        let (cache_path, confirmation_path) = index_cache_paths(cache_dir, source);
+        let cached = if index_cache_dir_exists(cache_dir)? {
+            self.read_cached_index(source, index_url, &cache_path, &confirmation_path)?
+        } else {
+            None
         };
-        for entry in &mut entries {
-            entry.source = source;
+        let now = unix_now_secs()?;
+        if let Some(cached) = cached.as_ref()
+            && cached_index_is_fresh(cached, now, self.index_cache_ttl_secs_float())
+        {
+            return Ok(cached.entries.clone());
         }
-        Ok(entries)
+
+        let if_none_match = cached
+            .as_ref()
+            .and_then(|cached| cached.confirmation.as_ref())
+            .filter(|confirmation| confirmation.url.as_str() == index_url)
+            .map(|confirmation| confirmation.etag.clone());
+        let outcome = http_get_bounded_conditional_with_policy(
+            index_url,
+            self.allow_private,
+            self.timeout_secs,
+            self.max_index_bytes,
+            self.require_https_downloads,
+            if_none_match.as_deref(),
+        )
+        .await;
+        match outcome {
+            Ok(ConditionalHttpGet::NotModified) => {
+                let Some(cached) = cached else {
+                    return Err(HermesError::Protocol(
+                        "skills hub index returned 304 Not Modified without a cached validator"
+                            .to_owned(),
+                    ));
+                };
+                if let Some(confirmation) = cached.confirmation.as_ref() {
+                    let refreshed_at = unix_now_secs().unwrap_or(now);
+                    let refreshed = IndexConfirmation {
+                        url: confirmation.url.clone(),
+                        etag: confirmation.etag.clone(),
+                        at: refreshed_at,
+                        sha256: confirmation.sha256.clone(),
+                    };
+                    self.write_index_confirmation(&confirmation_path, &refreshed);
+                }
+                Ok(cached.entries)
+            }
+            Ok(ConditionalHttpGet::Fetched { bytes, etag }) => {
+                let payload: IndexPayload = match serde_json::from_slice(&bytes) {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        if let Some(cached) = cached {
+                            tracing::warn!(
+                                source = %source,
+                                %error,
+                                "skills hub index decode failed; serving cached index"
+                            );
+                            return Ok(cached.entries);
+                        }
+                        return Err(error.into());
+                    }
+                };
+                let entries = index_entries(source, payload);
+                let digest = Redactor::sha256_hex(&bytes);
+                let stored_etag = etag
+                    .as_deref()
+                    .filter(|etag| is_valid_index_etag(etag))
+                    .unwrap_or("");
+                let stored_at = unix_now_secs().unwrap_or(now);
+                self.write_index_cache(
+                    &cache_path,
+                    &confirmation_path,
+                    &bytes,
+                    &digest,
+                    index_url,
+                    stored_etag,
+                    stored_at,
+                );
+                Ok(entries)
+            }
+            Err(error) => {
+                if let Some(cached) = cached {
+                    tracing::warn!(
+                        source = %source,
+                        %error,
+                        "skills hub index refresh failed; serving cached index"
+                    );
+                    return Ok(cached.entries);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn read_cached_index(
+        &self,
+        source: SkillHubSource,
+        index_url: &str,
+        cache_path: &Path,
+        confirmation_path: &Path,
+    ) -> HermesResult<Option<CachedIndex>> {
+        let Some(cache_bytes) = read_optional_cache_artifact(
+            cache_path,
+            self.max_index_bytes,
+            "skills hub index cache",
+        )?
+        else {
+            return Ok(None);
+        };
+        let Ok(payload) = serde_json::from_slice::<IndexPayload>(&cache_bytes) else {
+            return Ok(None);
+        };
+        let entries = index_entries(source, payload);
+        let digest = Redactor::sha256_hex(&cache_bytes);
+        let mtime_secs = std::fs::symlink_metadata(cache_path)
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .map_or(0.0, system_time_secs);
+        let now = unix_now_secs()?;
+        let confirmation = read_optional_cache_artifact(
+            confirmation_path,
+            MAX_INDEX_CONFIRMATION_BYTES,
+            "skills hub index confirmation",
+        )?
+        .and_then(|bytes| serde_json::from_slice::<IndexConfirmation>(&bytes).ok())
+        .filter(|confirmation| confirmation_is_valid(confirmation, index_url, &digest, now));
+        Ok(Some(CachedIndex {
+            entries,
+            mtime_secs,
+            confirmation,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_index_cache(
+        &self,
+        cache_path: &Path,
+        confirmation_path: &Path,
+        bytes: &[u8],
+        digest: &str,
+        index_url: &str,
+        etag: &str,
+        at: f64,
+    ) {
+        if let Err(error) = atomic_write_private(cache_path, bytes) {
+            tracing::warn!(
+                path = %cache_path.display(),
+                %error,
+                "failed to write skills hub index cache"
+            );
+            return;
+        }
+        let confirmation = IndexConfirmation {
+            url: index_url.to_owned(),
+            etag: etag.to_owned(),
+            at,
+            sha256: digest.to_owned(),
+        };
+        self.write_index_confirmation(confirmation_path, &confirmation);
+    }
+
+    #[allow(clippy::unused_self)]
+    fn write_index_confirmation(&self, path: &Path, confirmation: &IndexConfirmation) {
+        let Ok(bytes) = serde_json::to_vec(confirmation) else {
+            tracing::warn!(
+                path = %path.display(),
+                "failed to encode skills hub index confirmation"
+            );
+            return;
+        };
+        if let Err(error) = atomic_write_private(path, &bytes) {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "failed to write skills hub index confirmation"
+            );
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn index_cache_ttl_secs_float(&self) -> f64 {
+        self.index_cache_ttl_secs as f64
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2639,16 +3017,24 @@ fn entry_matches_query(entry: &SkillHubEntry, needle: &str) -> bool {
 mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use axum::Router;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
     use axum::routing::get;
     use hermes_core::HermesError;
     use hermes_security::Redactor;
+    use serde_json::{Value, json};
     use tempfile::tempdir;
 
     use super::{
-        MAX_EXTRA_FILES, MAX_SCAN_FILES, MAX_TOTAL_BUNDLE_BYTES, SkillHubEntry, SkillHubFile,
-        SkillHubSource, SkillLockFile, SkillSecurityScanner, SkillsHubClient,
+        MAX_EXTRA_FILES, MAX_SCAN_FILES, MAX_TOTAL_BUNDLE_BYTES, SKILLS_INDEX_TTL_SECS,
+        SkillHubEntry, SkillHubFile, SkillHubSource, SkillLockFile, SkillSecurityScanner,
+        SkillsHubClient,
     };
 
     const CLEAN_SKILL: &str = "# Clean skill\n";
@@ -3652,5 +4038,527 @@ mod tests {
 
         let opted_out = client.with_require_https_downloads(false);
         assert!(!opted_out.require_https_downloads);
+    }
+
+    // -------------------------------------------------------------------------
+    // Remote index disk cache: freshness, conditional revalidation, stale fallback
+    // -------------------------------------------------------------------------
+
+    #[derive(Clone)]
+    struct IndexMock {
+        requests: Arc<Mutex<Vec<Option<String>>>>,
+        body: Arc<Mutex<String>>,
+        etag: Arc<Mutex<Option<String>>>,
+        status: Arc<AtomicU16>,
+        not_modified_on_match: Arc<AtomicBool>,
+        always_not_modified: Arc<AtomicBool>,
+    }
+
+    impl IndexMock {
+        fn new(body: String, etag: Option<&str>) -> Self {
+            Self {
+                requests: Arc::new(Mutex::new(Vec::new())),
+                body: Arc::new(Mutex::new(body)),
+                etag: Arc::new(Mutex::new(etag.map(str::to_owned))),
+                status: Arc::new(AtomicU16::new(StatusCode::OK.as_u16())),
+                not_modified_on_match: Arc::new(AtomicBool::new(false)),
+                always_not_modified: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
+        fn set_not_modified_on_match(&self, enabled: bool) {
+            self.not_modified_on_match.store(enabled, Ordering::SeqCst);
+        }
+
+        fn set_always_not_modified(&self, enabled: bool) {
+            self.always_not_modified.store(enabled, Ordering::SeqCst);
+        }
+
+        fn set_body(&self, body: String) {
+            *self.body.lock().unwrap() = body;
+        }
+
+        fn set_status(&self, status: u16) {
+            self.status.store(status, Ordering::SeqCst);
+        }
+
+        fn requests(&self) -> Vec<Option<String>> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn clear_requests(&self) {
+            self.requests.lock().unwrap().clear();
+        }
+    }
+
+    async fn mock_index_response(State(mock): State<IndexMock>, headers: HeaderMap) -> Response {
+        let sent_etag = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        mock.requests.lock().unwrap().push(sent_etag.clone());
+        let status = mock.status.load(Ordering::SeqCst);
+        if status != StatusCode::OK.as_u16() {
+            return StatusCode::from_u16(status)
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+                .into_response();
+        }
+        let etag = mock.etag.lock().unwrap().clone();
+        let matching_etag = sent_etag
+            .as_deref()
+            .is_some_and(|sent| etag.as_deref() == Some(sent));
+        if mock.always_not_modified.load(Ordering::SeqCst)
+            || (mock.not_modified_on_match.load(Ordering::SeqCst) && matching_etag)
+        {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
+        let body = mock.body.lock().unwrap().clone();
+        let mut response = body.into_response();
+        if let Some(etag) = etag
+            && let Ok(value) = HeaderValue::from_bytes(etag.as_bytes())
+        {
+            let _ = response.headers_mut().insert(header::ETAG, value);
+        }
+        response
+    }
+
+    async fn serve_index(mock: &IndexMock) -> String {
+        let app = Router::new()
+            .route("/index.json", get(mock_index_response))
+            .with_state(mock.clone());
+        serve(app).await
+    }
+
+    fn index_payload(name: &str) -> String {
+        json!({
+            "skills": [{
+                "name": name,
+                "version": "1.0.0",
+                "description": format!("{name} skill"),
+                "source": "official",
+                "download_url": format!("https://example.invalid/{name}.md"),
+                "sha256": "a".repeat(64),
+            }]
+        })
+        .to_string()
+    }
+
+    fn entry_names(entries: &[SkillHubEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    fn official_cache_paths(dir: &Path) -> (PathBuf, PathBuf) {
+        super::index_cache_paths(dir, SkillHubSource::Official)
+    }
+
+    fn cached_index_client(index_url: &str, cache_dir: &Path) -> SkillsHubClient {
+        SkillsHubClient::new()
+            .with_allow_private(true)
+            .with_source_url(SkillHubSource::Official, index_url)
+            .with_index_cache_dir(cache_dir)
+    }
+
+    fn write_confirmation(path: &Path, url: &str, etag: &str, at: f64, sha256: &str) {
+        let value = json!({
+            "url": url,
+            "etag": etag,
+            "at": at,
+            "sha256": sha256,
+        });
+        std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+
+    fn set_mtime_in_past(path: &Path) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+    }
+
+    fn set_mtime_in_future(path: &Path, offset: Duration) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() + offset).unwrap();
+    }
+
+    fn make_index_cache_stale(cache_dir: &Path) {
+        let (cache_path, confirmation_path) = official_cache_paths(cache_dir);
+        let mut confirmation: Value =
+            serde_json::from_slice(&std::fs::read(&confirmation_path).unwrap()).unwrap();
+        confirmation["at"] = json!(1.0);
+        std::fs::write(
+            &confirmation_path,
+            serde_json::to_vec(&confirmation).unwrap(),
+        )
+        .unwrap();
+        set_mtime_in_past(&cache_path);
+    }
+
+    #[test]
+    fn index_cache_defaults_and_builders() {
+        assert_eq!(SKILLS_INDEX_TTL_SECS, 21_600);
+        let client = SkillsHubClient::new();
+        assert!(client.index_cache_dir.is_none());
+        assert_eq!(client.index_cache_ttl_secs, SKILLS_INDEX_TTL_SECS);
+        let client = client
+            .with_index_cache_dir("cache")
+            .with_index_cache_ttl_secs(7);
+        assert_eq!(client.index_cache_dir.as_deref(), Some(Path::new("cache")));
+        assert_eq!(client.index_cache_ttl_secs, 7);
+    }
+
+    #[test]
+    fn invalid_index_etags_are_rejected() {
+        for invalid in ["", "*", "caf\u{e9}", "a\r\nb", "a\nb", "a\u{7f}b", "a\0b"] {
+            assert!(
+                !super::is_valid_index_etag(invalid),
+                "{invalid:?} must be rejected"
+            );
+        }
+        for valid in ["\"v1\"", "W/\"v1\"", "abc"] {
+            assert!(
+                super::is_valid_index_etag(valid),
+                "{valid:?} must be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn confirmation_validation_rejects_bad_timestamps_and_bindings() {
+        let url = "https://example.invalid/index.json";
+        let digest = Redactor::sha256_hex(b"body");
+        let now = 1_000_000.0_f64;
+        let valid = super::IndexConfirmation {
+            url: url.to_owned(),
+            etag: "\"v1\"".to_owned(),
+            at: now - 1.0,
+            sha256: digest.clone(),
+        };
+        assert!(super::confirmation_is_valid(&valid, url, &digest, now));
+
+        let mut wrong_url = valid.clone();
+        wrong_url.url = "https://other.example/index.json".to_owned();
+        assert!(!super::confirmation_is_valid(&wrong_url, url, &digest, now));
+
+        for etag in ["", "*", "caf\u{e9}", "a\r\nb"] {
+            let mut candidate = valid.clone();
+            candidate.etag = etag.to_owned();
+            assert!(
+                !super::confirmation_is_valid(&candidate, url, &digest, now),
+                "ETag {etag:?} must be rejected"
+            );
+        }
+
+        for at in [-1.0, now + 301.0, f64::NAN, f64::INFINITY] {
+            let mut candidate = valid.clone();
+            candidate.at = at;
+            assert!(
+                !super::confirmation_is_valid(&candidate, url, &digest, now),
+                "timestamp {at:?} must be rejected"
+            );
+        }
+
+        let mut wrong_digest = valid.clone();
+        wrong_digest.sha256 = Redactor::sha256_hex(b"other");
+        assert!(!super::confirmation_is_valid(
+            &wrong_digest,
+            url,
+            &digest,
+            now
+        ));
+    }
+
+    #[tokio::test]
+    async fn fresh_cached_index_skips_http_entirely() {
+        let mock = IndexMock::new(index_payload("server"), Some("\"server\""));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let (cache_path, confirmation_path) = official_cache_paths(dir.path());
+        let body = index_payload("cached");
+        std::fs::write(&cache_path, body.as_bytes()).unwrap();
+        write_confirmation(
+            &confirmation_path,
+            &index_url,
+            "\"cached\"",
+            super::unix_now_secs().unwrap(),
+            &Redactor::sha256_hex(body.as_bytes()),
+        );
+
+        let client = cached_index_client(&index_url, dir.path());
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["cached"]);
+        assert_eq!(mock.requests().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn future_skewed_cache_mtime_is_treated_as_stale_and_revalidates() {
+        let mock = IndexMock::new(index_payload("server"), Some("\"server\""));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let (cache_path, confirmation_path) = official_cache_paths(dir.path());
+        let cached_body = index_payload("cached");
+        std::fs::write(&cache_path, cached_body.as_bytes()).unwrap();
+        set_mtime_in_future(&cache_path, Duration::from_secs(3_600));
+        // No sidecar confirmation exists, so freshness falls back to the cache file mtime.
+        assert!(!confirmation_path.exists());
+
+        let client = cached_index_client(&index_url, dir.path());
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["server"]);
+        assert_eq!(
+            mock.requests(),
+            vec![None],
+            "a future-skewed mtime must force an unconditional revalidation"
+        );
+        assert!(confirmation_path.exists());
+    }
+
+    #[tokio::test]
+    async fn stale_matching_validator_sends_weak_etag_and_304_refreshes_ttl() {
+        let mock = IndexMock::new(index_payload("alpha"), Some("W/\"v1\""));
+        mock.set_not_modified_on_match(true);
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let client = cached_index_client(&index_url, dir.path());
+
+        client.fetch_index(SkillHubSource::Official).await.unwrap();
+        make_index_cache_stale(dir.path());
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["alpha"]);
+        assert_eq!(mock.requests(), vec![None, Some("W/\"v1\"".to_owned())]);
+
+        let (_, confirmation_path) = official_cache_paths(dir.path());
+        let confirmation: Value =
+            serde_json::from_slice(&std::fs::read(&confirmation_path).unwrap()).unwrap();
+        assert!(confirmation["at"].as_f64().unwrap() > 1.0);
+
+        let requests_before = mock.requests().len();
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["alpha"]);
+        assert_eq!(mock.requests().len(), requests_before);
+    }
+
+    #[tokio::test]
+    async fn modified_cache_or_changed_index_url_forces_unconditional_fetch() {
+        let mock = IndexMock::new(index_payload("alpha"), Some("\"v1\""));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let client = cached_index_client(&index_url, dir.path());
+        client.fetch_index(SkillHubSource::Official).await.unwrap();
+
+        make_index_cache_stale(dir.path());
+        let (cache_path, _) = official_cache_paths(dir.path());
+        std::fs::write(&cache_path, index_payload("tampered")).unwrap();
+        set_mtime_in_past(&cache_path);
+        mock.set_body(index_payload("beta"));
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["beta"]);
+        assert_eq!(mock.requests(), vec![None, None]);
+
+        make_index_cache_stale(dir.path());
+        let other = IndexMock::new(index_payload("gamma"), Some("\"v2\""));
+        let other_base = serve_index(&other).await;
+        let other_client = cached_index_client(&format!("{other_base}/index.json"), dir.path());
+        let entries = other_client
+            .fetch_index(SkillHubSource::Official)
+            .await
+            .unwrap();
+        assert_eq!(entry_names(&entries), ["gamma"]);
+        assert_eq!(other.requests(), vec![None]);
+        assert_eq!(mock.requests(), vec![None, None]);
+    }
+
+    #[tokio::test]
+    async fn spurious_304_without_a_sent_validator_is_not_confirmed() {
+        let mock = IndexMock::new(index_payload("alpha"), Some("\"v1\""));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let client = cached_index_client(&index_url, dir.path());
+        client.fetch_index(SkillHubSource::Official).await.unwrap();
+
+        make_index_cache_stale(dir.path());
+        let (_, confirmation_path) = official_cache_paths(dir.path());
+        std::fs::remove_file(&confirmation_path).unwrap();
+        mock.set_always_not_modified(true);
+
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["alpha"]);
+        assert_eq!(mock.requests(), vec![None, None]);
+        assert!(!confirmation_path.exists());
+
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["alpha"]);
+        assert_eq!(mock.requests(), vec![None, None, None]);
+    }
+
+    #[tokio::test]
+    async fn invalid_confirmation_etags_never_revalidate() {
+        let mock = IndexMock::new(index_payload("alpha"), Some("\"good\""));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let client = cached_index_client(&index_url, dir.path());
+
+        for invalid_etag in ["*", "caf\u{e9}", "a\r\nb"] {
+            let body = index_payload("alpha");
+            let (cache_path, confirmation_path) = official_cache_paths(dir.path());
+            std::fs::write(&cache_path, body.as_bytes()).unwrap();
+            set_mtime_in_past(&cache_path);
+            write_confirmation(
+                &confirmation_path,
+                &index_url,
+                invalid_etag,
+                super::unix_now_secs().unwrap(),
+                &Redactor::sha256_hex(body.as_bytes()),
+            );
+            mock.clear_requests();
+
+            let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+            assert_eq!(entry_names(&entries), ["alpha"]);
+            assert_eq!(
+                mock.requests(),
+                vec![None],
+                "invalid ETag {invalid_etag:?} must not be sent back"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_response_etag_is_not_stored_as_a_validator() {
+        let mock = IndexMock::new(index_payload("alpha"), Some("*"));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let client = cached_index_client(&index_url, dir.path());
+
+        client.fetch_index(SkillHubSource::Official).await.unwrap();
+        let (_, confirmation_path) = official_cache_paths(dir.path());
+        let confirmation: Value =
+            serde_json::from_slice(&std::fs::read(&confirmation_path).unwrap()).unwrap();
+        assert_eq!(confirmation["etag"], "");
+
+        make_index_cache_stale(dir.path());
+        mock.set_body(index_payload("beta"));
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["beta"]);
+        assert_eq!(mock.requests(), vec![None, None]);
+        let confirmation: Value =
+            serde_json::from_slice(&std::fs::read(&confirmation_path).unwrap()).unwrap();
+        assert_eq!(confirmation["etag"], "");
+    }
+
+    #[tokio::test]
+    async fn stale_refresh_http_and_decode_failures_fall_back_to_cache() {
+        let mock = IndexMock::new(index_payload("alpha"), Some("\"v1\""));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let dir = tempdir().unwrap();
+        let client = cached_index_client(&index_url, dir.path());
+        client.fetch_index(SkillHubSource::Official).await.unwrap();
+
+        make_index_cache_stale(dir.path());
+        mock.set_status(StatusCode::INTERNAL_SERVER_ERROR.as_u16());
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["alpha"]);
+
+        mock.set_status(StatusCode::OK.as_u16());
+        mock.set_body("{not valid json".to_owned());
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["alpha"]);
+        assert_eq!(
+            mock.requests(),
+            vec![None, Some("\"v1\"".to_owned()), Some("\"v1\"".to_owned())]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_cache_directory_and_artifacts_are_refused() {
+        use std::os::unix::fs::symlink;
+
+        let mock = IndexMock::new(index_payload("alpha"), Some("\"v1\""));
+        let base = serve_index(&mock).await;
+        let index_url = format!("{base}/index.json");
+        let root = tempdir().unwrap();
+
+        let real_cache = root.path().join("real-cache");
+        std::fs::create_dir(&real_cache).unwrap();
+        let linked_cache = root.path().join("linked-cache");
+        symlink(&real_cache, &linked_cache).unwrap();
+        let error = cached_index_client(&index_url, &linked_cache)
+            .fetch_index(SkillHubSource::Official)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error:?}");
+        assert_eq!(std::fs::read_dir(&real_cache).unwrap().count(), 0);
+
+        let file_cache = root.path().join("file-cache");
+        std::fs::create_dir(&file_cache).unwrap();
+        let outside_index = root.path().join("outside-index.json");
+        let outside_body = index_payload("outside");
+        std::fs::write(&outside_index, outside_body.as_bytes()).unwrap();
+        let (cache_path, confirmation_path) = official_cache_paths(&file_cache);
+        symlink(&outside_index, &cache_path).unwrap();
+        write_confirmation(
+            &confirmation_path,
+            &index_url,
+            "\"v1\"",
+            super::unix_now_secs().unwrap(),
+            &Redactor::sha256_hex(outside_body.as_bytes()),
+        );
+        let error = cached_index_client(&index_url, &file_cache)
+            .fetch_index(SkillHubSource::Official)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error:?}");
+        assert_eq!(
+            std::fs::read_to_string(&outside_index).unwrap(),
+            outside_body
+        );
+        assert_eq!(mock.requests().len(), 0);
+
+        let sidecar_cache = root.path().join("sidecar-cache");
+        std::fs::create_dir(&sidecar_cache).unwrap();
+        let (cache_path, confirmation_path) = official_cache_paths(&sidecar_cache);
+        let cache_body = index_payload("cached");
+        std::fs::write(&cache_path, cache_body.as_bytes()).unwrap();
+        let outside_confirmation = root.path().join("outside-confirmation.json");
+        std::fs::write(&outside_confirmation, b"{}").unwrap();
+        symlink(&outside_confirmation, &confirmation_path).unwrap();
+        let error = cached_index_client(&index_url, &sidecar_cache)
+            .fetch_index(SkillHubSource::Official)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error:?}");
+        assert_eq!(
+            std::fs::read_to_string(&outside_confirmation).unwrap(),
+            "{}"
+        );
+        assert_eq!(mock.requests().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn index_cache_does_not_change_local_optional_skills() {
+        let dir = tempdir().unwrap();
+        let optional = dir.path().join("optional-skills");
+        let skill_dir = optional.join("testing/local-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: local-skill\ndescription: Local skill\nversion: 1.0.0\n---\n\n# Local\n",
+        )
+        .unwrap();
+        let cache_dir = dir.path().join("cache/skills-hub");
+        let client = SkillsHubClient::new()
+            .without_optional_skills_dir()
+            .with_optional_skills_dir(optional.as_path())
+            .with_index_cache_dir(cache_dir.as_path());
+
+        let entries = client.fetch_index(SkillHubSource::Official).await.unwrap();
+        assert_eq!(entry_names(&entries), ["local-skill"]);
+        assert!(!cache_dir.exists());
     }
 }

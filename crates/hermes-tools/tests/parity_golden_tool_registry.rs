@@ -107,7 +107,7 @@ fn tool_registry_contract_matches_every_golden_case_twice() -> Result<(), Box<dy
     assert_eq!(fixture.upstream_sha, UPSTREAM_SHA);
     assert_eq!(fixture.upstream_paths, owned_names(UPSTREAM_PATHS));
     assert_ne!(fixture.description.trim(), "");
-    assert_eq!(fixture.cases.len(), 22);
+    assert_eq!(fixture.cases.len(), 23);
     assert_ne!(fixture.cases.len(), 0);
 
     let unique_names: BTreeSet<&str> = fixture

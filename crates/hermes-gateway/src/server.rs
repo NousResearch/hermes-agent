@@ -4180,6 +4180,53 @@ mod streaming_delta_redactor_tests {
     }
 
     #[test]
+    fn split_slack_cookie_and_rotating_token_never_leak() {
+        let tokens = [
+            (
+                format!("xoxd-%2F{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+                6,
+            ),
+            (format!("xoxe.xoxp-1-{}", "Mi0yLTEyMzQ1Njc4".repeat(4)), 5),
+        ];
+
+        for (token, split) in tokens {
+            let trailing = " trailing words keep flowing onward".repeat(6);
+            assert!(trailing.len() > 180);
+            let chunks = [
+                "ordinary streaming text ".repeat(12),
+                token[..split].to_owned(),
+                token[split..].to_owned(),
+                trailing,
+            ];
+            let full = chunks.concat();
+
+            let mut redactor = StreamingDeltaRedactor::new(None);
+            let mut frames = Vec::new();
+            for chunk in &chunks {
+                frames.extend(redactor.push(chunk, None));
+            }
+            let streamed = frames.concat();
+
+            assert!(frames.len() >= 2);
+            assert!(streamed.contains("[REDACTED]"));
+            assert!(!streamed.contains("xox"));
+            for start in 0..=token.len().saturating_sub(8) {
+                assert_fragments_absent(&frames, &streamed, &[&token[start..start + 8]]);
+            }
+
+            frames.extend(redactor.finish(None));
+            let joined = frames.concat();
+
+            assert!(joined.contains("[REDACTED]"));
+            assert_eq!(joined.matches("[REDACTED]").count(), 1);
+            assert_eq!(joined, Redactor::redact_text(&full, None));
+            for start in 0..=token.len().saturating_sub(8) {
+                assert_fragments_absent(&frames, &joined, &[&token[start..start + 8]]);
+            }
+        }
+    }
+
+    #[test]
     fn bearer_scheme_stays_with_a_split_token() {
         let token = "a1".repeat(20);
         let chunks = [

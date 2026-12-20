@@ -25,8 +25,12 @@ const VALUE_PATTERN_SPECS: &[&str] = &[
     r"github_pat_[A-Za-z0-9_]{20,}",
     // AWS access key IDs.
     r"AKIA[0-9A-Z]{16}",
-    // Slack tokens (`xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-`).
-    r"xox[baprs]-[A-Za-z0-9-]{10,}",
+    // Slack browser session cookies with raw or URL-encoded bodies.
+    r"xoxd-[A-Za-z0-9%+/=-]{10,}",
+    // Slack rotating user tokens, including the `xoxe.` prefix.
+    r"xoxe\.xoxp-[A-Za-z0-9-]{10,}",
+    // Slack bot/user/app/refresh/session tokens, including client and rotation forms.
+    r"xox[a-eprs]-[A-Za-z0-9-]{10,}",
     // PEM private key blocks (RSA / EC / DSA / OPENSSH / ENCRYPTED ...).
     r"-----BEGIN[ A-Z0-9]+PRIVATE KEY-----[\s\S]*?-----END[ A-Z0-9]+PRIVATE KEY-----",
 ];
@@ -162,6 +166,45 @@ mod tests {
         assert_eq!(VALUE_PATTERNS.len(), VALUE_PATTERN_SPECS.len());
         assert!(BEARER_PATTERN.is_some());
         assert!(ASSIGNMENT_PATTERN.is_some());
+    }
+
+    #[test]
+    fn slack_tokens_leave_no_eight_character_body_window() {
+        let tokens = [
+            format!("xoxb-{}-{}", "0".repeat(12), "a".repeat(14)),
+            format!("xoxe-1-{}", "My0xLTEyMzQ1Njc4".repeat(4)),
+            format!("xoxe.xoxp-1-{}", "Mi0yLTEyMzQ1Njc4".repeat(4)),
+            format!(
+                "xoxc-1234567890-1234567890-{}",
+                "0123456789abcdef".repeat(4)
+            ),
+            format!("xoxd-%2F{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+            "xoxd-AbCdEf12+34/56==".to_owned(),
+        ];
+
+        for token in tokens {
+            for (text, expected) in [
+                (format!("leaked {token} here"), "leaked [REDACTED] here"),
+                (format!("SLACK_TOKEN={token}"), "SLACK_TOKEN=[REDACTED]"),
+            ] {
+                let out = Redactor::redact_text(&text, None);
+                assert_eq!(out, expected);
+                for start in 0..=token.len().saturating_sub(8) {
+                    let fragment = &token[start..start + 8];
+                    assert!(
+                        !out.contains(fragment),
+                        "8-character token window at byte {start} survived: {out}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slack_cookie_header_redacts_value_and_preserves_later_pairs() {
+        let input = "cookie=xoxd-AbCdEf12%2F34%2B56%3D%3D; next=val";
+        let out = Redactor::redact_text(input, None);
+        assert_eq!(out, "cookie=[REDACTED]; next=val");
     }
 
     #[test]

@@ -172,6 +172,14 @@
       }
     },
     {
+      "name": "upstream_toolset_vision_members",
+      "mode": "upstream_toolset",
+      "input": "vision",
+      "expected": {
+        "tools": ["vision_analyze"]
+      }
+    },
+    {
       "name": "upstream_toolset_video_gen_members",
       "mode": "upstream_toolset",
       "input": "video_gen",

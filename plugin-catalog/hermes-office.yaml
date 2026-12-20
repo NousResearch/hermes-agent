@@ -7,6 +7,8 @@ maintainer: Adolanium
 tier: community
 category: desktop
 requires_hermes: ">=0.21.6"
+known_issues:
+  - "If your Desktop build has a 512 KiB plugin limit, update Hermes Desktop before installing Office"
 docs_url: https://github.com/Adolanium/hermes-office#readme
 version: "0.2.0"
 image: https://raw.githubusercontent.com/Adolanium/hermes-office/5419f35dc8008b0dac77e8b515de3a03cdade3b5/assets/catalog-banner.png

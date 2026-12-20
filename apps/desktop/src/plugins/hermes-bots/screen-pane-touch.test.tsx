@@ -14,7 +14,9 @@ import type { RosterRow } from './types'
 
 type FakeRfb = {
   canvas: HTMLCanvasElement
+  cursorCanvas: HTMLCanvasElement
   focusOnClick: boolean
+  requestedSizes: Array<{ h: number; w: number }>
   resizeRequests: number
   resizeSession: boolean
   sendKey: ReturnType<typeof vi.fn>
@@ -24,6 +26,7 @@ type FakeRfb = {
 }
 
 const rfbs = vi.hoisted(() => [] as FakeRfb[])
+const panesShown = vi.hoisted(() => new Map<string, unknown>())
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { useStore } = await import('@nanostores/react')
@@ -39,7 +42,12 @@ vi.mock('@hermes/plugin-sdk', async () => {
     Tip: ({ children }: { children: ReactNode }) => <>{children}</>,
     EmptyState: () => null,
     useValue: useStore,
-    host: { onEvent: onGatewayEvent, retainProfile: async () => () => {} }
+    host: {
+      onEvent: onGatewayEvent,
+      // As the desktop's $paneVisible(paneId): whether the pane is the active tab of an open zone.
+      paneVisibility: (paneId: string) => panesShown.get(paneId),
+      retainProfile: async () => () => {}
+    }
   }
 })
 vi.mock('./routing', () => {
@@ -81,6 +89,7 @@ vi.mock('@novnc/novnc', () => ({
     showDotCursor = false
     sendKey = vi.fn()
     resizeRequests = 0
+    requestedSizes: Array<{ h: number; w: number }> = []
     private fitting = false
     // As noVNC: turning resizeSession on asks for the view's size right away, unless the client is view-only.
     get resizeSession() {
@@ -89,17 +98,44 @@ vi.mock('@novnc/novnc', () => ({
     set resizeSession(on: boolean) {
       this.fitting = on
 
-      if (on && !this.viewOnly) {
-        this.resizeRequests += 1
+      if (on) {
+        this._requestRemoteResize()
       }
     }
+    // As noVNC: a resize request asks for _screenSize(), the view in CSS pixels.
+    _requestRemoteResize() {
+      if (this.fitting && !this.viewOnly) {
+        this.resizeRequests += 1
+        this.requestedSizes.push(this._screenSize())
+      }
+    }
+    _screenSize() {
+      return { h: 720, w: 415 }
+    }
     canvas: HTMLCanvasElement
+    cursorCanvas: HTMLCanvasElement
+    _cursor: { _canvas: HTMLCanvasElement; detach: () => void }
     target: HTMLElement
     constructor(target: HTMLElement) {
       // noVNC renders into a canvas inside the target, the one touchpad input is aimed at.
       this.target = target
       this.canvas = target.ownerDocument.createElement('canvas')
       target.append(this.canvas)
+      // As noVNC's Cursor on a touch device: a fixed canvas on the body, removed from the body on detach.
+      const doc = target.ownerDocument
+      const cursorCanvas = doc.createElement('canvas')
+      cursorCanvas.style.position = 'fixed'
+      cursorCanvas.style.zIndex = '65535'
+      doc.body.appendChild(cursorCanvas)
+      this.cursorCanvas = cursorCanvas
+      this._cursor = {
+        _canvas: cursorCanvas,
+        detach() {
+          if (doc.contains(cursorCanvas)) {
+            doc.body.removeChild(cursorCanvas)
+          }
+        }
+      }
       rfbs.push(this as never)
     }
     addEventListener(type: string, callback: (event: { detail?: unknown }) => void) {
@@ -107,7 +143,9 @@ vi.mock('@novnc/novnc', () => ({
         queueMicrotask(() => callback({}))
       }
     }
-    disconnect() {}
+    disconnect() {
+      this._cursor.detach()
+    }
     focus() {}
     clipboardPasteFrom() {}
   }
@@ -173,8 +211,8 @@ afterEach(() => {
   setTouchPoints(0)
 })
 
-async function held() {
-  const view = render(<BotScreenPane bot={bot} />)
+async function held(paneId?: string) {
+  const view = render(<BotScreenPane bot={bot} paneId={paneId} />)
   await waitFor(() => expect(rfbs).toHaveLength(1))
   await waitFor(() => expect(rfbs[0].viewOnly).toBe(false))
   await waitFor(() => expect(view.container.querySelector('[data-slot="bot-screen-keyboard"]')).not.toBeNull())
@@ -579,4 +617,92 @@ it('names the size the stream shows, which Fit resolution changes, over the one 
   rfbs[0].canvas.height = 846
   await waitFor(() => expect(meta()).toContain('412x846'))
   view.unmount()
+})
+
+it('asks for the view’s shape at the screen’s own size on a phone, as Selkies does, not one pixel per point', async () => {
+  touchFirst()
+  vi.stubGlobal('devicePixelRatio', 3)
+  const view = await held()
+
+  // The 415x720 view on a 1440x900 screen: 900 high, 1.25 desktop pixels per CSS pixel.
+  await waitFor(() => expect(rfbs[0].requestedSizes.at(-1)).toEqual({ h: 900, w: 519 }))
+  view.unmount()
+})
+
+it('keeps noVNC’s touch cursor to the pane: hidden while its tab is in the background, touched elsewhere or out of view', async () => {
+  const { atom } = await import('nanostores')
+  const shown = atom(true)
+  panesShown.set('screen-pane', shown)
+  let observed: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+        observed = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const view = await held('screen-pane')
+  const pane = view.container.querySelector<HTMLElement>('[data-slot="bot-screen-pane"]')!
+  const cursor = rfbs[0].cursorCanvas
+  const elsewhere = globalThis.document.createElement('button')
+  globalThis.document.body.append(elsewhere)
+
+  try {
+    await waitFor(() => expect(observed).not.toBeNull())
+    expect(cursor.style.display).toBe('')
+
+    // Another tab in front (the chat, from the tab list): the Screen stays mounted, stream and all, but its cursor
+    // must not stay drawn over the chat. Back in front, it shows where it was.
+    act(() => shown.set(false))
+    expect(cursor.style.display).toBe('none')
+    act(() => shown.set(true))
+    expect(cursor.style.display).toBe('')
+
+    // A touch outside the pane (a sheet over it, say) hides it; the next one on the pane shows it.
+    fireEvent.pointerDown(elsewhere)
+    expect(cursor.style.display).toBe('none')
+    fireEvent.pointerDown(rfbs[0].canvas)
+    expect(cursor.style.display).toBe('')
+    fireEvent.pointerDown(elsewhere)
+    // A mouse coming back over the pane (a touch-screen laptop) brings it back too; passing over elsewhere does not.
+    fireEvent.pointerOver(elsewhere)
+    expect(cursor.style.display).toBe('none')
+    fireEvent.pointerOver(pane)
+    expect(cursor.style.display).toBe('')
+
+    // The pane out of view without a touch hides it too, until it is back in view.
+    act(() => observed!([{ isIntersecting: false }]))
+    expect(cursor.style.display).toBe('none')
+    act(() => observed!([{ isIntersecting: true }]))
+    expect(cursor.style.display).toBe('')
+  } finally {
+    elsewhere.remove()
+    view.unmount()
+    panesShown.clear()
+  }
+
+  // The stream's end takes the cursor off the page as before.
+  expect(cursor.isConnected).toBe(false)
+})
+
+it('draws noVNC’s touch cursor inside the pane in full screen, and lets it go even from there', async () => {
+  const view = await held()
+  const pane = view.container.querySelector<HTMLElement>('[data-slot="bot-screen-pane"]')!
+  const cursor = rfbs[0].cursorCanvas
+  const body = globalThis.document.body
+
+  fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+  await waitFor(() => expect(cursor.parentNode).toBe(pane))
+
+  fireEvent.click(view.container.querySelector('[data-slot="bot-screen-exit-fullscreen"]')!)
+  await waitFor(() => expect(cursor.parentNode).toBe(body))
+
+  // Closing the pane in full screen: noVNC's detach finds the cursor wherever it is.
+  fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+  await waitFor(() => expect(cursor.parentNode).toBe(pane))
+  expect(() => view.unmount()).not.toThrow()
+  expect(cursor.isConnected).toBe(false)
 })

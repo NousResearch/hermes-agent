@@ -23,7 +23,8 @@ import {
   useValue
 } from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { atom } from 'nanostores'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useBots } from './i18n'
 import {
@@ -49,7 +50,7 @@ import {
   setScreenUnavailable,
   setScreenViewer
 } from './screen-state'
-import { useScreenFullscreen, useScreenTouchControls, useStreamSize } from './screen-view'
+import { useScreenCursor, useScreenFullscreen, useScreenTouchControls, useStreamSize } from './screen-view'
 import type { RosterRow } from './types'
 
 type RfbLike = {
@@ -142,6 +143,19 @@ function bindClientDomHooks(
     pasteTarget.removeEventListener('paste', handlePaste)
     offZoom?.()
   }
+}
+
+const ALWAYS_SHOWN = atom(true)
+
+/** Whether this Screen's pane is shown: the active tab of an open zone. An inactive tab stays mounted, stream and
+ *  all. A pane without an id, or a desktop without `host.paneVisibility`, counts as shown. */
+function usePaneShown(paneId: string | undefined): boolean {
+  const $shown = useMemo(
+    () => (paneId && typeof host.paneVisibility === 'function' ? host.paneVisibility(paneId) : null),
+    [paneId]
+  )
+
+  return useValue($shown ?? ALWAYS_SHOWN)
 }
 
 /** The viewer hashes its lease id with crypto.subtle and noVNC needs a secure context: over plain
@@ -431,8 +445,9 @@ function ScreenViewControls({
   )
 }
 
-export function BotScreenPane({ bot }: { bot: RosterRow }) {
+export function BotScreenPane({ bot, paneId }: { bot: RosterRow; paneId?: string }) {
   const t = useBots()
+  const paneShown = usePaneShown(paneId)
   const screen = useValue($screenState)
   const state = screenStateFor(screen, bot)
   const status = state?.status ?? null
@@ -459,9 +474,16 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const dialedAt = useRef(0)
   const rapidEvictions = useRef(0)
   // The phone keyboard and touchpad mode (touch devices) and Fit resolution, kept per device; full screen.
-  const view = useScreenTouchControls({ canvasHost, holding: iHold, live: conn === 'live', rfb })
+  const view = useScreenTouchControls({
+    canvasHost,
+    geometry: status?.geometry,
+    holding: iHold,
+    live: conn === 'live',
+    rfb
+  })
   const { syncCanvasFocus } = view
   const { enterFullscreen, exitFullscreen, fullscreen, paneRoot } = useScreenFullscreen(status?.running)
+  useScreenCursor({ canvasHost, fullscreen, live: conn === 'live', paneRoot, rfb, shown: paneShown })
   const streamSize = useStreamSize(canvasHost, conn === 'live')
 
   const refresh = useCallback(async () => {

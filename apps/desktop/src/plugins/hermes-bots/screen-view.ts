@@ -2,14 +2,17 @@
  * How this device views and drives a bot screen, apart from the stream itself (screen-pane.tsx):
  *
  * - `useScreenTouchControls`: the phone keyboard (a hidden textarea, screen-keyboard.ts), touchpad mode
- *   (screen-touchpad.ts) and Fit resolution (noVNC's resizeSession: the remote desktop takes this view's size while
- *   this viewer holds control; the gateway gives it its size back on hand back), with the choices kept per device.
+ *   (screen-touchpad.ts) and Fit resolution, with the choices kept per device. With Fit resolution, while this
+ *   viewer holds control, the remote desktop takes this view's shape at its own size (screen-novnc.ts), and the
+ *   gateway gives it its size back on hand back.
  * - `useScreenFullscreen`: the pane covering the window, in the browser's own full screen where it allows.
+ * - `useScreenCursor`: noVNC's cursor on a touch device, kept to the pane.
  */
 
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { bindPhoneKeyboard, type SendKey } from './screen-keyboard'
+import { parseSize, scaleRemoteResize, touchCursor } from './screen-novnc'
 import { bindTouchpad } from './screen-touchpad'
 
 /** The noVNC client as these controls drive it. */
@@ -62,11 +65,14 @@ const readFit = () => readChoice(FIT_KEY, '1', '0') ?? touchIsPrimary()
 
 export function useScreenTouchControls({
   canvasHost,
+  geometry,
   holding,
   live,
   rfb
 }: {
   canvasHost: RefObject<HTMLDivElement | null>
+  /** The screen's own size (its status `geometry`), which Fit resolution keeps along one side. */
+  geometry?: null | string
   holding: boolean
   live: boolean
   rfb: RefObject<ControlledRfb | null>
@@ -192,11 +198,12 @@ export function useScreenTouchControls({
     }
   }, [canvasHost, rfb, syncCanvasFocus, touchpadActive])
 
-  // Dynamic resolution: while this viewer holds control, the remote desktop takes this view's size (noVNC asks for
-  // it now and on every resize; the bridge passes the holder's request alone). Handing back stops asking, and the
-  // gateway gives the desktop its size from before the takeover back. A server that cannot resize refuses, and the
-  // view keeps scaling the desktop to fit.
+  // Dynamic resolution: while this viewer holds control, the remote desktop takes this view's shape at its own size
+  // (noVNC asks for it now and on every resize; the bridge passes the holder's request alone). Handing back stops
+  // asking, and the gateway gives the desktop its size from before the takeover back. A server that cannot resize
+  // refuses, and the view keeps scaling the desktop to fit.
   const fitActive = fit && holding && live
+  const own = useMemo(() => parseSize(geometry), [geometry])
 
   useEffect(() => {
     const client = rfb.current
@@ -211,14 +218,24 @@ export function useScreenTouchControls({
       return
     }
 
+    const unscale = scaleRemoteResize(
+      client,
+      own,
+      () => globalThis.devicePixelRatio || 1,
+      () => keyboardOpen.current
+    )
+
     // noVNC asks for the size the moment resizeSession turns on, and not at all while it is view-only. Control is
     // lifted (viewOnly off) by another effect of the same commit, so this turns on after the commit's effects.
     const turnOn = setTimeout(() => {
       client.resizeSession = true
     }, 0)
 
-    return () => clearTimeout(turnOn)
-  }, [fitActive, rfb])
+    return () => {
+      clearTimeout(turnOn)
+      unscale()
+    }
+  }, [fitActive, own, rfb])
 
   return {
     fit,
@@ -412,4 +429,91 @@ export function useScreenFullscreen(running: boolean | undefined) {
   )
 
   return { enterFullscreen, exitFullscreen: leaveFullscreen, fullscreen, paneRoot }
+}
+
+/** noVNC's cursor on a touch device is a canvas on the page's body (screen-novnc.ts), drawn over everything, and
+ *  the stream stays attached while the pane is hidden (an inactive tab stays mounted), so the cursor would stay over
+ *  whatever replaces or covers the pane. It shows only while the pane is shown (`shown`: the active tab), in view,
+ *  and not since left for a touch elsewhere. The next touch on the pane, or a pointer entering it, brings it back.
+ *  In full screen, where the browser draws the pane alone, it moves into the pane. */
+export function useScreenCursor({
+  canvasHost,
+  fullscreen,
+  live,
+  paneRoot,
+  rfb,
+  shown
+}: {
+  canvasHost: RefObject<HTMLDivElement | null>
+  fullscreen: boolean
+  live: boolean
+  paneRoot: RefObject<HTMLDivElement | null>
+  rfb: RefObject<object | null>
+  shown: boolean
+}) {
+  useEffect(() => {
+    const host = canvasHost.current
+    const root = paneRoot.current
+    const canvas = live && rfb.current ? touchCursor(rfb.current) : null
+
+    if (!host || !root || !canvas) {
+      return
+    }
+
+    const doc = host.ownerDocument
+    let inView = true
+    let here = true
+
+    const update = () => {
+      canvas.style.display = shown && inView && here ? '' : 'none'
+    }
+
+    const onPointer = (event: PointerEvent) => {
+      const inside = event.target instanceof Node && root.contains(event.target)
+
+      if (inside || event.type === 'pointerdown') {
+        here = inside
+        update()
+      }
+    }
+
+    const options = { capture: true, passive: true }
+    doc.addEventListener('pointerdown', onPointer, options)
+    doc.addEventListener('pointerover', onPointer, options)
+    const Observer = doc.defaultView?.IntersectionObserver
+
+    const view = Observer
+      ? new Observer(entries => {
+          inView = entries.some(entry => entry.isIntersecting)
+          update()
+        })
+      : null
+
+    view?.observe(host)
+    update()
+
+    return () => {
+      doc.removeEventListener('pointerdown', onPointer, options)
+      doc.removeEventListener('pointerover', onPointer, options)
+      view?.disconnect()
+    }
+  }, [canvasHost, live, paneRoot, rfb, shown])
+
+  useEffect(() => {
+    const root = paneRoot.current
+    const canvas = fullscreen && live && rfb.current ? touchCursor(rfb.current) : null
+    const body = root?.ownerDocument.body
+
+    if (!root || !body || !canvas || canvas.parentNode !== body) {
+      return
+    }
+
+    root.append(canvas)
+
+    return () => {
+      if (canvas.parentNode === root) {
+        body.append(canvas)
+      }
+    }
+  }, [fullscreen, live, paneRoot, rfb])
 }

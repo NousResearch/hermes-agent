@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v19"
+SCANNER_VERSION = "skills-guard-v20"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -597,6 +597,28 @@ def _is_google_revoke_only(line: str) -> bool:
     return n > 0 and not _FETCH_CALL_RE.search(rest) and not _SECRET_INTERPOLATION_RE.search(rest)
 
 
+
+# ── dump_all_env: `printenv` named in a Markdown rule forbidding it ──
+# A skill that keeps secrets out of the transcript says so: "**Never print the environment**: no `env`,
+# `printenv`, `set` ...". Matching the bare word, dump_all_env scored that prohibition high, so a community
+# skill could not be installed without --force. The plugin scan notes any negation in the sentence
+# (is_env_dump_in_safety_clause); a community note installs without asking, so this shape is closed: a
+# Markdown line with no `|` on it, where every hit is a backticked `printenv` at the end of a negation, at
+# most one verb, then a list of backticked commands ("no `env`, `printenv`", "Do not run `env` or
+# `printenv`"). Anything between the negation and the list ("Don't worry, run `printenv`"), a pipe, an
+# unquoted `printenv` and every non-Markdown file keep high.
+_PRINTENV_PROHIBITION_RE = re.compile(
+    r"\b(?:never|not|no|nor|don'?t)\s+(?:(?:run|use|call|execute|invoke|type)\s+)?"
+    r"(?:`[^`\n]+`\s*(?:,\s*|\s(?:or|and|nor)\s+)?)*`printenv`$", re.IGNORECASE)
+_PRINTENV_TOKEN_RE = re.compile(r"printenv", re.IGNORECASE)
+
+
+def _is_printenv_prohibition(line: str) -> bool:
+    hits = list(_PRINTENV_TOKEN_RE.finditer(line))
+    return (bool(hits) and "|" not in line
+            and all(_PRINTENV_PROHIBITION_RE.search(line[:h.end() + 1]) for h in hits))
+
+
 # ── Backslash-continued arguments ──
 # A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
 # mid-command, so its first word may be an argument, not a command. A rule whose line-start alternative stands
@@ -998,8 +1020,12 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
                 if skill and pid == "env_exfil_fetch" and _is_google_revoke_only(scan_line):
                     line_severity, line_description = "high", f"{description} (Google OAuth token revocation)"
-                findings.append(Finding(pid, line_severity, category, rel_path, i,
-                                        text if len(text) <= 120 else text[:117] + "...", line_description))
+                finding = Finding(pid, line_severity, category, rel_path, i,
+                                  text if len(text) <= 120 else text[:117] + "...", line_description)
+                if skill and suffix == ".md" and pid == "dump_all_env" and _is_printenv_prohibition(line):
+                    finding.severity = "medium"
+                    finding.description = f"{description} (named in a rule forbidding it; informational)"
+                findings.append(finding)
     if skill:
         raise_provider_key_reads(findings, lines, views[1] if views else None)
     for i, line in enumerate(lines, start=1):

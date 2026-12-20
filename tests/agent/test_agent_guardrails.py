@@ -106,6 +106,53 @@ class TestSanitizeApiMessages:
     def test_empty_list_is_safe(self):
         assert AIAgent._sanitize_api_messages([]) == []
 
+    def test_tool_result_displaced_by_out_of_band_row_is_kept(self):
+        """A row persisted while a call was still open (cron/webhook delivery mirrored into the
+        session during a blocking ``clarify``) lands between the call and its result. The real
+        result must be moved back next to its call instead of being dropped for a stub, or the
+        model never sees the user's answer."""
+        mirrored = {"role": "user", "content": "[Cron delivery: daily checkpoint]"}
+        msgs = [
+            {"role": "user", "content": "pick one"},
+            {"role": "assistant", "tool_calls": [assistant_dict_call("c1", "clarify")]},
+            mirrored,
+            {**tool_result("c1"), "content": '{"user_response": "1"}'},
+            {"role": "assistant", "content": "ok, option 1"},
+        ]
+        stored = [dict(m) for m in msgs]
+        out = AIAgent._sanitize_api_messages(list(msgs))
+        assert out[1]["role"] == "assistant"
+        assert out[2]["role"] == "tool" and out[2]["tool_call_id"] == "c1"
+        assert out[2]["content"] == '{"user_response": "1"}'
+        assert out[3] == mirrored
+        assert [m for m in out if m.get("role") == "tool"] == [out[2]]
+        assert msgs == stored  # the persisted history is not reordered
+
+    def test_displaced_results_for_parallel_calls_keep_call_order(self):
+        msgs = [
+            {"role": "assistant", "tool_calls": [assistant_dict_call("a"), assistant_dict_call("b")]},
+            tool_result("a"),
+            {"role": "user", "content": "[Webhook notice]"},
+            tool_result("b"),
+        ]
+        out = AIAgent._sanitize_api_messages(msgs)
+        assert [m.get("tool_call_id") for m in out[1:3]] == ["a", "b"]
+        assert out[3]["content"] == "[Webhook notice]"
+        assert all("unavailable" not in str(m.get("content", "")).lower() for m in out if m.get("role") == "tool")
+
+    def test_result_after_next_assistant_turn_is_not_hoisted(self):
+        """Only rows up to the next assistant turn are searched: a result for an old call that
+        shows up after the model already answered stays an orphan (unchanged behavior)."""
+        msgs = [
+            {"role": "assistant", "tool_calls": [assistant_dict_call("c1")]},
+            {"role": "user", "content": "notice"},
+            {"role": "assistant", "content": "moving on"},
+            tool_result("c1"),
+        ]
+        out = AIAgent._sanitize_api_messages(msgs)
+        assert out[1]["role"] == "tool" and out[1]["tool_call_id"] == "c1"
+        assert out[1]["content"] != tool_result("c1")["content"]  # stubbed, real one not pulled back
+
     def test_invalid_tool_call_names_coerced_copy_on_write(self):
         """Invalid stored ``function.name`` values are coerced to ``^[A-Za-z0-9_-]{1,64}$`` on the
         per-call copy only (#51944): a shallow copy of the history row — the iteration-limit summary

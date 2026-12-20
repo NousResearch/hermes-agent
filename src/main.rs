@@ -819,6 +819,12 @@ pub(crate) enum UpdateCommand {
         /// Explicitly allow evaluating release versions older than the current binary.
         #[arg(long, action = ArgAction::SetTrue)]
         allow_downgrade: bool,
+        /// Trusted 64-character hex Ed25519 public key for release manifest signatures.
+        #[arg(long, value_name = "HEX")]
+        signing_key: Option<String>,
+        /// Require a valid Ed25519 release manifest signature.
+        #[arg(long, action = ArgAction::SetTrue)]
+        require_signature: bool,
     },
 }
 

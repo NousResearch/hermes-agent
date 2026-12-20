@@ -11,8 +11,9 @@ use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_ecosystem::skills_hub::MAX_SKILL_SCAN_FILE_BYTES;
 use hermes_ecosystem::{
     BatchRunner, EvalRunner, KanbanColumn, KanbanPriority, KanbanStore, OAuthClient, OAuthConfig,
-    PluginGuard, PluginManager, ReleaseManifest, SemVer, SkillAuditVerdict, SkillSecurityScanner,
-    SkillsHubClient, UpdateChecker, UpdateDecision, WorktreeManager, clear_tokens, load_tokens,
+    PluginGuard, PluginManager, ReleaseManifest, SemVer, SignatureStatus, SkillAuditVerdict,
+    SkillSecurityScanner, SkillsHubClient, UpdateChecker, UpdateDecision, WorktreeManager,
+    clear_tokens, load_tokens, parse_ed25519_public_key_hex,
 };
 use hermes_gateway::PlatformAdapter;
 use hermes_media::{
@@ -601,6 +602,8 @@ pub(crate) async fn run_update(
             manifest_url,
             manifest_file,
             allow_downgrade,
+            signing_key,
+            require_signature,
         } => {
             let require_https = Environment::load(cli)?
                 .effective_config(cli)?
@@ -614,11 +617,15 @@ pub(crate) async fn run_update(
             }
             let current = SemVer::parse(env!("CARGO_PKG_VERSION"))?;
             let url = manifest_url.clone().unwrap_or_default();
-            let checker = UpdateChecker::new(current, url)
+            let mut checker = UpdateChecker::new(current, url)
                 .with_allow_downgrade(*allow_downgrade)
-                .with_require_https_downloads(require_https);
+                .with_require_https_downloads(require_https)
+                .with_require_signature(*require_signature);
+            if let Some(raw_key) = signing_key {
+                checker = checker.with_trusted_public_key(parse_ed25519_public_key_hex(raw_key)?);
+            }
 
-            let decision = if let Some(path) = manifest_file {
+            let (decision, signature_status) = if let Some(path) = manifest_file {
                 let bytes =
                     read_regular_bytes_bounded(path, "update manifest", MAX_UPDATE_MANIFEST_BYTES)?
                         .ok_or_else(|| {
@@ -642,18 +649,27 @@ pub(crate) async fn run_update(
                             .to_owned(),
                     ));
                 }
-                checker.evaluate_manifest(&manifest)
+                let signature_status = checker.verify_manifest(&manifest)?;
+                let decision = checker.evaluate_manifest(&manifest);
+                (decision, signature_status)
             } else {
-                checker.check().await?
+                let (signature_status, decision) = checker.check_with_signature_status().await?;
+                (decision, signature_status)
             };
 
             if printer.json {
                 printer.value(&json!({
                     "current_version": current.to_string(),
                     "allow_downgrade": allow_downgrade,
+                    "signature_status": signature_status,
                     "decision": decision,
                 }))
             } else {
+                if signature_status == SignatureStatus::Unsigned {
+                    printer.line(
+                        "Warning: release manifest is unsigned; pass --signing-key <hex> to verify Ed25519 signatures.",
+                    )?;
+                }
                 match &decision {
                     UpdateDecision::UpToDate { current, latest } => {
                         printer.line(&format!("Hermes {current} is up to date (latest {latest})."))

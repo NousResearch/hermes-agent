@@ -58,6 +58,7 @@ rand = "0.9"
 ratatui = "0.30"
 regex = "1.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+ring = "0.17"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false }
 rustls-pki-types = "1.16"

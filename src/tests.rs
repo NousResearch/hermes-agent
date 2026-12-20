@@ -11,7 +11,9 @@ mod cli_tests {
     use tempfile::{TempDir, tempdir};
     use time::OffsetDateTime;
 
-    use crate::{Cli, Command, CronCommand, SkillsCommand, SkillsHubCommand, commands};
+    use crate::{
+        Cli, Command, CronCommand, SkillsCommand, SkillsHubCommand, UpdateCommand, commands,
+    };
 
     async fn invoke_result(home: &TempDir, args: &[&str]) -> hermes_core::HermesResult<String> {
         let path = home.path().to_str().unwrap();
@@ -1519,6 +1521,189 @@ mod cli_tests {
         .await
         .unwrap_err();
         assert!(matches!(ssrf, hermes_core::HermesError::Security(_)));
+    }
+
+    const TEST_SIGNING_KEY: &str =
+        "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12";
+    const TEST_SIGNATURE: &str = "3b25d2326dfafa9faa84ace97d9890332a647e5503ae03a474b96a87426b97f1f9cc6793465a5f0ac4b936ced303945b57471d86f5e7821a54fccf286d9e4d0a";
+    const TEST_DOWNLOAD_URL: &str = "https://releases.example.invalid/hermes-9.9.9";
+
+    fn unsigned_update_manifest() -> Value {
+        serde_json::json!({
+            "version": "9.9.9",
+            "sha256": "a".repeat(64),
+            "download_url": TEST_DOWNLOAD_URL,
+            "notes": "Unsigned test release"
+        })
+    }
+
+    fn signed_update_manifest() -> Value {
+        serde_json::json!({
+            "version": "9.9.9",
+            "sha256": "a".repeat(64),
+            "download_url": TEST_DOWNLOAD_URL,
+            "notes": "Signed test release",
+            "signature_ed25519": TEST_SIGNATURE
+        })
+    }
+
+    fn write_update_manifest(home: &TempDir, name: &str, manifest: &Value) -> std::path::PathBuf {
+        let path = home.path().join(name);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        path
+    }
+
+    #[test]
+    fn parses_update_signature_flags() {
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "update",
+            "check",
+            "--manifest-url",
+            "https://releases.example.invalid/release.json",
+            "--signing-key",
+            TEST_SIGNING_KEY,
+            "--require-signature",
+        ])
+        .unwrap();
+        let Some(Command::Update(UpdateCommand::Check {
+            signing_key,
+            require_signature,
+            ..
+        })) = cli.command
+        else {
+            panic!("expected update check command");
+        };
+        assert_eq!(signing_key.as_deref(), Some(TEST_SIGNING_KEY));
+        assert!(require_signature);
+    }
+
+    #[tokio::test]
+    async fn update_check_unsigned_manifest_reports_status_and_warns() {
+        let home = tempdir().unwrap();
+        let path = write_update_manifest(&home, "unsigned.json", &unsigned_update_manifest());
+        let path = path.to_str().unwrap();
+
+        let report = decoded(&invoke(&home, &["update", "check", "--manifest-file", path]).await);
+        assert_eq!(report["signature_status"], "unsigned");
+        assert_eq!(report["decision"]["status"], "available");
+
+        let human = invoke_human(&home, &["update", "check", "--manifest-file", path]).await;
+        assert!(human.contains(
+            "Warning: release manifest is unsigned; pass --signing-key <hex> to verify Ed25519 signatures."
+        ));
+    }
+
+    #[tokio::test]
+    async fn update_check_verifies_signed_local_manifest() {
+        let home = tempdir().unwrap();
+        let path = write_update_manifest(&home, "signed.json", &signed_update_manifest());
+        let path = path.to_str().unwrap();
+
+        let report = decoded(
+            &invoke(
+                &home,
+                &[
+                    "update",
+                    "check",
+                    "--manifest-file",
+                    path,
+                    "--signing-key",
+                    TEST_SIGNING_KEY,
+                ],
+            )
+            .await,
+        );
+        assert_eq!(report["signature_status"], "verified");
+        assert_eq!(report["decision"]["status"], "available");
+
+        let human = invoke_human(
+            &home,
+            &[
+                "update",
+                "check",
+                "--manifest-file",
+                path,
+                "--signing-key",
+                TEST_SIGNING_KEY,
+            ],
+        )
+        .await;
+        assert!(!human.contains("release manifest is unsigned"));
+    }
+
+    #[tokio::test]
+    async fn update_check_rejects_tampered_signed_local_manifest() {
+        let home = tempdir().unwrap();
+        let mut manifest = signed_update_manifest();
+        manifest["version"] = serde_json::json!("9.9.8");
+        let path = write_update_manifest(&home, "tampered.json", &manifest);
+        let error = invoke_result(
+            &home,
+            &[
+                "update",
+                "check",
+                "--manifest-file",
+                path.to_str().unwrap(),
+                "--signing-key",
+                TEST_SIGNING_KEY,
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, hermes_core::HermesError::Security(_)),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_check_requires_configured_key_when_signature_is_required() {
+        let home = tempdir().unwrap();
+        let path = write_update_manifest(&home, "unsigned.json", &unsigned_update_manifest());
+        let error = invoke_result(
+            &home,
+            &[
+                "update",
+                "check",
+                "--manifest-file",
+                path.to_str().unwrap(),
+                "--require-signature",
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                hermes_core::HermesError::Config(message)
+                    if message == "update signature verification required but no trusted Ed25519 public key configured"
+            ),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_check_rejects_malformed_signing_key() {
+        let home = tempdir().unwrap();
+        let path = write_update_manifest(&home, "signed.json", &signed_update_manifest());
+        let error = invoke_result(
+            &home,
+            &[
+                "update",
+                "check",
+                "--manifest-file",
+                path.to_str().unwrap(),
+                "--signing-key",
+                "not-a-valid-key",
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, hermes_core::HermesError::Security(_)),
+            "{error}"
+        );
     }
 }
 

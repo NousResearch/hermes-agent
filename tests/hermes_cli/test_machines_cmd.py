@@ -132,9 +132,11 @@ def test_probe_ssh_machine_ignores_a_non_path_hermes_output(monkeypatch):
     assert probe["ok"] is True
     assert probe["hermes_installed"] is False
     assert probe["hermes_path"] is None
+    assert probe["hermes_status"] == "indeterminate"
 
 
-def _probe(entry: dict, *, installed: bool, ok: bool = True, remote_os: str = "Linux") -> dict:
+def _probe(entry: dict, *, installed: bool, ok: bool = True, remote_os: str = "Linux",
+           status: str | None = None) -> dict:
     if not ok:
         return {"id": entry["id"], "label": entry["label"], "target": "", "ok": False,
                 "error_kind": "unreachable", "error": "SSH unreachable"}
@@ -142,6 +144,7 @@ def _probe(entry: dict, *, installed: bool, ok: bool = True, remote_os: str = "L
         "id": entry["id"], "label": entry["label"], "target": "", "ok": True,
         "os": remote_os, "arch": "x86_64", "hostname": "box",
         "hermes_installed": installed, "hermes_path": "/usr/bin/hermes" if installed else None,
+        "hermes_status": status or ("found" if installed else "absent"),
     }
 
 
@@ -166,7 +169,7 @@ def test_probe_script_finds_local_bin_hermes_when_login_shell_is_empty(tmp_path)
     fake_bash.chmod(0o755)
     env = {"HOME": str(home), "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
     out = subprocess.run(["/bin/sh", "-c", _PROBE_SCRIPT], env=env, text=True, capture_output=True, check=True)
-    assert out.stdout.strip().splitlines()[-1] == str(hermes)
+    assert out.stdout.strip().splitlines()[-1] == f"HERMES_PROBE:FOUND:{hermes}"
 
 
 def test_machines_add_and_probe_annotate_a_tool_only_host(monkeypatch, tmp_path, capsys):
@@ -208,10 +211,10 @@ def test_machines_add_and_probe_annotate_a_tool_only_host(monkeypatch, tmp_path,
 
 def test_machines_probe_does_not_annotate_without_a_verdict(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    state = {"installed": False, "ok": True, "os": "Linux"}
+    state = {"installed": False, "ok": True, "os": "Linux", "status": None}
     monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine",
                         lambda entry: _probe(entry, installed=state["installed"], ok=state["ok"],
-                                             remote_os=state["os"]))
+                                             remote_os=state["os"], status=state["status"]))
 
     # --no-test saves with no annotation; a failed probe leaves it that way.
     rc, out, _ = _run_cli(["add", "hass", "ssh://mike@hass.lan", "--no-test", "--json"], capsys)
@@ -222,8 +225,15 @@ def test_machines_probe_does_not_annotate_without_a_verdict(monkeypatch, tmp_pat
     assert rc == 1
     assert store.find_connection("hass").get("agentToolsOnly") is None
 
+    # An indeterminate discovery (login probe unavailable/invalid output) is not proof of absence.
+    state.update(installed=False, ok=True, os="Linux", status="indeterminate")
+    rc, out, _ = _run_cli(["add", "unknown", "ssh://mike@unknown.lan", "--json"], capsys)
+    assert rc == 0
+    assert "agentToolsOnly" not in json.loads(out)["saved"]
+    assert store.find_connection("unknown").get("agentToolsOnly") is None
+
     # An explicit remoteHermesPath is a configuration choice, not evidence Hermes is absent.
-    state.update(installed=False, ok=True)
+    state.update(installed=False, ok=True, os="Linux", status="absent")
     rc, out, _ = _run_cli([
         "add", "build", "ssh://mike@build.lan", "--hermes-path", "/opt/hermes/bin/hermes", "--json",
     ], capsys)

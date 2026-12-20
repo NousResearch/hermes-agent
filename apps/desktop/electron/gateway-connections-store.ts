@@ -53,6 +53,7 @@ import {
   reconcileRegistryDrift,
   REGISTRY_QUARANTINE_CAP,
   type RegistryConnection,
+  sameSshTarget,
   uniqueLabel
 } from './connection-registry'
 import { tightenSecretFileMode } from './hardening'
@@ -490,6 +491,36 @@ function rebaseOwnerTokens(
   return Object.keys(ownerTokens).length > 0 ? { ...rest, ownerTokens } : rest
 }
 
+/**
+ * Probe-owned annotation: normal saves must not overwrite a live verdict for
+ * the same discovery target, and a move to another target drops it. New rows
+ * likewise cannot arrive pre-annotated through a save payload.
+ */
+function rebaseToolOnlyAnnotation(
+  base: RegistryConnection | undefined,
+  next: RegistryConnection,
+  disk: RegistryConnection | undefined
+): RegistryConnection {
+  if (next.kind !== 'ssh') {
+    return next
+  }
+
+  const out = { ...next }
+
+  if (!base || !disk || disk.kind !== 'ssh' || !sameSshTarget(base, next)) {
+    delete out.agentToolsOnly
+    return out
+  }
+
+  if (disk.agentToolsOnly === true) {
+    out.agentToolsOnly = true
+  } else {
+    delete out.agentToolsOnly
+  }
+
+  return out
+}
+
 const disconnectedKey = (item: CloudMachineLink) => `${item.accountId}\0${item.machineId}`
 
 function rebaseDisconnectedCloudMachines(
@@ -521,10 +552,12 @@ export function rebaseRegistry(
 
   for (const entry of next.connections) {
     if (!sameJson(baseById.get(entry.id), entry)) {
-      const merged = rebaseOwnerTokens(
-        baseById.get(entry.id),
-        entry,
-        connections.find(c => c.id === entry.id)
+      const baseRow = baseById.get(entry.id)
+      const diskRow = connections.find(c => c.id === entry.id)
+      const merged = rebaseToolOnlyAnnotation(
+        baseRow,
+        rebaseOwnerTokens(baseRow, entry, diskRow),
+        diskRow
       )
 
       connections = connections.some(c => c.id === entry.id)

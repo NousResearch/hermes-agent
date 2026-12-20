@@ -117,9 +117,14 @@ export function desktopConnectionRequestInheritsPrimary(
 export function registerDesktopProfilePreferenceIpc(
   ipc: { handle: (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void },
   preferences: ReturnType<typeof createDesktopProfilePreferences>,
-  isKnownConnection: (connectionId: string) => boolean
+  isKnownConnection: (connectionId: string) => boolean,
+  resolveExposedDefault: (route: DesktopProfileRoute) => DesktopProfileRoute | null = route => route
 ) {
-  ipc.handle('hermes:profile:default:get', async () => preferences.getDefault())
+  ipc.handle('hermes:profile:default:get', async () => {
+    const route = preferences.getDefault()
+
+    return route ? resolveExposedDefault(route) : null
+  })
   ipc.handle('hermes:profile:default:set', async (_event, route) => preferences.setDefault(route))
   ipc.handle('hermes:profile:connections:remember', async (_event, connectionId, profile) =>
     preferences.rememberConnectionProfile(connectionId, profile, isKnownConnection)

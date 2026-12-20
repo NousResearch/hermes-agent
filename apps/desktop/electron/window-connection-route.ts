@@ -111,6 +111,10 @@ export class WindowConnectionRouteRegistry {
     return this.routes.get(webContentsId) ?? null
   }
 
+  entries(): [number, WindowConnectionRoute][] {
+    return [...this.routes.entries()]
+  }
+
   delete(webContentsId: number): void {
     this.routes.delete(webContentsId)
   }

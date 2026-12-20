@@ -79,11 +79,18 @@ async def probe_connection(connection_id: str, actor_token: str = "") -> dict[st
         discovery = await run_in_threadpool(probe_ssh_machine, current)
 
         if discovery.get("ok"):
-            if not current.get("remoteHermesPath") and discovery.get("os") in ("Linux", "Darwin"):
-                store.set_agent_tools_only(connection_id, not discovery.get("hermes_installed"), expected=current)
+            status = discovery.get("hermes_status")
+            if status not in ("found", "absent"):
+                status = "found" if discovery.get("hermes_installed") else "absent"
+            if (
+                not current.get("remoteHermesPath")
+                and discovery.get("os") in ("Linux", "Darwin")
+                and status in ("found", "absent")
+            ):
+                store.set_agent_tools_only(connection_id, status == "absent", expected=current)
                 current = store.find_connection(connection_id) or current
 
-            if current.get("agentToolsOnly") is True:
+            if current.get("agentToolsOnly") is True and status == "absent":
                 return {
                     "ok": True,
                     "baseUrl": None,

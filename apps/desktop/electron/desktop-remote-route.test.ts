@@ -160,10 +160,7 @@ test('global and profile SSH routes refuse a registry host annotated agent tools
     { id: 'hass-ssh', kind: 'ssh', label: 'Hass', host: 'hass.test', user: 'mike', port: 22, agentToolsOnly: true }
   ])
 
-  assert.equal(
-    resolveDesktopRemoteRoute({ config: { mode: 'ssh', remote: ssh }, registry: reg }),
-    null
-  )
+  assert.equal(resolveDesktopRemoteRoute({ config: { mode: 'ssh', remote: ssh }, registry: reg }), null)
   assert.equal(
     resolveDesktopRemoteRoute({
       config: { mode: 'local', profiles: { worker: ssh } },
@@ -172,6 +169,39 @@ test('global and profile SSH routes refuse a registry host annotated agent tools
     }),
     null
   )
+
+  // A different profile name/key path still targets the same discovery host.
+  const named = registry('hass-ssh', [
+    {
+      id: 'hass-ssh',
+      kind: 'ssh',
+      label: 'Hass',
+      host: 'hass.test',
+      user: 'mike',
+      port: 22,
+      keyPath: '/keys/other',
+      remoteProfile: 'other',
+      agentToolsOnly: true
+    }
+  ])
+
+  assert.equal(
+    resolveDesktopRemoteRoute({
+      config: { mode: 'local', profiles: { worker: { ...ssh, keyPath: '/keys/worker' } } },
+      profile: 'worker',
+      registry: named
+    }),
+    null
+  )
+
+  // An explicit Hermes path override is not vetoed by a discovery verdict for the bare host.
+  const explicit = resolveDesktopRemoteRoute({
+    config: { mode: 'local', profiles: { worker: { ...ssh, remoteHermesPath: '/opt/hermes/bin/hermes' } } },
+    profile: 'worker',
+    registry: named
+  })
+  assert.equal(explicit?.kind, 'ssh')
+  assert.equal(explicit?.source, 'profile')
 })
 
 test('v1 settings SSH pool key ignores registry identity tags', () => {

@@ -7,11 +7,36 @@ import { test } from 'vitest'
 
 import {
   createDesktopProfilePreferences,
+  registerDesktopProfilePreferenceIpc,
   resolveDesktopConnectionRequest,
   resolveDesktopWindowLaunch,
   resolveDesktopWindowRoute
 } from './desktop-profile'
 import { WindowConnectionRouteRegistry } from './window-connection-route'
+
+test('default:get hides a persisted default the exporter rejects', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-profile-expose-'))
+  const target = path.join(root, 'active-profile.json')
+  const handlers = new Map<string, (event: unknown, ...args: any[]) => unknown>()
+  const preferences = createDesktopProfilePreferences(target)
+  const rejected = { connectionId: 'tools', profile: 'default' }
+
+  try {
+    preferences.setDefault(rejected)
+    registerDesktopProfilePreferenceIpc(
+      { handle: (channel, listener) => handlers.set(channel, listener) },
+      preferences,
+      () => true,
+      route => (route.connectionId === 'tools' ? null : route)
+    )
+    const getDefault = handlers.get('hermes:profile:default:get')
+    assert.ok(getDefault)
+    assert.equal(await getDefault({}), null)
+    assert.deepEqual(preferences.getDefault(), rejected)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test('failed authoritative writes leave the previous default and listeners untouched', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-profile-write-'))

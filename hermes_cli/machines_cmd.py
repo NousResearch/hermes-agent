@@ -37,12 +37,20 @@ from tools.user_device.machines import machine_target
 #: often misses ~/.local/bin and would misclassify a real install as tool-only.
 _PROBE_SCRIPT = (
     "uname -s; uname -m; hostname; "
-    "p=$(bash -lc 'command -v hermes' 2>/dev/null || true); "
-    "case \"$p\" in /*) if [ -x \"$p\" ]; then :; else p=\"\"; fi ;; *) p=\"\" ;; esac; "
-    "if [ -z \"$p\" ]; then "
+    "login=indeterminate; "
+    "if command -v bash >/dev/null 2>&1; then "
+    "out=$(bash -lc 'if p=$(command -v hermes 2>/dev/null); then printf \"HERMES_LOGIN_PROBE:FOUND:%s\\n\" \"$p\"; else printf \"HERMES_LOGIN_PROBE:ABSENT\\n\"; fi' 2>/dev/null) || out='HERMES_LOGIN_PROBE:UNAVAILABLE'; "
+    "line=$(printf '%s\\n' \"$out\" | grep '^HERMES_LOGIN_PROBE:' | tail -n 1); "
+    "case \"$line\" in "
+    "HERMES_LOGIN_PROBE:FOUND:*) p=${line#HERMES_LOGIN_PROBE:FOUND:}; "
+    "case \"$p\" in /*) if [ -x \"$p\" ]; then printf 'HERMES_PROBE:FOUND:%s\\n' \"$p\"; exit 0; else login=indeterminate; fi ;; *) login=indeterminate ;; esac ;; "
+    "HERMES_LOGIN_PROBE:ABSENT) login=absent ;; "
+    "*) login=indeterminate ;; "
+    "esac; "
+    "fi; "
     "for c in \"$HOME/.local/bin/hermes\" /usr/local/bin/hermes \"$HOME/.hermes/hermes-agent/venv/bin/hermes\"; do "
-    "if [ -x \"$c\" ]; then p=$c; break; fi; done; fi; "
-    "printf '%s\\n' \"$p\""
+    "if [ -x \"$c\" ]; then printf 'HERMES_PROBE:FOUND:%s\\n' \"$c\"; exit 0; fi; done; "
+    "if [ \"$login\" = absent ]; then printf 'HERMES_PROBE:ABSENT\\n'; else printf 'HERMES_PROBE:INDETERMINATE\\n'; fi"
 )
 
 
@@ -123,7 +131,13 @@ def _format_target(entry: dict[str, Any]) -> str:
 
 def _probe_summary(res: dict[str, Any]) -> str:
     if res["ok"]:
-        hermes_note = f"hermes: {res['hermes_path']}" if res["hermes_installed"] else "hermes: not on PATH"
+        status = res.get("hermes_status") or ("found" if res["hermes_installed"] else "absent")
+        if status == "found":
+            hermes_note = f"hermes: {res['hermes_path']}"
+        elif status == "absent":
+            hermes_note = "hermes: not on PATH"
+        else:
+            hermes_note = "hermes: discovery indeterminate"
         return f"{res['os']} {res['arch']} ({res['hostname']}) · {hermes_note}"
     return f"[{res['error_kind']}] {res['error']}"
 
@@ -156,17 +170,31 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
     remote_os = lines[0] if len(lines) > 0 else ""
     arch = lines[1] if len(lines) > 1 else ""
     hostname = lines[2] if len(lines) > 2 else ""
-    hermes_path = lines[3] if len(lines) > 3 and lines[3] else None
-    if hermes_path and not (hermes_path.startswith("/") or hermes_path.startswith("~/")):
-        hermes_path = None
+    marker = next((line for line in reversed(lines[3:]) if line.startswith("HERMES_PROBE:")), "")
+    hermes_path = None
+    hermes_status = "indeterminate"
+    if marker.startswith("HERMES_PROBE:FOUND:"):
+        candidate = marker[len("HERMES_PROBE:FOUND:"):].strip()
+        if candidate.startswith("/") or candidate.startswith("~/"):
+            hermes_path = candidate
+            hermes_status = "found"
+    elif marker == "HERMES_PROBE:ABSENT":
+        hermes_status = "absent"
+    elif len(lines) > 3 and lines[3]:
+        # Legacy/fake probe output (pre-framing): only an absolute path is a finding.
+        candidate = lines[3]
+        if candidate.startswith("/") or candidate.startswith("~/"):
+            hermes_path = candidate
+            hermes_status = "found"
     return {
         **base,
         "ok": True,
         "os": remote_os,
         "arch": arch,
         "hostname": hostname,
-        "hermes_installed": bool(hermes_path),
+        "hermes_installed": hermes_status == "found",
         "hermes_path": hermes_path,
+        "hermes_status": hermes_status,
     }
 
 
@@ -190,7 +218,10 @@ def _sync_tool_only_from_probe(entry: dict[str, Any], probe: Optional[dict[str, 
         return entry
     if probe.get("os") not in ("Linux", "Darwin"):
         return entry
-    mark = not bool(probe.get("hermes_installed"))
+    status = probe.get("hermes_status")
+    if status not in ("found", "absent"):
+        return entry
+    mark = status == "absent"
     if mark == (entry.get("agentToolsOnly") is True):
         return entry
     updated, matched = store.set_agent_tools_only(entry["id"], mark, expected=entry)

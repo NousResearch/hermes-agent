@@ -24,7 +24,7 @@ def connection(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine", lambda entry: {
         "id": entry["id"], "label": entry["label"], "target": "ssh://fixture.example", "ok": True,
         "os": "Linux", "arch": "x86_64", "hostname": "fixture", "hermes_installed": True,
-        "hermes_path": "/usr/bin/hermes",
+        "hermes_path": "/usr/bin/hermes", "hermes_status": "found",
     })
     return store.save_connection({"kind": "ssh", "label": "Fixture SSH", "host": "fixture.example",
                                   "user": "fixture", "remoteProfile": "research"})[0]
@@ -112,6 +112,7 @@ async def test_webapp_test_probes_a_tool_only_ssh_host_without_a_gateway_tunnel(
     monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine", lambda entry: {
         "id": entry["id"], "label": entry["label"], "target": "ssh://tools.example", "ok": True,
         "os": "Linux", "arch": "x86_64", "hostname": "tools", "hermes_installed": False, "hermes_path": None,
+        "hermes_status": "absent",
     })
     monkeypatch.setattr(ssh, "ensure_tunnel", lambda entry: pytest.fail("gateway tunnel must not open"))
 

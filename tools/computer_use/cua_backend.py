@@ -283,6 +283,12 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._session_id: str = f"hermes-{uuid.uuid4().hex[:12]}"
         self._session.set_transport_reset_callback(self._handle_transport_reset)
 
+    def prepare_notebook(self) -> None:
+        """One observation per cell replaces the driver's per-input change wait."""
+        self._session.notebook_start = True
+        if self._embedded_daemon is not None:
+            self._embedded_daemon.notebook_start = True
+
     def _handle_transport_reset(self) -> None:
         """Invalidate every capability minted by the replaced transport."""
         if hasattr(self, "notebook"):

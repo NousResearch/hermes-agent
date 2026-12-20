@@ -47,6 +47,7 @@ import {
   ARTIFACT_FILTERS,
   type ArtifactFilter,
   artifactImageSrc,
+  artifactOrigin,
   type ArtifactRecord,
   loadArtifactsForSessions,
   openArtifactRecord,
@@ -126,8 +127,13 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     try {
       const sessions = (await listAllProfileSessions(30, 1)).sessions
 
+      // Classic lists agent output only; the redesign's Library offers uploads behind its origin facet.
       const publish = (records: ArtifactRecord[]) =>
-        setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))
+        setArtifacts(
+          records
+            .filter(record => artifactOrigin(record) === 'generated')
+            .sort((left, right) => right.timestamp - left.timestamp)
+        )
       const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(
         sessions,
         (session, page) =>

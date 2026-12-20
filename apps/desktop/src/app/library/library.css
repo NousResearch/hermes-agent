@@ -42,9 +42,21 @@
   margin-top: 1.25rem;
 }
 
+/* The bar's wrapping second row: tools start at the column edge, Refresh closes the row (and the
+   last wrapped line), and every control may wrap rather than spill past the page. */
+.library-tools {
+  justify-content: flex-start;
+}
+
 .library-search {
   width: 16.25rem;
+  min-width: min(12rem, 100%);
   max-width: 100%;
+  flex: 0 1 16.25rem;
+}
+
+.library-tools > .library-refresh {
+  margin-inline-start: auto;
 }
 
 .library-refresh[data-busy] svg {
@@ -671,8 +683,7 @@
 
   .library-search {
     width: auto;
-    min-width: 0;
-    flex: 1;
+    flex: 1 1 12rem;
   }
 
   .library-table {
@@ -746,4 +757,22 @@
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Origin and format facets sit between the search field and Refresh; a long translated value wraps
+   to the next line first and only then shrinks to the row's width. */
+.library-facet {
+  width: auto;
+  min-width: min(8.5rem, 100%);
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.library-uploads-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: var(--portal-type-meta-size);
+  white-space: nowrap;
+  color: var(--muted-foreground);
 }

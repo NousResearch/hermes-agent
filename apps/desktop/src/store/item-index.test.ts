@@ -6,6 +6,7 @@ import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
+  $indexUploads,
   $itemIndex,
   _resetItemIndexForTests,
   activeItemIndexOwner,
@@ -13,7 +14,8 @@ import {
   ownerItems,
   persistOwner,
   recordChatMessages,
-  refreshItemIndex
+  refreshItemIndex,
+  setIndexUploads
 } from './item-index'
 import { $connection } from './session'
 import { $removedSessionIds } from './session-removal'
@@ -69,11 +71,66 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setIndexUploads(false)
   vi.clearAllMocks()
   $removedSessionIds.set(new Set())
 })
 
 describe('item index', () => {
+  it('honors a peer revocation before the storage event, including a queued flush', async () => {
+    serveList([row('a')])
+    getSessionMessages.mockResolvedValue({ session_id: 'a', messages: [{ role: 'user', content: '@file:/work/private.xlsx' }] })
+    setIndexUploads(true)
+    await refreshItemIndex()
+    expect(values()).toContain('/work/private.xlsx')
+    const key = 'hermes.desktop.library.indexUploads'
+    localStorage.setItem(key, 'false')
+    persistOwner('local')
+    expect(localStorage.getItem('hermes:item-index:v1:local')).not.toContain('private.xlsx')
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'true' }))
+    expect($indexUploads.get()).toBe(false)
+    expect(values()).not.toContain('/work/private.xlsx')
+  })
+
+  it('expires a recently checked machine when uploads are enabled elsewhere', async () => {
+    serveList([row('a')])
+    await refreshItemIndex()
+    expect(ownerIndex('local').snapshot.checkedAt).not.toBeNull()
+    $connection.set(machine('other'))
+    try {
+      setIndexUploads(true)
+      $connection.set(null)
+      expect(ownerIndex('local').snapshot.checkedAt).toBeNull()
+    } finally {
+      setIndexUploads(false)
+    }
+  })
+
+  it('revisits cold chats skipped before consent changed during an ongoing refresh', async () => {
+    serveList([row('a')])
+    await refreshItemIndex()
+    reopen()
+    serveList([row('a'), row('b')])
+    getSessionMessages.mockImplementation(async (id: string) => {
+      if (id === 'b') {
+        setIndexUploads(true)
+      }
+      return { session_id: id, messages: [{ role: 'user', content: `@file:/work/${id}.xlsx` }] }
+    })
+    await refreshItemIndex()
+    expect(values().sort()).toEqual(['/work/a.xlsx', '/work/b.xlsx'])
+    reopen()
+    $connection.set(machine('other'))
+    setIndexUploads(false)
+    setIndexUploads(true)
+    await refreshItemIndex()
+    $connection.set(null)
+    expect(ownerIndex('local').snapshot.checkedAt).toBeNull()
+    await refreshItemIndex()
+    expect(values().sort()).toEqual(['/work/a.xlsx', '/work/b.xlsx'])
+  })
+
+
   it('paints the stored list on a cold open before any request', async () => {
     serveList([row('a'), row('b')])
     await refreshItemIndex()
@@ -147,6 +204,31 @@ describe('item index', () => {
     )
 
     expect(again?.items).toHaveLength(1)
+  })
+
+  it('keeps the agent output at a path the user also uploaded, one row per origin picked', async () => {
+    $indexUploads.set(true)
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages:
+        id === 'made'
+          ? [{ role: 'assistant', timestamp: 500, content: 'MEDIA:/work/chart.png' }]
+          : [{ role: 'user', timestamp: 900, content: '@file:/work/chart.png\n\nlook' }]
+    }))
+    serveList([row('made'), row('up')])
+    await refreshItemIndex()
+
+    const snapshot = ownerIndex(activeItemIndexOwner()).snapshot
+    const rows = (origin: 'any' | 'generated' | 'uploaded') =>
+      ownerItems(snapshot, origin).map(item => `${item.origin}:${item.sessionId}`)
+
+    try {
+      expect(rows('generated')).toEqual(['generated:made'])
+      expect(rows('uploaded')).toEqual(['uploaded:up'])
+      expect(rows('any')).toEqual(['uploaded:up'])
+    } finally {
+      $indexUploads.set(false)
+    }
   })
 
   it('drops a deleted chat, and another window cannot write it back', async () => {

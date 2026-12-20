@@ -1,19 +1,41 @@
 import './library.css'
 
-import { type ComponentProps, type ReactNode, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useStore } from '@nanostores/react'
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { SearchField } from '@/components/ui/search-field'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
+import { $indexUploads, setIndexUploads } from '@/store/item-index'
 
-import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
+import {
+  ARTIFACT_FILTERS,
+  ARTIFACT_FORMAT_FILTERS,
+  ARTIFACT_ORIGIN_FILTERS,
+  type ArtifactFilter,
+  type ArtifactFormatFilter,
+  type ArtifactOriginFilter,
+  type ArtifactRecord,
+  matchesArtifactFacets
+} from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
@@ -25,7 +47,7 @@ import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
 import { MarkdownPreviewView } from './library-markdown-view'
-import { useItemIndex } from './use-item-index'
+import { $itemIndexScope, useItemIndex } from './use-item-index'
 
 const IMAGE_PAGE = 24
 const TABLE_PAGE = 100
@@ -225,7 +247,6 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const { t } = useI18n()
   const copy = useLibraryCopy()
   const navigate = useNavigate()
-  const index = useItemIndex()
   const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
   const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
   const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
@@ -238,7 +259,43 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const enlargeRef = useRef<HTMLButtonElement>(null)
   // What opened the preview: its focus returns there when the preview closes.
   const openerRef = useRef<HTMLElement | null>(null)
-  const { chats, items } = index
+  // Origin defaults to agent output, so uploads appear only when asked for.
+  const [routeOrigin, setOrigin] = useRouteEnumParam('origin', ARTIFACT_ORIGIN_FILTERS, 'generated')
+  // Uploads are indexed only once the user opts in; until then the only origin is agent output.
+  const uploadsOn = useStore($indexUploads)
+  const origin: ArtifactOriginFilter = uploadsOn ? routeOrigin : 'generated'
+  // One row per file within the picked origin: an upload never hides output at the same path.
+  const index = useItemIndex({ origin })
+  const [format, setFormat] = useRouteEnumParam('format', ARTIFACT_FORMAT_FILTERS, 'any')
+  const { chats } = index
+  const { hash, pathname, search: routeSearch } = useLocation()
+
+  // Another machine or profile is another list: its facets, searches, pages and preview start over
+  // instead of narrowing the new list by what was picked on the old one.
+  useEffect(
+    () =>
+      $itemIndexScope.listen(() => {
+        const params = new URLSearchParams(routeSearch)
+
+        if (params.has('origin') || params.has('format')) {
+          params.delete('origin')
+          params.delete('format')
+          const qs = params.toString()
+          void navigate({ hash, pathname, search: qs ? `?${qs}` : '' }, { replace: true })
+        }
+
+        setQueries({ all: '', image: '', file: '', link: '' })
+        setPages({ all: 1, image: 1, file: 1, link: 1 })
+        setPreview(null)
+        setLightbox(false)
+      }),
+    [hash, navigate, pathname, routeSearch]
+  )
+
+  const items = useMemo(
+    () => index.items.filter(item => matchesArtifactFacets(item, origin, format)),
+    [format, index.items, origin]
+  )
 
   useRefreshHotkey(() => void index.refresh())
 
@@ -331,7 +388,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats, openPreview]
   )
 
-  const loading = items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
+  const loading = index.items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
   const refresh = (
     <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
       <Button
@@ -362,6 +419,51 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       value={queries[tab]}
       variant="box"
     />
+  )
+
+  const facets = (
+    <>
+      <label className="library-uploads-toggle">
+        <Switch aria-label={copy.indexUploads} checked={uploadsOn} onCheckedChange={setIndexUploads} />
+        <span>{copy.indexUploads}</span>
+      </label>
+      <Select
+        onValueChange={value => {
+          setOrigin(value as ArtifactOriginFilter)
+          setPages({ all: 1, image: 1, file: 1, link: 1 })
+        }}
+        value={origin}
+      >
+        <SelectTrigger aria-label={copy.originLabel} className="library-facet" disabled={!uploadsOn} size="sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ARTIFACT_ORIGIN_FILTERS.filter(id => uploadsOn || id === 'generated').map(id => (
+            <SelectItem key={id} value={id}>
+              {copy.origins[id]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select
+        onValueChange={value => {
+          setFormat(value as ArtifactFormatFilter)
+          setPages({ all: 1, image: 1, file: 1, link: 1 })
+        }}
+        value={format}
+      >
+        <SelectTrigger aria-label={copy.formatLabel} className="library-facet" size="sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ARTIFACT_FORMAT_FILTERS.map(id => (
+            <SelectItem key={id} value={id}>
+              {copy.formats[id]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </>
   )
 
   const body = (
@@ -419,7 +521,17 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           <>
             <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
             <PageHeaderSentinel ref={setSentinelNode} />
+            {/* The tab bar keeps row 1 to itself; search, the upload switch, both facets and
+                Refresh share the bar's wrapping second row, so translated labels and compact
+                widths wrap the tools instead of crushing the search or pushing Refresh off-page. */}
             <PageStickyBar
+              secondary={
+                <div className="portal-page-sticky-controls portal-page-sticky-controls-secondary library-tools">
+                  {search}
+                  {facets}
+                  {refresh}
+                </div>
+              }
               showTitle={stickyPinned}
               tabs={
                 <PageTabs
@@ -430,10 +542,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
                 />
               }
               title={t.simplifiedAgents.library}
-            >
-              {search}
-              {refresh}
-            </PageStickyBar>
+            />
             <LibraryState
               body={body}
               error={index.error}

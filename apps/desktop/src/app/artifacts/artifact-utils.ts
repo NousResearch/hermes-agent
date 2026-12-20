@@ -1,10 +1,13 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
+import { userTurnAttachmentRefs } from '@/lib/chat-messages/hydration'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { splitFencedCode } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
   isArtifactFilePath,
+  isFileMediaPath,
   isRemoteGateway,
   mediaExternalUrl,
   mediaPathFromMarkdownHref,
@@ -17,6 +20,42 @@ export type ArtifactKind = 'image' | 'file' | 'link'
 export type ArtifactFilter = 'all' | ArtifactKind
 export const ARTIFACT_FILTERS: readonly ArtifactFilter[] = ['all', 'image', 'file', 'link']
 
+/** Where a record came from: a file the user attached to a turn, or one the agent delivered. */
+export type ArtifactOrigin = 'generated' | 'uploaded'
+export type ArtifactOriginFilter = 'any' | ArtifactOrigin
+export const ARTIFACT_ORIGIN_FILTERS: readonly ArtifactOriginFilter[] = ['generated', 'uploaded', 'any']
+
+/** What kind of document a record is, read from its media type or extension (never its label). */
+export type ArtifactFormat =
+  | 'archive'
+  | 'audio'
+  | 'document'
+  | 'image'
+  | 'other'
+  | 'pdf'
+  | 'presentation'
+  | 'spreadsheet'
+  | 'text'
+  | 'video'
+  | 'web'
+
+export type ArtifactFormatFilter = 'any' | ArtifactFormat
+
+export const ARTIFACT_FORMAT_FILTERS: readonly ArtifactFormatFilter[] = [
+  'any',
+  'pdf',
+  'spreadsheet',
+  'document',
+  'presentation',
+  'text',
+  'image',
+  'audio',
+  'video',
+  'archive',
+  'web',
+  'other'
+]
+
 export interface ArtifactRecord {
   id: string
   kind: ArtifactKind
@@ -27,6 +66,8 @@ export interface ArtifactRecord {
   profile?: string
   sessionTitle: string
   timestamp: number
+  /** Absent on records written before origins were indexed: those were all agent output. */
+  origin?: ArtifactOrigin
 }
 
 export interface ArtifactLoadFailure {
@@ -127,6 +168,102 @@ function looksLikeArtifact(value: string, explicit = false): boolean {
   }
 
   return IMAGE_EXT_RE.test(value) || FILE_EXT_RE.test(value)
+}
+
+const FORMAT_BY_EXTENSION: Record<string, ArtifactFormat> = {
+  '7z': 'archive',
+  bz2: 'archive',
+  gz: 'archive',
+  tar: 'archive',
+  tgz: 'archive',
+  zip: 'archive',
+  flac: 'audio',
+  m4a: 'audio',
+  mp3: 'audio',
+  ogg: 'audio',
+  opus: 'audio',
+  wav: 'audio',
+  doc: 'document',
+  docx: 'document',
+  odt: 'document',
+  rtf: 'document',
+  bmp: 'image',
+  gif: 'image',
+  jpeg: 'image',
+  jpg: 'image',
+  png: 'image',
+  svg: 'image',
+  webp: 'image',
+  pdf: 'pdf',
+  key: 'presentation',
+  odp: 'presentation',
+  ppt: 'presentation',
+  pptx: 'presentation',
+  csv: 'spreadsheet',
+  numbers: 'spreadsheet',
+  ods: 'spreadsheet',
+  tsv: 'spreadsheet',
+  xls: 'spreadsheet',
+  xlsx: 'spreadsheet',
+  html: 'text',
+  json: 'text',
+  md: 'text',
+  txt: 'text',
+  xml: 'text',
+  yaml: 'text',
+  yml: 'text',
+  avi: 'video',
+  mkv: 'video',
+  mov: 'video',
+  mp4: 'video',
+  webm: 'video'
+}
+
+const FORMAT_BY_MEDIA_TYPE: Array<[RegExp, ArtifactFormat]> = [
+  [/^image\//, 'image'],
+  [/^audio\//, 'audio'],
+  [/^video\//, 'video'],
+  [/^application\/pdf$/, 'pdf'],
+  [/spreadsheet|ms-excel|^text\/csv$/, 'spreadsheet'],
+  [/presentation|ms-powerpoint/, 'presentation'],
+  [/wordprocessing|msword|opendocument\.text/, 'document'],
+  [/zip|tar|gzip|x-7z/, 'archive'],
+  [/^text\//, 'text']
+]
+
+/** A record's document format: a `data:` URL's media type when it has one, else the extension of
+ *  the path it names. A web page with no file extension is `web`; anything unrecognised `other`. */
+export function artifactFormat(value: string): ArtifactFormat {
+  const mediaType = /^data:([^;,]+)/i.exec(value)?.[1]?.toLowerCase()
+
+  if (mediaType) {
+    return FORMAT_BY_MEDIA_TYPE.find(([re]) => re.test(mediaType))?.[1] ?? 'other'
+  }
+
+  const path = artifactPathForFiltering(value).replace(/[?#].*$/, '')
+  const name = path.split('/').pop() ?? ''
+  const ext = name.includes('.') ? name.split('.').pop() : undefined
+  const known = ext ? FORMAT_BY_EXTENSION[ext] : undefined
+
+  if (known) {
+    return known
+  }
+
+  return /^https?:\/\//i.test(value) ? 'web' : 'other'
+}
+
+export const artifactOrigin = (record: Pick<ArtifactRecord, 'origin'>): ArtifactOrigin => record.origin ?? 'generated'
+
+/** Whether a record passes the origin and format facets (each independent of the other). */
+export function matchesArtifactFacets(
+  record: Pick<ArtifactRecord, 'origin' | 'value'>,
+  origin: ArtifactOriginFilter,
+  format: ArtifactFormatFilter
+): boolean {
+  return (
+    (origin === 'any' || artifactOrigin(record) === origin) &&
+    (format === 'any' || artifactFormat(record.value) === format)
+  )
 }
 
 export function artifactSessionTitle(session: SessionInfo): string {
@@ -448,8 +585,64 @@ function structuredToolPayload(message: SessionMessage): null | unknown {
   return content
 }
 
-function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushValue): void {
+// A turn's uploads are exactly the refs its bubble shows in the attachment row (`userTurnAttachmentRefs`):
+// the composer's leading `@file:` block, `@image:` lines, audio/video clip hints and `MEDIA:` files. A ref
+// typed further down in prose, a path mentioned in passing, or one a tool read is not an upload.
+const ATTACHMENT_REF_RE = /^@(?:file|image):(\S.*)$/
+const ABSOLUTE_WORKSPACE_RE = /^(?:\/|[a-z]:[\\/])/i
+
+/** `file.attach` refs a staged file by its workspace-relative path (`_attachment_ref_path`). It names a
+ *  file only inside the session's own workspace: never resolved without one, never out of it. */
+function workspaceAttachmentPath(value: string, workspace: null | string | undefined): null | string {
+  const segments = value.split(/[\\/]/)
+
+  // No home-relative refs (whose home?) and no `..` hop out of the folder a ref names.
+  if (!value || value.startsWith('~') || segments.includes('..')) {
+    return null
+  }
+
+  if (isFileMediaPath(value)) {
+    return value
+  }
+
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+    return null
+  }
+
+  const relative = segments.filter(segment => segment && segment !== '.')
+
+  return workspace && ABSOLUTE_WORKSPACE_RE.test(workspace) && relative.length
+    ? `${workspace.replace(/[\\/]+$/, '')}/${relative.join('/')}`
+    : null
+}
+
+function collectUserAttachments(message: SessionMessage, pushValue: PushValue, workspace?: null | string): void {
+  // Keep a non-directive line in place of examples so a later file block cannot become the header.
+  const text = splitFencedCode(messageText(message))
+    .map(segment => (segment.code ? '\n…\n' : segment.text))
+    .join('')
+
+  for (const ref of userTurnAttachmentRefs(text).refs ?? []) {
+    const path = workspaceAttachmentPath(unquoteMediaValue(ATTACHMENT_REF_RE.exec(ref)?.[1] || ''), workspace)
+
+    if (path) {
+      pushValue(path, true)
+    }
+  }
+}
+
+function collectArtifactsFromMessage(
+  message: SessionMessage,
+  workspace: null | string | undefined,
+  pushValue: PushValue
+): void {
   const text = messageText(message)
+
+  if (message.role === 'user') {
+    collectUserAttachments(message, pushValue, workspace)
+
+    return
+  }
 
   if (message.role === 'assistant' && text) {
     collectArtifactsFromText(text, pushValue)
@@ -571,25 +764,45 @@ export function artifactIdentity(value: string): string {
   return windows ? resolved.toLowerCase() : resolved
 }
 
-export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
+/** A record's id: one per chat, file and origin, so a file the user uploaded and the agent then
+ *  wrote at the same path keeps both rows. Agent output keeps the id it had before origins. */
+export function artifactRecordId(sessionId: string, value: string, origin: ArtifactOrigin): string {
+  const id = `${sessionId}:${artifactIdentity(value)}`
+
+  return origin === 'generated' ? id : `${id}\n${origin}`
+}
+
+export function collectArtifactsForSession(
+  session: SessionInfo,
+  messages: SessionMessage[],
+  occurrence: 'first' | 'latest' = 'first'
+): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
 
   for (const message of messages) {
-    if (message.role !== 'assistant' && message.role !== 'tool') {
+    if (message.role !== 'assistant' && message.role !== 'tool' && message.role !== 'user') {
       continue
     }
 
-    collectArtifactsFromMessage(message, (candidate, explicit = false) => {
+    const origin: ArtifactOrigin = message.role === 'user' ? 'uploaded' : 'generated'
+
+    collectArtifactsFromMessage(message, session.cwd, (candidate, explicit = false) => {
       const value = normalizeValue(decodeMediaHrefValue(candidate))
 
       if (!value || !looksLikeArtifact(value, explicit)) {
         return
       }
 
-      const key = `${session.id}:${artifactIdentity(value)}`
+      const key = artifactRecordId(session.id, value, origin)
 
-      if (found.has(key)) {
+      const timestamp = artifactTimestamp(message, session)
+      const previous = found.get(key)
+
+      if (previous) {
+        if (occurrence === 'latest' && timestamp > previous.timestamp) {
+          previous.timestamp = timestamp
+        }
         return
       }
 
@@ -602,7 +815,8 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         sessionId: session.id,
         profile: session.profile,
         sessionTitle: title,
-        timestamp: artifactTimestamp(message, session)
+        timestamp,
+        origin
       })
     })
   }
@@ -616,7 +830,11 @@ export async function loadArtifactsForSessions(
     session: SessionInfo,
     page: { limit: number; offset: number }
   ) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>,
-  options: { maxPageJsonChars?: number; onProgress?: (artifacts: ArtifactRecord[]) => void } = {}
+  options: {
+    occurrence?: 'first' | 'latest'
+    maxPageJsonChars?: number
+    onProgress?: (artifacts: ArtifactRecord[]) => void
+  } = {}
 ): Promise<ArtifactLoadResult> {
   const artifacts: ArtifactRecord[] = []
   const failures: ArtifactLoadFailure[] = []
@@ -641,9 +859,12 @@ export async function loadArtifactsForSessions(
           )
         }
 
-        for (const artifact of collectArtifactsForSession(session, page.messages)) {
-          if (!sessionArtifacts.has(artifact.id)) {
+        for (const artifact of collectArtifactsForSession(session, page.messages, options.occurrence)) {
+          const previous = sessionArtifacts.get(artifact.id)
+          if (!previous) {
             sessionArtifacts.set(artifact.id, artifact)
+          } else if (options.occurrence === 'latest') {
+            previous.timestamp = Math.max(previous.timestamp, artifact.timestamp)
           }
         }
 

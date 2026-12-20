@@ -1714,7 +1714,6 @@ export const setAwaitingResponse = (next: Updater<boolean>) => updateAtom($await
 
 function saveComposerString(base: string, value: string) {
   const key = composerSelectionKey(base)
-
   if (key !== null) {
     persistString(key, value || null)
   }
@@ -1824,7 +1823,6 @@ export const setCurrentModelSource = (source: ComposerModelSource) => {
 let composerSelectionGeneration = 0
 
 export const getComposerSelectionGeneration = (): number => composerSelectionGeneration
-
 export const noteComposerSelectionIntent = (): number => ++composerSelectionGeneration
 
 export const markComposerSelectionManual = (): void => {

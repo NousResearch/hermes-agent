@@ -508,6 +508,8 @@ async def _retire_profile_authority(authority, timeout=None, *, hand_off=False):
     authority._stop_hands_off = hand_off
     if getattr(authority.runner, 'session_ticket_store', None) is not None:
         _publish_served_set(authority.runner)  # discovery and tickets stop naming it now
+    from gateway.mcp_push_runtime import stop_profile_push
+    await stop_profile_push(authority)
     stop_authority_work(authority)
     from gateway.session_llm_oneshot import stop as stop_oneshots
     stop_oneshots(authority)
@@ -598,6 +600,8 @@ async def serve_profile_runtime(runner, name, home):
         await _withdraw_failed_serve(registry, home, authority)
         raise
     start_ready_hosted_services(runner)
+    from gateway.mcp_push_runtime import start_profile_push
+    start_profile_push(authority)
     return authority
 
 
@@ -822,6 +826,10 @@ def publish_gateway_runtime_ready(runner):
     start_ready_hosted_services(runner)
     for authority in _authorities(runner):
         _start_detached_resumes(runner, authority)
+    from gateway.mcp_push_runtime import start_profile_push
+    from gateway.session_authorities import serving_authorities
+    for authority in serving_authorities(runner):
+        start_profile_push(authority)
 
 
 async def wait_gateway_runtime(runner):
@@ -869,6 +877,8 @@ async def drain_gateway_runtime(runner):
         return
     runner._draining = True
     descriptor.update(state='draining', capabilities=[])
+    from gateway.mcp_push_runtime import stop_profile_push
+    await asyncio.gather(*(stop_profile_push(authority) for authority in _authorities(runner)))
     from gateway.drain_control import RESTART_WAIT_REASON
     if descriptor.get('drain_reason') == RESTART_WAIT_REASON:
         del descriptor['drain_reason']  # stopping now: no client attaches to answer anymore

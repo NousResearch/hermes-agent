@@ -7,7 +7,8 @@ subscription is a dynamic webhook route (``webhook_subscriptions.json``) with an
 (server, event name, arguments); its grant and replay cursor live in ``mcp_event_subscriptions.json``.
 The gateway's webhook adapter receives the deliveries (``gateway/platforms/webhook_mcp_events.py``) and
 the server task keeps every route's subscription alive with :func:`run_refresh_loop`. Delivery modes
-``poll`` and ``push`` are not implemented.
+``poll`` and ``push`` are not exposed through these webhook subscription tools. The
+gateway separately owns explicit profile consent for outbound push.
 """
 
 import asyncio

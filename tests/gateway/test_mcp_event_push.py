@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from gateway.mcp_event_push import PushSubscription, run_push_subscription
-from tools.mcp.event_stream import StreamStopped
+from tools.mcp.event_stream import CLIENT_CAPABILITIES, EVENTS_EXTENSION, StreamStopped
 
 httpx2 = pytest.importorskip("httpx2")
 web = pytest.importorskip("aiohttp.web")
@@ -91,7 +91,10 @@ async def test_outbound_push_replays_from_admitted_cursor_and_deduplicates():
     for rpc, headers in posts:
         assert rpc["method"] == "events/stream"
         assert rpc["params"] == {"name": _SUB.name, "arguments": _SUB.arguments,
+                                 "_meta": {CLIENT_CAPABILITIES: {"extensions": {EVENTS_EXTENSION: {}}}},
                                  "maxAgeMs": _SUB.max_age_ms, "cursor": rpc["params"]["cursor"]}
+        assert headers["Mcp-Method"] == "events/stream"
+        assert headers["Mcp-Name"] == _SUB.name
         assert headers["Authorization"] == "Bearer fixture"
         assert headers["Mcp-Session-Id"] == "test-session"
         assert headers["MCP-Protocol-Version"] == "2025-11-25"

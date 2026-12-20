@@ -364,7 +364,7 @@ def _ensure_mcp_loop():
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     
     with _store.lock:
-        if only_if_idle and (_store.servers or _store.connecting):
+        if only_if_idle and (_store.servers or _store.connecting or _store.push_users):
             logger.debug("Leaving MCP event loop running; active servers are registered or connecting")
             return False
         loop, thread = _store.loop, _store.thread

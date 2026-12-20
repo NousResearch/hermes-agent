@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from httpx2 import AsyncClient
 
 _MAX_FRAME_BYTES = 256 * 1024
+EVENTS_EXTENSION = "io.modelcontextprotocol/events"
+CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 _SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
 _NOTIFICATIONS = {f"notifications/events/{kind}": kind
                   for kind in ("active", "event", "heartbeat", "error", "terminated")}
@@ -26,6 +28,10 @@ class StreamInterrupted(Exception):
 
 class StreamStopped(Exception):
     """Do not retry this subscription automatically."""
+
+
+class StreamSessionExpired(StreamStopped):
+    """The server no longer recognizes the negotiated stateful session."""
 
 
 def _decode(raw: str | bytes, request_id: str, *, response_only: bool = False) -> tuple[str, dict] | None:
@@ -76,7 +82,7 @@ async def _read_rejection(response, request_id: str) -> None:
 
 
 async def _read_frames(response, request_id: str, heartbeat_timeout: float) -> AsyncGenerator[tuple[str, dict], None]:
-    from httpx2 import EventSource  # MCP is optional until push is invoked.
+    from httpx2 import EventSource  # health: allow PLC0415 -- push HTTP client is an optional MCP extra
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + heartbeat_timeout
@@ -106,14 +112,19 @@ async def stream_events(
     name: str, arguments: dict, cursor: str | None, max_age_ms: int, heartbeat_timeout: float = 65.0,
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """Yield correlated frames until the server closes the POST or the caller closes the iterator."""
-    import httpx2  # MCP is optional until push is invoked.
+    import httpx2  # health: allow PLC0415 -- push HTTP client is an optional MCP extra
 
     request_id = f"events-{uuid4().hex}"
-    headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": protocol_version}
+    headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": protocol_version,
+               "Mcp-Method": "events/stream", "Mcp-Name": name}
     if session_id is not None:
         headers["Mcp-Session-Id"] = session_id
     request = {"jsonrpc": "2.0", "id": request_id, "method": "events/stream",
                "params": {"name": name, "arguments": arguments, "cursor": cursor, "maxAgeMs": max_age_ms}}
+    meta = {CLIENT_CAPABILITIES: {"extensions": {EVENTS_EXTENSION: {}}}}
+    if protocol_version == "2026-07-28":
+        meta["io.modelcontextprotocol/protocolVersion"] = protocol_version
+    request["params"]["_meta"] = meta
     try:
         # Disable the ordinary RPC read timeout; the per-frame heartbeat deadline below is authoritative.
         timeout = httpx2.Timeout(connect=client.timeout.connect, read=None,
@@ -124,6 +135,8 @@ async def stream_events(
                     "POST", url, json=request, headers=headers, timeout=timeout, follow_redirects=False,
                 ))
                 status = response.status_code
+                if status == 404 and session_id is not None:
+                    raise StreamSessionExpired("MCP event stream session expired")
                 if status in (408, 429) or 500 <= status <= 599:
                     raise StreamInterrupted(f"Retryable MCP event stream HTTP status {status}")
                 media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()

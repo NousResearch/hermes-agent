@@ -3,7 +3,7 @@ module registers ``computer_use`` for the ``tools/computer_use/`` package."""
 
 from __future__ import annotations
 
-from tools.computer_use.schema import COMPUTER_USE_SCHEMA
+from tools.computer_use.schema import COMPUTER_USE_SCHEMA, program_schema
 from tools.computer_use.tool import check_computer_use_requirements, handle_computer_use
 from tools.registry import registry
 
@@ -12,6 +12,7 @@ registry.register(
     name="computer_use",
     toolset="computer_use",
     schema=COMPUTER_USE_SCHEMA,
+    dynamic_schema_overrides=program_schema,
     handler=lambda args, **kw: handle_computer_use(args, **kw),
     check_fn=check_computer_use_requirements,
     requires_env=[],

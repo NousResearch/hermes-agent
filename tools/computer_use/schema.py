@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
+from tools.computer_use.program import available
+
 # One consolidated tool with an `action` discriminator keeps the schema compact
 # and the per-turn token cost low. Property groups: capture (mode, app, pid,
 # window_id) / targeting (element, coordinate, button, modifiers) / drag / scroll /
@@ -34,32 +37,17 @@ _PROPERTIES: dict[str, Any] = {
             "focus_app",
             "run_steps",
         ],
-        "description": (
-            "Which action to perform. `capture` is free (no side effects). All other actions "
-            "require approval unless auto-approved. Use `set_value` for select/popup elements and "
-            "sliders — it selects the matching option directly without opening the native menu (no "
-            "focus steal)."
-        ),
+        "description": "Capture is free. Inputs require approval unless auto-approved. Use set_value for direct dropdown/slider selection without opening menus or stealing focus.",
     },
     "mode": {
         "type": "string",
         "enum": ["som", "vision", "ax"],
-        "description": (
-            "Capture mode. `som` is a screenshot with numbered overlays on every "
-            "interactable element plus the AX tree — best for vision models, lets you click by "
-            "element index. `vision` is a plain screenshot. `ax` is the accessibility tree only "
-            "(no image; useful for text-only models)."
-        ),
+        "description": "som: screenshot + numbered accessibility controls (default). vision: screenshot only. ax: controls only.",
         "default": "som",
     },
     "app": {
         "type": "string",
-        "description": (
-            "Optional. Limit capture/action to one app (name e.g. 'Safari', or bundle ID). Omitted "
-            "= frontmost window. app='screen' = composited full-screen grab (image only, no "
-            "clickable elements); app='desktop' = the OS desktop/shell surface (wallpaper, icons, "
-            "taskbar) with its elements."
-        ),
+        "description": "App name/bundle ID; omit for frontmost. screen: whole display, image only. desktop: OS shell with controls. Capture first to change targets.",
     },
     "pid": {
         "type": "integer",
@@ -75,20 +63,14 @@ _PROPERTIES: dict[str, Any] = {
     },
     "element": {
         "type": "integer",
-        "description": (
-            "The 1-based SOM index returned by the last `capture(mode='som')` call. Strongly "
-            "preferred over raw coordinates."
-        ),
+        "description": "Prefer a 1-based index from the latest som capture.",
     },
     "coordinate": {
         "type": "array",
         "items": {"type": "integer"},
         "minItems": 2,
         "maxItems": 2,
-        "description": (
-            "Pixel coordinates [x, y] relative to the captured window screenshot (top-left "
-            "origin). Only use this if no element index is available."
-        ),
+        "description": "Fallback [x,y] in captured window pixels from top left.",
     },
     "button": {
         "type": "string",
@@ -135,18 +117,12 @@ _PROPERTIES: dict[str, Any] = {
     "amount": {"type": "integer", "description": "Scroll wheel ticks.", "default": 3},
     "value": {
         "type": "string",
-        "description": (
-            "For action='set_value': the value to set on the element. For AXPopUpButton / select "
-            "dropdowns, pass the option's display label (e.g. 'Blue'). For sliders and other "
-            "AXValue-settable elements, pass the numeric or string value."
-        ),
+        "description": "set_value: option label or slider number as text.",
     },
     "text": {"type": "string", "description": "Text to type (respects the current layout)."},
     "keys": {
         "type": "string",
-        "description": (
-            "Key combo, e.g. 'cmd+s', 'ctrl+alt+t', 'return', 'escape', 'tab'. Use '+' to combine."
-        ),
+        "description": "Key chord, e.g. ctrl+s, cmd+s, return.",
     },
     "seconds": {"type": "number", "description": "wait: seconds to pause.", "maximum": 30},
     "raise_window": {
@@ -160,13 +136,7 @@ _PROPERTIES: dict[str, Any] = {
     "delivery_mode": {
         "type": "string",
         "enum": ["background", "foreground"],
-        "description": (
-            "For input actions (click, type, key, drag, scroll). `background` delivers "
-            "without raising the window or stealing focus. `foreground` briefly fronts the window "
-            "then restores focus — a visible change needing its own approval; use it only when a "
-            "result's verdict tells you to escalate there. Each result's `verdict` carries the "
-            "next step; follow it rather than guessing."
-        ),
+        "description": "Background preserves focus. Only escalate per verdict to foreground (briefly raises window, separate approval).",
         "default": "background",
     },
     "bring_to_front": {
@@ -181,10 +151,7 @@ _PROPERTIES: dict[str, Any] = {
         "type": "array",
         "items": {"type": "object"},
         "maxItems": 16,
-        "description": (
-            "run_steps: ordered input actions on the captured target, each {action, ...its usual args}, "
-            "e.g. [{action:'type',text:'hi'},{action:'key',keys:'return'}]. Stops at the first failure."
-        ),
+        "description": "run_steps: 1–16 ordered inputs {action,...args} on one captured window. Stops on failure.",
     },
     "capture_after": {
         "type": "boolean",
@@ -211,3 +178,21 @@ COMPUTER_USE_SCHEMA: dict[str, Any] = {
     ),
     "parameters": {"type": "object", "properties": _PROPERTIES, "required": ["action"]},
 }
+
+def program_schema() -> dict[str, Any]:
+    """Offer planning only with a local runtime and the built-in driver."""
+
+    if configured_backend_name() != DEFAULT_BACKEND or not available():
+        return {}
+    props = dict(_PROPERTIES)
+    props["action"] = {**props["action"], "enum": [*props["action"]["enum"], "program"]}
+    props["code"] = {
+        "type": "string",
+        "description": (
+            "program: after window capture prefer short JS batches with capture_after=true. "
+            "JSON state persists; emit(value), find(text) searches elements by label/role. "
+            "Queue up to 16 inputs: click(x,y), press(index) first only, key(chord), type(text), "
+            "scroll(dir,n), drag(x,y,x2,y2), step({action,...}). No I/O. Example: key('ctrl+a');type('Notes')."
+        ),
+    }
+    return {"parameters": {**COMPUTER_USE_SCHEMA["parameters"], "properties": props}}

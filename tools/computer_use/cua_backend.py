@@ -30,6 +30,8 @@ from tools.computer_use.cua_backend_input import _InputMixin
 from tools.computer_use.cua_backend_parse import _action_result_from
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
 
+from tools.computer_use.notebook import Notebook
+
 logger = logging.getLogger(__name__)
 # cua-driver's anonymous PostHog telemetry gate ("0" disables; absent => ON upstream).
 _CUA_TELEMETRY_ENV_VAR = "CUA_DRIVER_RS_TELEMETRY_ENABLED"
@@ -283,6 +285,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def _handle_transport_reset(self) -> None:
         """Invalidate every capability minted by the replaced transport."""
+        self.notebook = Notebook()
         self._clear_active_target()
 
     def start(self) -> None:
@@ -368,6 +371,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def _clear_active_target(self) -> None:
         """Forget a capture/focus target so a failed lookup cannot misroute input."""
+        if not hasattr(self, "notebook"):
+            self.notebook = Notebook()
+        self.notebook.invalidate()
         self._active_pid = self._active_window_id = self._last_app = self._last_target = None
         # Surface 6 of NousResearch/hermes-agent#47072: per-snapshot `element_index -> element_token` map
         # populated on capture(). Action tools (click/scroll/set_value/...) attach the matching token
@@ -377,6 +383,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._snapshot_tokens: dict[int, str] = {}
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
+        if hasattr(self, "notebook"):
+            self.notebook.invalidate()
         self._active_pid = target["pid"]
         self._active_window_id = target["window_id"]
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them

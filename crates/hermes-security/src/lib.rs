@@ -7,6 +7,8 @@
 //!   and explicit user allow/deny patterns;
 //! - [`boundary`]: approval-card facts about a command's host, availability,
 //!   container-side mounts, and network reach, labelled by how they are known;
+//! - [`connector_effects`]: redacted connector effect summaries, canonical approval
+//!   digests, once-only grants, and post-approval invocation verification;
 //! - [`outbound_safety`]: fail-closed path validation for outbound media and uploads,
 //!   workspace file-safety read/write guards, and outbound upload content scanning;
 //! - [`path`]: workspace path confinement for reads and writes, refusing symlink
@@ -24,6 +26,7 @@
 
 pub mod approval;
 pub mod boundary;
+pub mod connector_effects;
 pub mod environment;
 pub mod outbound_safety;
 pub mod pairing;
@@ -44,6 +47,11 @@ pub use approval::{
 pub use boundary::{
     BoundaryFacts, DockerBoundaryConfig, Knowledge, MAX_DISPLAY_MOUNTS, MountInfo, NetworkPolicy,
     derive_boundary_facts, format_boundary_summary,
+};
+pub use connector_effects::{
+    ConnectorAction, ConnectorApprovalLedger, ConnectorEffect, ConnectorEffectError,
+    OnceOnlyEffectGrant, connector_tool_requires_once_only, effect_digest,
+    extract_connector_effect, verify_post_approval_effect,
 };
 pub use environment::{is_dangerous_env_key, validate_env_entry, validate_env_key};
 pub use outbound_safety::{

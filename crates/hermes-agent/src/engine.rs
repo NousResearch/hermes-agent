@@ -26,9 +26,11 @@ use hermes_providers::types::{
 };
 use hermes_security::approval::{PreapprovedEnableOutcome, PreapprovedRegistry, SkippedReport};
 use hermes_security::{
-    ApprovalDecision, ApprovalEngine, PathPolicy, Redactor, RiskLevel, ToolPolicyFault, ToolRule,
-    ToolVerb, deny_message, display_invocation, evaluate_tool_policy, fnmatch_case,
-    no_human_message, policy_pattern_key, unavailable_message,
+    ApprovalDecision, ApprovalEngine, ConnectorApprovalLedger, ConnectorEffect,
+    OnceOnlyEffectGrant, PathPolicy, Redactor, RiskLevel, ToolPolicyFault, ToolRule, ToolVerb,
+    connector_tool_requires_once_only, deny_message, display_invocation, evaluate_tool_policy,
+    extract_connector_effect, fnmatch_case, no_human_message, policy_pattern_key,
+    unavailable_message, verify_post_approval_effect,
 };
 use hermes_skills::{
     LearningCurator, LearningNudgeConfig, SkillManager, build_user_message_injection,
@@ -180,6 +182,11 @@ struct TurnCheckpointState<'a> {
     turn: u64,
     attempted: &'a mut bool,
     checkpoint: &'a mut Option<CheckpointInfo>,
+}
+
+struct ConnectorExecutionApproval {
+    effect: ConnectorEffect,
+    grant: OnceOnlyEffectGrant,
 }
 
 struct TurnAnchor {
@@ -533,6 +540,8 @@ pub struct AgentInner {
     session_approvals: Mutex<BoundedSessionMap<ApprovalEngine>>,
     /// Tool names approved for the remainder of each session (bounded, LRU-evicted).
     session_approved_tools: Mutex<BoundedSessionMap<HashSet<String>>>,
+    /// One-shot connector approvals bound to their exact semantic effects.
+    connector_approvals: ConnectorApprovalLedger,
     /// Audience pinned for the next approval in each session (bounded, LRU-evicted).
     approval_audiences: Mutex<BoundedSessionMap<ApprovalAudience>>,
     /// Last successfully loaded config stamp for live permanent-approval reloads.
@@ -699,6 +708,7 @@ impl AIAgent {
                 session_approved_tools: Mutex::new(BoundedSessionMap::new(
                     MAX_TRACKED_APPROVAL_SESSIONS,
                 )),
+                connector_approvals: ConnectorApprovalLedger::new(),
                 approval_audiences: Mutex::new(BoundedSessionMap::new(
                     MAX_TRACKED_APPROVAL_SESSIONS,
                 )),
@@ -3181,6 +3191,32 @@ impl AIAgent {
         Ok((message, ok))
     }
 
+    fn connector_effect(&self, call: &ToolCall) -> Option<ConnectorEffect> {
+        extract_connector_effect(&call.name, &call.arguments, Some(self.secrets.as_ref()))
+    }
+
+    fn connector_execution(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+        effect: Option<ConnectorEffect>,
+    ) -> HermesResult<Option<ConnectorExecutionApproval>> {
+        let Some(effect) = effect else {
+            return Ok(None);
+        };
+        let approval_id = format!(
+            "{}:{}{}",
+            session_id.as_str().len(),
+            session_id.as_str(),
+            call.id
+        );
+        let grant = self
+            .connector_approvals
+            .issue_once(&approval_id, &effect)
+            .map_err(|error| HermesError::Security(error.to_string()))?;
+        Ok(Some(ConnectorExecutionApproval { effect, grant }))
+    }
+
     /// Apply approval policy and then run the registry tool.
     async fn execute_with_approval(
         &self,
@@ -3216,15 +3252,25 @@ impl AIAgent {
             },
             (decision, _) => decision,
         };
+        let connector_effect = self.connector_effect(call);
+        let effect_is_reusable = connector_effect.as_ref().map_or_else(
+            || !connector_tool_requires_once_only(&call.name),
+            ConnectorEffect::is_reusable,
+        );
         let requires_per_call_approval = is_mcp_tool
             || tool_name_requires_per_call_approval(&call.name)
             || is_browser_evaluate_call(call)
             || is_browser_exec_call(&call.name);
-        let session_grant = tool_verb != Some(ToolVerb::Ask)
+        let session_grant_key = connector_session_grant_key(&call.name, connector_effect.as_ref());
+        let session_grant = effect_is_reusable
+            && tool_verb != Some(ToolVerb::Ask)
             && prepared.is_none()
             && !requires_per_call_approval
-            && self.tool_is_session_approved(session_id, &call.name);
+            && session_grant_key
+                .as_deref()
+                .is_some_and(|key| self.tool_is_session_approved(session_id, key));
         if session_grant && !matches!(&decision, ApprovalDecision::Deny { .. }) {
+            let approved = self.connector_execution(session_id, call, connector_effect)?;
             return self
                 .run_registered_tool(
                     session_id,
@@ -3232,12 +3278,13 @@ impl AIAgent {
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
+                    approved,
                     checkpoint_state,
                 )
                 .await;
         }
 
-        let exact_policy_grant = (tool_verb == Some(ToolVerb::Ask)) && {
+        let exact_policy_grant = effect_is_reusable && (tool_verb == Some(ToolVerb::Ask)) && {
             let pattern_key = policy_pattern_key(policy, &call.arguments);
             self.tool_is_session_approved(session_id, &pattern_key)
         };
@@ -3269,12 +3316,18 @@ impl AIAgent {
 
         match decision {
             ApprovalDecision::Allow => {
+                let approved = if exact_policy_grant {
+                    self.connector_execution(session_id, call, connector_effect)?
+                } else {
+                    None
+                };
                 self.run_registered_tool(
                     session_id,
                     call,
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
+                    approved,
                     checkpoint_state,
                 )
                 .await
@@ -3356,6 +3409,7 @@ impl AIAgent {
                 )));
             }
         }
+        let approved = self.connector_execution(session_id, call, self.connector_effect(call))?;
         if let Some(prepared) = prepared {
             prepared.grant.issue()?;
         }
@@ -3365,6 +3419,7 @@ impl AIAgent {
             delegation_depth,
             max_delegation_depth,
             cancel,
+            approved,
             checkpoint_state,
         )
         .await
@@ -3432,6 +3487,7 @@ impl AIAgent {
                 )));
             }
         }
+        let approved = self.connector_execution(session_id, call, self.connector_effect(call))?;
         if let Some(prepared) = prepared {
             prepared.grant.issue()?;
         }
@@ -3441,6 +3497,7 @@ impl AIAgent {
             delegation_depth,
             max_delegation_depth,
             cancel,
+            approved,
             checkpoint_state,
         )
         .await
@@ -3517,6 +3574,13 @@ impl AIAgent {
                 serde_json::Value::String(preview.clone()),
             );
         }
+        if let Some(effect) = self.connector_effect(call) {
+            summary_fields.insert("effect".to_owned(), effect.approval_metadata());
+            summary_fields.insert(
+                "effect_digest".to_owned(),
+                serde_json::Value::String(effect.digest()),
+            );
+        }
         let audience = self.approval_audience_for(session_id);
         let (allow_always, allow_session) = approval_grant_tiers(
             call,
@@ -3530,6 +3594,7 @@ impl AIAgent {
             },
             &audience,
             self.config.config.approval.shared_chat_always,
+            Some(self.secrets.as_ref()),
         );
         let request = ApprovalRequest::new(
             session_id.clone(),
@@ -3589,6 +3654,7 @@ impl AIAgent {
             ApprovalGrantKind::Native,
             &audience,
             self.config.config.approval.shared_chat_always,
+            Some(self.secrets.as_ref()),
         );
         if !allow_session {
             tracing::info!(
@@ -3601,8 +3667,10 @@ impl AIAgent {
             {
                 tracing::warn!(%error, "failed to persist per-session approval pattern");
             }
-        } else {
-            self.approve_tool_for_session(session_id, &call.name);
+        } else if let Some(grant_key) =
+            connector_session_grant_key(&call.name, self.connector_effect(call).as_ref())
+        {
+            self.approve_tool_for_session(session_id, &grant_key);
         }
     }
 
@@ -3623,6 +3691,7 @@ impl AIAgent {
             ApprovalGrantKind::Native,
             &audience,
             self.config.config.approval.shared_chat_always,
+            Some(self.secrets.as_ref()),
         );
         if !allow_always {
             if allow_session {
@@ -3706,8 +3775,25 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
+        connector_approval: Option<ConnectorExecutionApproval>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
+        let _connector_grant = match connector_approval {
+            Some(approved) => {
+                let verification = verify_post_approval_effect(
+                    &call.name,
+                    &call.arguments,
+                    &approved.effect,
+                    Some(self.secrets.as_ref()),
+                )
+                .and_then(|()| approved.grant.consume_once());
+                if let Err(error) = verification {
+                    return Ok(ToolResult::err(error.to_string()));
+                }
+                Some(approved.grant)
+            }
+            None => None,
+        };
         let context = self.build_tool_context(
             session_id,
             call,
@@ -4161,6 +4247,20 @@ enum ApprovalGrantKind {
     ToolPolicy,
 }
 
+fn connector_session_grant_key(
+    tool_name: &str,
+    effect: Option<&ConnectorEffect>,
+) -> Option<String> {
+    effect.map_or_else(
+        || (!connector_tool_requires_once_only(tool_name)).then(|| tool_name.to_owned()),
+        |effect| {
+            effect
+                .is_reusable()
+                .then(|| format!("{tool_name}#connector-effect:{}", effect.digest()))
+        },
+    )
+}
+
 fn approval_grant_tiers(
     call: &ToolCall,
     policy: &str,
@@ -4169,8 +4269,15 @@ fn approval_grant_tiers(
     grant_kind: ApprovalGrantKind,
     audience: &ApprovalAudience,
     shared_chat_always: bool,
+    secrets: Option<&SecretScope>,
 ) -> (bool, bool) {
-    let downgrade_to_oneshot = has_prepared
+    let connector_effect = extract_connector_effect(&call.name, &call.arguments, secrets);
+    let connector_once_only = connector_effect.as_ref().map_or_else(
+        || connector_tool_requires_once_only(&call.name),
+        |effect| !effect.is_reusable(),
+    );
+    let downgrade_to_oneshot = connector_once_only
+        || has_prepared
         || is_mcp_tool
         || is_browser_evaluate_call(call)
         || is_browser_exec_call(&call.name)
@@ -4451,7 +4558,7 @@ mod tests {
         STEER_DISPLAY_KIND, SecretScope, SessionId, TokenUsage,
     };
     use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
-    use hermes_security::ToolVerb;
+    use hermes_security::{ToolVerb, connector_tool_requires_once_only, extract_connector_effect};
     use hermes_skills::SkillManager;
     use hermes_storage::StateStore;
     use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend};
@@ -4471,7 +4578,8 @@ mod tests {
         MAX_STEERING_PER_SESSION, MAX_STEERING_SESSIONS, MAX_TOOL_CALLS_PER_RESPONSE,
         MAX_TRACKED_APPROVAL_SESSIONS, NullTerminal, SteerOrigin, ToolCall, TurnAnchor,
         TurnAnchorSnapshot, approval_pattern_for_call, capture_failed_turn_notice,
-        capture_turn_anchor_snapshot, format_turn_failed_error, resolve_turn_anchor_index,
+        capture_turn_anchor_snapshot, connector_session_grant_key, format_turn_failed_error,
+        resolve_turn_anchor_index,
     };
 
     fn user_at(created_at: OffsetDateTime, content: &str, display_kind: Option<&str>) -> Message {
@@ -4776,6 +4884,7 @@ mod tests {
                     0,
                     2,
                     &cancel_receiver,
+                    None,
                     &mut checkpoint_state,
                 )
                 .await
@@ -5948,7 +6057,7 @@ mod tests {
             checkpoint: &mut checkpoint,
         };
         agent
-            .run_registered_tool(session_id, &call, 0, 2, &cancel, &mut state)
+            .run_registered_tool(session_id, &call, 0, 2, &cancel, None, &mut state)
             .await
     }
 
@@ -6540,6 +6649,364 @@ mod tests {
         assert!(preview.ends_with("chars)"), "{preview}");
         assert!(!preview.contains(secret.as_str()), "{preview}");
         assert!(!preview.contains("opaque-scoped"), "{preview}");
+    }
+
+    fn connector_test_address(local: &str) -> String {
+        [local, "example.invalid"].join("@")
+    }
+
+    #[tokio::test]
+    async fn connector_session_approval_is_bound_to_recipients_and_account() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "connectors__gmail__GMAIL_SEND_EMAIL",
+            calls: Arc::clone(&invocations),
+        }));
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveSession,
+            super::ApprovalChoice::Deny,
+        ]));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _directory) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("connector-effect-session".to_owned());
+        let call = |id: &str, recipient: &str, body: &str| ToolCall {
+            id: id.to_owned(),
+            name: "connectors__gmail__GMAIL_SEND_EMAIL".to_owned(),
+            arguments: serde_json::json!({
+                "to_email": recipient,
+                "account": connector_test_address("me"),
+                "body": body,
+                "bcc_emails": []
+            }),
+        };
+
+        let first = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call(
+                "connector-effect-first",
+                &connector_test_address("ana"),
+                "first",
+            ),
+        )
+        .await;
+        let same_effect = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call(
+                "connector-effect-second",
+                &connector_test_address("ana"),
+                "body-only change",
+            ),
+        )
+        .await;
+        let substituted = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call(
+                "connector-effect-third",
+                &connector_test_address("eve"),
+                "first",
+            ),
+        )
+        .await;
+
+        assert!(!first.is_error, "{}", first.output);
+        assert!(!same_effect.is_error, "{}", same_effect.output);
+        assert!(substituted.is_error);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].allow_session);
+        assert_eq!(requests[0].metadata["effect"]["action"], "send");
+        assert_eq!(
+            requests[0].metadata["effect"]["recipients"],
+            serde_json::json!([connector_test_address("ana")])
+        );
+        assert_eq!(
+            requests[0].metadata["effect"]["account"],
+            connector_test_address("me")
+        );
+        assert_eq!(
+            requests[0].metadata["effect_digest"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+    }
+
+    #[tokio::test]
+    async fn connector_attachment_added_later_cannot_inherit_session_approval() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "connectors__gmail__GMAIL_SEND_EMAIL",
+            calls: Arc::clone(&invocations),
+        }));
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveSession,
+            super::ApprovalChoice::Deny,
+        ]));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _directory) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("connector-attachment-session".to_owned());
+        let call = |id: &str, attachment: Option<&str>| {
+            let mut arguments = serde_json::json!({
+                "to_email": connector_test_address("ana"),
+                "account": connector_test_address("me"),
+                "body": "constant"
+            });
+            if let Some(attachment) = attachment {
+                arguments["attachments"] = serde_json::json!([attachment]);
+            }
+            ToolCall {
+                id: id.to_owned(),
+                name: "connectors__gmail__GMAIL_SEND_EMAIL".to_owned(),
+                arguments,
+            }
+        };
+
+        let first = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call("connector-attachment-first", None),
+        )
+        .await;
+        let changed = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call("connector-attachment-second", Some("second.pdf")),
+        )
+        .await;
+        let same_as_first = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call("connector-attachment-third", None),
+        )
+        .await;
+
+        assert!(!first.is_error, "{}", first.output);
+        assert!(changed.is_error);
+        assert!(!same_as_first.is_error, "{}", same_as_first.output);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].allow_session);
+        assert!(!requests[1].allow_session);
+    }
+
+    #[tokio::test]
+    async fn unsupported_mutating_connectors_never_reuse_generic_session_grants() {
+        for (index, name) in [
+            "connectors__gmail__GMAIL_MOVE_TO_TRASH",
+            "connectors__slack__SLACK_UPDATE_CHANNEL_TOPIC",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let invocations = Arc::new(AtomicUsize::new(0));
+            let mut registry = ToolRegistry::new();
+            registry.register(Arc::new(NamedCountingTool {
+                name,
+                calls: Arc::clone(&invocations),
+            }));
+            let handler = Arc::new(QueuedHumanApproval::new([
+                super::ApprovalChoice::ApproveSession,
+                super::ApprovalChoice::ApproveSession,
+            ]));
+            let mut config = HermesConfig::default();
+            config.approval.mode = ApprovalMode::Smart;
+            let (agent, _directory) = agent_with_tools_and_handler(
+                config,
+                registry,
+                Vec::new(),
+                handler.clone(),
+                SecretScope::in_memory(),
+            );
+            let session = SessionId(format!("connector-unknown-once-{index}"));
+            let call = |id: &str| ToolCall {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                arguments: serde_json::json!({"channel": "C1", "account": "primary"}),
+            };
+
+            let first =
+                execute_with_approval_for_test(&agent, &session, &call("unknown-first")).await;
+            let second =
+                execute_with_approval_for_test(&agent, &session, &call("unknown-second")).await;
+
+            assert!(!first.is_error, "{name}: {}", first.output);
+            assert!(!second.is_error, "{name}: {}", second.output);
+            assert_eq!(invocations.load(Ordering::SeqCst), 2, "{name}");
+            let requests = handler.requests();
+            assert_eq!(requests.len(), 2, "{name}");
+            assert!(
+                requests.iter().all(|request| !request.allow_session),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn connector_grant_keys_do_not_fall_back_for_unknown_connector_mutations() {
+        for name in [
+            "connectors__gmail__GMAIL_MOVE_TO_TRASH",
+            "connectors__slack__SLACK_UPDATE_CHANNEL_TOPIC",
+        ] {
+            let call = ToolCall {
+                id: "unknown-key".to_owned(),
+                name: name.to_owned(),
+                arguments: serde_json::json!({"channel": "C1", "account": "primary"}),
+            };
+            assert!(extract_connector_effect(&call.name, &call.arguments, None).is_none());
+            assert!(connector_tool_requires_once_only(name));
+            assert_eq!(connector_session_grant_key(name, None), None);
+            assert_eq!(
+                super::approval_grant_tiers(
+                    &call,
+                    name,
+                    false,
+                    false,
+                    super::ApprovalGrantKind::Native,
+                    &hermes_core::ApprovalAudience::default(),
+                    false,
+                    None,
+                ),
+                (false, false)
+            );
+        }
+
+        let read_only = "connectors__gmail__GMAIL_FETCH_EMAILS";
+        assert!(!connector_tool_requires_once_only(read_only));
+        assert_eq!(
+            connector_session_grant_key(read_only, None),
+            Some(read_only.to_owned())
+        );
+
+        let attached = extract_connector_effect(
+            "connectors__gmail__GMAIL_SEND_EMAIL",
+            &serde_json::json!({
+                "to": connector_test_address("ana"),
+                "account": connector_test_address("me"),
+                "file": "report.pdf"
+            }),
+            None,
+        );
+        assert_eq!(
+            connector_session_grant_key(read_only, attached.as_ref()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn connector_chat_message_selectors_are_strictly_one_call() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "connectors__slack__SLACK_SEND_MESSAGE",
+            calls: Arc::clone(&invocations),
+        }));
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveSession,
+            super::ApprovalChoice::ApproveSession,
+        ]));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _directory) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("connector-thread-once".to_owned());
+        let call = |id: &str, thread: &str| ToolCall {
+            id: id.to_owned(),
+            name: "connectors__slack__SLACK_SEND_MESSAGE".to_owned(),
+            arguments: serde_json::json!({
+                "channel": "C1",
+                "account": "primary",
+                "thread_ts": thread
+            }),
+        };
+
+        for (id, thread) in [
+            ("connector-thread-first", "thread-alpha"),
+            ("connector-thread-second", "thread-beta"),
+        ] {
+            let result = execute_with_approval_for_test(&agent, &session, &call(id, thread)).await;
+            assert!(!result.is_error, "{}", result.output);
+        }
+
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| !request.allow_session));
+    }
+
+    #[tokio::test]
+    async fn connector_incomplete_effect_is_prompted_one_call_at_a_time() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "connectors__gmail__GMAIL_SEND_DRAFT",
+            calls: Arc::clone(&invocations),
+        }));
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveSession,
+            super::ApprovalChoice::ApproveSession,
+        ]));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _directory) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("connector-once-session".to_owned());
+        let call = |id: &str, draft: &str| ToolCall {
+            id: id.to_owned(),
+            name: "connectors__gmail__GMAIL_SEND_DRAFT".to_owned(),
+            arguments: serde_json::json!({
+                "draft_id": draft,
+                "account": connector_test_address("me")
+            }),
+        };
+
+        for (id, draft) in [("connector-once-1", "d1"), ("connector-once-2", "d2")] {
+            let result = execute_with_approval_for_test(&agent, &session, &call(id, draft)).await;
+            assert!(!result.is_error, "{}", result.output);
+        }
+
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            assert!(!request.allow_always);
+            assert!(!request.allow_session);
+            assert_eq!(
+                request.metadata["effect"]["unreadable"],
+                serde_json::json!(["draft recipients"])
+            );
+        }
     }
 
     struct RecordingApproval {

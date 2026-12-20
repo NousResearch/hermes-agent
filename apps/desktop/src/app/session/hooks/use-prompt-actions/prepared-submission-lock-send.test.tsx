@@ -1,3 +1,5 @@
+import { webcrypto } from 'node:crypto'
+
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -32,8 +34,11 @@ function webkitLocks(refuse?: DOMException) {
   }
 }
 
+const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+
 async function composer() {
   vi.resetModules()
+  vi.stubGlobal('crypto', webcrypto)
   const { useSubmitPrompt } = await import('./submit')
   const submitted: Record<string, unknown>[] = []
   let state: ClientSessionState = createClientSessionState()
@@ -80,7 +85,9 @@ async function composer() {
 
 afterEach(() => {
   cleanup()
-  Reflect.deleteProperty(navigator, 'locks')
+  vi.unstubAllGlobals()
+  if (originalLocks) { Object.defineProperty(navigator, 'locks', originalLocks) }
+  else { Reflect.deleteProperty(navigator, 'locks') }
   window.localStorage.clear()
 })
 
@@ -89,7 +96,7 @@ it('a long prompt under WebKit lock-name limits reaches prompt.submit with its f
   const text = 'a long pasted paragraph '.repeat(400).trim()
   const ui = await composer()
 
-  const sent = await Promise.race([ui.send(text), new Promise(resolve => setTimeout(() => resolve('pending'), 3000))])
+  const sent = await ui.send(text)
 
   expect(sent).toBe(true)
   expect(ui.submitted.map(params => params.text)).toEqual([text])
@@ -114,7 +121,7 @@ it('a refused Web Lock ends a journal-required send with a visible error instead
   })
   const ui = await composer()
 
-  const sent = await Promise.race([ui.send('hello'), new Promise(resolve => setTimeout(() => resolve('pending'), 3000))])
+  const sent = await ui.send('hello')
 
   expect(sent).toBe(false)
   expect(ui.submitted).toEqual([])

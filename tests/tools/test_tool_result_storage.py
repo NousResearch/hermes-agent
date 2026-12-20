@@ -703,8 +703,8 @@ class TestPageableText:
 
     @pytest.mark.parametrize("ending", ["", "\n"])
     def test_xml_root_named_like_metadata_stays_parseable(self, ending):
-        text = ('<?xml version="1.0"?>\n<mcp-result-metadata>\n' + '<entry>example</entry>\n' * 2500
-                + '</mcp-result-metadata>' + ending)
+        text = ('<?xml version="1.0"?>\n<mcp-result-metadata>\n{part one}\n' + '<entry>example</entry>\n' * 2500
+                + '{part two}\n</mcp-result-metadata>' + ending)
         page = _pageable_text(json.dumps({"result": text}))
         assert page.content == text and not page.preview_lead
 

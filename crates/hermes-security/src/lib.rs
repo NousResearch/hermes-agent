@@ -14,6 +14,8 @@
 //! - [`pairing`]: time-limited, attempt-limited HMAC-derived pairing codes for DM
 //!   platforms;
 //! - [`redact`]: secret redaction from text, digests, and constant-time comparison.
+//! - [`tool_policy`]: ordered per-tool allow/ask/deny resolution with exact
+//!   invocation digests and redacted invocation previews.
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +28,7 @@ pub mod redact;
 mod shell;
 pub mod ssrf;
 pub mod tls;
+pub mod tool_policy;
 
 use hermes_core::HermesError;
 use thiserror::Error;
@@ -51,6 +54,10 @@ pub use path::{PathPolicy, WriteOutcome};
 pub use redact::Redactor;
 pub use ssrf::SsrfPolicy;
 pub use tls::reqwest_client_builder_with_extra_ca;
+pub use tool_policy::{
+    ToolVerb, deny_message, display_invocation, fnmatch_case, invocation_digest, no_human_message,
+    policy_pattern_key, resolve_tool_policy, unavailable_message,
+};
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

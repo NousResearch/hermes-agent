@@ -880,6 +880,7 @@ impl ApprovalEngine {
             deny_patterns,
             shared_chat_always: _,
             approvers: _,
+            tools: _,
         } = config;
         let always_allow =
             ApprovalAllowlist::from_persisted(allow_patterns.iter().map(String::as_str))?;

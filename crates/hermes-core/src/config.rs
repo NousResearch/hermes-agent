@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HermesError, HermesResult};
@@ -21,6 +23,18 @@ pub enum ApprovalMode {
     Smart,
     /// Auto-approve all non-forbidden tool calls (non-interactive automation).
     Yolo,
+}
+
+/// Per-tool approval verb configured under `approvals.tools`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolVerb {
+    /// Run the tool without prompting.
+    Allow,
+    /// Prompt for approval before every invocation.
+    Ask,
+    /// Refuse the tool even when approval modes would otherwise allow it.
+    Deny,
 }
 
 /// Terminal execution backend kind.
@@ -368,6 +382,17 @@ pub struct ApprovalConfig {
         deserialize_with = "deserialize_approval_approvers"
     )]
     pub approvers: Vec<String>,
+    /// Ordered per-tool policy keyed by exact tool name or fnmatch glob.
+    ///
+    /// Declaration order is preserved so overlapping globs resolve
+    /// deterministically; exact keys are matched before globs.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_approval_tools",
+        serialize_with = "serialize_approval_tools"
+    )]
+    pub tools: Vec<(String, ToolVerb)>,
 }
 
 fn default_approval_approvers() -> Vec<String> {
@@ -390,6 +415,165 @@ where
     Ok(approvers)
 }
 
+fn deserialize_approval_tools<'de, D>(deserializer: D) -> Result<Vec<(String, ToolVerb)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_any(ApprovalToolsVisitor)
+}
+
+/// A policy string that refuses numeric, boolean, null, or structured input.
+struct PolicyString(String);
+
+impl<'de> Deserialize<'de> for PolicyString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PolicyStringVisitor;
+
+        impl Visitor<'_> for PolicyStringVisitor {
+            type Value = PolicyString;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(PolicyString(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(PolicyString(value))
+            }
+        }
+
+        deserializer.deserialize_any(PolicyStringVisitor)
+    }
+}
+
+struct ApprovalToolsVisitor;
+
+impl<'de> Visitor<'de> for ApprovalToolsVisitor {
+    type Value = Vec<(String, ToolVerb)>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a mapping of tool name or glob to allow/ask/deny")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Vec::new())
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Vec::new())
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut tools = Vec::new();
+        let mut seen = BTreeSet::new();
+        while let Some(raw_key) = map.next_key::<PolicyString>()? {
+            let key = raw_key.0.trim().to_lowercase();
+            if key.is_empty() {
+                return Err(A::Error::custom(
+                    "approvals.tools keys must be non-blank tool names or globs",
+                ));
+            }
+            if !seen.insert(key.clone()) {
+                return Err(A::Error::custom(format!(
+                    "duplicate approvals.tools entry '{key}'"
+                )));
+            }
+            let raw_verb = map.next_value::<PolicyString>()?;
+            let verb = match raw_verb.0.trim().to_lowercase().as_str() {
+                "allow" => ToolVerb::Allow,
+                "ask" => ToolVerb::Ask,
+                "deny" => ToolVerb::Deny,
+                _ => {
+                    return Err(A::Error::custom(format!(
+                        "approvals.tools['{key}'] must be one of allow, ask, deny"
+                    )));
+                }
+            };
+            tools.push((key, verb));
+        }
+        Ok(tools)
+    }
+}
+
+fn serialize_approval_tools<S>(
+    tools: &[(String, ToolVerb)],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let mut mapping = serializer.serialize_map(Some(tools.len()))?;
+    for (key, verb) in tools {
+        mapping.serialize_entry(key, verb)?;
+    }
+    mapping.end()
+}
+
+/// Parse and validate an `approval.tools` dot-path assignment while preserving
+/// the mapping's declaration order.
+fn parse_approval_tools_assignment(raw_value: &str) -> HermesResult<Vec<(String, ToolVerb)>> {
+    #[derive(Deserialize)]
+    struct ApprovalToolsMapping(
+        #[serde(deserialize_with = "deserialize_approval_tools")] Vec<(String, ToolVerb)>,
+    );
+
+    let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(raw_value).map_err(|error| {
+        HermesError::Config(format!("invalid value for 'approval.tools': {error}"))
+    })?;
+    if !matches!(document, serde_yaml_ng::Value::Mapping(_)) {
+        return Err(HermesError::Config(
+            "invalid value for 'approval.tools': expected a mapping of tool name or glob to allow/ask/deny"
+                .to_owned(),
+        ));
+    }
+    let mapping: ApprovalToolsMapping = serde_yaml_ng::from_str(raw_value).map_err(|error| {
+        HermesError::Config(format!("invalid value for 'approval.tools': {error}"))
+    })?;
+    Ok(mapping.0)
+}
+
+/// Parse and validate one `approval.tools.<name>` dot-path verb assignment.
+fn parse_tool_verb_assignment(raw_value: &str, key: &str) -> HermesResult<ToolVerb> {
+    let raw: PolicyString = serde_yaml_ng::from_str(raw_value)
+        .map_err(|error| HermesError::Config(format!("invalid value for '{key}': {error}")))?;
+    match raw.0.trim().to_lowercase().as_str() {
+        "allow" => Ok(ToolVerb::Allow),
+        "ask" => Ok(ToolVerb::Ask),
+        "deny" => Ok(ToolVerb::Deny),
+        _ => Err(HermesError::Config(format!(
+            "approvals.tools['{key}'] must be one of allow, ask, deny"
+        ))),
+    }
+}
+
 impl Default for ApprovalConfig {
     fn default() -> Self {
         Self {
@@ -398,6 +582,7 @@ impl Default for ApprovalConfig {
             deny_patterns: Vec::new(),
             shared_chat_always: true,
             approvers: default_approval_approvers(),
+            tools: Vec::new(),
         }
     }
 }
@@ -1379,7 +1564,6 @@ impl HermesConfig {
 
     /// Mutate a configuration value by dot-separated key path and re-validate into `Self`.
     pub fn set_dot_path(&mut self, key: &str, raw_value: &str) -> HermesResult<()> {
-        let mut root = serde_json::to_value(&*self)?;
         let segments: Vec<&str> = key.split('.').collect();
         if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
             return Err(HermesError::Validation(format!(
@@ -1387,6 +1571,64 @@ impl HermesConfig {
             )));
         }
 
+        // Replacing the whole `approval` section must bypass the JSON
+        // round-trip below: `serde_json::Value` stores object maps in a
+        // `BTreeMap`, so a JSON parse would alphabetize `approval.tools` and
+        // could invert overlapping glob precedence. YAML preserves mapping
+        // declaration order, and the `ApprovalConfig` deserializer validates
+        // keys, verbs, and duplicates.
+        if matches!(segments.as_slice(), ["approval"]) {
+            let replacement: ApprovalConfig =
+                serde_yaml_ng::from_str(raw_value).map_err(|error| {
+                    HermesError::Config(format!("invalid value for '{key}': {error}"))
+                })?;
+            let mut candidate = self.clone();
+            candidate.approval = replacement;
+            candidate.validate()?;
+            *self = candidate;
+            return Ok(());
+        }
+
+        // `approval.tools` is an ordered mapping. Assign it directly so the
+        // serde_json value round-trip cannot alphabetize its declaration order.
+        if matches!(segments.as_slice(), ["approval", "tools"]) {
+            let mut candidate = self.clone();
+            candidate.approval.tools = parse_approval_tools_assignment(raw_value)?;
+            candidate.validate()?;
+            *self = candidate;
+            return Ok(());
+        }
+        if segments.len() == 3 && segments[0] == "approval" && segments[1] == "tools" {
+            let name = segments[2].trim().to_lowercase();
+            if name.is_empty() {
+                return Err(HermesError::Validation(format!(
+                    "invalid config key '{key}'"
+                )));
+            }
+            let verb = parse_tool_verb_assignment(raw_value, &name)?;
+            let mut candidate = self.clone();
+            if let Some((_, existing)) = candidate
+                .approval
+                .tools
+                .iter_mut()
+                .find(|(configured, _)| configured == &name)
+            {
+                *existing = verb;
+            } else {
+                candidate.approval.tools.push((name, verb));
+            }
+            candidate.validate()?;
+            *self = candidate;
+            return Ok(());
+        }
+
+        // The `approval` and `approval.tools*` paths return above, so every
+        // remaining assignment leaves the per-tool policy untouched. Snapshot
+        // it and restore it verbatim: the JSON round-trip below sorts object
+        // mapping keys, which silently reorders `approval.tools` and can
+        // invert overlapping glob precedence.
+        let saved_tools = self.approval.tools.clone();
+        let mut root = serde_json::to_value(&*self)?;
         let mut cur = &mut root;
         for segment in &segments[..segments.len() - 1] {
             cur = cur.get_mut(*segment).ok_or_else(|| {
@@ -1403,8 +1645,9 @@ impl HermesConfig {
 
         let parsed = parse_scalar_or_json(raw_value);
         obj.insert(leaf.to_owned(), parsed);
-        let updated: Self = serde_json::from_value(root)
+        let mut updated: Self = serde_json::from_value(root)
             .map_err(|e| HermesError::Config(format!("invalid value for '{key}': {e}")))?;
+        updated.approval.tools = saved_tools;
         updated.validate()?;
         *self = updated;
         Ok(())
@@ -1433,6 +1676,7 @@ fn is_known_omitted_config_key(segments: &[&str]) -> bool {
     matches!(
         segments,
         ["base_url" | "fallbacks"]
+            | ["approval", "tools"]
             | ["terminal", "docker_image" | "ssh_target" | "k8s_namespace"]
             | ["compression", "model"]
             | ["gateway", "whatsapp_phone_number_id" | "msgraph_tenant_id"]
@@ -1877,5 +2121,218 @@ mod tests {
         cfg.set_dot_path("privacy.private_account_usage", "true")
             .unwrap();
         assert!(cfg.privacy.private_account_usage);
+    }
+
+    #[test]
+    fn approval_tools_round_trip_preserves_declaration_order_and_normalizes() {
+        let config: ApprovalConfig = serde_yaml_ng::from_str(
+            "mode: smart\ntools:\n  \" MCP_* \": \" DENY \"\n  \"Terminal\": \" Ask \"\n  \"write_?\": allow\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.tools,
+            vec![
+                ("mcp_*".to_owned(), ToolVerb::Deny),
+                ("terminal".to_owned(), ToolVerb::Ask),
+                ("write_?".to_owned(), ToolVerb::Allow),
+            ]
+        );
+
+        let encoded = serde_yaml_ng::to_string(&config).unwrap();
+        let reparsed: ApprovalConfig = serde_yaml_ng::from_str(&encoded).unwrap();
+        assert_eq!(reparsed.tools, config.tools);
+
+        // The wire shape is a mapping, not a sequence of two-element arrays.
+        let value = serde_json::to_value(&config).unwrap();
+        assert!(value["tools"].is_object());
+        assert_eq!(value["tools"]["terminal"], serde_json::json!("ask"));
+        assert_eq!(value["tools"]["mcp_*"], serde_json::json!("deny"));
+    }
+
+    #[test]
+    fn approval_tools_absent_null_and_empty_default_to_no_policy() {
+        for yaml in [
+            "mode: smart",
+            "mode: smart\ntools: null",
+            "mode: smart\ntools:",
+            "mode: smart\ntools: {}",
+        ] {
+            let config: ApprovalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+            assert!(config.tools.is_empty(), "{yaml}");
+        }
+
+        let defaults = ApprovalConfig::default();
+        let empty: [(String, ToolVerb); 0] = [];
+        assert_eq!(defaults.tools.as_slice(), &empty);
+        let yaml = serde_yaml_ng::to_string(&defaults).unwrap();
+        assert!(!yaml.contains("tools:"), "{yaml}");
+        let json = serde_json::to_value(&defaults).unwrap();
+        assert!(json.get("tools").is_none());
+
+        let empty_map: ApprovalConfig = serde_json::from_str(r#"{"tools":{}}"#).unwrap();
+        assert_eq!(empty_map.tools.as_slice(), &empty);
+    }
+
+    #[test]
+    fn approval_tools_reject_malformed_policy_definitions() {
+        for yaml in [
+            "tools:\n  terminal: maybe\n",
+            "tools:\n  terminal: 1\n",
+            "tools:\n  terminal: true\n",
+            "tools:\n  terminal: null\n",
+            "tools: [terminal]\n",
+            "tools: terminal\n",
+            "tools:\n  '   ': deny\n",
+            "tools:\n  1: deny\n",
+            "tools:\n  true: deny\n",
+            "tools:\n  Terminal: allow\n  ' terminal ': deny\n",
+        ] {
+            let error = serde_yaml_ng::from_str::<ApprovalConfig>(yaml).unwrap_err();
+            assert!(!error.to_string().is_empty(), "{yaml}");
+        }
+
+        let unknown = serde_yaml_ng::from_str::<ApprovalConfig>("tools:\n  terminal: maybe\n")
+            .unwrap_err()
+            .to_string();
+        assert!(unknown.contains("allow, ask, deny"), "{unknown}");
+
+        let duplicate = serde_yaml_ng::from_str::<ApprovalConfig>(
+            "tools:\n  Terminal: allow\n  ' terminal ': deny\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(duplicate.contains("duplicate"), "{duplicate}");
+    }
+
+    #[test]
+    fn approval_tools_dot_paths_round_trip_through_a_mapping() {
+        let mut config = HermesConfig::default();
+        config
+            .set_dot_path("approval.tools", r#"{"terminal":"ask","mcp_*":"deny"}"#)
+            .unwrap();
+        assert_eq!(config.approval.tools.len(), 2);
+        assert!(
+            config
+                .approval
+                .tools
+                .contains(&("terminal".to_owned(), ToolVerb::Ask))
+        );
+        assert!(
+            config
+                .approval
+                .tools
+                .contains(&("mcp_*".to_owned(), ToolVerb::Deny))
+        );
+        assert_eq!(
+            config.get_dot_path("approval.tools").unwrap(),
+            serde_json::json!({"terminal": "ask", "mcp_*": "deny"})
+        );
+
+        assert!(
+            config
+                .set_dot_path("approval.tools", r#"["terminal"]"#)
+                .is_err()
+        );
+        assert!(
+            config
+                .set_dot_path("approval.tools", r#"{"terminal":"maybe"}"#)
+                .is_err()
+        );
+        assert!(
+            config
+                .set_dot_path("approval.tools", r#"{"terminal":"ask","Terminal":"deny"}"#)
+                .is_err()
+        );
+        assert!(
+            config
+                .set_dot_path("approval.tools", r#"{" ":"ask"}"#)
+                .is_err()
+        );
+        assert!(config.set_dot_path("approval.tools", "null").is_err());
+    }
+
+    #[test]
+    fn approval_tools_dot_path_preserves_declaration_order() {
+        let mut config = HermesConfig::default();
+        config
+            .set_dot_path("approval.tools", r#"{"zz_*":"deny","*":"ask"}"#)
+            .unwrap();
+        assert_eq!(
+            config.approval.tools,
+            vec![
+                ("zz_*".to_owned(), ToolVerb::Deny),
+                ("*".to_owned(), ToolVerb::Ask),
+            ]
+        );
+
+        config.set_dot_path("approval.tools.zz_*", "allow").unwrap();
+        config
+            .set_dot_path("approval.tools.extra_*", "deny")
+            .unwrap();
+        assert_eq!(
+            config.approval.tools,
+            vec![
+                ("zz_*".to_owned(), ToolVerb::Allow),
+                ("*".to_owned(), ToolVerb::Ask),
+                ("extra_*".to_owned(), ToolVerb::Deny),
+            ]
+        );
+    }
+
+    #[test]
+    fn unrelated_dot_path_updates_preserve_approval_tool_precedence() {
+        let mut config = HermesConfig::default();
+        config
+            .set_dot_path("approval.tools", r#"{"zz_*":"deny","*":"allow"}"#)
+            .unwrap();
+        let expected = vec![
+            ("zz_*".to_owned(), ToolVerb::Deny),
+            ("*".to_owned(), ToolVerb::Allow),
+        ];
+        assert_eq!(config.approval.tools, expected);
+
+        // An unrelated assignment must not reorder the policy through the
+        // generic JSON round-trip (which would make `*` shadow `zz_*`).
+        config.set_dot_path("display.theme", "light").unwrap();
+        assert_eq!(config.display.theme, ThemeName::Light);
+        assert_eq!(config.approval.tools, expected);
+
+        // Replacing the whole section parses YAML/JSON in declaration order.
+        config
+            .set_dot_path("approval", r#"{"tools":{"zz_*":"deny","*":"allow"}}"#)
+            .unwrap();
+        assert_eq!(config.approval.tools, expected);
+
+        // The direct YAML parse still rejects malformed policy definitions.
+        assert!(
+            config
+                .set_dot_path("approval", r#"{"tools":{"zz_*":"maybe"}}"#)
+                .is_err()
+        );
+        assert_eq!(config.approval.tools, expected);
+    }
+
+    #[test]
+    fn approval_dot_path_validation_failure_rolls_back_all_direct_branches() {
+        let mut config = HermesConfig::default();
+        config.approval.tools = vec![("terminal".to_owned(), ToolVerb::Ask)];
+        config.max_iterations = 0;
+        let original = config.approval.clone();
+
+        for (key, raw_value) in [
+            ("approval", r#"{"mode":"yolo","tools":{"terminal":"deny"}}"#),
+            ("approval.tools", r#"{"terminal":"deny","mcp_*":"allow"}"#),
+            ("approval.tools.terminal", "deny"),
+        ] {
+            let error = config.set_dot_path(key, raw_value).unwrap_err();
+            assert!(
+                matches!(error, HermesError::Config(_)),
+                "expected Config error for {key}, got {error}"
+            );
+            assert_eq!(
+                config.approval, original,
+                "failed {key} assignment must leave approval unchanged"
+            );
+        }
     }
 }

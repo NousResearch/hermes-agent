@@ -3,7 +3,8 @@ import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
-import { appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { mergeCurrentResponseText } from '@/app/session/hooks/use-message-stream/response-parts'
+import { appendAssistantTextPart, appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import {
   clearInFlightTurnJournal,
   type JournalableSessionState,
@@ -1101,20 +1102,23 @@ function* journalLayouts() {
 }
 
 describe('mid-turn redirect corrections', () => {
-  it('renders every stored part once at every journal cut, including mid-thought and mid-answer', () => {
+  it('renders the further cut of a turn once, including mid-thought and mid-answer', () => {
     const view = renderHook((rows: ChatMessage[]) => useRuntimeMessageRepository(rows), { initialProps: [] as ChatMessage[] })
     const options = { sameActiveTurn: true, keepPending: true }
+    function checkRendered(messages: ChatMessage[], stored: ChatMessage[]) {
+      view.rerender(messages)
+      const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
+        p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
+      expect(rendered).toEqual(stored.flatMap(row => row.parts.map(p =>
+        p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type)))
+    }
     for (const { stored, cuts } of journalLayouts()) {
       for (const cut of cuts) {
         const { messages } = mergeInFlightMessages(structuredClone(stored), cut, options)
         expect(messages.map(row => row.parts)).toStrictEqual(stored.map(row => row.parts))
         expect(messages).toEqual(stored)
         expect(mergeInFlightMessages(messages, cut, options).messages).toEqual(stored)
-        view.rerender(messages)
-        const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
-          p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
-        expect(rendered).toEqual(stored.flatMap(row => row.parts.map(p =>
-          p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type)))
+        checkRendered(messages, stored)
         const last = cut.at(-1)!
         if (last.role === 'assistant') {
           const progress = assistantWithTool('extra', '').parts[0]
@@ -1147,6 +1151,47 @@ describe('mid-turn redirect corrections', () => {
       expect(combined.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
         ...distinct.flatMap(row => row.parts), ...stored.flatMap(row => row.parts)
       ]))
+    }
+
+    // Cut the same turn twice, in both orders, including mid-response.
+    const prompt = user('prompt', 'Look')
+    const reply = (parts: ChatMessage['parts']) => assistant('assistant-stream-rt', '', { pending: true, parts })
+    const merge = (base: ChatMessage['parts'], snapshot: ChatMessage['parts']) =>
+      mergeInFlightMessages([prompt, reply(base)], [prompt, reply(snapshot)], options).messages
+    const turn: ChatMessage['parts'] = [{ type: 'text', text: 'Checking the file.' }]
+    for (let i = 1; i <= 3; i++) {
+      const answer = `Result ${i}`
+      turn.push(
+        { type: 'reasoning', text: `Thinking ${i}` },
+        { type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' },
+        { type: 'text', text: answer }
+      )
+      const cuts = [[], ...journalCuts([prompt], turn).map(rows => rows[1].parts)]
+      for (const [t1, stored] of cuts.entries()) {
+        for (const [t2, snapshot] of cuts.entries()) {
+          const recovered = merge(stored, snapshot)
+          expect(recovered).toStrictEqual([prompt, reply(cuts[Math.max(t1, t2)])])
+          expect(merge(recovered[1].parts, snapshot)).toEqual(recovered)
+          const caught = merge(turn, recovered[1].parts)
+          expect(caught).toStrictEqual([prompt, reply(turn)])
+          checkRendered(caught, [prompt, reply(turn)])
+        }
+        // The wire may already include both responses while all tools
+        // are journal-only. Resume, then settle just the last response.
+        const flat = [{ type: 'text' as const, text: chatMessageText(reply(stored)) }]
+        const reopened = merge(flat, turn)[1]
+        expect(reopened.parts).toStrictEqual(turn)
+        const continued = appendAssistantTextPart(reopened.parts, ' here')
+        const final = mergeCurrentResponseText(continued, answer + ' here.', 1)
+        expect(final).toEqual([...turn.slice(0, -1), expect.objectContaining({ text: answer + ' here.' })])
+        checkRendered(merge(final, turn), [prompt, reply(final)])
+      }
+      // A throttled journal can also stop right after the call or in
+      // the middle of its reply while the flat buffer has advanced.
+      const full = [{ type: 'text' as const, text: chatMessageText(reply(turn)) }]
+      for (const cut of cuts.slice(-3)) {
+        expect(merge(full, cut)[1].parts).toEqual(turn)
+      }
     }
     view.unmount()
   })

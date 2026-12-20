@@ -1,4 +1,4 @@
-import { chatMessageText, normalizeWs as normalizedText, partsText } from './parts'
+import { appendAssistantTextPart, chatMessageText, normalizeWs as normalizedText, partsText } from './parts'
 import type { ChatMessage, ChatMessagePart } from './types'
 
 /** Merge the journal's last assistant row into the base's live projection row.
@@ -177,28 +177,45 @@ function mergeSnapshotSlot(part: ChatMessagePart, candidate: ChatMessagePart): C
   if (part.type === 'reasoning' && saved.startsWith(current)) { return { ...part, text: candidate.text } }
 }
 
-// A flat answer is one Markdown document. Compare the whole journal prefix
-// within this correction, not each fragment on either side of a tool. Use
-// the stored parts at the first prose position even if new progress remains.
-function projectedSnapshot(parts: ChatMessagePart[], answer: Extract<ChatMessagePart, { type: 'text' }>) {
+// Compare the whole prefix without rewriting the snapshot. When history
+// covers the tools, keep its single Markdown part with all its metadata.
+// Otherwise only the journal tells us which response each fragment belongs
+// to: deltas and the final replace just the text after the last tool.
+function projectedRemainder(
+  parts: ChatMessagePart[],
+  row: ChatMessage,
+  answer: Extract<ChatMessagePart, { type: 'text' }>,
+  covered: ReadonlyMap<ChatMessagePart, unknown>
+) {
   const saved = parts.filter(part => part.type === 'text')
   const source = answer.sourceRowId
-  if (source != null && saved.some(part => part.sourceRowId != null && part.sourceRowId !== source)) { return parts }
+  if (source != null && saved.some(part => part.sourceRowId != null && part.sourceRowId !== source)) { return }
   const prefix = partsText(saved)
-  if (!prefix.trim() || !answer.text.startsWith(prefix)) { return parts }
+  if (!prefix.trim() || !answer.text.startsWith(prefix)) { return }
+
   const first = parts.indexOf(saved[0])
+  // A live buffer can extend past a trailing tool even if the journal
+  // stopped right at the call. A stored or sealed answer ends at its row.
+  const end = row.pending && row.rowId == null ? parts.length : parts.findLastIndex(part => part.type === 'text') + 1
+  const newProgress = (part: ChatMessagePart) => part.type !== 'text' && !covered.has(part)
+  if (!parts.slice(0, end).some(newProgress)) {
+    return [...row.parts, ...parts.slice(end).filter(newProgress)]
+  }
+  if (parts.slice(first, end).some(part => part.type === 'tool-call')) {
+    const suffix = answer.text.slice(prefix.length)
+    return suffix ? appendAssistantTextPart(parts, suffix) : parts
+  }
   return [...parts.slice(0, first), answer, ...parts.slice(first + 1).filter(part => part.type !== 'text')]
 }
 
 export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
-  const snapshot = saved.flatMap(row => row.parts)
+  const parts = saved.flatMap(row => row.parts)
   const last = rows.length - 1
   const separate = rows.slice(0, last).every(row => row.parts.every(part => part.type !== 'text'))
   const prose = rows[last].parts.filter(part => part.type === 'text')
   // On replay the projected row may already contain recovered tools.
   const single = separate && prose.length === 1
   const projectedText = single || (separate && prose.length === rows[last].parts.length)
-  const parts = single ? projectedSnapshot(snapshot, prose[0]) : snapshot
   const slot = snapshotSlots(parts, projectedText)
   const covered = new Map<ChatMessagePart, { row: number; anchor: ChatMessagePart }>()
   const stored = rows.map((row, i) => ({
@@ -234,10 +251,12 @@ export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
       target = { row: target.row, anchor: part }
     }
   }
+  remainder.reverse()
+  const flat = single ? projectedRemainder(remainder, stored[last], prose[0], covered) : undefined
   return {
     stored,
-    complete: covered.size === parts.length && !saved.some(row => row.error),
-    remainder: remainder.reverse()
+    complete: parts.every(part => covered.has(part) || (flat !== undefined && part.type === 'text')) && !saved.some(row => row.error),
+    remainder: flat ?? remainder
   }
 }
 

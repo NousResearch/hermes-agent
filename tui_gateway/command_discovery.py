@@ -558,10 +558,31 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None, on_r
         return _copy_catalog(payload)
 
 
-def slash_completions(text: str = "", scope=None) -> dict:
+def _gateway_surface_items(text: str, items: list[dict]) -> list[dict]:
+    """Arg-stage filter for ``surface="gateway"`` (mobile/webapp-style clients): a command that
+    declares ``gateway_subcommands`` advertises only that slice, so the picker stops offering
+    CLI-hub mutations the gateway handler refuses (the /skills hub stays CLI-only, #98330).
+    Commands without the scope pass through unchanged."""
+    from hermes_cli.commands import resolve_command
+    parts = text.split()
+    if not parts:
+        return items
+    cmd = resolve_command(parts[0])
+    allowed = getattr(cmd, "gateway_subcommands", None) if cmd is not None else None
+    if not allowed:
+        return items
+    keep = {sub.lower() for sub in allowed}
+    return [item for item in items if item["text"].strip().lstrip("/").lower() in keep]
+
+
+def slash_completions(text: str = "", scope=None, surface: str | None = None) -> dict:
     """``scope`` binds the calling session's profile and workspace around the skill/bundle lookups
     (home- and cwd-keyed) so the popup offers the project-local skills ``command.dispatch`` accepts
-    for that session (#114359)."""
+    for that session (#114359).
+
+    ``surface`` scopes the answer to one client kind — ``"gateway"`` narrows arg completions to
+    each command's ``gateway_subcommands`` review slice (the desktop filters its own scope
+    client-side; an absent or unknown surface keeps the plain, unscoped TUI behavior)."""
     if not text.startswith("/"):
         return {"items": []}
     from hermes_cli.commands_completion import SlashCommandCompleter
@@ -600,6 +621,8 @@ def slash_completions(text: str = "", scope=None) -> dict:
         usage, origin_of = _skill_usage_lookup()
         items = _rank_slash_completions(items, usage, origin_of, browsing=text == "/", score_of=score_of)
     else:
+        if surface == "gateway":
+            items = _gateway_surface_items(text, items)
         items = items[:_SLASH_COMPLETION_LIMIT]
     text_lower = text.lower()
     for extra_text, extra_meta in _SLASH_EXTRAS:

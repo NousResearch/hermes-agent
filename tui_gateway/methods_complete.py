@@ -304,7 +304,8 @@ def _(rid, params: dict) -> dict:
     # A new-chat draft has no session yet: it names its rail-selected ``profile`` instead (#124651).
     scope = _session_home_scope(_sessions.get(params.get("session_id", "")), cwd=_completion_cwd(params),
                                 profile=params.get("profile"))
-    return _ok(rid, slash_completions(params.get("text", ""), scope=scope))
+    return _ok(rid, slash_completions(params.get("text", ""), scope=scope,
+                                      surface=params.get("surface")))
 
 
 def _session_agent(params: dict):

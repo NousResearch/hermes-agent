@@ -385,8 +385,8 @@ class TestExecutionGuidanceInjection:
         assert "Execution discipline" in stable
         assert "Tool-use enforcement" not in stable
 
-    def test_claude_does_not_get_guidance_by_default(self):
-        assert "Execution discipline" not in self._prompt(
+    def test_claude_gets_guidance_by_default(self):
+        assert "Execution discipline" in self._prompt(
             "anthropic/claude-opus-4.8")
 
 

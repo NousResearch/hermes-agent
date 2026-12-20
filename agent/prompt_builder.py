@@ -364,11 +364,11 @@ TOOL_USE_ENFORCEMENT_GUIDANCE = (
 # with the tool-use enforcement, execution guidance and Google operational guidance blocks forced on and 5 times with
 # them off: pass rate moved by under 1 point on SWE-bench Verified, SWE-bench Pro and GDPval, and by +3.7 points on
 # Terminal-Bench 2.1, which was not significant per task (p = 0.14).
-TOOL_USE_ENFORCEMENT_MODELS = ("gpt", "codex", "gemini", "gemma", "grok", "glm", "qwen", "deepseek", "muse")
+TOOL_USE_ENFORCEMENT_MODELS = ("gpt", "codex", "gemini", "gemma", "grok", "glm", "qwen", "deepseek", "muse", "claude")
 
 # Models that receive OPENAI_MODEL_EXECUTION_GUIDANCE when agent.execution_guidance is "auto" (agentic-eval
 # traces showed the same failure modes; Muse Spark stops after a chat-only turn on defaults). Gemini/Gemma get
-# GOOGLE_MODEL_OPERATIONAL_GUIDANCE instead; Claude does not exhibit these modes. Any model can opt in via
+# GOOGLE_MODEL_OPERATIONAL_GUIDANCE instead. Any model can opt in via
 # config.yaml (`true` or a substring list).
 # Model name substrings whose sessions receive OPENAI_MODEL_EXECUTION_GUIDANCE (execution discipline: tool
 # persistence, mandatory tool use for arithmetic, external-write read-back, count reconciliation, literal
@@ -379,7 +379,7 @@ TOOL_USE_ENFORCEMENT_MODELS = ("gpt", "codex", "gemini", "gemma", "grok", "glm",
 # tool-calls-as-plain-text stall (#53847) and MiMo (#41874) are covered here too. Gemini/Gemma are excluded
 # — they get the more specific GOOGLE_MODEL_OPERATIONAL_GUIDANCE block instead.
 EXECUTION_GUIDANCE_MODELS = (
-    "gpt", "codex", "grok",
+    "gpt", "codex", "grok", "claude",
     "deepseek", "kimi", "qwen", "glm", "minimax", "mimo", "mistral", "muse",
 )
 

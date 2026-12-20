@@ -151,7 +151,7 @@ _PROPERTIES: dict[str, Any] = {
         "type": "array",
         "items": {"type": "object"},
         "maxItems": 16,
-        "description": "run_steps: 1–16 ordered inputs {action,...args} on one captured window. Stops on failure.",
+        "description": "run_steps: after a fresh window capture, 1–16 inputs {action,...args}. Index first only. Stops on failure.",
     },
     "capture_after": {
         "type": "boolean",
@@ -182,9 +182,13 @@ COMPUTER_USE_SCHEMA: dict[str, Any] = {
 def program_schema() -> dict[str, Any]:
     """Offer planning only with a local runtime and the built-in driver."""
 
-    if configured_backend_name() != DEFAULT_BACKEND or not available():
-        return {}
     props = dict(_PROPERTIES)
+    if configured_backend_name() != DEFAULT_BACKEND:
+        props.pop("steps")
+        props["action"] = {**props["action"], "enum": [a for a in props["action"]["enum"] if a != "run_steps"]}
+        return {"parameters": {**COMPUTER_USE_SCHEMA["parameters"], "properties": props}}
+    if not available():
+        return {}
     props["action"] = {**props["action"], "enum": [*props["action"]["enum"], "program"]}
     props["code"] = {
         "type": "string",

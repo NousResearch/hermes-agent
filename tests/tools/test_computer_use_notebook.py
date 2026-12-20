@@ -31,7 +31,13 @@ def test_program_snapshot_and_state_are_local_to_the_backend_and_lease():
     assert plan('emit(state.n)')["output"] == [11]
     capture(other, 1)
     assert plan('emit(state.n ?? 0)', other)["output"] == [0]
-    backend._clear_active_target()
+    # Recapturing the same native IDs still retires the previously approved control indices.
+    old = backend.notebook.target
+    capture(backend, 1)
+    assert not tool._still_bound(backend, old)
+    assert tool._still_bound(backend, backend.notebook.target)
+    assert "error" in json.loads(tool._do_capture(backend, "capture", {"mode": "invalid"}))
+    assert backend._last_target is None
     assert "error" in plan('emit(state.n)')
     capture(backend, 2)
     assert plan('emit(state.n ?? 0)')["output"] == [0]

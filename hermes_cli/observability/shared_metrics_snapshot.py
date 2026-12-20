@@ -87,7 +87,7 @@ def _safe_count(reader) -> int:
 _first_session_at: dict[str, float] = {}
 
 
-def _first_session_started_at(home: Path | None = None) -> float | None:
+def _first_session_started_at(home: Path | None = None) -> float:
     """Epoch of the profile's first session; ``now`` when it has none yet (a brand-new install).
 
     Raises one of the store failures (``persistence.core.errors.STORE_FAILURES``) when state.db exists but cannot
@@ -138,7 +138,8 @@ def install_snapshot_fields(
         "cron_job_count_bucket": size_bucket(cron_jobs),
         "display_language": display_language_metric_name(display_language),
         "install_age_bucket": install_age_bucket if install_age_bucket in contract.INSTALL_AGE_BUCKETS else "unknown",
-        "main_provider": provider_metric_name(main_provider) if main_provider else "none",
+        "main_provider": "none" if not main_provider else "auto" if contract._norm(main_provider) == "auto"
+        else provider_metric_name(main_provider),  # ``auto`` is a setting, not a user-named endpoint
         "mcp_server_count_bucket": size_bucket(mcp_servers),
         "memory_provider": "builtin" if not provider
         else provider if provider in contract.MEMORY_PROVIDERS else "plugin",

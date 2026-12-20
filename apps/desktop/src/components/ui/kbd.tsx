@@ -69,6 +69,7 @@ function Kbd({ children, className, size, variant, ...props }: KbdProps) {
     <kbd
       className={cn(kbdVariants({ size, variant }), kbdShapeClass(label, size), className)}
       data-slot="kbd"
+      data-variant={variant ?? 'default'}
       {...props}
     >
       {children}

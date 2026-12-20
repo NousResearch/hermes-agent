@@ -223,3 +223,55 @@ def test_model_caused_codes_stay_on_the_provider_layer_and_runtime_codes_on_gate
               for c in ("truncated", "empty_response", "invalid_response", "session_busy", "loop_error")}
     assert layers["truncated"] == layers["empty_response"] == layers["invalid_response"] == LAYER_PROVIDER
     assert layers["session_busy"] == layers["loop_error"] == LAYER_GATEWAY
+
+
+def _anthropic_agent(token):
+    """An agent on Anthropic whose OAuth verdict comes from the adapter's own route predicate."""
+    from agent.anthropic_credentials import anthropic_route_is_oauth
+
+    class _AnthropicAgent(_Agent):
+        provider = "anthropic"
+        model = "claude-sonnet-4-6"
+        base_url = "https://api.anthropic.com"
+        _credential_pool = None
+        _is_anthropic_oauth = anthropic_route_is_oauth("https://api.anthropic.com", token, provider="anthropic")
+
+    return _AnthropicAgent()
+
+
+@pytest.mark.parametrize("token, signed_in", [
+    ("sk-ant-oat01-" + "x" * 40, True),   # Claude Code / Hermes login, or an ANTHROPIC_TOKEN setup-token
+    ("sk-ant-api03-" + "k" * 40, False),  # a Console API key keeps the key copy
+])
+def test_anthropic_401_on_a_sign_in_gets_relogin_copy_not_api_key_copy(token, signed_in, monkeypatch, tmp_path):
+    """Anthropic sits on the API-keys tab, but a rejected OAuth grant is fixed by signing in
+    again, not by `hermes setup` or a key field (#158828)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    result = _nonretryable(
+        401, "HTTP 401: {'type': 'error', 'error': {'type': 'authentication_error', "
+             "'message': 'OAuth access token is invalid'}}",
+        provider="anthropic", model="claude-sonnet-4-6", agent=_anthropic_agent(token),
+    )
+    text = result["final_response"]
+    surface = build_error_surface_from_result(result, provider="anthropic")
+    if signed_in:
+        assert "rejected your sign-in" in text and "`hermes auth add anthropic --type oauth`" in text
+        assert "hermes setup" not in text and "API key" not in text
+        assert surface["auth_kind"] == "oauth" and "api_key_env" not in surface
+    else:
+        assert "rejected your API key" in text
+        assert surface["auth_kind"] == "api_key" and surface["api_key_env"] == "ANTHROPIC_API_KEY"
+
+
+def test_relogin_hint_follows_the_turn_agents_credential_only_for_its_own_provider(monkeypatch, tmp_path):
+    """The gateway 401 status hint names the sign-in for an OAuth Anthropic turn; a pooled OAuth
+    row on a fallback provider never re-labels the provider that failed."""
+    from agent.turn_failure_copy import relogin_command_hint
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    signed_in = _anthropic_agent("sk-ant-oat01-" + "x" * 40)
+    assert relogin_command_hint("anthropic", signed_in) == "hermes auth add anthropic --type oauth"
+    assert relogin_command_hint("anthropic") == "hermes auth add anthropic"
+    fallback = SimpleNamespace(provider="openrouter", _is_anthropic_oauth=True,
+                               _credential_pool=SimpleNamespace(current=lambda: SimpleNamespace(auth_type="oauth")))
+    assert relogin_command_hint("anthropic", fallback) == "hermes auth add anthropic"

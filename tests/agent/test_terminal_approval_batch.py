@@ -1,5 +1,6 @@
 """Desktop batches publish consent together, never shell effects together."""
 
+import concurrent.futures
 import json
 import queue
 import threading
@@ -12,8 +13,8 @@ import pytest
 
 from run_agent import AIAgent
 from gateway.session_context import clear_session_vars
-from tools import approval
-from tools.thread_context import propagate_context_to_thread
+from approval import gate as approval
+from tools.context import propagate_context_to_thread
 
 
 def _call(call_id, command):
@@ -21,15 +22,51 @@ def _call(call_id, command):
         name="terminal", arguments=json.dumps({"command": command})))
 
 
+def test_mixed_batch_prepares_the_requested_backend(monkeypatch):
+    from agent.terminal_approval_batch import _TerminalSlot
+    from tools import terminal_tool
+
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="mixed", agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="mixed"))
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "ssh"})
+    requests = []
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key: requests.append(key))
+    for index, target in enumerate(("agent", "user")):
+        slot = _TerminalSlot(batch, None, index)
+        slot.release.set()
+        slot.prepare(SimpleNamespace(call_id=str(index), args={"command": "pwd", "device": target}))
+    assert requests == [("pwd", "ssh", False), ("pwd", "device", False)]
+
+
+def test_batch_card_says_a_disconnected_device_is_unavailable(monkeypatch):
+    """Consent is prepared before device_dispatch checks the route: the card must not show the
+    user's computer as reachable (or fall back to the agent's machine) when it is not connected."""
+    from agent.terminal_approval_batch import _TerminalSlot
+    from approval.boundary import boundary_facts
+    from tools import terminal_tool
+
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="gone", agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="gone"))
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "local"})
+    seen = []
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda cmd, env, host: seen.append(
+        (env, boundary_facts(env)["availability"])))
+    for index, target in enumerate(("agent", "user")):
+        slot = _TerminalSlot(batch, None, index)
+        slot.release.set()
+        slot.prepare(SimpleNamespace(call_id=str(index), args={"command": "pwd", "device": target}))
+    assert seen == [("local", "verified"), ("device", "unavailable")]
+
+
 def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
-    from tools.file_tools import READ_FILE_SCHEMA
+    from tools.builtin.files.tool import READ_FILE_SCHEMA
     with (
-        patch("model_tools.get_tool_definitions", return_value=[
+        patch("tools.schemas.get_tool_definitions", return_value=[
             {"type": "function", "function": schema}
             for schema in (TERMINAL_SCHEMA, READ_FILE_SCHEMA)
         ]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):
@@ -40,13 +77,13 @@ def _agent():
 @pytest.mark.parametrize("read_count", [0, 2])
 @pytest.mark.parametrize("threaded_middleware", [False, True])
 def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path, monkeypatch, read_count, threaded_middleware):
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
     monkeypatch.delenv("HERMES_DESKTOP", raising=False)
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
-    monkeypatch.setattr("tools.approval_context._get_approval_mode", lambda: "manual")
+    monkeypatch.setattr("approval.context._get_approval_mode", lambda: "manual")
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **kw: None)
     nested = tmp_path / "nested"
     nested.mkdir()
@@ -147,11 +184,11 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
 
 
 def test_cancelled_preparation_drains_requests_without_reusing_once(tmp_path, monkeypatch):
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
 
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
-    monkeypatch.setattr("tools.approval_context._get_approval_mode", lambda: "manual")
+    monkeypatch.setattr("approval.context._get_approval_mode", lambda: "manual")
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **kw: None)
     key = "cancelled-terminal-batch"
     command = "rm -rf absent; printf executed > effect.txt"
@@ -237,14 +274,14 @@ def test_failed_command_re_gates_later_prepared_approvals(tmp_path, monkeypatch)
     ones describes a world that no longer holds: the prepared decision must be
     discarded and the guard re-run live (a fresh approval request), instead of being
     consumed as though nothing had failed."""
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
 
     monkeypatch.delenv("HERMES_DESKTOP", raising=False)
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
-    monkeypatch.setattr("tools.approval_context._get_approval_mode", lambda: "manual")
+    monkeypatch.setattr("approval.context._get_approval_mode", lambda: "manual")
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **kw: None)
     key = "regate-terminal-batch"
     # First command fails (exit 1); second would succeed if allowed to run.
@@ -324,11 +361,11 @@ def test_failed_command_re_gates_later_prepared_approvals(tmp_path, monkeypatch)
 
 def test_switching_yolo_off_mid_batch_re_gates_later_commands(tmp_path, monkeypatch):
     """A prepared approval nobody answered is policy: the policy in force at execution governs."""
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
 
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
-    monkeypatch.setattr("tools.approval_context._get_approval_mode", lambda: "manual")
+    monkeypatch.setattr("approval.context._get_approval_mode", lambda: "manual")
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **kw: None)
     key = "yolo-off-terminal-batch"
     agent = _agent()
@@ -369,3 +406,132 @@ def test_switching_yolo_off_mid_batch_re_gates_later_commands(tmp_path, monkeypa
             worker.join(timeout=5)
             cleanup_vm(key)
             clear_session_vars(tokens)
+
+
+def test_a_prepared_slot_blocked_after_its_deadline_reports_one_hook(tmp_path, monkeypatch):
+    """The owner acknowledges the first slot's dispatch record only after the executor gave up on the call: the
+    slot's worker then blocks it silently, so the executor's timeout report is its one terminal post_tool_call."""
+    import agent.terminal_approval_batch as batch_module
+    import agent.tool_executor as te
+    from agent.runtime_session_store import RuntimeSessionStore
+    from terminal_backends.lifecycle import cleanup_vm
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **kw: None)
+    monkeypatch.setattr("tools.terminal_tool._check_all_guards", lambda *a, **kw: {"approved": True})
+    monkeypatch.setattr(te, "_resolve_sequential_tool_timeout", lambda: 2.0)
+    monkeypatch.setattr("agent.tool_executor_deadline.declared_deadline_floor", lambda name, args: None)
+    monkeypatch.setattr("agent.tool_dispatch_helpers._extend_tool_timeout", lambda name, default: default)
+    key = "slot-deadline-terminal-batch"
+    agent = _agent()
+    agent._flush_messages_to_session_db = lambda *a, **kw: True
+    release, posts, slots = threading.Event(), [], []
+
+    def owner(method, **params):
+        if params["operation"] != "tool.dispatch":
+            return {"value": None}
+        if params["payload"]["tool_call_id"] == "first":
+            release.wait(10)
+        return {"tool_dispatch": {"session_id": params["session_id"], "dispatched_at": 1.0, **params["payload"]}}
+    store = RuntimeSessionStore(owner, {"session_id": agent.session_id, "execution_id": "exec", "generation": 0, "epoch": 1},
+                                tmp_path / "outbox")
+    store.records_tool_dispatch = True
+    agent._session_db = store
+    real_abandon, real_take = te._abandoned_sequential_result, batch_module.take_prepared_call
+
+    def abandon(*args, **kwargs):
+        try:
+            return real_abandon(*args, **kwargs)
+        finally:
+            release.set()
+
+    def take(call_id):
+        slots.append(real_take(call_id))
+        return slots[-1]
+    monkeypatch.setattr(te, "_abandoned_sequential_result", abandon)
+    monkeypatch.setattr(batch_module, "take_prepared_call", take)
+    monkeypatch.setattr(te, "_emit_terminal_post_tool_call", lambda _agent, **kw: posts.append((kw["tool_call_id"], kw.get("status"))))
+    approval.register_gateway_notify(key, lambda data: None)
+    from tui_gateway import server
+    monkeypatch.setattr(server, "_sessions", {key: {
+        "session_key": key, "source": "desktop", "agent": agent, "cwd": str(tmp_path)}})
+    tokens = server._set_session_context(key)
+    messages = []
+    try:
+        with patch("tools.calls.handle_function_call") as handler:
+            agent._execute_tool_calls(SimpleNamespace(tool_calls=[_call("first", "echo one"), _call("second", "echo two")]),
+                                      messages, key)
+            assert isinstance(slots[0], batch_module._TerminalSlot)
+            concurrent.futures.wait([slots[0].future], timeout=10)
+            assert slots[0].future.done()
+        assert handler.call_count == 0
+        assert "timed out after 2.0s" in messages[0]["content"]
+        assert posts == [("first", "timeout")]
+    finally:
+        release.set()
+        approval.unregister_gateway_notify(key)
+        cleanup_vm(key)
+        clear_session_vars(tokens)
+        store.close()
+
+
+@pytest.mark.parametrize("stalled", ["first", "second"])
+def test_a_pre_hook_refusal_after_a_preparation_timeout_reports_each_call_once(tmp_path, monkeypatch, stalled):
+    """One pre-hook stalls until batch preparation times out, then refuses. The skipped result and the late
+    refusal must not both report a call: one post_tool_call per call, one result row per call, no shell."""
+    import agent.terminal_approval_batch as batch_module
+    import agent.tool_executor as te
+    from terminal_backends.lifecycle import cleanup_vm
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **kw: None)
+    monkeypatch.setattr("tools.terminal_tool._check_all_guards", lambda *a, **kw: {"approved": True})
+    monkeypatch.setattr(te, "_resolve_sequential_tool_timeout", lambda: 0.5)
+    key = f"stalled-hook-terminal-batch-{stalled}"
+    agent = _agent()
+    agent._flush_messages_to_session_db = lambda *a, **kw: True
+    release, posts, batches = threading.Event(), [], []
+    real_init = batch_module._TerminalBatch.__init__
+
+    def init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        batches.append(self)
+
+    def pre_hook(_agent, ref):
+        if ref.call_id == stalled:
+            release.wait(10)
+        return "refused by policy", ref.args
+
+    def post(_agent, **kw):
+        posts.append((kw["tool_call_id"], kw.get("status")))
+        if kw["tool_call_id"] == stalled and kw.get("status") == "cancelled":
+            release.set()  # the stalled hook refuses only after the skip reported the call
+    monkeypatch.setattr(batch_module._TerminalBatch, "__init__", init)
+    monkeypatch.setattr(te, "_pre_tool_block", pre_hook)
+    monkeypatch.setattr(te, "_emit_terminal_post_tool_call", post)
+    approval.register_gateway_notify(key, lambda data: None)
+    from tui_gateway import server
+    monkeypatch.setattr(server, "_sessions", {key: {
+        "session_key": key, "source": "desktop", "agent": agent, "cwd": str(tmp_path)}})
+    tokens = server._set_session_context(key)
+    messages = []
+    try:
+        with patch("tools.calls.handle_function_call") as handler:
+            agent._execute_tool_calls(SimpleNamespace(tool_calls=[_call("first", "echo one"), _call("second", "echo two")]),
+                                      messages, key)
+            release.set()
+            futures = [slot.future for slot in batches[0].slots if slot.future is not None]
+            assert len(futures) == 1 + (stalled == "second")
+            assert not concurrent.futures.wait(futures, timeout=10).not_done
+        assert handler.call_count == 0
+        assert [m["tool_call_id"] for m in messages] == ["first", "second"]
+        expected = {"first": [("first", "cancelled"), ("second", "cancelled")],
+                    "second": [("first", "blocked"), ("second", "cancelled")]}[stalled]
+        assert posts == expected
+    finally:
+        release.set()
+        approval.unregister_gateway_notify(key)
+        cleanup_vm(key)
+        clear_session_vars(tokens)

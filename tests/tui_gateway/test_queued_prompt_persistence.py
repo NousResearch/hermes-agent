@@ -11,6 +11,8 @@ instead of writing a duplicate.
 
 import types
 
+import pytest
+
 from agent.turn_context import _stage_turn_user_message
 from persistence.conversation.messages import ConversationRequest, HeldCoverage, NewMessage, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
@@ -18,6 +20,9 @@ from run_agent import AIAgent
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages
 from tui_gateway import server
+
+
+_PEER = {"id": "peer-bot", "is_bot": True}  # a different sender: a queue pop never batches across senders
 
 
 def _desktop_session(monkeypatch, db):
@@ -150,6 +155,77 @@ def test_queued_prompt_survives_a_backend_restart(monkeypatch, tmp_path):
         db.close()
 
 
+def test_redirect_queued_during_turn_build_is_durable_and_drains_once(monkeypatch, tmp_path):
+    """``session.redirect`` in the turn-build window acks ``queued``: like a busy submit, a restarted
+    backend must read the message back, and the drained turn must leave exactly one active copy."""
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    try:
+        _busy(session)
+        session["agent"] = None  # running, agent still building
+        resp = server.handle_request({"id": "rd", "method": "session.redirect",
+                                      "params": {"session_id": sid, "text": "redirect REDIRECT-MARKER"}})
+        assert resp["result"]["status"] == "queued"
+        fresh = open_persistence(profile_scope(home=tmp_path))  # the handle a restarted backend opens
+        try:
+            assert any("REDIRECT-MARKER" in str(r["content"]) for r in _active_rows(fresh, key))
+        finally:
+            fresh.close()
+        with session["history_lock"]:
+            session["running"] = False
+            server._clear_inflight_turn(session)
+        monkeypatch.setattr(server, "_run_prompt_submit",
+                            lambda rid, s, sess, text, **kw: _run_turn(sess, db, key, text, "reply"))
+        assert server._drain_queued_prompt("r2", sid, session) is True
+        assert len([r for r in _active_rows(db, key) if "REDIRECT-MARKER" in str(r["content"])]) == 1
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
+def test_steer_queued_while_compressing_is_durable(monkeypatch, tmp_path):
+    """A ``session.steer`` demoted to the queue by an in-flight compression is written at accept."""
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    try:
+        _busy(session)
+        session["agent"] = types.SimpleNamespace(steer=lambda _text: True)
+        monkeypatch.setattr(server, "_session_compression_in_flight", lambda _session: True)
+        resp = server.handle_request({"id": "st", "method": "session.steer",
+                                      "params": {"session_id": sid, "text": "steer STEER-MARKER"}})
+        assert resp["result"]["status"] == "queued"
+        assert any("STEER-MARKER" in str(r["content"]) for r in _active_rows(db, key))
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
+def test_steer_whose_turn_ends_before_the_queue_lock_is_rejected_not_stranded(monkeypatch, tmp_path):
+    """The turn ends between the compression check and ``history_lock``: no drain is left to run the
+    envelope, so nothing is queued or written and the client gets ``rejected`` (sent as a next prompt)."""
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    try:
+        _busy(session)
+        session["agent"] = types.SimpleNamespace(steer=lambda _text: True)
+
+        def turn_ends_during_check(sess):
+            sess["running"] = False  # the turn finished (and drained) right after this check
+            return True
+        monkeypatch.setattr(server, "_session_compression_in_flight", turn_ends_during_check)
+        resp = server.handle_request({"id": "st", "method": "session.steer",
+                                      "params": {"session_id": sid, "text": "steer RACE-MARKER"}})
+        assert resp["result"]["status"] == "rejected"
+        assert not session.get("queued_prompt")
+        assert not any("RACE-MARKER" in str(r["content"]) for r in _active_rows(db, key))
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
 def test_merged_queue_text_updates_the_written_row_in_place(monkeypatch, tmp_path):
     """A text-only arrival merges into the queued envelope; the already-written row must not
     lag the envelope, or cold readers see half the merged prompt and adoption stops matching."""
@@ -201,6 +277,44 @@ def test_drained_turn_adopts_the_replaced_row_and_writes_no_duplicate(monkeypatc
         db.close()
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_stale_resume_retires_only_its_accepted_row(monkeypatch, tmp_path, mixed):
+    from hermes_cli.goal_command import resume_token
+    from hermes_cli.goals import GoalManager
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    manager = GoalManager(key)
+    try:
+        server._ensure_session_db_row(session)
+        manager.set("stale objective")
+        manager.resume()
+        original = manager.next_continuation_prompt()
+        token = resume_token(manager.state, original)
+        _busy(session)
+        server._handle_busy_submit("1", sid, session, original, None, queued=True, goal_resume=token)
+        assert any(original in row["content"] for row in _active_rows(db, key))
+        if mixed:
+            session["attached_images"] = ["photo.png"]
+            server._handle_busy_submit("2", sid, session, "human", None, queued=True)
+        manager.pause()
+        session["running"] = False
+        server._clear_inflight_turn(session)
+        turns = []
+        monkeypatch.setattr(server, "_run_prompt_submit",
+                            lambda rid, s, sess, text, **kw: turns.append((text, kw.get("image_paths"))))
+        assert server._drain_queued_prompt("3", sid, session) is mixed
+        assert turns == ([("human", ["photo.png"])] if mixed else [])
+        assert not any(original in row["content"] for row in _active_rows(db, key))
+        if not mixed:
+            assert not session["running"]
+    finally:
+        manager.clear()
+        server._sessions.pop(sid, None)
+        db.close()
+
+
 def test_partial_drain_never_puts_a_later_prompt_before_an_earlier_one(monkeypatch, tmp_path):
     """Two non-mergeable (image-bearing) prompts accepted mid-turn; only the FIRST drains, then the
     process dies (the in-memory queue is lost). Acceptance order must still hold in the transcript:
@@ -219,14 +333,15 @@ def test_partial_drain_never_puts_a_later_prompt_before_an_earlier_one(monkeypat
                                           queued=True, display_kind=None)["result"]["status"] == "queued"
         session["attached_images"] = ["/tmp/c.png"]
         assert server._handle_busy_submit("r2", sid, session, "prompt C QUEUED-C", "ws-1",
-                                          queued=True, display_kind=None)["result"]["status"] == "queued"
+                                          queued=True, display_kind=None,
+                                          turn_author=_PEER)["result"]["status"] == "queued"
         seed_messages(db, key, {"role": "assistant", "content": "reply A"})  # turn A concludes
         with session["history_lock"]:
             session["running"] = False
             server._clear_inflight_turn(session)
         monkeypatch.setattr(server, "_run_prompt_submit",
                             lambda rid, s, sess, text, **kw: _run_turn(sess, db, key, text, "reply B"))
-        assert server._drain_queued_prompt("r3", sid, session) is True  # drains B only
+        assert server._drain_queued_prompt("r3", sid, session) is True  # drains B only (C is another sender's batch)
         # The crash: the queue (and C's turn intent) is gone with the process.
         session["queued_prompt"] = None
         session.pop("queued_prompts", None)

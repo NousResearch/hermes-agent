@@ -44,9 +44,12 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "discord": "discord",
     "slack": "slack_bolt",
     "matrix": ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks"),
-    "dingtalk": "dingtalk_stream",
+    # Encryption closure, installed only when MATRIX_E2EE_MODE is on: every
+    # package `mautrix[encryption]` adds, since `mautrix.crypto` (OlmMachine)
+    # imports them all. python-olm alone (kept from an older venv beside plain
+    # mautrix) does not import OlmMachine. `matrix` already proves mautrix.
+    "matrix-e2ee": ("olm", "unpaddedbase64", "Crypto", "base58"),
     "feishu": "lark_oapi",
-    "wecom": "defusedxml",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",
     "modal": "modal",
@@ -54,7 +57,6 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "vercel": "vercel",
     "google": ("googleapiclient", "google.auth", "google_auth_oauthlib.flow", "google_auth_httplib2"),
     "google-chat": "google.cloud.pubsub_v1",
-    "google-meet": ("playwright.sync_api", "websockets"),
     "youtube": "youtube_transcript_api",
     "acp": "acp",
     "web": "fastapi",

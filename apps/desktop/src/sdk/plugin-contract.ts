@@ -19,9 +19,14 @@ export type {
   PluginOs,
   PluginPet,
   PluginPreview,
+  PluginRequest,
+  PluginRequestDeclined,
+  PluginRequestHandler,
   PluginRestOptions,
   PluginRunActionResult,
   PluginSettingsPage,
   PluginSettingsSubpage,
   PluginStorage
 } from '@/contrib/plugin'
+
+export type { PluginWorkspaceOptions } from '@/contrib/types'

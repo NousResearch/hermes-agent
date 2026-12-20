@@ -67,6 +67,7 @@ def _connectable_adapter(host, tmp_path, monkeypatch):
     adapter._running = False
     adapter._foreign_bridge_session, adapter._bridge_probe_timed_out = None, False
     adapter._bridge_holder_unproven = False
+    adapter._web_version_pin = None
     adapter._acquire_platform_lock = MagicMock(return_value=True)
     adapter._release_platform_lock = MagicMock()
     adapter._ensure_bridge_deps = MagicMock(return_value=True)

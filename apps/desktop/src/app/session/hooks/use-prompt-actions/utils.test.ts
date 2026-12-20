@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { AppendMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,13 +12,15 @@ import {
   base64FromDataUrl,
   clearSessionRecentlyInterrupted,
   clearSubmitInFlight,
+  failedTurnRetryAllowed,
   friendlyRemoteAttachError,
   type GatewayRequest,
   imageFilenameFromPath,
   inlineErrorMessage,
+  isAdmittedFailedTurn,
+  isFailedUserTurn,
   isSessionBusyError,
   isSessionIdCandidate,
-  isSessionNotFoundError,
   isSessionRecentlyInterrupted,
   isSubmitInFlight,
   isTargetSessionBusy,
@@ -134,10 +137,8 @@ describe('inlineErrorMessage', () => {
 })
 
 describe('session error classifiers', () => {
-  it('detects not-found and busy errors', () => {
-    expect(isSessionNotFoundError(new Error('Session not found'))).toBe(true)
+  it('detects busy errors', () => {
     expect(isSessionBusyError(new Error('session busy'))).toBe(true)
-    expect(isSessionNotFoundError(new Error('other'))).toBe(false)
     expect(isSessionBusyError(new Error('other'))).toBe(false)
   })
 })
@@ -210,6 +211,37 @@ describe('withSessionNotFoundResume', () => {
       sessionId: FRESH
     })
     expect(call.mock.calls.map(c => c[0])).toEqual([DEAD, FRESH])
+  })
+
+  it('resumes after a structured not_found refusal but not after another 4001 reason', async () => {
+    const notFound = vi.fn(async (sid: string) => {
+      if (sid === DEAD) {
+        throw new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } })
+      }
+
+      return `ok:${sid}`
+    })
+
+    expect(await withSessionNotFoundResume(DEAD, STORED, notFound, deps())).toEqual({
+      recovered: true,
+      result: `ok:${FRESH}`,
+      sessionId: FRESH
+    })
+
+    const d = deps()
+    const denied = new JsonRpcGatewayError('session not found', { code: 4001, data: { reason: 'permission_denied' } })
+
+    await expect(
+      withSessionNotFoundResume(
+        DEAD,
+        STORED,
+        async () => {
+          throw denied
+        },
+        d
+      )
+    ).rejects.toBe(denied)
+    expect(d.requestGateway).not.toHaveBeenCalled()
   })
 
   it('resumes on the session-owning profile so recovery cannot fork the conversation', async () => {
@@ -529,5 +561,48 @@ describe('renderRpcResult', () => {
       expect(renderRpcResult('plain string', 'x')).toBe('')
       expect(renderRpcResult(42, 'x')).toBe('')
     })
+  })
+})
+
+describe('failed-turn notices in the ordinal space', () => {
+  const notice: ChatMessage = {
+    id: 'notice-1',
+    role: 'system',
+    parts: [{ type: 'text', text: 'Your request was not processed. Send it again.' }],
+    failedTurnRetry: { prompt: 'do the thing' }
+  }
+
+  const prompt = (extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id: 'user-1',
+    role: 'user',
+    parts: [{ type: 'text', text: 'do the thing' }],
+    ...extra
+  })
+
+  it('counts a persisted prompt closed only by its notice as an admitted failure', () => {
+    const messages = [prompt({ rowId: 42 }), notice]
+
+    expect(isAdmittedFailedTurn(messages, 0)).toBe(true)
+    expect(isFailedUserTurn(messages, 0)).toBe(false)
+  })
+
+  it('keeps an unpersisted prompt closed by a notice in the failed-submit space', () => {
+    const messages = [prompt(), notice]
+
+    expect(isAdmittedFailedTurn(messages, 0)).toBe(false)
+    expect(isFailedUserTurn(messages, 0)).toBe(true)
+  })
+})
+
+describe('failedTurnRetryAllowed', () => {
+  const eligible = { hasPayload: true, newerUserTurn: false, readOnly: false, running: false, retrying: false }
+
+  it('offers the retry only when the turn is latest, writable and idle', () => {
+    expect(failedTurnRetryAllowed(eligible)).toBe(true)
+    expect(failedTurnRetryAllowed({ ...eligible, readOnly: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, newerUserTurn: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, running: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, retrying: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, hasPayload: false })).toBe(false)
   })
 })

@@ -399,3 +399,215 @@ def test_gateway_listener_compresses_only_for_remote_peers(host, auth_required, 
     config, _server = build_listener_server(lambda scope, receive, send: None, host, 0,
                                             auth_required=auth_required)
     assert config.ws_per_message_deflate is deflate
+
+
+# --------------------------------------------------------------------------------------
+# Strike-policy wiring (#165247): the policy reaches uvicorn through each builder's ``ws=``.
+#
+# The strike behaviour lives in web_server_keepalive and is tested on the real transport in
+# tests/tui_gateway/test_ws_keepalive_strikes.py; these tests own only the question the rest of
+# the suite cannot answer: does a listener built by PRODUCTION code actually get the policy, or
+# does it get uvicorn's single-strike default? Both arms pin that per builder, so deleting the
+# ``ws=`` argument from either builder is red. The gate's own base resolution is forced so the
+# verdict does not depend on which uvicorn the test runner happens to have installed.
+# --------------------------------------------------------------------------------------
+
+_DEFAULT_PING = {"dashboard": {"ws_ping_interval": 20.0, "ws_ping_timeout": 20.0}}
+_TUNNEL_PING = {"dashboard": {"ws_ping_interval": 60.0, "ws_ping_timeout": 600.0}}
+
+
+class _FakeSansioBase:
+    """A sansio transport shaped like the one the strike policy extends (hooks present)."""
+
+    def send_keepalive_ping(self): pass
+
+    def keepalive_timeout(self): pass
+
+    def handle_pong(self, event): pass
+
+
+@contextlib.contextmanager
+def _sansio_transport_available(monkeypatch):
+    """Force the capability gate open: a 20/20 bind must produce the strike class, whatever
+    uvicorn this runner installed (an older uvicorn's sansio has no keepalive to extend)."""
+    from hermes_cli import web_server_keepalive as keepalive
+
+    monkeypatch.setattr(keepalive, "_sansio_strike_base", lambda: _FakeSansioBase)
+    monkeypatch.setattr(keepalive, "_STRIKE_PROTOCOLS", {})
+    yield _FakeSansioBase
+
+
+def test_dashboard_builder_passes_the_strike_policy_to_uvicorn(monkeypatch):
+    """``web_server._build_uvicorn_server`` is the standalone serve/dashboard listener.
+    Non-loopback 20/20 must hand uvicorn the strike class; loopback (pings off) and the SSH-tunnel
+    60/600 cadence (one cycle already owns the detection budget) must hand it ``"auto"``."""
+    from hermes_cli import web_server as ws_mod
+
+    monkeypatch.setattr(ws_mod.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(ws_mod, "load_config", lambda: dict(_DEFAULT_PING))
+    with _sansio_transport_available(monkeypatch) as base:
+        remote, _ = ws_mod._build_uvicorn_server("0.0.0.0", 0)
+        assert isinstance(remote.ws, type) and issubclass(remote.ws, base), (
+            "a non-loopback dashboard listener is missing the strike policy")
+
+        local, _ = ws_mod._build_uvicorn_server("127.0.0.1", 0)
+        assert local.ws == "auto" and local.ws_ping_interval is None
+
+        try:
+            tunnel, _ = ws_mod._build_uvicorn_server("127.0.0.1", 0, ssh_isolated=True)
+            assert tunnel.ws == "auto", "the SSH-tunnel cadence keeps the transport's own single cycle"
+            assert (tunnel.ws_ping_interval, tunnel.ws_ping_timeout) == (60.0, 600.0)
+        finally:
+            ws_mod.app.state._state.pop("ssh_isolated_clients", None)  # process-global app: never leak
+
+
+def test_gateway_listener_builder_passes_the_strike_policy_to_uvicorn(monkeypatch):
+    """Same contract for ``web_server_lifecycle.build_listener_server``, the builder the gateway's
+    session listener and its Webapp listener are built by."""
+    from hermes_cli import config as config_mod
+    from hermes_cli.web_server_lifecycle import build_listener_server
+
+    monkeypatch.setattr(config_mod, "load_config", lambda: dict(_DEFAULT_PING))
+    with _sansio_transport_available(monkeypatch) as base:
+        remote, _ = build_listener_server(lambda scope, receive, send: None, "0.0.0.0", 0,
+                                          auth_required=True)
+        assert isinstance(remote.ws, type) and issubclass(remote.ws, base), (
+            "a non-loopback gateway listener is missing the strike policy")
+
+        local, _ = build_listener_server(lambda scope, receive, send: None, "127.0.0.1", 0,
+                                         auth_required=False)
+        assert local.ws == "auto" and local.ws_ping_interval is None
+
+    monkeypatch.setattr(config_mod, "load_config", lambda: dict(_TUNNEL_PING))
+    with _sansio_transport_available(monkeypatch):
+        slow, _ = build_listener_server(lambda scope, receive, send: None, "0.0.0.0", 0,
+                                        auth_required=True)
+        assert slow.ws == "auto", "a cadence that cannot fit two cycles under the cap keeps the transport"
+
+
+# --------------------------------------------------------------------------------------
+# #88617: a 0.0.0.0 bind that only local clients reach can turn the server ping off from
+# config.yaml (``dashboard.ws_ping_interval: null`` or ``0``, same for ``ws_ping_timeout``).
+# Both builders read the setting through one shared parser, so they cannot drift.
+# --------------------------------------------------------------------------------------
+
+_PING_OFF_CONFIGS = [
+    pytest.param({"ws_ping_interval": None}, id="interval-null"),
+    pytest.param({"ws_ping_interval": 0}, id="interval-zero"),
+    pytest.param({"ws_ping_timeout": None}, id="timeout-null"),
+    pytest.param({"ws_ping_timeout": 0}, id="timeout-zero"),
+    pytest.param({"ws_ping_interval": 0.0, "ws_ping_timeout": None}, id="both-off"),
+]
+
+
+def _dashboard_builder(monkeypatch, dash: dict):
+    from hermes_cli import web_server as ws_mod
+
+    monkeypatch.setattr(ws_mod.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(ws_mod, "load_config", lambda: {"dashboard": dict(dash)})
+    return lambda host: ws_mod._build_uvicorn_server(host, 0)[0]
+
+
+def _gateway_builder(monkeypatch, dash: dict):
+    from hermes_cli import config as config_mod
+    from hermes_cli.web_server_lifecycle import build_listener_server
+
+    monkeypatch.setattr(config_mod, "load_config", lambda: {"dashboard": dict(dash)})
+    return lambda host: build_listener_server(lambda scope, receive, send: None, host, 0,
+                                              auth_required=True)[0]
+
+
+_BUILDERS = [pytest.param(_dashboard_builder, id="serve-dashboard"),
+             pytest.param(_gateway_builder, id="gateway-listener")]
+
+
+@pytest.mark.parametrize("builder", _BUILDERS)
+@pytest.mark.parametrize("dash", _PING_OFF_CONFIGS)
+def test_explicit_null_or_zero_turns_server_pings_off_on_a_non_loopback_bind(monkeypatch, builder, dash):
+    config = builder(monkeypatch, dash)("0.0.0.0")
+    assert (config.ws_ping_interval, config.ws_ping_timeout) == (None, None)
+    assert config.ws == "auto"
+
+
+@pytest.mark.parametrize("builder", _BUILDERS)
+def test_unset_ping_keys_keep_the_20s_default_on_a_non_loopback_bind(monkeypatch, builder):
+    config = builder(monkeypatch, {})("0.0.0.0")
+    assert (config.ws_ping_interval, config.ws_ping_timeout) == (20.0, 20.0)
+
+
+@pytest.mark.parametrize("builder", _BUILDERS)
+@pytest.mark.parametrize("dash", [{"ws_ping_interval": "soon"}, {"ws_ping_interval": -5}])
+def test_unusable_ping_values_fall_back_to_the_default(monkeypatch, builder, dash):
+    config = builder(monkeypatch, dash)("0.0.0.0")
+    assert (config.ws_ping_interval, config.ws_ping_timeout) == (20.0, 20.0)
+
+
+@pytest.mark.parametrize("builder", _BUILDERS)
+def test_loopback_binds_never_ping_whatever_the_config_says(monkeypatch, builder):
+    config = builder(monkeypatch, {"ws_ping_interval": 5.0, "ws_ping_timeout": 5.0})("127.0.0.1")
+    assert (config.ws_ping_interval, config.ws_ping_timeout) == (None, None)
+    assert config.ws == "auto"
+
+
+def test_both_builders_share_one_ping_setting_parser():
+    """The parser is one function both builders call, so the two listeners cannot read the same
+    config.yaml differently."""
+    from hermes_cli.web_server_keepalive import listener_ws_ping
+
+    assert listener_ws_ping("0.0.0.0", {}) == (20.0, 20.0)
+    assert listener_ws_ping("0.0.0.0", {"ws_ping_interval": 60, "ws_ping_timeout": 40}) == (60.0, 40.0)
+    assert listener_ws_ping("0.0.0.0", {"ws_ping_interval": None}) == (None, None)
+    assert listener_ws_ping("::", {"ws_ping_timeout": 0}) == (None, None)
+    assert listener_ws_ping("localhost", {"ws_ping_interval": 20}) == (None, None)
+
+
+# --------------------------------------------------------------------------------------
+# #164247 Hop 2: serve relays a socket to the LOCAL gateway over a loopback WebSocket. A gateway
+# whose event loop is held by a long tool call must not get that relayed socket dropped after one
+# missed pong; a dead local gateway still ends the TCP connection with FIN/RST.
+# --------------------------------------------------------------------------------------
+
+class _CapturedConnect:
+    def __init__(self, subprotocol=None):
+        self.kwargs: dict = {}
+        self.subprotocol = subprotocol
+
+    async def __call__(self, url, **kwargs):
+        self.kwargs = kwargs
+        return self
+
+
+def test_session_relay_dials_the_local_gateway_without_a_keepalive_ping(monkeypatch, tmp_path):
+    import websockets.asyncio.client as ws_client
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_client, gateway_runtime
+    from hermes_cli import web_server_session_relay as relay_mod
+    from hermes_cli.gateway_runtime import GatewayDiscovery
+
+    captured = _CapturedConnect(subprotocol=gateway_client.GATEWAY_WS_PROTOCOL)
+    monkeypatch.setattr(ws_client, "connect", captured)
+    found = GatewayDiscovery("ready", endpoint=SimpleNamespace(api_origin="http://127.0.0.1:9"))
+    monkeypatch.setattr(relay_mod, "_resolve_gateway", lambda home, settle_s=None, *, start=True: found)
+    monkeypatch.setattr(gateway_runtime, "gateway_profile_home", lambda home: home)
+    monkeypatch.setattr(gateway_client, "_session_ticket", lambda *a, **k: "ticket")
+
+    gateway = asyncio.run(relay_mod.dial_gateway(tmp_path, None))
+
+    assert gateway is captured
+    assert captured.kwargs.get("ping_interval", "unset") is None
+    assert captured.kwargs.get("ping_timeout", "unset") is None
+
+
+def test_display_relay_dials_the_local_gateway_without_a_keepalive_ping(monkeypatch):
+    import websockets.asyncio.client as ws_client
+
+    from hermes_cli import web_server_display_relay as display_relay
+
+    captured = _CapturedConnect()
+    monkeypatch.setattr(ws_client, "connect", captured)
+
+    asyncio.run(display_relay.dial_display("http://127.0.0.1:9", "ticket"))
+
+    assert captured.kwargs.get("ping_interval", "unset") is None
+    assert captured.kwargs.get("ping_timeout", "unset") is None

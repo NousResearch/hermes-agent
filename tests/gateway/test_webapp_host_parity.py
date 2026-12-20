@@ -24,27 +24,27 @@ SERVED = {
     "127.0.0.1": {
         "api_origin": "http://127.0.0.1:{port}", "auth_required": False,
         "launch_url": "http://127.0.0.1:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None, "bind_host": "127.0.0.1"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "::1": {
         "api_origin": "http://[::1]:{port}", "auth_required": False,
         "launch_url": "http://[::1]:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None, "bind_host": "::1"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "localhost": {
         "api_origin": "<the address localhost resolves to>", "auth_required": False,
         "launch_url": "http://localhost:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://localhost:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://localhost:{port}", "reason": None, "bind_host": "localhost"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "0.0.0.0": {
         "api_origin": "http://127.0.0.1:{port}", "auth_required": True,
         "launch_url": "http://127.0.0.1:{port}/", "launch_sign_in": True,
-        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None, "bind_host": "0.0.0.0"},
         "loopback_status_code": 200, "index_status": 302, "native_session_list": True},
     "::": {
         "api_origin": "http://[::1]:{port}", "auth_required": True,
         "launch_url": "http://[::1]:{port}/", "launch_sign_in": True,
-        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None, "bind_host": "::"},
         "loopback_status_code": 200, "index_status": 302, "native_session_list": True},
 }
 
@@ -181,7 +181,7 @@ def test_a_busy_webapp_port_leaves_the_webapp_unavailable_and_native_clients_a_l
 @pytest.mark.parametrize("host", HOSTS)
 def test_a_bind_error_gives_mains_reason(monkeypatch, tmp_path, host, error):
     """The reason carries the OS's own words for the error, as on main (a fixed error here)."""
-    from gateway import run_api, run_runtime
+    from gateway import run_api, run_runtime_listener
     from gateway.control_socket import GatewayControlServer
 
     home = _home(tmp_path, f"webapp:\n  enabled: true\n  host: '{host}'\n")
@@ -195,6 +195,6 @@ def test_a_bind_error_gives_mains_reason(monkeypatch, tmp_path, host, error):
     monkeypatch.setattr(run_api, "start_gateway_api", start)
     runner = SimpleNamespace(session_runtime_descriptor={}, session_authorities=[],
                              session_control_server=GatewayControlServer(home))
-    asyncio.run(run_runtime.start_gateway_runtime_api(runner))
+    asyncio.run(run_runtime_listener.start_gateway_runtime_api(runner))
     assert runner.webapp_status == {"state": "unavailable", "url": None,
                                     "reason": f"could not listen on {host}:9120 ({error.strerror})"}

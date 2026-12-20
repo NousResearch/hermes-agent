@@ -530,3 +530,13 @@ def test_a_stalled_ledger_lock_holder_never_blocks_register_child(tmp_path, monk
     assert len(warnings) == 1, f"{len(warnings)} warnings for two writes past a stalled lock"
     rows = json.loads(ledger.read_text(encoding="utf-8"))
     assert any(r.get("purpose") == "stalled-again" for r in rows), "the row was not written past the timeout"
+
+
+def test_spawned_by_this_process_fails_closed_when_macos_psutil_raises_systemerror():
+    # psutil's macOS C extension can surface a failed sysctl(KERN_PROCARGS2) as SystemError
+    # ("proc_environ returned a result with an exception set") instead of AccessDenied.
+    proc = MagicMock()
+    proc.environ.side_effect = SystemError("<built-in function proc_environ> returned a result")
+    fake = types.SimpleNamespace(Process=lambda pid: proc, Error=_FakeNoSuchProcess)
+    with patch.dict(sys.modules, {"psutil": fake}):
+        assert pi.spawned_by_this_process(4242) is False

@@ -2,7 +2,9 @@
 including the bounded JSON response body reads (moved from test_web_server.py
 so that file keeps its main-pinned line cap; moved code keeps its cap)."""
 
+import http.server
 import json
+import threading
 from unittest.mock import MagicMock
 
 import hermes_cli.web_server as ws
@@ -22,7 +24,7 @@ class TestProbeGatewayHealth:
             timeouts.append(kwargs.get("timeout"))
             raise TimeoutError("mock timeout")
 
-        monkeypatch.setattr(_web_server_gateway.urllib.request, "urlopen", mock_urlopen)
+        monkeypatch.setattr(_web_server_gateway, "open_credentialed_url", mock_urlopen)
 
         alive, body = _web_server_gateway._probe_gateway_health()
 
@@ -48,7 +50,7 @@ class TestProbeGatewayHealth:
             mock_resp.__exit__ = MagicMock(return_value=False)
             return mock_resp
 
-        monkeypatch.setattr(_web_server_gateway.urllib.request, "urlopen", mock_urlopen)
+        monkeypatch.setattr(_web_server_gateway, "open_credentialed_url", mock_urlopen)
         alive, body = _web_server_gateway._probe_gateway_health()
         assert alive is True
         assert body is not None
@@ -76,7 +78,7 @@ class TestProbeGatewayHealth:
                 return data if size < 0 else data[:size]
 
         monkeypatch.setattr(
-            _web_server_gateway.urllib.request, "urlopen", lambda req, **kw: _Resp()
+            _web_server_gateway, "open_credentialed_url", lambda req, **kw: _Resp()
         )
         alive, body = _web_server_gateway._probe_gateway_health()
         assert alive is True
@@ -116,7 +118,7 @@ class TestProbeGatewayHealth:
                 return _Resp(b"x" * 17)
             return _Resp(json.dumps({"status": "ok"}).encode())
 
-        monkeypatch.setattr(_web_server_gateway.urllib.request, "urlopen", mock_urlopen)
+        monkeypatch.setattr(_web_server_gateway, "open_credentialed_url", mock_urlopen)
         alive, body = _web_server_gateway._probe_gateway_health()
         assert alive is True
         assert body is not None
@@ -147,7 +149,7 @@ class TestProbeGatewayHealthAuth:
             mock_resp.__exit__ = MagicMock(return_value=False)
             return mock_resp
 
-        monkeypatch.setattr(_web_server_gateway.urllib.request, "urlopen", mock_urlopen)
+        monkeypatch.setattr(_web_server_gateway, "open_credentialed_url", mock_urlopen)
         return requests
 
     def test_auth_key_sent_to_detailed_endpoint(self, monkeypatch):
@@ -196,3 +198,66 @@ class TestProbeGatewayHealthAuth:
 
         assert alive is True
         assert requests[0][1] is None
+
+
+class TestProbeGatewayHealthRedirect:
+    """/api/status probing a gateway whose /health/detailed answers with a redirect."""
+
+    @staticmethod
+    def _serve(handler_cls):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def test_redirect_to_another_origin_does_not_carry_the_bearer(self, monkeypatch):
+        from starlette.testclient import TestClient
+
+        import gateway.status as _gw_status
+
+        seen = {"configured": [], "other": []}
+
+        def handler(label, location=None):
+            class _Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    seen[label].append((self.path, self.headers.get("Authorization")))
+                    if location and self.path == "/health/detailed":
+                        self.send_response(302)
+                        self.send_header("Location", location)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    body = json.dumps({"status": "ok"}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            return _Handler
+
+        other = self._serve(handler("other"))
+        other_url = f"http://127.0.0.1:{other.server_address[1]}/health/detailed"
+        configured = self._serve(handler("configured", location=other_url))
+        try:
+            monkeypatch.setenv("API_SERVER_KEY", "tok-TEST")
+            monkeypatch.setattr(_gw_status, "get_running_pid_cached", lambda: None)
+            monkeypatch.setattr(_gw_status, "read_runtime_status", lambda: None)
+            monkeypatch.setattr(
+                ws, "_GATEWAY_HEALTH_URL", f"http://127.0.0.1:{configured.server_address[1]}"
+            )
+            monkeypatch.setattr(ws, "_GATEWAY_HEALTH_TIMEOUT", 3)
+            client = TestClient(ws.app)
+            client.headers[ws._SESSION_HEADER_NAME] = ws._SESSION_TOKEN
+
+            resp = client.get("/api/status")
+        finally:
+            configured.shutdown()
+            other.shutdown()
+
+        assert resp.status_code == 200
+        assert seen["configured"][0] == ("/health/detailed", "Bearer tok-TEST")
+        assert seen["other"], "the redirect was not followed"
+        assert all(auth is None for _path, auth in seen["other"])

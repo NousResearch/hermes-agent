@@ -359,7 +359,7 @@ class TestStandaloneSendIsBounded:
     """The standalone fallback lane must not wait on its send unbounded (#115469).
 
     ``_send_to_platform``'s gateway-loop dispatch awaits with a deliberate no-timeout shield
-    whose comment assumes an outer ``_run_async`` bound — but this lane's outer runner is a bare
+    whose comment assumes an outer ``run_async`` bound — but this lane's outer runner is a bare
     ``asyncio.run``, so a mid-reconnect transport pinned the run (and the restart drain behind
     it) for hours while the job's script had finished in seconds.
     """

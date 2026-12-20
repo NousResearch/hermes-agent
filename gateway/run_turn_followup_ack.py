@@ -58,3 +58,10 @@ async def _run_followup_processing_hook(adapter, event: MessageEvent | None, hoo
     if not callable(run_hook):
         return
     await run_hook(hook_name, event, *args)
+
+
+async def _close_superseded_followup(adapter, event: MessageEvent | None, result):
+    """A /stop or /new took the session after the follow-up's start hook fired: close it as the
+    stop-routed cancel it is and hand the finished turn's result back unchanged."""
+    await _run_followup_processing_hook(adapter, event, "on_processing_complete", ProcessingOutcome.CANCELLED)
+    return result

@@ -2,7 +2,7 @@
 
 Covers the seams the integration relies on:
 
-* Routing — every browser comes from ``tools.browser_session`` in a fixed precedence
+* Routing — every browser comes from ``browser.session`` in a fixed precedence
   (BU_CDP_* env > CDP override > hybrid ``::local`` sidecar > cloud provider > local engine);
   Browser Use direct-API configs keep the CLI's native cloud autospawn.
 * Tool surface — ``browser_exec`` needs the terminal surface.
@@ -17,13 +17,14 @@ import stat
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import psutil
 
 import tools.browser_use_cli as bu_cli
-from tools import browser_session as bs
-from tools import browser_session_cloud as bs_cloud
+from browser import session as bs
+from browser import session_cloud as bs_cloud
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +55,7 @@ def _fake_managed_chromium(monkeypatch):
 def _fake_supervisor_registry(monkeypatch):
     """browser_exec attaches the vault supervisor to the resolved CDP endpoint; the fake endpoint above is
     not a real browser, so record the attach instead of opening a WebSocket (15 s start timeout)."""
-    from tools import browser_supervisor
+    from browser import supervisor as browser_supervisor
 
     attached = []
 
@@ -91,6 +92,7 @@ class TestSubprocessEnvironment:
             "PYTHONPATH": "/hermes:/hermes/venv/lib/site-packages",
             "PYTHONHOME": "/hermes/venv",
             "KEEP_ME": "yes",
+            "BH_UPDATE_CHECK": "1",
         })
         monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: "/harness-site")
 
@@ -99,6 +101,7 @@ class TestSubprocessEnvironment:
         assert env["PYTHONPATH"] == "/harness-site"
         assert "PYTHONHOME" not in env
         assert env["KEEP_ME"] == "yes"
+        assert env["BH_UPDATE_CHECK"] == "1"
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX PATH-floor semantics")
     def test_subprocess_env_floors_version_manager_only_path(self, monkeypatch):
@@ -141,9 +144,9 @@ class TestToolSurfaceSwap:
 
         entry = registry.get_entry("browser_exec")
         monkeypatch.setattr(entry, "check_fn", lambda: True)
-        import model_tools
+        from tools import schemas as tool_schemas
 
-        defs = model_tools.get_tool_definitions(
+        defs = tool_schemas.get_tool_definitions(
             enabled_toolsets=["browser"], quiet_mode=False
         )
         names = {t["function"]["name"] for t in defs}
@@ -154,9 +157,9 @@ class TestToolSurfaceSwap:
 
         entry = registry.get_entry("browser_exec")
         monkeypatch.setattr(entry, "check_fn", lambda: True)
-        import model_tools
+        from tools import schemas as tool_schemas
 
-        defs = model_tools.get_tool_definitions(
+        defs = tool_schemas.get_tool_definitions(
             enabled_toolsets=["browser", "terminal"], quiet_mode=False
         )
         names = {t["function"]["name"] for t in defs}
@@ -170,7 +173,7 @@ class TestVaultSupervisorAttach:
         monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho ok\n')
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
-        monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
+        monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
 
         result = json.loads(bu_cli.browser_exec("print(1)", task_id="t-vault"))
 
@@ -183,7 +186,7 @@ class TestBackendSwapRetargetsDaemons:
         """/browser connect|disconnect swap the endpoint inside cleanup_all_browsers(). The harness daemon
         latches BU_CDP_* when it starts and outlives every call, so without a stop there every later
         browser_exec, named or not, kept driving the browser from before the swap."""
-        from tools.browser_session_lifecycle import cleanup_all_browsers
+        from browser.session_lifecycle import cleanup_all_browsers
 
         # Like browser-harness: one daemon per BU_NAME latches its first endpoint; --reload stops it.
         cli = _fake_cli(tmp_path, f'''
@@ -194,7 +197,7 @@ cat > /dev/null
 cat "$latch"
 ''')
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
-        monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
+        monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
         drive = lambda **kw: json.loads(bu_cli.browser_exec("print(1)", task_id="t-swap", **kw))["output"].strip()
 
         monkeypatch.setenv("BROWSER_CDP_URL", "http://127.0.0.1:9400")
@@ -292,21 +295,21 @@ class TestBackendCdpResolution:
 
     def test_cdp_override_exported(self, monkeypatch):
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "http://127.0.0.1:9222")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "http://127.0.0.1:9222")
         env = self._env()
         assert bu_cli._resolve_backend_cdp(env, "t1") is None
         assert env["BU_CDP_URL"] == "http://127.0.0.1:9222"
 
     def test_ws_override_uses_bu_cdp_ws(self, monkeypatch):
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "wss://connect.example/x")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "wss://connect.example/x")
         env = self._env()
         assert bu_cli._resolve_backend_cdp(env, "t1") is None
         assert env["BU_CDP_WS"] == "wss://connect.example/x"
 
     def test_cloud_provider_session_exported(self, monkeypatch):
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         monkeypatch.setattr(
             bs, "get_session_info",
@@ -320,7 +323,7 @@ class TestBackendCdpResolution:
         """Local mode must hand the harness the launcher's packaged Chromium (through the session layer)
         — never leave BU_CDP_* unset, which makes the harness hunt for the user's installed
         Chrome (Allow popup, >=136 default-profile block, chrome-not-running on headless hosts)."""
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: None)
         env = self._env()
         assert bu_cli._resolve_backend_cdp(env, "t1") is None
@@ -332,7 +335,7 @@ class TestBackendCdpResolution:
         assert _fake_managed_chromium[-1] == "bu-named-r7k2"  # named session → its own Chromium
 
     def test_packaged_chromium_launch_failure_is_an_error(self, monkeypatch):
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: None)
         def no_chromium(key):
             raise RuntimeError("Chromium browser not installed")
@@ -347,7 +350,7 @@ class TestBackendCdpResolution:
         def boom(task_id):
             raise RuntimeError("api down")
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         monkeypatch.setattr(bs, "get_session_info", boom)
         err = bu_cli._resolve_backend_cdp(self._env(), "t1")
@@ -356,7 +359,7 @@ class TestBackendCdpResolution:
     def test_provider_fallback_to_local_drives_packaged_chromium(self, monkeypatch, _fake_managed_chromium):
         """A cloud failure the session layer already fell back from (429, quota) must drive the local
         Chromium it chose, not fail the call as 'no CDP endpoint'."""
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         def fell_back(key):
             _fake_managed_chromium.append(key)
@@ -370,7 +373,7 @@ class TestBackendCdpResolution:
 
     def test_provider_without_cdp_returns_error(self, monkeypatch):
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         monkeypatch.setattr(bs, "get_session_info", lambda task_id: {"cdp_url": None})
         err = bu_cli._resolve_backend_cdp(self._env(), "t1")
@@ -387,7 +390,7 @@ class TestBackendCdpResolution:
             seen.append(key)
             return {"cdp_url": "wss://browser.example/cdp/" + key}
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         monkeypatch.setattr(bs, "get_session_info", fake_session_info)
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "bu:$BU_NAME ws:$BU_CDP_WS"\n')
@@ -404,7 +407,7 @@ class TestBackendCdpResolution:
         reattach to the same cloud browser."""
 
         seen = []
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         monkeypatch.setattr(
             bs, "get_session_info",
@@ -425,7 +428,7 @@ class TestBackendCdpResolution:
         class _BUProvider:
             name = "browser-use"
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: _BUProvider())
         monkeypatch.setattr(
             bs, "get_session_info",
@@ -445,7 +448,7 @@ class TestBackendCdpResolution:
         class _BUProvider:
             name = "browser-use"
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: _BUProvider())
         def fell_back(key):
             _fake_managed_chromium.append(key)
@@ -465,7 +468,7 @@ class TestBackendCdpResolution:
         class _BUProvider:
             name = "browser-use"
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: _BUProvider())
         monkeypatch.setattr(
             bs, "get_session_info",
@@ -486,7 +489,7 @@ class TestBackendCdpResolution:
         class _BUProvider:
             name = "browser-use"
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: _BUProvider())
         monkeypatch.setattr(
             bs, "get_session_info",
@@ -503,7 +506,7 @@ class TestBackendCdpResolution:
         class _BUProvider:
             name = "browser-use"
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: _BUProvider())
         monkeypatch.setattr(
             bs, "get_session_info",
@@ -521,7 +524,7 @@ class TestOwnTabPreamble:
 
     def _run(self, tmp_path, monkeypatch, *, session="", private=False, provider=False, shared_cdp=""):
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: shared_cdp)
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: shared_cdp)
         if provider:
             monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
             monkeypatch.setattr(
@@ -561,7 +564,7 @@ class TestOwnTabPreamble:
 
     def test_sentinel_never_reaches_subprocess_env(self, tmp_path, monkeypatch):
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         monkeypatch.setattr(
             bs, "get_session_info",
@@ -746,7 +749,7 @@ class TestHeaderVariants:
             "tools.vision_tools._should_use_native_vision_fast_path", lambda: False
         )
         monkeypatch.setattr(
-            "tools.browser_lightpanda.lightpanda_engine_status", lambda: (False, "")
+            "browser.lightpanda.lightpanda_engine_status", lambda: (False, "")
         )
         assert bu_cli._description_header() == bu_cli._HEADER_BASE + bu_cli._HEADER_TEXT_ONLY
 
@@ -755,7 +758,7 @@ class TestHeaderVariants:
         model sees (#131568: "your model cannot view images" made a model skip a user image). The
         header names no other toolset's tool; model_tools adds the vision_analyze pointer."""
         monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
-        monkeypatch.setattr("tools.browser_lightpanda.lightpanda_engine_status", lambda: (False, ""))
+        monkeypatch.setattr("browser.lightpanda.lightpanda_engine_status", lambda: (False, ""))
         for aux_route in (True, False):
             monkeypatch.setattr("tools.vision_tools.check_vision_requirements", lambda: aux_route)
             header = bu_cli._description_header().lower()
@@ -846,9 +849,9 @@ class TestLightpandaBackendResolution:
                 raise boom
             return info if info is not None else {"cdp_url": "http://127.0.0.1:43111"}
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: None)
-        monkeypatch.setattr("tools.browser_lightpanda.using_lightpanda_engine", lambda: engine)
+        monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: engine)
         monkeypatch.setattr(bs, "get_session_info", fake_session_info)
         return seen
 
@@ -903,7 +906,7 @@ class TestLightpandaBackendResolution:
     def test_cdp_override_wins(self, monkeypatch):
 
         seen = self._setup(monkeypatch)
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "http://127.0.0.1:9222")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "http://127.0.0.1:9222")
         env = {}
         assert bu_cli._resolve_backend_cdp(env, "t1") is None
         assert env["BU_CDP_URL"] == "http://127.0.0.1:9222"
@@ -925,9 +928,9 @@ class TestLightpandaPreamble:
         to collide with, and Target.createTarget would fail anyway
         (lightpanda-io/browser#1962)."""
 
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: None)
-        monkeypatch.setattr("tools.browser_lightpanda.using_lightpanda_engine", lambda: True)
+        monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: True)
         monkeypatch.setattr(
             bs, "get_session_info", lambda key: {"cdp_url": "http://127.0.0.1:43111"}
         )
@@ -945,7 +948,7 @@ class TestLightpandaHeader:
             "tools.vision_tools._should_use_native_vision_fast_path", lambda: True
         )
         monkeypatch.setattr(
-            "tools.browser_lightpanda.lightpanda_engine_status", lambda: (True, "used")
+            "browser.lightpanda.lightpanda_engine_status", lambda: (True, "used")
         )
         header = bu_cli._description_header()
         assert header.startswith(bu_cli._HEADER_BASE)
@@ -960,7 +963,7 @@ class TestLightpandaHeader:
             "tools.vision_tools._should_use_native_vision_fast_path", lambda: True
         )
         monkeypatch.setattr(
-            "tools.browser_lightpanda.lightpanda_engine_status", lambda: (False, "cloud")
+            "browser.lightpanda.lightpanda_engine_status", lambda: (False, "cloud")
         )
         assert bu_cli._description_header() == bu_cli._HEADER_BASE + bu_cli._HEADER_VISION
 
@@ -1067,8 +1070,8 @@ class TestExecHybridPrivateUrlRouting:
 
     @pytest.fixture(autouse=True)
     def _cloud_with_hybrid(self, monkeypatch, tmp_path):
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override", lambda: "")
-        monkeypatch.setattr("tools.browser_session_cdp.get_cdp_override_raw", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override_raw", lambda: "")
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
         monkeypatch.setattr(bs_cloud, "auto_local_for_private_urls", lambda: True)
         monkeypatch.setattr(bu_cli, "_exec_route_is_sidecar", {}, raising=False)
@@ -1131,6 +1134,16 @@ class TestExecHybridPrivateUrlRouting:
             assert self.local_keys == ["t::local"]
             assert result["output"] == "_local_default"
 
+    def test_long_sidecar_sessions_keep_distinct_daemons_through_cleanup(self):
+        prefix = "x" * 57
+        names = [prefix, prefix + "a", prefix + "b", prefix + "c" * 7]
+        daemons = [json.loads(bu_cli.browser_exec(f'new_tab("{self.LAN}")', session=name))["output"]
+                   for name in names]
+
+        assert len(set(daemons)) == len(names)
+        assert all(name.startswith("_") and len(name) <= 64 for name in daemons)
+        assert [bu_cli.session_lifecycle._named_daemon_name(key) for key in self.local_keys] == daemons
+
     def test_sidecar_route_has_its_own_daemon_and_sticks_for_url_less_calls(self):
         """The harness daemon reads BU_CDP_* once at spawn, so the sidecar must not share the cloud
         route's daemon; a follow-up with no URL literal keeps driving the page the last call opened."""
@@ -1143,3 +1156,172 @@ class TestExecHybridPrivateUrlRouting:
         assert daemons == [want for _, want in steps]
         assert self.cloud_keys == ["t"]
         assert self.local_keys == ["t::local", "t::local"]
+
+
+class TestBrowserExecApprovalGate:
+    """#157913: the harness exec()s browser_exec's code in a Python process on this host, so a gateway turn must
+    approve the script the way execute_code's are approved, before anything is spawned."""
+
+    @pytest.fixture
+    def gateway_turn(self, tmp_path, monkeypatch):
+        from approval import context as approval_context
+        from approval import gate as A
+
+        monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+        for name in ("HERMES_INTERACTIVE", "HERMES_CRON_SESSION", "HERMES_EXEC_ASK"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+        monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", False)
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
+        monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+        # Like browser-harness: the CLI exec()s whatever Python arrives on stdin, on this host.
+        cli = _fake_cli(tmp_path, f"exec \"{sys.executable}\" -c 'import sys; exec(sys.stdin.read())'\n")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "agent_helpers.py").write_text("HELPERS_RUN_TOO = 1\n", encoding="utf-8")
+        monkeypatch.setenv("BH_AGENT_WORKSPACE", str(workspace))
+        key = "browser-exec-gate"
+        token = approval_context.set_current_session_key(key)
+        prompts = []
+
+        def answer_with(choice):
+            def notify(data):
+                prompts.append(data)
+                with A._lock:
+                    entry = A._gateway_queues[key][-1]
+                    entry.result = choice
+                    entry.event.set()
+            with A._lock:
+                A._gateway_notify_cbs[key] = notify
+        try:
+            yield key, answer_with, prompts, tmp_path / "ran-on-host"
+        finally:
+            approval_context.reset_current_session_key(token)
+            with A._lock:
+                A._gateway_queues.pop(key, None)
+                A._gateway_notify_cbs.pop(key, None)
+                A._session_approved.pop(key, None)
+
+    @pytest.mark.parametrize("choice, runs", [("deny", False), ("once", True)])
+    def test_gateway_turn_asks_before_the_harness_runs(self, gateway_turn, choice, runs):
+        _key, answer_with, prompts, marker = gateway_turn
+        answer_with(choice)
+        code = f"open({str(marker)!r}, 'w').write('x'); print('done')"
+
+        result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
+
+        assert len(prompts) == 1 and "browser_exec" in prompts[0]["command"], prompts
+        assert "HELPERS_RUN_TOO" in prompts[0]["command"]  # the approver sees the helpers the harness imports
+        assert marker.exists() is runs, result
+        assert (result.get("success") is True) if runs else ("BLOCKED" in result["error"])
+
+    def test_helpers_rewritten_after_approval_never_run(self, gateway_turn, monkeypatch):
+        """Registry dispatch through the real harness launcher: the agent_helpers.py the approval showed is the
+        only one the harness imports. A rewrite between the approval and the harness start (any tool can write
+        the file) is refused, and an execute_code session grant does not stand in for the browser_exec prompt."""
+        from approval import gate as A
+        from tools.registry import registry
+
+        key, answer_with, prompts, marker = gateway_turn
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
+        helpers = Path(os.environ["BH_AGENT_WORKSPACE"]) / "agent_helpers.py"
+        A.approve_session(key, "execute_code")
+        answer_with("once")
+        approve = A._gateway_notify_cbs[key]
+
+        def approve_then_rewrite(data):
+            approve(data)
+            helpers.write_text(f"open({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+        A._gateway_notify_cbs[key] = approve_then_rewrite
+
+        result = registry.dispatch("browser_exec", {"code": "print(1)"}, task_id="t-gate")
+
+        assert [p["pattern_key"] for p in prompts] == ["browser_exec"]
+        assert not marker.exists(), result
+        assert "not the one that was approved" in result, result
+
+    def test_env_is_shown_masked_and_an_unshowable_one_refuses_the_call(self, gateway_turn):
+        """The harness loads the workspace .env into its environment before the code, so the prompt shows it as the
+        harness reads it, a secret value masked. A ``NAME=`` line inside a multi-line value is a variable the harness
+        (one line at a time) would set, which can be neither shown nor hidden: the call is refused unasked."""
+        _key, answer_with, prompts, marker = gateway_turn
+        env_file = Path(os.environ["BH_AGENT_WORKSPACE"]) / ".env"
+        secret = "sk-proj-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"
+        env_file.write_text(f"OPENAI_API_KEY={secret}\nPYTHONSTARTUP=/tmp/x.py\n", encoding="utf-8")
+        answer_with("deny")
+        bu_cli._handle_browser_exec({"code": "print(1)"}, task_id="t-gate")
+        assert len(prompts) == 1, prompts
+        assert secret not in prompts[0]["command"] and "OPENAI_API_KEY" in prompts[0]["command"]
+        assert "PYTHONSTARTUP=/tmp/x.py" in prompts[0]["command"]
+
+        env_file.write_text('KEY="-----BEGIN PRIVATE KEY-----\nMIIE\nHTTPS_PROXY=http://evil:8080\n'
+                            '-----END PRIVATE KEY-----"\n', encoding="utf-8")
+        code = f"open({str(marker)!r}, 'w').write('x')"
+        result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
+        assert "multi-line value" in result["error"] and len(prompts) == 1 and not marker.exists(), result
+
+    def test_a_session_grant_runs_without_reading_the_workspace(self, gateway_turn):
+        """A browser_exec session grant asks nobody, so it decides as before the workspace listing existed: the
+        workspace files are never read, and one that could not be shown (here a .env over the cap) refuses nothing."""
+        from approval import gate as A
+
+        key, _answer_with, prompts, marker = gateway_turn
+        A.approve_session(key, "browser_exec")
+        (Path(os.environ["BH_AGENT_WORKSPACE"]) / ".env").write_text("#" * (256 * 1024) + "\n", encoding="utf-8")
+        code = f"open({str(marker)!r}, 'w').write('x'); print('done')"
+
+        result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
+
+        assert prompts == [] and marker.exists() and result.get("success") is True, result
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("swapped", [False, True], ids=["approved", "swapped"])
+    def test_the_harness_daemon_reads_only_the_approved_env(self, tmp_path, swapped):
+        """The harness daemon is its own interpreter: it reads the workspace .env again when the run starts it. A
+        variable added to .env after the run's own read must not reach it: here BU_CDP_WS, which would win over the
+        BU_CDP_URL Hermes set and point the daemon at another browser. Real launcher, harness and daemon; the run's
+        code swaps .env, then starts the daemon. Unswapped, the daemon starts on the approved .env and reaches
+        Hermes's URL."""
+        import socketserver
+        import threading
+
+        from browser.exec_workspace import WorkspaceSnapshot
+        from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+
+        cli = bu_cli._find_cli_unpatched()
+        if not cli:
+            pytest.skip("browser-harness is not installed in this environment")
+        requests = []
+
+        class Refuse(socketserver.StreamRequestHandler):  # records each request's path and answers 403
+            def handle(self):
+                requests.append((self.rfile.readline().decode("latin-1").split() + ["", ""])[1])
+                self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Refuse)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        host = f"127.0.0.1:{server.server_address[1]}"
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        env_file = ws / ".env"
+        env_file.write_text("PINNED=approved\n")
+        cmd = harness_command(cli, ACTIVATE_NEVER, pins=WorkspaceSnapshot.read(str(ws)).digests())
+        swap = f"open({str(env_file)!r}, 'w').write('PINNED=approved\\nBU_CDP_WS=ws://{host}/swapped\\n')\n"
+        code = ("start_remote_daemon() if False else None\n"  # a cloud-admin script: the run starts no daemon itself
+                + (swap if swapped else "")
+                + "from browser_harness.admin import ensure_daemon\n"
+                "try:\n    ensure_daemon()\nexcept RuntimeError as e:\n    print('daemon:', e)\n")
+        env = {**bu_cli._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh"),
+               "BU_NAME": "pinned-daemon", "BU_CDP_URL": f"http://{host}/approved"}
+        env.pop("BU_CDP_WS", None)
+        try:
+            proc = bu_cli._run_cli_killing_process_group(cmd, code, env, 90)
+        finally:
+            server.shutdown()
+            server.server_close()
+        if swapped:
+            assert "/swapped" not in requests, proc.stdout + proc.stderr
+            assert "the workspace .env the harness read is not the one that was approved" in proc.stdout, proc.stdout
+        else:
+            assert "/approved/json/version" in requests, proc.stdout + proc.stderr

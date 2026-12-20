@@ -49,6 +49,7 @@ class Submission:
     ref: SessionRef
     payload: JsonObject
     intent: Literal["queue", "steer", "redirect"]
+    interrupt_admission_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,13 @@ class AdmissionReceipt:
     outcome: str | None
     authority_epoch: int
     execution_generation: int | None
+
+
+@dataclass(frozen=True)
+class DetachedHoldWindow:
+    first_detected_at: float
+    check_deadline_at: float
+    remaining_s: float
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,7 @@ class PendingAdmission(AdmissionReceipt):
     automation: bool = False
     # ``hidden`` for model-facing text no client may show as a user bubble (``session_display``).
     display_kind: str | None = None
+    detached_hold: DetachedHoldWindow | None = None
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from pathlib import Path
 from persistence.conversation.messages import TranscriptView
 import contextlib
+import pytest
 from tests.fixtures.storage_read import conversation
 from unittest.mock import patch
 from tests.fixtures.storage_seed import seed_messages
@@ -787,6 +788,50 @@ def test_file_attach_workspace_storage_falls_back_for_non_local_workspace(monkey
         assert resp["result"]["attached"] is True
         assert resp["result"]["path"] == str(stored)
         assert stored.read_text(encoding="utf-8") == "hello"
+    finally:
+        server._sessions.pop("sid", None)
+
+
+@pytest.mark.parametrize("link", [".hermes", ".hermes/attachments"])
+def test_file_attach_workspace_storage_stays_inside_the_workspace(monkeypatch, tmp_path, link):
+    """A workspace whose ``.hermes`` or ``.hermes/attachments`` is a link leading out of it
+    (e.g. a checked-out repository) does not receive the store: the attachment falls back to
+    ``<profile home>/attachments`` and nothing is written at the link's target. A link that
+    stays inside the workspace keeps the workspace store."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("attachments:\n  storage: workspace\n", encoding="utf-8")
+    workspace = tmp_path / "work"
+    (workspace / ".hermes").mkdir(parents=True)
+    elsewhere, inside = tmp_path / "elsewhere", workspace / "kept"
+    elsewhere.mkdir()
+    inside.mkdir()
+    if link == ".hermes":
+        (workspace / ".hermes").rmdir()
+    fake_cli = types.ModuleType("cli")
+    fake_cli._detect_file_drop = lambda raw: None
+    fake_cli._split_path_input = lambda raw: (raw, "")
+    fake_cli._resolve_attachment_path = lambda raw: None
+    monkeypatch.setitem(sys.modules, "cli", fake_cli)
+
+    def attach() -> dict:
+        return server.handle_request({"id": "1", "method": "file.attach", "params": {
+            "session_id": "sid", "path": "/Users/alice/Downloads/report.txt", "name": "report.txt",
+            "data_url": "data:text/plain;base64,aGVsbG8="}})
+
+    server._sessions["sid"] = _session(cwd=str(workspace), profile_home=str(home))
+    try:
+        (workspace / link).symlink_to(elsewhere, target_is_directory=True)
+        resp = attach()
+        stored = home / "attachments" / "report.txt"
+        assert resp["result"]["path"] == str(stored)
+        assert stored.read_text(encoding="utf-8") == "hello"
+        assert list(elsewhere.iterdir()) == []
+
+        (workspace / link).unlink()
+        (workspace / link).symlink_to(inside, target_is_directory=True)
+        resp = attach()
+        assert resp["result"]["path"] == str(inside / ("attachments" if link == ".hermes" else "") / "report.txt")
     finally:
         server._sessions.pop("sid", None)
 

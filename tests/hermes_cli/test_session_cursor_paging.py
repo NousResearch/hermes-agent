@@ -427,3 +427,154 @@ def test_legacy_readonly_store_without_display_order_supports_before_cursor(tmp_
             assert p3["pagination"]["next_cursor"] is None
 
 
+def _damage_display_index(db, session_id: str) -> None:
+    """What an older build left: two rows whose display slots a settled held reply wiped."""
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET display_order = NULL, display_identity = NULL "
+        "WHERE session_id = ? AND content IN ('row-3', 'row-17')", (session_id,)))
+
+
+def _missing_slots(db, session_id: str) -> int:
+    with raw_holder(db)._read_ctx() as conn:
+        return conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = ? AND "
+                            "(display_order IS NULL OR display_identity IS NULL)", (session_id,)).fetchone()[0]
+
+
+def _drain_display_index_heals() -> None:
+    from hermes_cli.web_routers import sessions
+    from tests.waiting import wait_until
+    # nothing retained once the backfill ran
+    wait_until(lambda: not sessions._DISPLAY_INDEX_HEALS, timeout=30, what="display index repairs finished")
+
+
+def test_damaged_display_index_heals_after_first_read_then_pages_indexed(cursor_client, monkeypatch):
+    """Rows an older build left without display slots are read as before once, and backfilled behind that
+    read, so every later read pages the index instead of the whole-session legacy scan."""
+    from hermes_cli.web_routers import sessions
+    from persistence.sqlite.conversation._store import transcript_paging
+
+    db, client, _ = cursor_client
+    _append_messages(db, "cursor-sess", 30, prefix="row")
+    _damage_display_index(db, "cursor-sess")
+
+    url = "/api/sessions/cursor-sess/messages?limit=10&order=latest&include_compacted=true"
+    first = client.get(url).json()
+    assert [m["content"] for m in first["messages"]] == [f"row-{i}" for i in range(20, 30)]
+    _drain_display_index_heals()
+    assert _missing_slots(db, "cursor-sess") == 0
+
+    def _legacy_scan(*args, **kwargs):
+        raise AssertionError("whole-session legacy display scan")
+    monkeypatch.setattr(transcript_paging, "legacy_display_page_with_cursor", _legacy_scan)
+    older = client.get(f"{url}&before_cursor={first['pagination']['next_cursor']}").json()
+    assert [m["content"] for m in older["messages"]] == [f"row-{i}" for i in range(10, 20)]
+
+
+def test_damaged_display_index_read_never_borrows_or_fails_on_its_backfill(cursor_client, monkeypatch):
+    """The backfill writes only under a reservation it holds itself: another thread's maintenance
+    reservation in this process is not its ownership. A backfill that cannot run (the home held, the
+    lock file unreadable, no thread to run it on) leaves the read answering as before, never a failure."""
+    from gateway.runtime_ownership import exclusive_maintenance
+    from hermes_cli.web_routers import sessions
+
+    db, client, home = cursor_client
+    _append_messages(db, "cursor-sess", 30, prefix="row")
+    _damage_display_index(db, "cursor-sess")
+    url = "/api/sessions/cursor-sess/messages?limit=10&order=latest&include_compacted=true"
+
+    with exclusive_maintenance([home]):
+        held = client.get(url)
+        _drain_display_index_heals()
+        assert held.status_code == 200 and _missing_slots(db, "cursor-sess") == 2
+
+    # An unreadable lock file, raised where the reservation opens it (chmod 000 would not stop root).
+    from gateway import runtime_ownership
+
+    def unreadable_lock(path):
+        raise PermissionError(f"cannot open {path}")
+    with monkeypatch.context() as patched:
+        patched.setattr(runtime_ownership, "_open_lock", unreadable_lock)
+        unreadable = client.get(url)
+        _drain_display_index_heals()
+    assert unreadable.status_code == 200 and _missing_slots(db, "cursor-sess") == 2
+    assert [m["content"] for m in unreadable.json()["messages"]] == [f"row-{i}" for i in range(20, 30)]
+
+    # No thread: the real submit() queues the work, then its worker fails to start. That queued work
+    # must never run once a later submission does start a worker (it would write untracked).
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    healer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="display-index-heal")
+    monkeypatch.setattr(sessions, "_DISPLAY_INDEX_HEALER", healer)
+    start = threading.Thread.start
+
+    def no_thread(self):
+        if self.name.startswith("display-index-heal"):
+            raise RuntimeError("can't start new thread")
+        return start(self)
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    starved = client.get(url)
+    _drain_display_index_heals()
+    monkeypatch.setattr(threading.Thread, "start", start)
+    healer.submit(lambda: None).result(timeout=30)  # a worker now starts and drains the queue
+    healer.shutdown(wait=True)
+    assert starved.status_code == 200 and _missing_slots(db, "cursor-sess") == 2
+
+
+@pytest.mark.asyncio
+async def test_served_home_backfill_is_owner_work_that_retirement_waits_for(tmp_path, monkeypatch):
+    """When this process's gateway serves the home, the backfill runs as that owner's tracked work:
+    retiring the profile waits for it, so the store never closes (nor the reservation goes) under it."""
+    import threading
+
+    import httpx
+
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.run_runtime import initialize_gateway_runtime, unserve_profile_runtime
+    from gateway.runtime_ownership import process_ownership
+    from hermes_cli.web_routers.sessions import manage_router
+    from persistence_assembly import close_stores_under
+
+    root = tmp_path / ".hermes"
+    alpha = root / "profiles" / "alpha"
+    alpha.mkdir(parents=True)
+    (alpha / "config.yaml").write_text("{}")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    homes = (("default", root), ("alpha", alpha))
+    process_ownership.reserve([home for _, home in homes])
+    config = GatewayConfig()
+    config.multiplex_profiles, config._runtime_profile_homes = True, homes
+    runner = GatewayRunner(config)
+    try:
+        await initialize_gateway_runtime(runner)
+        store = runner.session_authorities.for_home(alpha).persistence
+        seed_session(store, "cursor-sess", "desktop")
+        _append_messages(store, "cursor-sess", 30, prefix="row")
+        _damage_display_index(store, "cursor-sess")
+        entered, release = threading.Event(), threading.Event()
+        ensure = type(store.messages).ensure_display_index
+
+        def paused(self, segment):
+            entered.set()
+            release.wait(10)
+            return ensure(self, segment)
+        monkeypatch.setattr(type(store.messages), "ensure_display_index", paused)
+        app = FastAPI()
+        app.include_router(manage_router)
+        app.state.gateway_runner = runner
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+            read = await client.get("/api/sessions/cursor-sess/messages?profile=alpha&limit=10&order=latest&include_compacted=true")
+        assert read.status_code == 200 and await asyncio.to_thread(entered.wait, 10)
+        retire = asyncio.ensure_future(unserve_profile_runtime(runner, alpha))
+        finished, _ = await asyncio.wait({retire}, timeout=0.5)
+        assert not finished  # the backfill in flight holds the retirement
+        release.set()
+        assert await asyncio.wait_for(retire, 30) is True
+        with open_persistence(profile_scope(home=alpha)) as reopened:
+            assert _missing_slots(reopened, "cursor-sess") == 0
+    finally:
+        release.set()
+        for _, home in homes:
+            close_stores_under(home)
+            process_ownership.release(home)

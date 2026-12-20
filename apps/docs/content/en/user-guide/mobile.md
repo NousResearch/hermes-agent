@@ -9,7 +9,7 @@ description: "What Hermes Mobile is (a remote control for a Hermes Cloud or self
 
 **Hermes Mobile is a remote control for a Hermes agent that runs somewhere else.** The app does not run an agent on your phone. It connects to a **Hermes gateway** (`hermes gateway`, Webapp listener on default port `9120`), either on a computer you run yourself or on a **Hermes Cloud** machine, and shares that gateway's sessions, memory, skills, and routines with the **Hermes Desktop** app, the browser Webapp, CLI, TUI, and your messaging channels.
 
-Installing Hermes Mobile next to Hermes Desktop does not connect the two: there is no automatic pairing, QR code, or pairing code between them. Signing in with your Nous account on the app's welcome screen shows your Hermes Cloud agents, not your own computer. To reach a computer you run yourself, you give the app that computer's HTTPS address (Steps 3–5 below).
+Installing Hermes Mobile next to Hermes Desktop does not connect the two: there is no automatic pairing, QR code, or pairing code between them. Signing in with your Nous account on the app's welcome screen shows your Hermes Cloud agents, not your own computer. For a self-hosted gateway, this guide shows how to connect over HTTPS. The app also supports an SSH tunnel to the gateway.
 
 ## Choose where your agent runs
 
@@ -17,7 +17,7 @@ Installing Hermes Mobile next to Hermes Desktop does not connect the two: there 
 |---|---|---|
 | Where the agent runs | A managed machine in [Nous Portal](https://portal.nousresearch.com/cloud) | A computer or server you run |
 | When the phone can reach it | Any time: the machine stays on | Only while that machine is on, awake, and running the gateway |
-| What you set up | Sign in with your Nous account in the app | Steps 1–5 below: background gateway, an HTTPS tunnel (Tailscale Serve or Cloudflare Tunnel), Web access, then **Connect to a Self-Hosted Server** in the app |
+| What you set up | Sign in with your Nous account in the app | For the HTTPS setup in Steps 1–5: background gateway, an HTTPS tunnel (Tailscale Serve or Cloudflare Tunnel), Web access, then **Connect to a Self-Hosted Server** in the app |
 | Cost | A Hermes Cloud plan or credits | No subscription needed (see the [FAQ](#do-i-need-a-subscription-to-use-hermes-mobile-with-a-self-hosted-hermes-agent)) |
 
 Already using Hermes Desktop? **Settings → Backup & Transfer → Transfer to Hermes Cloud** copies your agents to a Hermes Cloud machine, so they stay on and show up in the app.
@@ -34,9 +34,9 @@ Hermes Mobile cannot run the agent on the phone itself. Hermes can be installed 
 
 ### Hermes Mobile or a messaging channel?
 
-[Messaging channels](./messaging/index.md) such as Telegram, Discord, Slack, and WhatsApp talk to the same gateway and agent. They need no tunnel or VPN because the gateway connects out to the chat platform, but they still only answer while the gateway's machine is running. They cover chatting with your agent and answering approval prompts in the chat.
+[Messaging channels](./messaging/index.md) such as Telegram, Discord, Slack, and WhatsApp talk to the same gateway and agent. Telegram's default polling mode, Discord, Slack Socket Mode, and the WhatsApp linked-device bridge connect out, so they need no inbound tunnel or VPN. Telegram webhooks and the WhatsApp Business Cloud API need a public HTTPS endpoint for incoming messages. In either case the gateway must be running. They cover chatting with your agent and answering approval prompts in the chat.
 
-Hermes Mobile connects to the gateway directly, which is why a self-hosted setup needs an HTTPS address. In return you get a full app:
+Hermes Mobile connects to the gateway rather than a chat platform. In addition to chat, the app gives you:
 
 - Your agent's chats, routines, connections, and model providers on their own screens.
 - Several machines in one app: Hermes Cloud, your PC, your laptop.
@@ -255,4 +255,3 @@ No. Previews are end-to-end encrypted on your agent and decrypted only on your p
 - **Community support:** Join the [Nous Research Discord](https://discord.gg/NousResearch) for setup questions and general troubleshooting (do not share account or billing details in public channels).
 - **Account or billing support:** Email `support@nousresearch.com` from the email on your Nous account (or include the email shown in the bottom-left of [portal.nousresearch.com](https://portal.nousresearch.com)).
 - **Privacy requests:** Email `privacy@nousresearch.com`.
-

@@ -5295,6 +5295,7 @@ export const esOverrides = {
     zoneMenuLabel: title => `Opciones de zona para ${title}`,
     lastTabKeptTitle: 'La última pestaña permanece',
     resizePanes: 'Cambiar tamaño de los paneles',
+    closePane: 'Cerrar panel y conservar pestañas',
     lastTabKeptBody:
       'Esta zona necesita al menos una pestaña visible. Muestra otra pestaña primero, o colapsa toda la barra lateral.',
     toggleStripTab: title => `Alternar pestaña ${title}`,

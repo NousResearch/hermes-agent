@@ -3771,6 +3771,7 @@ export const jaOverrides = {
     hideStripTab: title => `${title} を隠す`,
     lastTabKeptTitle: '最後のタブは残ります',
     resizePanes: 'ペインのサイズを変更',
+    closePane: 'タブを残してペインを閉じる',
     lastTabKeptBody:
       'このゾーンには少なくとも 1 つの表示タブが必要です。先に別のタブを表示するか、サイドバー全体を折りたたんでください。',
     toggleStripTab: title => `${title} タブを切り替え`,

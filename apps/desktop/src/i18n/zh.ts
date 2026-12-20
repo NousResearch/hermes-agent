@@ -4708,6 +4708,7 @@ export const zhOverrides = {
     zoneMenuLabel: title => `${title} 的区域选项`,
     lastTabKeptTitle: '保留最后一个标签',
     resizePanes: '调整窗格大小',
+    closePane: '关闭窗格并保留标签页',
     lastTabKeptBody: '该区域至少需要一个可见标签。请先显示另一个标签，或折叠整个侧边栏。',
     toggleStripTab: title => `切换 ${title} 标签`,
     minimize: '最小化',

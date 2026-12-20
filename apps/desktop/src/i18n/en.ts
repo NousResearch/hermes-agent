@@ -4812,6 +4812,7 @@ export const en: Translations = {
     zoneMenuLabel: title => `Zone options for ${title}`,
     lastTabKeptTitle: 'Last tab stays',
     resizePanes: 'Resize panes',
+    closePane: 'Close pane and keep tabs',
     lastTabKeptBody: 'This zone needs at least one visible tab. Show another tab first, or collapse the whole sidebar.',
     toggleStripTab: title => `Toggle ${title} tab`,
     minimize: 'Minimize',

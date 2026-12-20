@@ -78,12 +78,9 @@ function usePageOverlayFocus(page: boolean) {
 interface OverlayViewProps {
   children: ReactNode
   onClose: () => void
-  /** Redesign page: a Back arrow at the card's top-start corner that leaves the page (`onClose`
-   *  returns to the route it was opened from). Escape does the same. */
-  back?: boolean
-  /** What the Back arrow does instead of `onClose` (Escape still closes): a detail page steps
-   *  back to its own home. */
-  onBack?: () => void
+  /** A detail page's Back arrow and Escape go to its parent. At the root (`null`) neither
+   *  dismisses the page. Other overlays omit this and still close on Escape. */
+  onBack?: (() => void) | null
   closeLabel?: string
   contentClassName?: string
   /** Chrome pinned to the card's top edge, horizontally centered and riding
@@ -137,7 +134,6 @@ function ClassicOverlayTitlebar({
 }
 
 function PortalOverlayChrome({
-  back = false,
   closeLabel,
   edgeBadge,
   hideClose = false,
@@ -145,11 +141,10 @@ function PortalOverlayChrome({
   onClose,
   titlebarActions
 }: {
-  back?: boolean
   closeLabel: string
   edgeBadge?: ReactNode
   hideClose?: boolean
-  onBack?: () => void
+  onBack?: (() => void) | null
   onClose: () => void
   titlebarActions?: ReactNode
 }) {
@@ -165,7 +160,7 @@ function PortalOverlayChrome({
       <div
         className={cn(
           'pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:start-[max(var(--portal-space-tight),var(--window-controls-right,0px))]',
-          !back && 'sm:hidden'
+          !onBack && 'sm:hidden'
         )}
         data-slot="overlay-chrome-start"
       >
@@ -181,13 +176,13 @@ function PortalOverlayChrome({
         >
           <TitlebarIcon name={sheetOpen ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
         </Button>
-        {back && (
+        {onBack && (
           <Tip label={t.common.back} placement="toolbar">
             <Button
               aria-label={t.common.back}
               className="portal-chrome-button"
               data-slot="overlay-back"
-              onClick={onBack ?? onClose}
+              onClick={onBack}
               size="icon-titlebar"
               type="button"
               variant="ghost"
@@ -228,7 +223,6 @@ function PortalOverlayChrome({
 }
 
 export function OverlayView({
-  back = false,
   children,
   onClose,
   closeLabel = translateNow('common.close'),
@@ -255,8 +249,7 @@ export function OverlayView({
     onClose()
   }
 
-  // Esc dismisses every full-viewport OverlayView-based overlay. Inside a split tile the user is
-  // working beside chat, so bare Escape must not dismiss the tile.
+  // A full-page overlay owns Escape even at its root. A split tile beside chat does not.
   useEffect(() => {
     if (inTile) {
       return
@@ -270,8 +263,11 @@ export function OverlayView({
       }
 
       event.preventDefault()
-      triggerHaptic('close')
-      onClose()
+      if (onBack !== null) {
+        triggerHaptic('close')
+        const dismiss = onBack ?? onClose
+        dismiss()
+      }
     }
 
     window.addEventListener('keydown', onKeyDown)
@@ -280,7 +276,7 @@ export function OverlayView({
       window.removeEventListener('keydown', onKeyDown)
       releaseLayer()
     }
-  }, [inTile, onClose])
+  }, [inTile, onBack, onClose])
 
   return (
     <div
@@ -374,7 +370,6 @@ export function OverlayView({
             control floats at the card's top-end corner, clear of the scrolling page. */}
         {page && !inTile && (
           <PortalOverlayChrome
-            back={back}
             closeLabel={closeLabel}
             edgeBadge={edgeBadge}
             hideClose={hideClose}

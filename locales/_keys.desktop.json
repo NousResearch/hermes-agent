@@ -7708,6 +7708,7 @@
     "webhooks.webhookUrl",
     "zones.closeAll",
     "zones.closeOthers",
+    "zones.closePane",
     "zones.closeRunningBody",
     "zones.closeRunningConfirm",
     "zones.closeRunningTitle",

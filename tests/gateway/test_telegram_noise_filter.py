@@ -311,6 +311,27 @@ def test_local_status_keeps_raw_provider_errors():
     assert _prepare_gateway_status_message("local", "warn", raw) == raw
 
 
+@pytest.mark.parametrize("platform", [*CHAT_PLATFORMS, Platform.DISCORD])
+def test_chat_gateways_recognize_usage_policy_rejection(platform):
+    raw = (
+        "API call failed after 3 retries: Invalid prompt: your prompt was flagged "
+        "as potentially violating our usage policy. request_id=req_abc"
+    )
+    reply = _sanitize_gateway_final_response(platform, raw)
+    assert "rejected this request" in reply.lower()
+    assert "req_abc" not in reply
+
+
+def test_usage_policy_text_does_not_reclassify_retryable_resolution_failure():
+    from gateway.run_turn_runner import _resolution_failure_reply
+    from hermes_cli.auth import AuthError
+
+    exc = AuthError("Potentially violating our usage policy", code="temporarily_unavailable")
+    reply, reason, retryable = _resolution_failure_reply(exc, Platform.DISCORD)
+    assert (reason, retryable) == ("overloaded", True)
+    assert "/retry" in reply
+
+
 def test_telegram_final_response_sanitizes_raw_provider_errors():
     """Final Telegram replies should not expose raw provider/security details."""
     raw = (

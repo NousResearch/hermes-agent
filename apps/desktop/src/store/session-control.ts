@@ -105,6 +105,7 @@ export type SessionControlAction =
 export type SessionControlActionArgs = { index: number } | { text: string; expected_title?: string }
 
 export interface SessionControlDispatch {
+  goalResume?: string
   display: string | null
   message: string | null
   notice: string | null
@@ -846,7 +847,9 @@ export async function runSessionControlAction(
       applyParsedSnapshot(sessionId, snapshot)
     }
 
-    return dispatch
+    return isRecord(response) && typeof response.goal_resume === 'string'
+      ? { ...dispatch, goalResume: response.goal_resume }
+      : dispatch
   } catch (error) {
     if (isMethodNotFound(error)) {
       const transitioned = eventVersion === currentEventVersion(sessionId) ? markUnsupported(sessionId, token) : false

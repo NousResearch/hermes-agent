@@ -6,6 +6,7 @@ parses subcommands and mutates goal state. It never changes conversation history
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import hashlib
 import logging
 import re
 from typing import Callable
@@ -22,6 +23,24 @@ class GoalCommandResult:
     kickoff: bool = False
     clear_pending: str | None = None
     error: bool = False
+
+
+def resume_token(state, prompt: str) -> str:
+    """Bind a Desktop resume to its round and the exact generated suffix after any file refs."""
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    return f"{state.created_at}:{state.resumed_at}:{len(prompt)}:{digest}"
+
+
+def refresh_resume(mgr, text: str, token: str) -> str:
+    """Resolve only an unmodified resume, never a pasted prompt or a different round."""
+    fields = token.split(":")
+    if not mgr.state or len(fields) != 4 or not re.fullmatch(r"[1-9][0-9]{0,8}", fields[2]):
+        return text
+    size = int(fields[2])
+    if resume_token(mgr.state, text[-size:]) != token:
+        return text
+    prompt = mgr.next_continuation_prompt()
+    return text[:-size] + prompt if prompt else text
 
 
 def _english(key, default, **values):

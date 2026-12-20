@@ -456,6 +456,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     mockRunSessionControlAction.mockResolvedValue({
       display: '/goal resume',
+      goalResume: 'resume-token',
       message: 'Continue toward goal: verify tests',
       notice: null,
       output: null,
@@ -470,7 +471,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     await waitFor(() => {
       expect(getQueuedPrompts('stored-1')).toMatchObject([
-        { displayText: '/goal resume', text: 'Continue toward goal: verify tests' }
+        { displayText: '/goal resume', text: 'Continue toward goal: verify tests', goalResume: 'resume-token' }
       ])
     })
     expect(onSubmit).not.toHaveBeenCalled()

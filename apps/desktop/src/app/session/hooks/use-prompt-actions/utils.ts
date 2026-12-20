@@ -893,6 +893,8 @@ export interface SubmitTextOptions {
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Per-turn client surface the gateway turns into a model-bound note. The
    *  HUD sets `hud` from its own store; a GPT-Live delegation passes
    *  `voice-live` (spoken transcript in, speakable prose out). */

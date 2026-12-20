@@ -4,6 +4,7 @@ Only the execution copy changes. Each receipt retains its input, fingerprint and
 until the store claims the exact prefix together. Independent executions (commands, hosted tasks,
 API requests, etc.) and changes of sender or reply destination are FIFO boundaries.
 """
+import asyncio
 from copy import deepcopy
 
 from gateway import session_queue_hold
@@ -174,10 +175,33 @@ async def unknown_group(store, ref, admission_id, generation):
     return [r for r in members if r.owner_epoch == requested.owner_epoch]
 
 
+def _refresh_resumes(authority, store, ref, rows):
+    """Rebuild only the execution copy, before combining it with unrelated viewer input."""
+    from pathlib import Path
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_ancillary import physical_target
+    from hermes_cli.goal_command import refresh_resume
+    from hermes_cli.goals import GoalManager
+
+    with _profile_runtime_scope(Path(authority.profile_id), hydrate_secrets=False):
+        mgr = GoalManager(store.lineage.tip(physical_target(authority, ref)))
+        for row in rows:
+            payload = row['payload']
+            token = payload.get('cli_turn_v1', {}).pop('goal_resume', None)
+            if token:
+                payload['text'] = refresh_resume(mgr, payload['text'], token)
+                if 'api_text' in payload['cli_turn_v1']:
+                    payload['cli_turn_v1']['api_text'] = refresh_resume(mgr, payload['cli_turn_v1']['api_text'], token)
+    return compile_claim(rows[0], rows if len(rows) > 1 else [])
+
+
 async def claim_ready(authority, store, ref, live, prepared, batch):
     """Claim precisely the validated snapshot, or ask the pump to retry."""
     from gateway.session_authority import admission_row
     from gateway.session_runtime_workers import tracked_write
+    resumes = prepared and any(r['payload'].get('cli_turn_v1', {}).get('goal_resume') for r in batch or [prepared])
+    if resumes:
+        prepared = await asyncio.to_thread(_refresh_resumes, authority, store, ref, deepcopy(batch or [prepared]))
     live.rescan = False  # a _schedule from here on may not be visible to this claim's read
     # The row these checks validated, never whichever is first when the write runs: a
     # cancellation commits from a worker thread and can advance the FIFO at any point.
@@ -199,6 +223,8 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
                 authority._publish_pending(ref)
                 return 'held'
         row = admission_row(claimed) if claimed else claimed
+        if row and resumes and not batch:
+            row['payload'] = prepared['payload']
         if row and batch:
             row.update(payload=prepared['payload'], batch_ids=followers, goal_reply=prepared['goal_reply'],
                        batch_rows=[admission_row(member) for member in claimed.batch],

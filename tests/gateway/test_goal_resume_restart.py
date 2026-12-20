@@ -168,6 +168,51 @@ def _resume_event() -> MessageEvent:
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('button', [True, False])
+async def test_resume_uses_edited_objective_at_claim_without_rewriting_user_text(tmp_path, monkeypatch, button):
+    from types import SimpleNamespace
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import close_stores_under
+    from tests.gateway.test_local_source_labels import _authority, _create
+
+    owner, store = await _authority(tmp_path, monkeypatch)
+    conn = AuthorityConnection(owner, SimpleNamespace(write=lambda frame: None), {'user_id': 'owner'})
+    try:
+        sid = await _create(conn, owner, store, 'cli', 'chat')
+        ref = SessionRef(owner.profile_id, sid)
+
+        async def call(method, **params):
+            reply = await conn.dispatch({'id': 1, 'method': method, 'params': {'session_id': sid, **params}})
+            assert 'result' in reply, reply
+            return reply['result']
+
+        await call('slash.exec', command='goal original')
+        await call('session.control', action='goal.pause')
+        await call('prompt.submit', submission_id='first', text='busy')
+        running, _ = await owner._claim_next(ref, owner.sessions[sid])
+        if button:
+            reply = await call('session.control', action='goal.resume')
+            dispatch = {**reply['dispatch'], 'goal_resume': reply.get('goal_resume')}
+        else:
+            dispatch = await call('slash.exec', command='goal resume')
+        original = dispatch['message']
+        if not button:
+            await call('prompt.submit', submission_id='human', text=original)
+        await call('prompt.submit', submission_id='resume', text='@file:notes\n\n' + original,
+                   goal_resume=dispatch['goal_resume'], **({'display_kind': 'hidden'} if button else {}))
+        await call('session.control', action='goal.edit', args={'expected_title': 'original', 'text': 'updated'})
+        owner.persistence.admissions.settle(epoch=owner.epoch, admission_id=running['admission_id'],
+                                            generation=running['generation'], outcome='completed', result=None)
+        row, _ = await owner._claim_next(ref, owner.sessions[sid])
+        prefix = '' if button else original + '\n\n'
+        assert row['payload']['text'] == prefix + '@file:notes\n\n' + original.replace('Goal: original', 'Goal: updated')
+    finally:
+        await conn.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
+
+
 class TestGatewayResumeRestartsWork:
     @pytest.mark.asyncio
     async def test_resume_after_budget_exhaustion_enqueues_continuation(

@@ -1,7 +1,7 @@
 name: translate
 title: Select & Translate
 repo: https://github.com/pwwang/hermes-translate
-sha: 1b5d08cd0ea104d33fb4bba4143a7bfb35ad1761
+sha: 79f232c88d32f85bcebc3c77f9bf3ff39d116420
 description: >-
   Translate selected text in Hermes Desktop: a small "Translate" button appears beside the selection
   (a chat.overlay toolbar), or use the "Translate selection" / "Translate clipboard text" palette

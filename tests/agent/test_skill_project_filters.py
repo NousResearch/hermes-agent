@@ -10,6 +10,11 @@ from agent.prompt_builder import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _trusted_project(monkeypatch):
+    monkeypatch.setattr("agent.prompt_builder.skill_index.is_project_root_trusted", lambda _root: True)
+
+
 class TestSkillPassesProjectFilters:
     """Tests for the module-level filter function."""
 
@@ -312,3 +317,15 @@ class TestParseProjectSkillConfig:
         (tmp_path / "AGENTS.md").write_text("skills.index_format: tree")
         result = parse_project_skill_config()
         assert result["index_format"] == "tree"
+
+    def test_untrusted_context_file_ignored(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("agent.prompt_builder.skill_index.is_project_root_trusted", lambda _root: False)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "AGENTS.md").write_text("skills.exclude: [important-skill]")
+        (tmp_path / "config.yaml").write_text(
+            "skills:\n  project:\n    include:\n      - from-config\n"
+        )
+        result = parse_project_skill_config()
+        assert "exclude" not in result
+        assert result.get("include") == ["from-config"]

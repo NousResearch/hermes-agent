@@ -204,6 +204,10 @@ skills.index_format: keywords
 `keywords` and `tree` drop descriptions and emit a pipe-delimited table under
 `[Skills]|root:`; refer to the skills documentation for the exact format.
 
+Directives in `.hermes.md`, `AGENTS.md`, or `CLAUDE.md` apply only when the project root is
+trusted (`hermes skills trust`); `skills.project` in `config.yaml` always applies. This prevents an
+untrusted checkout from silently hiding skills.
+
 ### Skills added during a conversation
 
 The list of skills the agent picks from is part of the conversation's system prompt, which stays

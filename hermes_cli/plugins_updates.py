@@ -29,6 +29,7 @@ from hermes_cli.plugins_provenance import (
     Provenance,
     ProvenanceClass,
     plugins_provenance,
+    subdirectory_repository,
 )
 
 _FETCH_TIMEOUT = 10.0
@@ -253,7 +254,8 @@ def check_provenanced(
         result.reason = "no recorded source"
         return result
     try:
-        head = ls_remote(source)
+        # A subdirectory install records ``<repo>#<subdir>``; the fragment is not part of a Git URL.
+        head = ls_remote(subdirectory_repository(source) or source)
     except Exception as exc:
         result.reason = f"ls-remote failed: {exc}"
         return result

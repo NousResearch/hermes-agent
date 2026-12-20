@@ -10,6 +10,10 @@ from a manual copy (settled 2026-09-03, plugin-auto-update plan):
   git only  = self-cloned      — adoptable; origin URL carried ready
   row only  = provenance drift — flagged with a reinstall remedy
 
+A subdirectory install (source ``<repo>#<subdir>``) ships only the
+subdirectory, so it never has a ``.git``: its row alone is a git install,
+and ``plugins update`` re-installs it from the recorded source.
+
 Pure functions over (plugins_dir, sidecar rows) — no globals, no
 network, fully testable. The sidecar remains the single authority for
 what *hermes* installed; this module only reads it.
@@ -104,6 +108,21 @@ def _git_origin_url(plugin_dir: Path) -> Optional[str]:
     return None
 
 
+def subdirectory_repository(source: object) -> Optional[str]:
+    """The repository a subdirectory install's recorded *source* re-clones, or None when the source
+    names no subdirectory. Parsed exactly as the installer and the update re-clone parse it; a
+    filesystem path is a plain repository, never ``owner/repo/subdir`` shorthand."""
+    if not isinstance(source, str) or not source or Path(source).is_absolute():
+        return None
+    from hermes_cli.plugins_cmd import _resolve_git_url
+
+    try:
+        git_url, subdir = _resolve_git_url(source)
+    except ValueError:
+        return None
+    return git_url if subdir else None
+
+
 def plugins_provenance(plugins_dir: Path) -> list[Provenance]:
     """Classify every plugin dir under plugins_dir per the 2x2."""
     rows = read_sidecar_rows(plugins_dir)
@@ -121,7 +140,7 @@ def plugins_provenance(plugins_dir: Path) -> list[Provenance]:
         row = rows.get(plugin_dir.name)
         row = row if isinstance(row, dict) else None
 
-        if row and has_git:
+        if row and (has_git or subdirectory_repository(row.get("source"))):
             klass = ProvenanceClass.GIT
         elif row and not has_git:
             klass = ProvenanceClass.DRIFT

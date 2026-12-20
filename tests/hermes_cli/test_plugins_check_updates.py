@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from tests.pm._fixtures import client, isolated_python
 
 from hermes_cli.plugins_provenance import Provenance, ProvenanceClass
 from hermes_cli.plugins_updates import (
@@ -361,6 +362,95 @@ def test_ls_remote_fallback(tmp_path):
     r = check_provenanced(prov, fetch=_no, ls_remote=ls)
     assert calls == ["https://example/o/r"]
     assert r.update_available is True  # b != a
+
+
+def test_ls_remote_of_a_subdirectory_install_probes_the_repository(tmp_path):
+    """The recorded source of a subdirectory install is ``<repo>#<subdir>``; the fragment is not
+    part of any Git URL, so the probe must ask the repository the update would re-clone."""
+    plug = tmp_path / "plug"
+    plug.mkdir()
+    prov = _git_prov(source="https://example/o/r#plugins/x")
+    prov.path = plug
+    calls = []
+
+    def ls(source):
+        calls.append(source)
+        return "b" * 40
+
+    r = check_provenanced(prov, fetch=_no, ls_remote=ls)
+    assert calls == ["https://example/o/r"]
+    assert r.update_available is True
+
+
+def _subdir_source_repo(repo: Path):
+    """A real repo holding the plugin at ``plugins/x``; returns commit()."""
+    git = _git_exe()
+    env = {**_git_env(), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    (repo / "plugins" / "x").mkdir(parents=True)
+    (repo / "plugins" / "x" / "plugin.yaml").write_text(
+        "name: x\nmanifest_version: 1\ndescription: subdir plugin\n", encoding="utf-8")
+    (repo / "plugins" / "x" / "__init__.py").write_text("MARK = 1\n", encoding="utf-8")
+
+    def commit(message):
+        subprocess.run([git, "add", "-A"], cwd=repo, check=True, capture_output=True, env=env)
+        subprocess.run([git, "commit", "-qm", message], cwd=repo, check=True, capture_output=True, env=env)
+
+    subprocess.run([git, "init", "-q", "-b", "main"], cwd=repo, check=True, capture_output=True, env=env)
+    commit("one")
+    return commit
+
+
+@pytest.mark.usefixtures("client")  # publish through an isolated PM home
+def test_subdirectory_install_update_lifecycle(tmp_path, monkeypatch):
+    """check-updates, ``plugins update`` with no name and the unattended tick all plan from
+    ``run_checks``: a subdirectory install must read current, then available after a new commit,
+    then current again once the update re-installed it. Real install, real ls-remote, no network."""
+    from hermes_cli import plugins_cmd as pc
+    from hermes_cli.plugins_cmd_update import _pull_plugin_update
+    from hermes_cli.plugins_cmd_update_all import plan_update_all
+
+    monkeypatch.setattr("hermes_cli.plugins_cmd._resolve_git_executable", _git_exe)
+    repo = tmp_path / "repo"
+    commit = _subdir_source_repo(repo)
+    plugins = tmp_path / "home" / "plugins"
+    monkeypatch.setenv("HERMES_HOME", str(plugins.parent))
+    target, _manifest, _name = pc._install_plugin_core(f"file://{repo}#plugins/x", force=False)
+    assert not (target / ".git").exists()
+
+    def row():
+        [result] = run_checks(plugins, fetch=_no, include_pip=False)
+        return result
+
+    current = row()
+    assert (current.klass, current.update_available) == ("git", False)
+
+    (repo / "plugins" / "x" / "__init__.py").write_text("MARK = 2\n", encoding="utf-8")
+    commit("two")
+    available = row()
+    assert (available.klass, available.update_available) == ("git", True)
+    assert available.latest != available.current
+    assert [r.name for r in plan_update_all([available]).movable] == ["x"]
+
+    assert "Already up to date" not in _pull_plugin_update(target, lambda rec: "pinned", lambda: "not git")
+    assert "MARK = 2" in (target / "__init__.py").read_text(encoding="utf-8")
+    applied = row()
+    assert (applied.klass, applied.update_available) == ("git", False)
+    assert applied.current == available.latest
+
+
+def test_install_without_git_or_subdirectory_still_reports_drift(tmp_path):
+    """Only a subdirectory source explains a missing ``.git``; a whole-repo install that lost it is
+    still provenance drift with the reinstall remedy, and nothing probes its remote."""
+    plugins = tmp_path / "plugins"
+    (plugins / "plug").mkdir(parents=True)
+    (plugins / ".install-metadata.json").write_text(
+        json.dumps({"plug": {"pinned": False, "revision": "a" * 40, "source": "https://example/o/r"}}),
+        encoding="utf-8",
+    )
+    [result] = run_checks(plugins, fetch=_no, ls_remote=_no, include_pip=False)
+    assert (result.klass, result.update_available) == ("drift", None)
+    assert "reinstall" in result.reason
 
 
 # ── the real git ls-remote, against a local bare repo ───────────────

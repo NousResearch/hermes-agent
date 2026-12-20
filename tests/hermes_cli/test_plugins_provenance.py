@@ -78,6 +78,31 @@ def test_drift_row_without_git(tmp_path):
     assert prov[0].row["source"] == "https://example/g/r"
 
 
+def test_local_path_source_without_git_is_drift_not_shorthand(tmp_path):
+    """A filesystem path is not ``owner/repo/subdir`` shorthand, however many segments it has."""
+    source = str(tmp_path / "repos" / "r")
+    _write_sidecar(tmp_path, {"ghost": {"pinned": False, "revision": "b" * 40, "source": source}})
+    _manual_dir(tmp_path / "plugins" / "ghost")
+    assert plugins_provenance(tmp_path / "plugins")[0].klass is ProvenanceClass.DRIFT
+
+
+@pytest.mark.parametrize("source", [
+    "https://example/o/r#plugins/x",
+    "file:///srv/repos/r#plugins/x",
+    "https://github.com/o/r/tree/main/plugins/x",
+    "https://example/o/r.git/plugins/x",
+    "o/r/plugins/x",
+    "o/r#plugins/x",
+])
+def test_subdirectory_install_without_git_is_a_git_install(tmp_path, source):
+    """A subdirectory install ships only the subdirectory, so it never has a ``.git``; the recorded
+    source and revision are its provenance, and ``plugins update`` re-installs from that source."""
+    _write_sidecar(tmp_path, {"x": {"pinned": False, "revision": "c" * 40, "source": source}})
+    _manual_dir(tmp_path / "plugins" / "x")
+    prov = plugins_provenance(tmp_path / "plugins")
+    assert prov[0].klass is ProvenanceClass.GIT
+
+
 def test_missing_sidecar_is_all_manual_or_selfcloned(tmp_path):
     # no sidecar at all: everything classifies from the dir alone
     _fake_git_dir(tmp_path / "plugins" / "cloned")

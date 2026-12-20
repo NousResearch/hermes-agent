@@ -36,6 +36,10 @@ LOCAL_SUFFIX = "::local"
 # browser_exec's ``local=true`` real-profile route under a cloud backend: its own key, so the cloud route's key
 # never resolves to the user's profile (and vice versa).
 REAL_PROFILE_SUFFIX = "::rp"
+# The ``provider`` recorded for a session this host built itself (no provider named one) and for one served by
+# a ``/browser connect`` endpoint; a provider-created record carries its own NAME instead.
+LOCAL_PROVIDER = "local"
+CDP_OVERRIDE_PROVIDER = "cdp"
 
 # Inactivity timeout: config.yaml is authoritative; BROWSER_INACTIVITY_TIMEOUT stays a legacy env fallback.
 DEFAULT_SESSION_INACTIVITY_TIMEOUT = int(DEFAULT_CONFIG.get("browser", {}).get("inactivity_timeout", 120))
@@ -136,10 +140,13 @@ def ensure_screen_for_headed_chromium() -> None:
 
 # ── Session records ──────────────────────────────────────────────────────────────────────────────────
 
-def _session_record(prefix: str, cdp_url: Optional[str], features: dict[str, Any]) -> dict[str, Any]:
-    """Fresh session dict with a random ``<prefix>_<hex10>`` session name (log / Lightpanda identity)."""
+def _session_record(prefix: str, cdp_url: Optional[str], features: dict[str, Any],
+                    provider: str = LOCAL_PROVIDER) -> dict[str, Any]:
+    """Fresh session dict with a random ``<prefix>_<hex10>`` session name (log / Lightpanda identity).
+    ``provider`` names the backend that served it — the record's own fact, read back by
+    ``session_provider()`` so a caller can select a route by NAME instead of by URL text."""
     return {"session_name": f"{prefix}_{uuid.uuid4().hex[:10]}", "bb_session_id": None,
-            "cdp_url": cdp_url, "features": features}
+            "cdp_url": cdp_url, "features": features, "provider": provider}
 
 
 def is_local_sidecar_key(session_key: str) -> bool:
@@ -168,6 +175,28 @@ def session_for_task(task_id: Optional[str]) -> dict[str, Any]:
             return _active_sessions[task]
         return next((info for key, info in _active_sessions.items()
                      if owner_task_id(key) == task and not is_local_sidecar_key(key)), {})
+
+
+def session_provider(cache_key: Optional[str] = None) -> str:
+    """The backend that served the ACTIVE session under ``cache_key``: the ``provider`` NAME its record
+    carries — ``"local"`` for a browser this host launched, ``"cdp"`` for a ``/browser connect``
+    endpoint, a provider's own name for a session it created — or ``""`` when there is no session yet
+    or the record does not say.
+
+    A reader, never a resolver: it answers from the session record alone, so a caller can decide
+    which transport should serve a call WITHOUT creating a session or dialling anything. The answer
+    is a NAME, never URL text: a provider's session publishes a real ``cdp_url`` too (a host may
+    serve a browser it did not start), so no scheme distinguishes the two.
+    """
+    key = cache_key or "default"
+    with _cleanup_lock:
+        info = dict(_active_sessions.get(key) or {})
+    recorded = str(info.get("provider") or "").strip().lower()
+    if recorded:
+        return recorded
+    # A record that carries no provider only speaks when it is a LOCAL one: ``features.local`` is its
+    # own fact that this host launched the browser.
+    return LOCAL_PROVIDER if (info.get("features") or {}).get("local") else ""
 
 
 # ── Session creation ─────────────────────────────────────────────────────────────────────────────────
@@ -276,6 +305,10 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
                                f"fallback also failed ({local_error})") from e
         return {**local, "fallback_from_cloud": True, "fallback_reason": str(e), "fallback_provider": provider_name}
     session_info = dict(session_info)
+    # Which backend served this session, as the record's own fact: a plugin that serves the browser
+    # from another host (an out-of-host executor, say) can then be selected by NAME instead of by
+    # reading URL text. Unset for a provider that does not name itself.
+    session_info.setdefault("provider", str(getattr(provider, "name", "") or ""))
     if session_info.get("cdp_url"):
         session_info["cdp_url"] = resolve_cdp_override(str(session_info["cdp_url"]))
     return session_info
@@ -288,7 +321,7 @@ def _create_session_for_key(cache_key: str, force_local: bool) -> dict[str, Any]
     override = get_cdp_override()
     if override and not force_local:
         logger.info("Created CDP browser session for %s", cache_key)
-        return _session_record("cdp", override, {"cdp_override": True})
+        return _session_record("cdp", override, {"cdp_override": True}, provider=CDP_OVERRIDE_PROVIDER)
     if force_local:
         return _create_local_session(cache_key, allow_real_profile=False)
     provider = get_cloud_provider()

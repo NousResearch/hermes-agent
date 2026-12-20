@@ -840,7 +840,9 @@ def _dir_file_count(path: str) -> int:
     deadline = time.monotonic() + _DIR_COUNT_TIMEOUT_S
     file_patterns = tuple(p for p in DEFAULT_EXCLUDES if not p.endswith("/"))
     directory_patterns = tuple(p[:-1] for p in DEFAULT_EXCLUDES if p.endswith("/"))
-    pending = [str(_normalize_path(path))]
+    pending: list[str] = []
+    with suppress(OSError):
+        pending.append(str(_normalize_path(path)))
     count = 0
     while pending:
         if time.monotonic() >= deadline:
@@ -863,13 +865,15 @@ def _dir_file_count(path: str) -> int:
                 count += 1
                 if count > _MAX_FILES:
                     return count
-    return _MAX_FILES + 1 if time.monotonic() >= deadline else count
+    return count
 
 
-def _large_dir_key(abs_dir: str) -> _LargeDirKey | None:
+def _large_dir_key(abs_dir: str) -> Optional[_LargeDirKey]:
     try:
         st = os.stat(abs_dir)
     except OSError:
+        return None
+    if not st.st_dev or not st.st_ino:
         return None
     return abs_dir, st.st_dev, st.st_ino, _MAX_FILES
 
@@ -888,7 +892,7 @@ def _is_too_large_cached(abs_dir: str) -> bool:
     return False
 
 
-def _cache_too_large(abs_dir: str, *, key: _LargeDirKey | None = None) -> None:
+def _cache_too_large(abs_dir: str, *, key: Optional[_LargeDirKey] = None) -> None:
     # Use the pre-scan identity when available in case the path was replaced mid-scan.
     if key is None:
         key = _large_dir_key(abs_dir)
@@ -899,6 +903,13 @@ def _cache_too_large(abs_dir: str, *, key: _LargeDirKey | None = None) -> None:
         _LARGE_DIR_CACHE.move_to_end(key)
         if len(_LARGE_DIR_CACHE) > _LARGE_DIR_CACHE_MAX:
             _LARGE_DIR_CACHE.popitem(last=False)
+
+
+def _invalidate_too_large_cache(abs_dir: str) -> None:
+    with _LARGE_DIR_CACHE_LOCK:
+        for key in list(_LARGE_DIR_CACHE):
+            if key[0] == abs_dir:
+                del _LARGE_DIR_CACHE[key]
 
 
 def _dir_is_too_large(abs_dir: str) -> bool:
@@ -1115,14 +1126,15 @@ class CheckpointManager:
             return False
 
         self._checkpointed_dirs.add(abs_dir)
-        if _is_too_large_cached(abs_dir):
-            return False
 
         try:
+            if _dir_is_too_large(abs_dir):
+                return False
+
             from agent.checkpoints.pruning import store_lock
 
             with store_lock(_resolve_checkpoint_base()):
-                return self._take(abs_dir, reason)
+                return self._take(abs_dir, reason, check_size=False)
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e, exc_info=True)
             return False
@@ -1545,6 +1557,7 @@ class CheckpointManager:
             return {"success": False, "error": f"Restore failed: {err}",
                     "debug": err or None}
 
+        _invalidate_too_large_cache(abs_dir)
         ok2, reason_out, _ = _run_git(
             ["log", "--format=%s", "-1", commit_hash], store, abs_dir,
         )

@@ -4,14 +4,17 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import time
 from contextlib import contextmanager
 import pytest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import agent.checkpoints.manager as cm
+import agent.checkpoints.pruning as pruning
 from agent.checkpoints.manager import (
     CheckpointManager,
     _init_store,
@@ -33,6 +36,15 @@ from hermes_constants import get_hermes_home
 # =========================================================================
 # Fixtures
 # =========================================================================
+
+@pytest.fixture(autouse=True)
+def clear_large_dir_cache():
+    with cm._LARGE_DIR_CACHE_LOCK:
+        cm._LARGE_DIR_CACHE.clear()
+    yield
+    with cm._LARGE_DIR_CACHE_LOCK:
+        cm._LARGE_DIR_CACHE.clear()
+
 
 @pytest.fixture()
 def work_dir(tmp_path):
@@ -815,6 +827,87 @@ class TestDirFileCount:
 
 
 class TestLargeDirGuardAndRefusalCache:
+    def test_oversized_directory_skips_store_lock(
+        self, mgr, work_dir, checkpoint_base, monkeypatch,
+    ):
+        monkeypatch.setattr(cm, "_MAX_FILES", 1)
+        with (
+            mock.patch.object(cm, "_dir_file_count", wraps=_dir_file_count) as count,
+            mock.patch.object(pruning, "store_lock", wraps=pruning.store_lock) as lock,
+        ):
+            assert mgr.ensure_checkpoint(str(work_dir)) is False
+        count.assert_called_once_with(str(work_dir.resolve()))
+        lock.assert_not_called()
+        assert not (checkpoint_base.parent / ".checkpoints.lock").exists()
+
+    def test_allowed_directory_is_scanned_once(self, mgr, work_dir):
+        with mock.patch.object(cm, "_dir_file_count", wraps=_dir_file_count) as count:
+            assert mgr.ensure_checkpoint(str(work_dir)) is True
+        count.assert_called_once_with(str(work_dir.resolve()))
+
+    @pytest.mark.parametrize("field", [stat.ST_DEV, stat.ST_INO], ids=["zero-dev", "zero-ino"])
+    def test_missing_directory_identity_prevents_caching(self, mgr, work_dir, monkeypatch, field):
+        monkeypatch.setattr(cm, "_MAX_FILES", 1)
+        path = str(work_dir.resolve())
+        real_stat = os.stat
+
+        def stat_without_id(target, *args, **kwargs):
+            result = real_stat(target, *args, **kwargs)
+            if target != path:
+                return result
+            fields = list(result)
+            fields[field] = 0
+            return os.stat_result(fields)
+
+        monkeypatch.setattr(os, "stat", stat_without_id)
+        assert cm._large_dir_key(path) is None
+        assert mgr.ensure_checkpoint(path) is False
+        assert not cm._LARGE_DIR_CACHE
+
+        (work_dir / "README.md").unlink()
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(path) is True
+
+    def test_safe_restore_clears_cached_refusal(self, mgr, work_dir, monkeypatch):
+        monkeypatch.setattr(cm, "_MAX_FILES", 2)
+        path = str(work_dir.resolve())
+        assert mgr.ensure_checkpoint(path) is True
+        checkpoint = mgr.list_checkpoints(path)[0]["hash"]
+
+        created = work_dir / "agent.txt"
+        created.write_text("agent file\n")
+        mgr.record_agent_write(str(created))
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(path) is False
+        assert cm._is_too_large_cached(path)
+
+        assert mgr.restore(path, checkpoint, safe=True)["success"]
+        assert not created.exists()
+        assert not cm._is_too_large_cached(path)
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('changed')\n")
+        assert mgr.ensure_checkpoint(path) is True
+
+    def test_dir_file_count_handles_normalization_error(self, work_dir):
+        with mock.patch.object(cm, "_normalize_path", side_effect=OSError("unavailable")):
+            assert _dir_file_count(str(work_dir)) == 0
+
+    def test_dir_file_count_keeps_completed_count_at_deadline(self, work_dir, monkeypatch):
+        now = 0.0
+        scandir = os.scandir
+
+        @contextmanager
+        def finish_at_deadline(path):
+            nonlocal now
+            with scandir(path) as entries:
+                yield entries
+            now = cm._DIR_COUNT_TIMEOUT_S
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cm.os, "scandir", finish_at_deadline)
+            patch.setattr(cm.time, "monotonic", lambda: now)
+            assert _dir_file_count(str(work_dir)) == 2
+
     def test_dir_file_count_stops_at_deadline(self, work_dir, monkeypatch):
         for idx in range(10):
             (work_dir / f"module-{idx}.py").touch()

@@ -208,8 +208,8 @@ def resolve_gateway_skill_view(name: str, file_path: Optional[str] = None) -> Op
         if status in (401, 403):
             return _fail(f"Access to gateway skill '{guide.name}' was refused.")
         if status in (404, 410) and file_path is not None:
-            return _fail(f"File '{file_path}' not found in skill '{guide.name}'.",
-                         hint=f"Call skill_view('{guide.name}') to list its linked files.")
+            return _fail(f"File '{file_path}' not found in skill '{guide.name}' (or the guide is no longer available).",
+                         hint=f"Call skill_view('{guide.name}') to check availability and list its linked files.")
         if status in (404, 410):
             return _fail(f"Gateway skill '{guide.name}' is no longer available.")
         if status != 200:

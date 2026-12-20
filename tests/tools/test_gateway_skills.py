@@ -148,7 +148,17 @@ def test_skill_view_fetches_the_current_guide_and_its_files(gateway):
 
     server.guides[(guide_path, "")] = 401
     assert "refused" in json.loads(skill_view("gateway:hosted-artifacts"))["error"]
+    assert "gateway:hosted-artifacts" in {row["name"] for row in json.loads(skills_list())["skills"]}
+    assert "Invalid file path" in json.loads(skill_view("gateway:hosted-artifacts", file_path="../secret.md"))["error"]
+    server.guides[(guide_path, "references/gone.md")] = 410
+    gone = json.loads(skill_view("gateway:hosted-artifacts", file_path="references/gone.md"))
+    assert gone["success"] is False and "no longer available" in gone["error"]
+    (gateway.home / "config.yaml").write_text("skills:\n  disabled: [gateway:hosted-artifacts]\n")
+    assert "gateway:hosted-artifacts" not in {row["name"] for row in json.loads(skills_list())["skills"]}
+    (gateway.home / "config.yaml").write_text("tools:\n  connectors:\n    enabled: false\n")
+    assert "gateway:hosted-artifacts" not in {row["name"] for row in json.loads(skills_list())["skills"]}
+    assert "not found" in json.loads(skill_view("gateway:hosted-artifacts"))["error"]
     (gateway.home / "config.yaml").write_text("tools:\n  connectors:\n    disabled_connectors: [artifacts]\n")
     assert "disabled" in json.loads(skill_view("gateway:hosted-artifacts"))["error"]
     assert "gateway:hosted-artifacts" not in {row["name"] for row in json.loads(skills_list())["skills"]}
-    assert len(server.requests) == 4
+    assert len(server.requests) == 5

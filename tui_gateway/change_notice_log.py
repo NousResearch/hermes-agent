@@ -84,6 +84,7 @@ def _read_session_window(
     tracked_ids: Collection[str],
     since_revision: int | None = None,
     *,
+    baseline_complete: bool = False,
     busy_timeout_s: float = 0.05,
     max_rows: int = MAX_TRACKED_ROWS,
 ) -> SessionChangeWindow | None:
@@ -96,7 +97,8 @@ def _read_session_window(
         with open_persistence_reader(db_path, patience_s=busy_timeout_s, record_init_error=False) as store:
             return store.maintenance.session_change_window(
                 max_rows=max_rows, named_ids=tracked_ids, since_revision=since_revision,
-                max_outside=MAX_DELTA_SESSION_IDS, busy_timeout_s=busy_timeout_s,
+                max_outside=MAX_DELTA_SESSION_IDS, baseline_complete=baseline_complete,
+                busy_timeout_s=busy_timeout_s,
             )
     # ConfigBackendUnavailable is a SystemExit: the reader loads the profile's config, and a backend that
     # cannot serve it must read as unknown here, not end the shared watcher thread.
@@ -192,10 +194,18 @@ def diff_profile_sessions(
     Profiles over ``MAX_TRACKED_ROWS`` diff their most recently active rows plus every row the change
     journal names since the baseline's revision; when the journal cannot cover that span, the store
     crosses the window size, or too many rows left the window, this falls back to a full refresh.
+    A store that fits the window and keeps its change journal reads only the rows it names for the span
+    when the baseline already holds every row, instead of fingerprinting the whole table on every move.
     """
     before_fps = before.fingerprints if before is not None else None
+    # Only a baseline that covers the whole store (not the recent slice of an over-window store) lets the
+    # store answer with the journal's rows alone.
+    baseline_complete = before_fps is not None and before is not None and not before.truncated
     window = (
-        _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
+        _read_session_window(
+            after.db_path, before_fps or (), before.revision if before is not None else None,
+            baseline_complete=baseline_complete,
+        )
         if after is not None else None
     )
     if after is not None:
@@ -217,12 +227,22 @@ def diff_profile_sessions(
         ))
         or window.overflow != before.truncated  # crossing the window size: the old baseline cannot vouch for it
     ):
+        if after is not None and window is not None and window.partial:
+            after.fingerprints = None  # a journal-only read cannot seed a baseline: let the next diff read the store
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
     assert before_fps is not None
+    if window.partial:
+        # ``rows`` is exactly the sessions the journal named since the baseline; every other row still
+        # stands as the baseline recorded it.
+        touched = window.touched or frozenset()
+        after.fingerprints = {sid: fp for sid, fp in before_fps.items() if sid not in touched} | window.rows
     current = {**window.outside, **window.rows}
     changed_ids = sorted(sid for sid, fp in current.items() if before_fps.get(sid) != fp)
-    deleted_ids = sorted({sid for sid in (*before_fps, *(window.touched or ())) if sid not in current})
+    # A partial window names only the rows the journal touched, so only those can have left; a full window
+    # holds every baseline row, so any baseline id missing from it is gone.
+    candidates = (window.touched or ()) if window.partial else (*before_fps, *(window.touched or ()))
+    deleted_ids = sorted({sid for sid in candidates if sid not in current})
 
     if not changed_ids and not deleted_ids:
         # Revision moved and reverted within the floor window; nothing visible differs.

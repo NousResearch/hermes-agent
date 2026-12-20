@@ -677,7 +677,7 @@ class InMemoryMaintenance:
     def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
         return None  # no list revision kept: callers use session_projection_digest
 
-    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, baseline_complete: bool = False, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
         if max_rows < 0 or max_outside < 0:
             raise ValueError("max_rows and max_outside must be non-negative")
         # No list revision or change journal is kept, so ``revision`` and ``touched`` stay None.

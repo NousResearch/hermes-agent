@@ -109,6 +109,25 @@ def test_the_journal_names_old_rows_since_a_revision_when_kept(backend, scope_a)
     assert _window(store, max_rows=1, since_revision=after.revision + 5).touched is None
 
 
+def test_a_complete_baseline_reads_only_the_journaled_rows_when_the_store_fits(backend, scope_a):
+    store = backend.open(scope_a)
+    _seed(store, ["a", "b", "c"])
+    before = _window(store, baseline_complete=True)
+    if before.revision is None:  # a store that keeps no change journal cannot answer with its rows alone
+        assert before.partial is False
+        return
+    store.sessions.set_title(SessionId("b"), "renamed")
+    window = _window(store, since_revision=before.revision, baseline_complete=True)
+    # CONTRACT: the journal names the only row that moved, and that is all a complete baseline reads.
+    assert window.partial is True and window.touched == frozenset({"b"})
+    assert sorted(window.rows) == ["b"] and window.outside == {} and window.overflow is False
+    # CONTRACT: without a complete baseline the same span still fingerprints the whole store.
+    full = _window(store, since_revision=before.revision)
+    assert full.partial is False and sorted(full.rows) == ["a", "b", "c"]
+    # CONTRACT: a span the journal cannot prove is not a partial answer.
+    assert _window(store, since_revision=window.revision + 5, baseline_complete=True).partial is False
+
+
 def test_negative_bounds_are_refused(backend, scope_a):
     store = backend.open(scope_a)
     _seed(store, ["a", "b"])

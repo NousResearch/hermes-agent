@@ -57,11 +57,14 @@ function gatewayRetry(ssh: SshGatewayExec, profile: string, now = Date.now) {
   return {
     check(attach = false) {
       const retry = retryWindows.get(key)
-      if (retry && now() < retry.until) {
+      const remaining = retry ? retry.until - now() : 0
+      if (retry && remaining > 0) {
+        // The renderer translates this line after IPC. Keep the original reason and hint intact.
+        const pause = `Retry paused for ${Math.ceil(remaining / 1000)} s.\n`
         if (attach && retry.kind === 'line-channel-timeout') {
-          throw attachError(`Gateway ticket channel: ${retry.message}`, 'gateway-attach-retry')
+          throw attachError(`${pause}Gateway ticket channel: ${retry.message}`, 'gateway-attach-retry')
         }
-        throw Object.assign(new Error(retry.message), { kind: retry.kind })
+        throw Object.assign(new Error(pause + retry.message), { kind: retry.kind })
       }
       admitted = retry
     },

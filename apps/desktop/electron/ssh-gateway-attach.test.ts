@@ -354,7 +354,7 @@ describe('connectSshGateway', () => {
       // The abandoned child can still flush a valid hello during shutdown.
       stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: ENDPOINT })}\n`)
       const retry = { ...ssh }
-      await expect(connectSshGateway(deps(retry, { profile: 'Default' }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry', message: expect.stringMatching(/Gateway ticket channel: .*no hello/) })
+      await expect(connectSshGateway(deps(retry, { profile: 'Default' }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry', message: expect.stringMatching(/^Retry paused for [45] s\.\nGateway ticket channel: .*no hello/) })
       expect(ssh.execs).toHaveLength(0)
       await expect(tickets.mint('native-http')).rejects.toThrow(/no hello/)
       expect(ssh.openLines).toHaveBeenCalledTimes(1)
@@ -386,7 +386,13 @@ describe('connectSshGateway', () => {
       const ssh = Object.assign(fakeSsh(command => command.includes('--probe') ? PROBE : attachReply({ state: 'starting', reason_code: 'deadline' }, 5)), { host: 'slow-attach' })
       const connect = () => expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
       await Promise.all([connect(), connect()])
-      await connect()
+      await expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toMatchObject({
+        kind: 'gateway-attach-retry',
+        message: expect.stringMatching(/^Retry paused for [45] s\.\n.*deadline/)
+      })
+      time = 3_999
+      await expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toThrow(/^Retry paused for 1 s\./)
+      time = 0
       expect(ssh.execs).toHaveLength(4)
       // Concurrent failures count once. Each window expires by its cap, not before 80% of it.
       for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) {

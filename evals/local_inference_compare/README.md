@@ -56,7 +56,11 @@ trailer after the answer has finished: a `{"choices": [], "usage": {...}}` (or
 - **Loopback only.** Every `base_url` must be `127.0.0.1`, `::1` or `localhost`,
   so the harness cannot reach a paid or remote API. Requests ignore environment
   proxies and refuse every HTTP redirect.
-- Use distinct server endpoints. First-request comparisons also require distinct
+- Truncated (`length`) and filtered (`content_filter`) responses are failures,
+  even when the partial output contains the expected keyword.
+- Use distinct server endpoints, not aliases for the same listener. Without PID
+  evidence aliases may go undetected, but no winner can be declared.
+  First-request comparisons also require distinct
   processes when PID evidence is supplied. Each run has a unique ID; passing a
   result file twice, including under another name, is rejected.
 - **Results are validated, then merged only when matched.** `report` checks

@@ -370,7 +370,7 @@ def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
 
 
 @pytest.mark.parametrize("mutate, reason", [
-    (lambda r: r.__setitem__("schema", 8), "schema"),
+    (lambda r: r.__setitem__("schema", 9), "schema"),
     (lambda r: r.pop("manifest"), "metadata"),
     (lambda r: r["matched"].pop("hardware"), "matched"),
     (lambda r: r["matched"].pop("model"), "matched"),
@@ -671,6 +671,13 @@ def test_invalid_stream_fields_cannot_complete_an_answer(bad):
     answer = {"choices": [{"delta": {"content": "Paris"}}]}
     with pytest.raises(ValueError, match="malformed"):
         harness._read_stream(_stream(answer, {"choices": [bad]}), time.perf_counter())
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+def test_partial_keyword_answer_is_not_evidence(reason):
+    partial = {"choices": [{"delta": {"content": "Paris"}, "finish_reason": reason}]}
+    with pytest.raises(harness.IncompleteStream, match=reason):
+        harness._read_stream(_stream(partial), time.perf_counter())
 
 
 def test_finished_answer_cannot_be_extended():

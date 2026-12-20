@@ -49,7 +49,7 @@ import psutil
 
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -390,7 +390,9 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
         if finished or not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
             raise ValueError(f"malformed stream chunk: {data[:200]}")
         reason = choices[0].get("finish_reason")
-        if reason not in (None, "stop", "tool_calls", "function_call", "length", "content_filter"):
+        if reason in ("length", "content_filter"):
+            raise IncompleteStream(f"incomplete answer: {reason}")
+        if reason not in (None, "stop", "tool_calls", "function_call"):
             raise ValueError("malformed finish reason")
         delta = choices[0].get("delta", {})
         if not isinstance(delta, dict):

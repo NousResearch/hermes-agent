@@ -737,6 +737,7 @@ mod tests {
         let mut secrets = SecretScope::in_memory();
         secrets.set("DEFERRED_TEST_SECRET", TEST_SECRET).unwrap();
         ToolContext {
+            call_id: None,
             workspace_root: root.to_path_buf(),
             path_policy: PathPolicy::new(root).unwrap(),
             approval: approval_engine(mode),

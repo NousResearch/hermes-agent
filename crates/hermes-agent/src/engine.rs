@@ -2854,10 +2854,26 @@ impl AIAgent {
     ) -> HermesResult<ToolResult> {
         let policy = self.tools.policy_name(&call.name);
         let is_mcp_tool = self.is_mcp_tool_name(&call.name);
+        let prepared = if let Some(tool) = self.tools.get(&call.name) {
+            let context = self.build_tool_context(
+                session_id,
+                call,
+                delegation_depth,
+                max_delegation_depth,
+                cancel,
+            )?;
+            tool.prepare_approval(&call.arguments, &context)?
+        } else {
+            None
+        };
         let requires_per_call_approval = is_mcp_tool
             || tool_name_requires_per_call_approval(&call.name)
-            || is_browser_evaluate_call(call);
-        if !requires_per_call_approval && self.tool_is_session_approved(session_id, &call.name) {
+            || is_browser_evaluate_call(call)
+            || is_browser_exec_call(&call.name);
+        if prepared.is_none()
+            && !requires_per_call_approval
+            && self.tool_is_session_approved(session_id, &call.name)
+        {
             return self
                 .run_registered_tool(
                     session_id,
@@ -2871,6 +2887,14 @@ impl AIAgent {
         }
 
         let decision = self.evaluate_tool_for_session(session_id, call);
+        let decision = match (decision, prepared.is_some()) {
+            (ApprovalDecision::Allow, true) => ApprovalDecision::RequireApproval {
+                reason: "explicit one-shot human approval is required for the prepared invocation"
+                    .to_owned(),
+                risk: RiskLevel::Critical,
+            },
+            (decision, _) => decision,
+        };
 
         match decision {
             ApprovalDecision::Allow => {
@@ -2889,35 +2913,20 @@ impl AIAgent {
                 call.name
             ))),
             ApprovalDecision::RequireApproval { reason, risk } => {
-                // The operator approves the resolved policy name so an upstream
-                // alias like `skills_list` is presented as `skills`.
-                let request = ApprovalRequest::new(
-                    session_id.clone(),
-                    policy.to_owned(),
-                    call.arguments.clone(),
-                    reason.clone(),
-                    risk,
-                );
-                let preview_limit = if is_mcp_tool { 1024 } else { 240 };
-                let summary = self.redacted_preview(&call.arguments.to_string(), preview_limit);
-                self.emit_for_session(
+                let request = self.emit_approval_request(
                     session_id,
-                    AgentEvent::ApprovalRequested {
-                        call_id: call.id.clone(),
-                        tool: policy.to_owned(),
-                        command_preview: summary,
-                        risk: match request.risk {
-                            RiskLevel::Low => "low",
-                            RiskLevel::Medium => "medium",
-                            RiskLevel::High => "high",
-                            RiskLevel::Critical => "critical",
-                        }
-                        .to_owned(),
-                        reason: request.reason.clone(),
-                    },
+                    policy,
+                    call,
+                    &reason,
+                    risk,
+                    is_mcp_tool,
+                    prepared.as_ref(),
                 );
                 match self.approval_handler.request_approval(request).await {
                     Ok(ApprovalChoice::ApproveOnce) => {
+                        if let Some(prepared) = prepared.as_ref() {
+                            prepared.grant.issue()?;
+                        }
                         self.run_registered_tool(
                             session_id,
                             call,
@@ -2929,36 +2938,15 @@ impl AIAgent {
                         .await
                     }
                     Ok(ApprovalChoice::ApproveSession) => {
-                        let downgrade_to_oneshot = is_mcp_tool
-                            || is_browser_evaluate_call(call)
-                            || is_commandless_terminal_call(call)
-                            || matches!(
-                                policy,
-                                "code_execution"
-                                    | "cronjob"
-                                    | "memory"
-                                    | "skills"
-                                    | "delegate_task"
-                                    | "process_manage"
-                                    | TOOL_CALL_NAME
-                            );
-                        if downgrade_to_oneshot {
-                            tracing::info!(
-                                tool = %call.name,
-                                "downgraded session approval to one-shot; per-call approval is enforced"
-                            );
-                        } else if call.name == "terminal" {
-                            if let Some(pattern) = approval_pattern_for_call(call)
-                                && let Err(error) =
-                                    self.approve_pattern_for_session(session_id, pattern)
-                            {
-                                tracing::warn!(
-                                    %error,
-                                    "failed to persist per-session approval pattern"
-                                );
-                            }
-                        } else if !tool_name_requires_per_call_approval(&call.name) {
-                            self.approve_tool_for_session(session_id, &call.name);
+                        self.record_session_approval(
+                            session_id,
+                            policy,
+                            call,
+                            is_mcp_tool,
+                            prepared.is_some(),
+                        );
+                        if let Some(prepared) = prepared.as_ref() {
+                            prepared.grant.issue()?;
                         }
                         self.run_registered_tool(
                             session_id,
@@ -2983,6 +2971,98 @@ impl AIAgent {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_approval_request(
+        &self,
+        session_id: &SessionId,
+        policy: &str,
+        call: &ToolCall,
+        reason: &str,
+        risk: RiskLevel,
+        is_mcp_tool: bool,
+        prepared: Option<&hermes_tools::PreparedApproval>,
+    ) -> ApprovalRequest {
+        // The operator approves the resolved policy name so an upstream
+        // alias like `skills_list` is presented as `skills`.
+        let summary_fields = prepared.map_or_else(serde_json::Map::new, |prepared| {
+            prepared.summary_fields.clone()
+        });
+        let request = ApprovalRequest::new(
+            session_id.clone(),
+            policy.to_owned(),
+            call.arguments.clone(),
+            reason.to_owned(),
+            risk,
+        )
+        .with_metadata(summary_fields.clone());
+        let preview_value = if summary_fields.is_empty() {
+            call.arguments.clone()
+        } else {
+            serde_json::json!({
+                "arguments": call.arguments,
+                "approval": summary_fields,
+            })
+        };
+        let preview_limit = if is_mcp_tool { 1024 } else { 240 };
+        let summary = self.redacted_preview(&preview_value.to_string(), preview_limit);
+        self.emit_for_session(
+            session_id,
+            AgentEvent::ApprovalRequested {
+                call_id: call.id.clone(),
+                tool: policy.to_owned(),
+                command_preview: summary,
+                risk: match request.risk {
+                    RiskLevel::Low => "low",
+                    RiskLevel::Medium => "medium",
+                    RiskLevel::High => "high",
+                    RiskLevel::Critical => "critical",
+                }
+                .to_owned(),
+                reason: request.reason.clone(),
+            },
+        );
+        request
+    }
+
+    fn record_session_approval(
+        &self,
+        session_id: &SessionId,
+        policy: &str,
+        call: &ToolCall,
+        is_mcp_tool: bool,
+        has_prepared: bool,
+    ) {
+        let downgrade_to_oneshot = has_prepared
+            || is_mcp_tool
+            || is_browser_evaluate_call(call)
+            || is_browser_exec_call(&call.name)
+            || is_commandless_terminal_call(call)
+            || matches!(
+                policy,
+                "code_execution"
+                    | "cronjob"
+                    | "memory"
+                    | "skills"
+                    | "delegate_task"
+                    | "process_manage"
+                    | TOOL_CALL_NAME
+            );
+        if downgrade_to_oneshot {
+            tracing::info!(
+                tool = %call.name,
+                "downgraded session approval to one-shot; per-call approval is enforced"
+            );
+        } else if call.name == "terminal" {
+            if let Some(pattern) = approval_pattern_for_call(call)
+                && let Err(error) = self.approve_pattern_for_session(session_id, pattern)
+            {
+                tracing::warn!(%error, "failed to persist per-session approval pattern");
+            }
+        } else if !tool_name_requires_per_call_approval(&call.name) {
+            self.approve_tool_for_session(session_id, &call.name);
+        }
+    }
+
     /// Execute a tool with a fresh `Yolo` registry guard: the agent-level
     /// approval engine is the sole interactive gate, while configured deny
     /// patterns still fail closed inside the registry.
@@ -2995,6 +3075,48 @@ impl AIAgent {
         cancel: &watch::Receiver<bool>,
         checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
+        let context = self.build_tool_context(
+            session_id,
+            call,
+            delegation_depth,
+            max_delegation_depth,
+            cancel,
+        )?;
+        self.maybe_capture_checkpoint(session_id, call, checkpoint_state)
+            .await;
+        Self::ensure_not_cancelled(cancel)?;
+        let mut cancel = cancel.clone();
+        let execution = self
+            .tools
+            .execute(&call.name, call.arguments.clone(), &context);
+        tokio::pin!(execution);
+        loop {
+            if *cancel.borrow() {
+                return Err(Self::cancelled_error());
+            }
+            tokio::select! {
+                biased;
+                changed = cancel.changed() => {
+                    if *cancel.borrow() {
+                        return Err(Self::cancelled_error());
+                    }
+                    if changed.is_err() {
+                        return execution.await;
+                    }
+                }
+                result = &mut execution => return result,
+            }
+        }
+    }
+
+    fn build_tool_context(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        cancel: &watch::Receiver<bool>,
+    ) -> HermesResult<ToolContext> {
         let approval = self.yolo_approval.clone();
         let path_policy = PathPolicy::new(&self.config.workspace_root)?;
         let subagent_runner = if delegation_depth < max_delegation_depth {
@@ -3033,7 +3155,7 @@ impl AIAgent {
         } else {
             None
         };
-        let context = ToolContext {
+        Ok(ToolContext {
             workspace_root: self.config.workspace_root.clone(),
             hermes_home: self.config.home.clone(),
             path_policy,
@@ -3043,17 +3165,12 @@ impl AIAgent {
             terminal: Arc::clone(&self.terminal),
             bg_processes: Arc::clone(&self.bg_processes),
             session_id: session_id.clone(),
+            call_id: Some(call.id.clone()),
             secrets: Arc::clone(&self.secrets),
             delegation_depth,
             max_delegation_depth,
             subagent_runner,
-        };
-        self.maybe_capture_checkpoint(session_id, call, checkpoint_state)
-            .await;
-        Self::ensure_not_cancelled(cancel)?;
-        self.tools
-            .execute(&call.name, call.arguments.clone(), &context)
-            .await
+        })
     }
 
     /// Capture at most one best-effort checkpoint before an approved mutation.
@@ -3245,6 +3362,7 @@ fn is_mutating_tool(name: &str) -> bool {
             | "terminal"
             | "process_manage"
             | "code_execution"
+            | "browser_exec"
             | "skills"
             | "speak"
             | "image_generation"
@@ -3278,6 +3396,10 @@ fn is_browser_evaluate_call(call: &ToolCall) -> bool {
             .get("action")
             .and_then(|value| value.as_str())
             .is_some_and(|action| action.trim().eq_ignore_ascii_case("evaluate"))
+}
+
+fn is_browser_exec_call(tool_name: &str) -> bool {
+    tool_name.eq_ignore_ascii_case("browser_exec")
 }
 
 fn is_commandless_terminal_call(call: &ToolCall) -> bool {
@@ -3547,10 +3669,12 @@ mod tests {
     use hermes_tools::deferred::TOOL_CALL_NAME;
     use hermes_tools::registry::ToolRegistry;
     use hermes_tools::state_tools::DelegateTaskTool;
-    use hermes_tools::trait_def::{Tool, ToolContext, ToolResult};
+    use hermes_tools::trait_def::{
+        ApprovalGrantHandle, PreparedApproval, Tool, ToolContext, ToolResult,
+    };
     use tempfile::tempdir;
     use time::OffsetDateTime;
-    use tokio::sync::watch;
+    use tokio::sync::{Notify, watch};
 
     use super::{
         AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalDecision, ApprovalHandler,
@@ -3782,6 +3906,104 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(ToolResult::ok("ok"))
         }
+    }
+
+    struct DropSignal(Arc<AtomicUsize>);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct BlockingTool {
+        started: Arc<Notify>,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for BlockingTool {
+        fn name(&self) -> &str {
+            "blocking-test-tool"
+        }
+
+        fn description(&self) -> &str {
+            "Remain in flight until cancelled."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "additionalProperties": false})
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            let _dropped = DropSignal(Arc::clone(&self.dropped));
+            self.started.notify_one();
+            std::future::pending::<HermesResult<ToolResult>>().await
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_registered_tool_drops_its_in_flight_future() {
+        let started = Arc::new(Notify::new());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(BlockingTool {
+            started: Arc::clone(&started),
+            dropped: Arc::clone(&dropped),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (agent, _directory) = agent_with_tools(config, registry, Vec::new());
+        let session = agent.new_session("tool cancellation", "test").unwrap();
+        let (cancel_sender, cancel_receiver) = watch::channel(false);
+        let running_agent = agent.clone();
+        let session_id = session.id.clone();
+        let task = tokio::spawn(async move {
+            let call = ToolCall {
+                id: "blocking-call".to_owned(),
+                name: "blocking-test-tool".to_owned(),
+                arguments: serde_json::json!({}),
+            };
+            let mut attempted = false;
+            let mut checkpoint = None;
+            let mut checkpoint_state = super::TurnCheckpointState {
+                turn: 1,
+                attempted: &mut attempted,
+                checkpoint: &mut checkpoint,
+            };
+            running_agent
+                .run_registered_tool(
+                    &session_id,
+                    &call,
+                    0,
+                    2,
+                    &cancel_receiver,
+                    &mut checkpoint_state,
+                )
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        cancel_sender.send(true).unwrap();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -4730,6 +4952,83 @@ mod tests {
         }
     }
 
+    struct RecordingApproval {
+        issued: Arc<AtomicUsize>,
+        revoked: Arc<AtomicUsize>,
+    }
+
+    impl ApprovalGrantHandle for RecordingApproval {
+        fn issue(&self) -> HermesResult<()> {
+            self.issued.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    impl Drop for RecordingApproval {
+        fn drop(&mut self) {
+            self.revoked.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct PreparedCountingTool {
+        name: &'static str,
+        calls: Arc<AtomicUsize>,
+        issued: Arc<AtomicUsize>,
+        revoked: Arc<AtomicUsize>,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for PreparedCountingTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn description(&self) -> &str {
+            "Count prepared invocations."
+        }
+
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        fn prepare_approval(
+            &self,
+            _args: &serde_json::Value,
+            ctx: &ToolContext,
+        ) -> HermesResult<Option<PreparedApproval>> {
+            let call_id = ctx.call_id.as_deref().filter(|id| !id.trim().is_empty());
+            if call_id.is_none() {
+                return Err(HermesError::Security(
+                    "missing authoritative call ID".to_owned(),
+                ));
+            }
+            Ok(Some(PreparedApproval {
+                summary_fields: serde_json::Map::from_iter([(
+                    "authoritative_call_id".to_owned(),
+                    serde_json::json!(call_id),
+                )]),
+                grant: Box::new(RecordingApproval {
+                    issued: Arc::clone(&self.issued),
+                    revoked: Arc::clone(&self.revoked),
+                }),
+            }))
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolResult::ok("ok"))
+        }
+    }
+
     struct MutatingSummaryProvider {
         store: Arc<StateStore>,
         session_id: SessionId,
@@ -4868,6 +5167,94 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(listed.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_exec_session_approval_is_always_one_shot() {
+        assert!(super::is_browser_exec_call("browser_exec"));
+        assert!(super::is_browser_exec_call("BROWSER_EXEC"));
+        assert!(!super::is_browser_exec_call("browser"));
+        assert!(super::is_mutating_tool("browser_exec"));
+
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("a.txt"), "v1").unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let issued = Arc::new(AtomicUsize::new(0));
+        let revoked = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(PreparedCountingTool {
+            name: "browser_exec",
+            calls: Arc::clone(&invocations),
+            issued: Arc::clone(&issued),
+            revoked: Arc::clone(&revoked),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let checkpoints =
+            Arc::new(super::CheckpointManager::new(dir.path().join("home"), 10).unwrap());
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace.clone(),
+                home,
+            },
+            Arc::new(MockProvider::new(vec![
+                tool_call_response("browser-exec-1", "browser_exec"),
+                stop_response(),
+                tool_call_response("browser-exec-2", "browser_exec"),
+                stop_response(),
+            ])),
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(super::SkillManager::new(
+                &HermesHome::new(dir.path().join("home"), "default").unwrap(),
+                Vec::new(),
+            )),
+            Arc::new(super::SecretScope::in_memory()),
+            Arc::new(SessionApprovingHandler {
+                requests: Arc::clone(&approvals),
+            }),
+            Arc::new(NullTerminal),
+            Arc::new(super::BackgroundProcessRegistry::new(&workspace)),
+            Vec::new(),
+        )
+        .unwrap()
+        .with_checkpoints(Arc::clone(&checkpoints));
+
+        let session = agent.new_session("browser-exec-guard", "cli").unwrap();
+        agent
+            .run_turn(&session.id, "first", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert!(!agent.tool_is_session_approved(&session.id, "browser_exec"));
+        std::fs::write(workspace.join("a.txt"), "v2").unwrap();
+        agent
+            .run_turn(&session.id, "second", watch::channel(false).1)
+            .await
+            .unwrap();
+
+        assert_eq!(approvals.load(Ordering::SeqCst), 2);
+        assert_eq!(issued.load(Ordering::SeqCst), 2);
+        assert_eq!(revoked.load(Ordering::SeqCst), 2);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        assert!(!agent.tool_is_session_approved(&session.id, "browser_exec"));
+        let git_ok = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if git_ok {
+            let listed = checkpoints
+                .list(&workspace, session.id.as_str())
+                .await
+                .unwrap();
+            assert_eq!(listed.len(), 2);
         }
     }
 

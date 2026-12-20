@@ -130,6 +130,7 @@ mod tests {
         let home = hermes_core::HermesHome::new(root, "default").unwrap();
         let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(root.to_path_buf()));
         ToolContext {
+            call_id: None,
             workspace_root: root.to_path_buf(),
             path_policy: hermes_security::PathPolicy::new(root).unwrap(),
             approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {

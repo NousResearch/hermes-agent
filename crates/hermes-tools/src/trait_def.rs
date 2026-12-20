@@ -88,6 +88,8 @@ pub struct ToolContext {
     pub bg_processes: Arc<BackgroundProcessRegistry>,
     /// Identifier of the session that owns the current turn.
     pub session_id: SessionId,
+    /// Authoritative upstream call identifier, never read from model arguments.
+    pub call_id: Option<String>,
     /// Secret scope used for redaction and explicit secret lookup.
     pub secrets: Arc<SecretScope>,
     /// Current delegation nesting depth (zero for the root agent).
@@ -96,6 +98,31 @@ pub struct ToolContext {
     pub max_delegation_depth: usize,
     /// Optional callback for spawning delegated subagents.
     pub subagent_runner: Option<SubagentCallback>,
+}
+
+/// Operator-facing summary and deferred grant for one prepared invocation.
+pub struct PreparedApproval {
+    /// Structured fields resolved before the operator reviews the invocation.
+    pub summary_fields: serde_json::Map<String, serde_json::Value>,
+    /// Grant issuer whose implementation revokes unconsumed grants on drop.
+    pub grant: Box<dyn ApprovalGrantHandle>,
+}
+
+impl std::fmt::Debug for PreparedApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedApproval")
+            .field("summary_fields", &self.summary_fields)
+            .field("grant", &"<ApprovalGrantHandle>")
+            .finish()
+    }
+}
+
+/// Deferred one-shot approval issuance for a prepared tool invocation.
+///
+/// Implementations must revoke any issued but unconsumed grant when dropped.
+pub trait ApprovalGrantHandle: Send + Sync {
+    /// Deliver the bound grant immediately before approved execution.
+    fn issue(&self) -> HermesResult<()>;
 }
 
 /// Normalized result returned by every tool implementation.
@@ -147,6 +174,15 @@ pub trait Tool: Send + Sync {
 
     /// JSON Schema describing the accepted argument object.
     fn parameters_schema(&self) -> serde_json::Value;
+
+    /// Resolve operator-facing details and defer a one-shot grant when required.
+    fn prepare_approval(
+        &self,
+        _args: &serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> HermesResult<Option<PreparedApproval>> {
+        Ok(None)
+    }
 
     /// Validate and execute the tool with `args`.
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext)

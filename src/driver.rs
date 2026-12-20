@@ -23,7 +23,7 @@ use crate::app::status_event;
 const EVENT_CAPACITY: usize = 256;
 
 /// Maximum characters of the redacted command preview in approval prompts.
-const APPROVAL_PREVIEW_MAX_CHARS: usize = 200;
+const APPROVAL_PREVIEW_MAX_CHARS: usize = 2048;
 
 /// Maximum Unicode scalar values accepted for an optional `/fork` label.
 const MAX_FORK_LABEL_CHARS: usize = 120;
@@ -89,8 +89,16 @@ impl InteractiveApprovalHandler {
             Ok(mut guard) => *guard = Some((call_id.clone(), sender)),
             Err(poisoned) => *poisoned.into_inner() = Some((call_id.clone(), sender)),
         }
+        let preview_value = if request.metadata.is_empty() {
+            request.arguments.clone()
+        } else {
+            serde_json::json!({
+                "arguments": request.arguments,
+                "approval": request.metadata,
+            })
+        };
         let preview = truncate_head_tail(
-            &Redactor::redact_text(&request.arguments.to_string(), Some(self.secrets.as_ref())),
+            &Redactor::redact_text(&preview_value.to_string(), Some(self.secrets.as_ref())),
             APPROVAL_PREVIEW_MAX_CHARS,
         );
         let _ = self.events.send(AgentEvent::ApprovalRequested {
@@ -814,6 +822,7 @@ mod tests {
             session_id: SessionId("session-1".to_owned()),
             tool_name: tool.to_owned(),
             arguments: json!({ "cmd": "ls" }),
+            metadata: serde_json::Map::new(),
             reason: "gated".to_owned(),
             risk: RiskLevel::High,
         }

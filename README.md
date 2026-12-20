@@ -9,7 +9,7 @@
 ![React 19 mad-core-ux Web Dashboard](https://img.shields.io/badge/Web-React%2019%20%2F%20mad--core--ux-6D28D9?style=flat-square)
 ![License MIT](https://img.shields.io/badge/license-MIT-0EA5E9?style=flat-square)
 
-`hermes` is a single Edition 2024 Rust binary that unifies an AI agent runtime, an Axum HTTP/WebSocket/ACP gateway with optional hardened static serving for the React 19 `mad-core-ux` Web Dashboard, 23 native tools across 15 toolsets, 7 terminal/cloud-sandbox backends, 6 chat platform integrations, a persistent cron scheduler, ecosystem tooling (OAuth PKCE/Device flow, Skills Hub, Plugins, Kanban, Git Worktrees, Evals, Self-Update Guard), and the `mad-core-ux` Ratatui TUI. Sessions, memory, Kanban cards, schedules, and configuration are durable and profile-scoped, while every tool and network invocation crosses explicit approval, confinement, and fail-closed SSRF boundaries.
+`hermes` is a single Edition 2024 Rust binary that unifies an AI agent runtime, an Axum HTTP/WebSocket/ACP gateway with optional hardened static serving for the React 19 `mad-core-ux` Web Dashboard, 25 native tools across 15 toolsets, 7 terminal/cloud-sandbox backends, 6 chat platform integrations, a persistent cron scheduler, ecosystem tooling (OAuth PKCE/Device flow, Skills Hub, Plugins, Kanban, Git Worktrees, Evals, Self-Update Guard), and the `mad-core-ux` Ratatui TUI. Sessions, memory, Kanban cards, schedules, and configuration are durable and profile-scoped, while every tool and network invocation crosses explicit approval, confinement, and fail-closed SSRF boundaries.
 
 ## Architecture
 
@@ -18,7 +18,7 @@ The `hermes` CLI is the composition root for all **17 workspace crates** (`herme
 ```mermaid
 flowchart TB
     WEB["web/ React 19 mad-core-ux Dashboard (Vite 8 + Tailwind v4 + Biome + Vitest)"]
-    CLI["hermes unified CLI (clap 4.6 + AgentTuiDriver + 23 tools + 7 sandboxes)"]
+    CLI["hermes unified CLI (clap 4.6 + AgentTuiDriver + 25 tools + 7 sandboxes)"]
     TUI["hermes-tui (ratatui 0.30 + mad-core-ux 4 themes + NO_COLOR)"]
     PLATFORMS["hermes-platforms (WhatsApp Cloud API + MS Graph/Teams + DeliveryLedger + Media Sniffer)"]
     GATEWAY["hermes-gateway (axum 0.8 OpenAI /v1/* + WS /ws & /api/ws + Webhooks + SPA + ACP)"]
@@ -103,7 +103,7 @@ The **17-Crate Acyclic Workspace** consists of the `hermes` binary, 16 library c
 
 | Module | Purpose | Key guarantees |
 |---|---|---|
-| **`hermes`** | Unified `clap 4.6` binary wiring all 16 library crates, 23 native tools, 7 terminal/sandbox backends, TUI, gateway, ACP, and ecosystem CLIs. | Composition root; `AgentTuiDriver` bridges `AIAgent` and `TuiDriver`; secret-redacted output and error reporting. |
+| **`hermes`** | Unified `clap 4.6` binary wiring all 16 library crates, 25 native tools, 7 terminal/sandbox backends, TUI, gateway, ACP, and ecosystem CLIs. | Composition root; `AgentTuiDriver` bridges `AIAgent` and `TuiDriver`; secret-redacted output and error reporting. |
 | **`hermes-core`** | Multi-profile `HermesHome`, YAML config, canonical domain types, `SOUL.md`/`AGENTS.md` context, and i18n. | Profile-scoped paths; `Zeroizing` `SecretScope`; deterministic context assembly; zero unsafe code. |
 | **`hermes-security`** | 4-mode approval engine, fail-closed `PathPolicy`, IPv4/IPv6 SSRF validation, HMAC-SHA256 pairing, and secret redactor. | Deny-by-default boundaries; constant-time comparisons; secrets zeroized and redacted before persistence. |
 | **`hermes-storage`** | SQLite-backed sessions, transcripts, memory, FTS5 search, and cron state. | SQLite WAL journaling; FTS5 search; transactional compaction with audit log; atomic `VACUUM INTO` backups (`0600`). |
@@ -233,7 +233,7 @@ hermes web status
 hermes web serve --bind 127.0.0.1 --port 8642 --dist-dir web/dist
 hermes acp
 
-# Manage models, 23 native tools, config, sessions, skills, memory, cron, and themes
+# Manage models, 25 native tools, config, sessions, skills, memory, cron, and themes
 hermes model list
 hermes tools list
 hermes config show

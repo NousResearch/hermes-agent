@@ -932,6 +932,7 @@ mod tests {
     fn make_context(root: &Path, terminal: Arc<dyn TerminalBackend>) -> ToolContext {
         let home = HermesHome::new(root, "default").unwrap();
         ToolContext {
+            call_id: None,
             workspace_root: root.to_path_buf(),
             path_policy: PathPolicy::new(root).unwrap(),
             approval: ApprovalEngine::new(ApprovalConfig {

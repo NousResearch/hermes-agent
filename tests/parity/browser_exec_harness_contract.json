@@ -1,0 +1,318 @@
+{
+  "family": "browser_exec_harness_contract",
+  "upstream_sha": "1a58f0916756f0d91688f363e3fba24e8f45ae8e",
+  "description": "Pure-state and explicitly mock-only sidecar, confined-read, positive-ownership, grant, bounded-output, and timeout/cancel contract vectors; real-process coverage lives in exec_harness_security.rs.",
+  "cases": [
+    {
+      "name": "sidecar_short_passthrough",
+      "kind": "sidecar_names",
+      "input": {"names": ["alpha-1"]},
+      "expected": [
+        {
+          "accepted": true,
+          "raw_name": "alpha-1",
+          "hashed": false,
+          "byte_len": 7,
+          "digest_matches": null
+        }
+      ]
+    },
+    {
+      "name": "sidecar_57_byte_boundary",
+      "kind": "sidecar_names",
+      "input": {"names": ["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234"]},
+      "expected": [
+        {
+          "accepted": true,
+          "raw_name": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+          "hashed": false,
+          "byte_len": 57,
+          "digest_matches": null
+        }
+      ]
+    },
+    {
+      "name": "sidecar_58_byte_hashed",
+      "kind": "sidecar_names",
+      "input": {"names": ["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345"]},
+      "expected": [
+        {
+          "accepted": true,
+          "raw_name": null,
+          "hashed": true,
+          "byte_len": 64,
+          "digest_matches": true
+        }
+      ]
+    },
+    {
+      "name": "sidecar_long_siblings_distinct",
+      "kind": "sidecar_names",
+      "input": {
+        "names": [
+          "left-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
+          "right-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "raw_name": null,
+          "hashed": true,
+          "byte_len": 64,
+          "digest_matches": true
+        },
+        {
+          "accepted": true,
+          "raw_name": null,
+          "hashed": true,
+          "byte_len": 64,
+          "digest_matches": true
+        }
+      ]
+    },
+    {
+      "name": "sidecar_hash_differs_from_short_name",
+      "kind": "sidecar_names",
+      "input": {"names": ["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345", "x"]},
+      "expected": [
+        {
+          "accepted": true,
+          "raw_name": null,
+          "hashed": true,
+          "byte_len": 64,
+          "digest_matches": true
+        },
+        {
+          "accepted": true,
+          "raw_name": "x",
+          "hashed": false,
+          "byte_len": 1,
+          "digest_matches": null
+        }
+      ]
+    },
+    {
+      "name": "sidecar_empty_rejected",
+      "kind": "sidecar_names",
+      "input": {"names": [""]},
+      "expected": [{"accepted": false}]
+    },
+    {
+      "name": "sidecar_whitespace_and_control_rejected",
+      "kind": "sidecar_names",
+      "input": {"names": ["   "], "control_hex": ["07"]},
+      "expected": [{"accepted": false}, {"accepted": false}]
+    },
+    {
+      "name": "sidecar_separator_and_parent_rejected",
+      "kind": "sidecar_names",
+      "input": {"names": ["..", "folder/name", "folder\\name", "../sibling"]},
+      "expected": [
+        {"accepted": false},
+        {"accepted": false},
+        {"accepted": false},
+        {"accepted": false}
+      ]
+    },
+    {
+      "name": "sidecar_over_128_bytes_rejected",
+      "kind": "sidecar_names",
+      "input": {
+        "names": [
+          "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+        ]
+      },
+      "expected": [{"accepted": false}]
+    },
+    {
+      "name": "sidecar_unicode_hashed_deterministically",
+      "kind": "sidecar_names",
+      "input": {"names": ["navigate-é-\u2600"]},
+      "expected": [
+        {
+          "accepted": true,
+          "raw_name": null,
+          "hashed": true,
+          "byte_len": 64,
+          "digest_matches": true
+        }
+      ]
+    },
+    {
+      "name": "workspace_script_read_and_exact_hash",
+      "kind": "workspace",
+      "input": {"workspace": "primary", "setup": "in_workspace", "content": "x"},
+      "expected": {
+        "accepted": true,
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+        "byte_len": 1,
+        "file_name": "script.br"
+      }
+    },
+    {
+      "name": "workspace_parent_traversal_refused",
+      "kind": "workspace",
+      "input": {"workspace": "primary", "setup": "traversal", "content": ""},
+      "expected": {"accepted": false}
+    },
+    {
+      "name": "workspace_symlink_escape_refused",
+      "kind": "workspace",
+      "input": {"workspace": "primary", "setup": "symlink_escape", "content": ""},
+      "expected": {"accepted": false}
+    },
+    {
+      "name": "workspace_absolute_outside_refused",
+      "kind": "workspace",
+      "input": {"workspace": "primary", "setup": "absolute_outside", "content": ""},
+      "expected": {"accepted": false}
+    },
+    {
+      "name": "ownership_positive_creation_ids_recorded",
+      "kind": "ownership_record",
+      "input": {
+        "owner": "scope-a",
+        "created": ["new-b", "new-a"],
+        "current": null
+      },
+      "expected": {
+        "owner": "scope-a",
+        "created": ["new-a", "new-b"],
+        "current": null
+      }
+    },
+    {
+      "name": "ownership_unobserved_targets_not_owned",
+      "kind": "ownership_record",
+      "input": {
+        "owner": "scope-a",
+        "created": [],
+        "current": null
+      },
+      "expected": {"owner": "scope-a", "created": [], "current": null}
+    },
+    {
+      "name": "ownership_current_independent_of_created",
+      "kind": "ownership_current",
+      "input": {
+        "owner": "scope-a",
+        "created": ["owned"],
+        "current": "sibling"
+      },
+      "expected": {
+        "owner": "scope-a",
+        "created": ["owned"],
+        "current": "sibling"
+      }
+    },
+    {
+      "name": "ownership_teardown_only_drains_created",
+      "kind": "ownership_drain",
+      "input": {
+        "owner": "scope-a",
+        "created": ["owned-b", "owned-a"],
+        "current": "sibling"
+      },
+      "expected": {
+        "drained": ["owned-a", "owned-b"],
+        "ownership": {
+          "owner": "scope-a",
+          "created": [],
+          "current": "sibling"
+        }
+      }
+    },
+    {
+      "name": "approval_valid_grant_consumed_once",
+      "kind": "approval",
+      "input": {
+        "workspace": "primary",
+        "session_id": "session-a",
+        "script_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "call_id": "call-a",
+        "mode": "repeat",
+        "attempt": null
+      },
+      "expected": {"first_consumed": true, "second_consumed": false}
+    },
+    {
+      "name": "approval_cross_script_reuse_denied",
+      "kind": "approval",
+      "input": {
+        "workspace": "primary",
+        "session_id": "session-a",
+        "script_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "call_id": "call-a",
+        "mode": "changed",
+        "attempt": {
+          "script_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      "expected": {"first_consumed": false, "second_consumed": null}
+    },
+    {
+      "name": "approval_cross_workspace_reuse_denied",
+      "kind": "approval",
+      "input": {
+        "workspace": "primary",
+        "session_id": "session-a",
+        "script_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "call_id": "call-a",
+        "mode": "changed",
+        "attempt": {"workspace": "secondary"}
+      },
+      "expected": {"first_consumed": false, "second_consumed": null}
+    },
+    {
+      "name": "approval_cross_session_reuse_denied",
+      "kind": "approval",
+      "input": {
+        "workspace": "primary",
+        "session_id": "session-a",
+        "script_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "call_id": "call-a",
+        "mode": "changed",
+        "attempt": {"session_id": "session-b"}
+      },
+      "expected": {"first_consumed": false, "second_consumed": null}
+    },
+    {
+      "name": "approval_cross_call_reuse_denied",
+      "kind": "approval",
+      "input": {
+        "workspace": "primary",
+        "session_id": "session-a",
+        "script_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "call_id": "call-a",
+        "mode": "changed",
+        "attempt": {"call_id": "call-b"}
+      },
+      "expected": {"first_consumed": false, "second_consumed": null}
+    },
+    {
+      "name": "runner_output_capped_at_64_kib_combined",
+      "kind": "bounded_output",
+      "input": {"stdout_bytes": 40960, "stderr_bytes": 40960},
+      "expected": {
+        "outcome": "completed",
+        "calls": 1,
+        "retries": 0,
+        "stdout_bytes": 40960,
+        "stderr_bytes": 24576,
+        "combined_output_bytes": 65536,
+        "truncated": true,
+        "timed_out": false
+      }
+    },
+    {
+      "name": "runner_timeout_and_cancel_do_not_retry",
+      "kind": "timeout_cancel",
+      "input": {},
+      "expected": [
+        {"outcome": "timeout", "calls": 1, "retries": 0},
+        {"outcome": "cancelled", "calls": 1, "retries": 0}
+      ]
+    }
+  ]
+}

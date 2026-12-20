@@ -1080,7 +1080,7 @@ async fn create_and_attach_target(
         None
     };
     let target_id =
-        create_target_with_recovery(client, browser_context_id, targets_before.as_ref()).await?;
+        create_target_outcome(client, browser_context_id, targets_before.as_ref()).await?;
     let attached = match client
         .command_with_session(
             None,
@@ -1132,7 +1132,12 @@ async fn create_and_attach_target(
     Ok((target_id, session_id))
 }
 
-async fn create_target_with_recovery(
+/// Return a successfully created target without retrying uncertain creation.
+///
+/// When the request may have been sent but its outcome is uncertain, recovery
+/// only reclaims an attributable new target. The original error is returned and
+/// no second target is created or attached.
+async fn create_target_outcome(
     client: &CdpClient,
     browser_context_id: &str,
     targets_before: Option<&BTreeSet<String>>,
@@ -1465,6 +1470,13 @@ impl CdpBrowserContext {
     }
 }
 
+/// Production tab-ownership integration for [`ExecTabOwnership`](crate::exec_harness::ExecTabOwnership).
+///
+/// `target_open_lock` serializes creation within the shared browser context,
+/// and `target_id` is retained directly from the positive `Target.createTarget`
+/// response, never inferred from a target-set difference. `BrowserSessionManager`
+/// owns this transport, and the atomic close guard consumes that exact ID at
+/// most once, including manual-close and teardown races.
 struct CdpTargetTransport {
     context: Arc<CdpBrowserContext>,
     target_id: String,
@@ -2577,7 +2589,7 @@ mod tests {
             .unwrap();
         let error = {
             let _socket_guard = client.socket.lock().await;
-            create_target_with_recovery(&client, "ctx-1", Some(&BTreeSet::new()))
+            create_target_outcome(&client, "ctx-1", Some(&BTreeSet::new()))
                 .await
                 .unwrap_err()
         };
@@ -2812,7 +2824,7 @@ mod tests {
             .unwrap();
         let targets_before = target_snapshot(&client, "ctx-1").await.unwrap();
 
-        let error = create_target_with_recovery(&client, "ctx-1", Some(&targets_before))
+        let error = create_target_outcome(&client, "ctx-1", Some(&targets_before))
             .await
             .unwrap_err();
         assert!(

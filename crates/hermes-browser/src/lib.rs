@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cdp;
+pub mod exec_harness;
 pub mod session;
 pub mod tools;
 pub mod url_policy;

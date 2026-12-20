@@ -405,12 +405,13 @@ mod cli_tests {
     async fn tools_list_exposes_native_tools_and_toolsets() {
         let home = tempdir().unwrap();
         let result = decoded(&invoke(&home, &["tools", "list"]).await);
-        assert_eq!(result["count"], 24);
+        assert_eq!(result["count"], 25);
         let tools = result["tools"].as_array().unwrap();
         for expected in [
             ("read_file", "filesystem"),
             ("skill_view", "skills"),
             ("browser", "browser"),
+            ("browser_exec", "browser"),
             ("computer_use", "computer_use"),
             ("speak", "speech"),
             ("transcribe", "speech"),
@@ -1581,6 +1582,144 @@ mod driver_tests {
     }
 
     #[tokio::test]
+    async fn interactive_preview_contains_prepared_browser_exec_metadata() {
+        let harness = DriverHarness::new();
+        let mut prompts = harness.approval.subscribe();
+        let digest = "ab".repeat(32);
+        let mut request = approval_request(&harness.session_id, "metadata");
+        request.tool_name = "browser_exec".to_owned();
+        request.arguments = serde_json::json!({"script": "run.sh"});
+        request.metadata = serde_json::Map::from_iter([
+            ("script_path".to_owned(), "/srv/project/run.sh".into()),
+            ("script_sha256".to_owned(), digest.clone().into()),
+            ("script_size_bytes".to_owned(), 23.into()),
+            ("cwd".to_owned(), "/workspace".into()),
+            ("env_keys".to_owned(), serde_json::json!(["ROW48_VISIBLE"])),
+        ]);
+
+        let decision = spawn_approval(Arc::clone(&harness.approval), request);
+        let event = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let AgentEvent::ApprovalRequested {
+            command_preview, ..
+        } = event
+        else {
+            panic!("expected ApprovalRequested, got {event:?}");
+        };
+        for expected in [
+            "/srv/project/run.sh",
+            digest.as_str(),
+            "\"script_size_bytes\":23",
+            "/workspace",
+            "ROW48_VISIBLE",
+        ] {
+            assert!(command_preview.contains(expected), "{command_preview}");
+        }
+        assert!(
+            harness
+                .approval
+                .resolve_pending(ApprovalChoice::ApproveOnce)
+        );
+        assert_eq!(decision.await.unwrap(), ApprovalChoice::ApproveOnce);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn ai_agent_executes_real_browser_exec_tool_through_prepared_approval() {
+        let directory = tempdir().unwrap();
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(
+            workspace.join("run.sh"),
+            "#!/bin/sh\nprintf '%s' \"$1\"\nprintf '%s' \"$1\" > real-browser-exec.out\n",
+        )
+        .unwrap();
+        let approvals = Arc::new(hermes_browser::exec_harness::ExecApprovalGate::default());
+        let tool = hermes_browser::exec_harness::BrowserExecTool::with_tokio_runner(approvals);
+        let mut registry = hermes_tools::registry::ToolRegistry::new();
+        registry.register(Arc::new(tool));
+        let provider = MockProvider::new(vec![
+            hermes_providers::types::ChatResponse {
+                message: hermes_core::Message::assistant(
+                    "",
+                    None,
+                    vec![hermes_core::ToolCall {
+                        id: "real-browser-exec-call".to_owned(),
+                        name: "browser_exec".to_owned(),
+                        arguments: serde_json::json!({
+                            "script": "run.sh",
+                            "script_args": ["approved"]
+                        }),
+                    }],
+                ),
+                usage: hermes_core::TokenUsage::default(),
+                finish_reason: "tool_calls".to_owned(),
+                model: "mock-model".to_owned(),
+            },
+            hermes_providers::types::ChatResponse {
+                message: hermes_core::Message::assistant("done", None, Vec::new()),
+                usage: hermes_core::TokenUsage::default(),
+                finish_reason: "stop".to_owned(),
+                model: "mock-model".to_owned(),
+            },
+        ]);
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let skills = Arc::new(SkillManager::new(&home, Vec::new()));
+        let secrets = Arc::new(SecretScope::in_memory());
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(workspace.clone()));
+        let background = Arc::new(BackgroundProcessRegistry::new(&workspace));
+        let mut config = HermesConfig::default();
+        config.approval.mode = hermes_core::ApprovalMode::Yolo;
+        let agent = AIAgent::new(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace.clone(),
+                home,
+            },
+            Arc::new(provider),
+            Arc::new(registry),
+            Arc::clone(&store),
+            skills,
+            secrets,
+            Arc::new(hermes_agent::AllowAllApprovalHandler),
+            terminal,
+            background,
+            Vec::new(),
+        )
+        .unwrap();
+        let session = agent.new_session("Real browser exec", "test").unwrap();
+        let (_cancel_sender, cancel) = tokio::sync::watch::channel(false);
+
+        let outcome = agent
+            .run_turn(&session.id, "run the approved script", cancel)
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_response, "done");
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("real-browser-exec.out")).unwrap(),
+            "approved"
+        );
+        let tool_message = store
+            .load_messages(&session.id)
+            .unwrap()
+            .into_iter()
+            .find(|message| message.name.as_deref() == Some("browser_exec"))
+            .expect("real browser_exec tool result must be persisted");
+        assert!(tool_message.content.contains("\"exit_code\":0"));
+        assert!(tool_message.content.contains("\"stdout\":\"approved\""));
+        assert!(
+            tool_message
+                .content
+                .contains("\"call_id\":\"real-browser-exec-call\"")
+        );
+    }
+
+    #[tokio::test]
     async fn interactive_approval_round_trips_choices_and_survives_stray_responses() {
         let harness = DriverHarness::new();
         let driver = Arc::new(AgentTuiDriver::new(
@@ -2274,16 +2413,17 @@ mod driver_tests {
             ]
         );
 
-        // Default config registers all 24 native tools across all toolsets.
+        // Default config registers all 25 native tools across all toolsets.
         let default_cfg = HermesConfig::default();
         default_cfg
             .save_atomic(&home.path().join("config.yaml"))
             .unwrap();
         let environment = Environment::load(&cli).unwrap();
         let runtime = environment.build_agent(&cli).await.unwrap();
-        assert_eq!(runtime.tool_names.len(), 24);
+        assert_eq!(runtime.tool_names.len(), 25);
         for expected in [
             "browser",
+            "browser_exec",
             "computer_use",
             "speak",
             "transcribe",

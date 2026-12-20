@@ -16,6 +16,8 @@ pub struct ApprovalRequest {
     pub tool_name: String,
     /// Raw JSON arguments requested by the model.
     pub arguments: Value,
+    /// Structured, redacted details resolved by the tool before approval.
+    pub metadata: serde_json::Map<String, Value>,
     /// Policy explanation describing why approval is required.
     pub reason: String,
     /// Classified risk tier for the invocation.
@@ -35,9 +37,17 @@ impl ApprovalRequest {
             session_id,
             tool_name,
             arguments,
+            metadata: serde_json::Map::new(),
             reason,
             risk,
         }
+    }
+
+    /// Attach structured details prepared by the tool before the prompt.
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: serde_json::Map<String, Value>) -> Self {
+        self.metadata = metadata;
+        self
     }
 }
 

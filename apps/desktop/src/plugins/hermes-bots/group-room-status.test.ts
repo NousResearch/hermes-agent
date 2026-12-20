@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { busyAt, type BusyMember, memberOutcomes, memberStatus, roomCycle, roomHandoffs, type RoomLogEvent, STALL_AFTER_S } from './group-room-status'
+import { busyAt, type BusyMember, CONTINUED_EVENT_KIND, memberOutcomes, memberStatus, roomCycle, roomHandoffs, type RoomLogEvent, STALL_AFTER_S } from './group-room-status'
 
 const user = (seq: number, id: string): RoomLogEvent => ({ seq, event_id: id, kind: 'message.user', payload: { text: 'go' } })
 
@@ -52,6 +52,18 @@ it('tracks the round while members work and says how the discussion ended', () =
   expect(roomCycle(end({ status: 'bounded', reason_code: 'max_rounds' }), [], 3)).toEqual({ kind: 'bounded' })
   expect(roomCycle([...events, { seq: 9, kind: 'room.stop_requested', payload: {} }], [], 3)).toEqual({ kind: 'stopRequested' })
   expect(roomCycle([], [], 3)).toBeNull()
+})
+
+it('counts each Continue as one more budget of rounds, for its own discussion only', () => {
+  const continued = (seq: number, discussion: string): RoomLogEvent =>
+    ({ seq, kind: CONTINUED_EVENT_KIND, payload: { discussion_event_id: discussion, grant: 1 } })
+
+  // Two Continues on a 3-round room: the gateway allows 9 rounds, so round 7 is "of 9", not "of 3".
+  expect(roomCycle([user(1, 'd'), continued(5, 'd'), continued(9, 'd')], [{ member_id: 'ada', status: 'running', round_index: 6 }], 3))
+    .toMatchObject({ round: 7, maxRounds: 9 })
+  // A Continue granted to an earlier discussion gives the current one nothing.
+  expect(roomCycle([user(1, 'old'), continued(2, 'old'), user(3, 'd')], [{ member_id: 'ada', status: 'running', round_index: 1 }], 3))
+    .toMatchObject({ round: 2, maxRounds: 3 })
 })
 
 it('shows a handoff only when the mentioned teammate then took a turn', () => {

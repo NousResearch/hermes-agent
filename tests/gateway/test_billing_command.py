@@ -69,18 +69,26 @@ def test_billing_upgrade_gives_a_team_member_no_personal_plan_link():
 
 
 def _private_billing_stub(monkeypatch, tmp_path, chat_type, *, admin=True, shared=False,
-                          config_text="privacy:\n  private_account_usage: true\n"):
+                          config_text="privacy:\n  private_account_usage: true\n", user_id="u1",
+                          platform_extra=None):
     """Gateway stub whose profile config.yaml (a real file under *tmp_path*) holds *config_text*;
-    records every account fetch."""
+    records every account fetch. *platform_extra* resolves the real slash-access policy from that
+    Telegram ``extra`` block instead of the *admin* stub."""
     from contextlib import nullcontext
     from types import SimpleNamespace
+
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
 
     stub = _make_gateway_stub()
     stub._profile_scope_for_source = lambda source: nullcontext()
     (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")
     monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
-    policy = SimpleNamespace(enabled=not admin, is_admin=lambda uid: admin)
-    monkeypatch.setattr("gateway.slash_commands_status.policy_for_runner_source", lambda r, s: policy)
+    if platform_extra is None:
+        policy = SimpleNamespace(enabled=not admin, is_admin=lambda uid: admin)
+        monkeypatch.setattr("gateway.slash_commands_status.policy_for_runner_source", lambda r, s: policy)
+    else:
+        stub.config = GatewayConfig(platforms={
+            Platform.TELEGRAM: PlatformConfig(enabled=True, token="***", extra=platform_extra)})
     fetched = []
     monkeypatch.setattr("agent.account_usage_nous.build_credits_view",
                         lambda **_kw: fetched.append("credits") or _VIEW)
@@ -88,8 +96,8 @@ def _private_billing_stub(monkeypatch, tmp_path, chat_type, *, admin=True, share
                         lambda: fetched.append("plan") or SubscriptionState(
                             logged_in=True, org_id="org_me", role="OWNER", portal_url=_PORTAL))
     event = _Event
-    source = SimpleNamespace(platform="slack" if shared else "telegram", chat_type=chat_type, chat_id="-100",
-                             user_id="u1", shared_session=shared)
+    source = SimpleNamespace(platform=Platform.SLACK if shared else Platform.TELEGRAM, chat_type=chat_type,
+                             chat_id="-100", user_id=user_id, shared_session=shared)
 
     def reply(handler, args=""):
         ev = event(args)
@@ -126,3 +134,34 @@ def test_private_account_usage_fails_closed_on_an_unreadable_config(monkeypatch,
     """A config.yaml that cannot be read withholds the Nous balance in a group instead of showing it."""
     reply, fetched = _private_billing_stub(monkeypatch, tmp_path, "group", config_text="privacy: [unterminated\n")
     assert "direct message" in reply("_handle_topup_command") and fetched == []
+
+
+_OWNER, _MEMBER = "111", "999"
+
+
+@pytest.mark.parametrize("platform_extra,chat_type,user_id,shown", [
+    ({}, "dm", _OWNER, True), ({}, "dm", _MEMBER, True), ({}, "group", _OWNER, False),
+    ({"allow_admin_from": [_OWNER]}, "dm", _OWNER, True), ({"allow_admin_from": [_OWNER]}, "dm", _MEMBER, False),
+    ({"allow_admin_from": [_OWNER], "group_allow_admin_from": [_OWNER]}, "group", _OWNER, False),
+], ids=["ungated-owner-dm", "ungated-member-dm", "ungated-group",
+        "gated-owner-dm", "gated-member-dm", "gated-group"])
+def test_private_account_usage_billing_follows_the_real_slash_access_policy(monkeypatch, tmp_path, platform_extra,
+                                                                           chat_type, user_id, shown):
+    """/topup's owner is whoever the platform's real slash policy makes admin; a group never sees the balance."""
+    reply, fetched = _private_billing_stub(monkeypatch, tmp_path, chat_type, user_id=user_id,
+                                           platform_extra=platform_extra)
+    text = reply("_handle_topup_command")
+    assert ("$12.34" in text) is shown and ("direct message" in text) is not shown
+    assert bool(fetched) is shown
+
+
+def test_billing_withheld_reply_without_a_source_returns_the_pointer(monkeypatch, tmp_path):
+    """An event with no source is not a private owner chat: opted in, it gets the DM pointer."""
+    from agent.i18n import t
+
+    _private_billing_stub(monkeypatch, tmp_path, "dm")
+    stub = _make_gateway_stub()
+    event = _Event("")
+    event.source = None
+    assert asyncio.run(stub._billing_withheld_reply(event, "/topup")) == t("gateway.usage.private_only",
+                                                                           command="/topup")

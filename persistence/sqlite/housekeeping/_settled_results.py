@@ -9,7 +9,7 @@ import time
 from persistence.authority.vocabulary import RETRY_HORIZON_S, STEERING
 
 from ..conversation._store.retirement import _compact_result
-from ..conversation._store.terminal import RESULT_PREFIX
+from ..conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX
 
 __all__ = ["compact_settled_results", "settled_results_due"]
 
@@ -17,6 +17,7 @@ STATE_KEY = 'gateway.admission.result_compaction.v1'
 MARK_INTERVAL_S = 3600
 MAX_ROWS = 64
 MAX_CHARS = 16 * 1024 * 1024
+MAX_ORPHANS = 256
 
 
 def _state(conn):
@@ -48,11 +49,27 @@ def _ready_waiting(state, now, older_than):
                   if at is not None and at <= now - older_than and int(key) <= state['seq'])
 
 
+def _orphaned_results(conn, limit):
+    """Keys of stored results no lookup can reach: no ``session_admissions`` row and no retirement tombstone.
+
+    Every reader resolves a result through its admission row, or through the tombstone retirement leaves, so a result
+    with neither is dead weight that neither the compaction below (which walks admission rows) nor the tombstone
+    reclaim (which follows tombstones) will ever visit. Inside one write transaction the test cannot race a settle
+    (the row exists before its result is stored) or a retirement (the tombstone lands in the deleting transaction)."""
+    start = len(RESULT_PREFIX) + 1
+    return [key for key, in conn.execute(
+        'SELECT m.key FROM state_meta m WHERE m.key GLOB ? '
+        'AND NOT EXISTS (SELECT 1 FROM session_admissions a WHERE a.admission_id = substr(m.key, ?)) '
+        'AND NOT EXISTS (SELECT 1 FROM state_meta t WHERE t.key = ? || substr(m.key, ?)) LIMIT ?',
+        (RESULT_PREFIX + '*', start, ADMISSION_PREFIX, start, limit))]
+
+
 def settled_results_due(conn, older_than=RETRY_HORIZON_S):
-    """True when :func:`compact_settled_results` has a mark to record or a result to visit."""
+    """True when :func:`compact_settled_results` has a mark to record, a result to visit or an orphan to reap."""
     state, now = _state(conn), time.time()
     mark_due, aged = _due(state, now, older_than)
-    return mark_due or (aged is not None and state['seq'] < aged[1]) or bool(_ready_waiting(state, now, older_than))
+    return (mark_due or (aged is not None and state['seq'] < aged[1]) or bool(_ready_waiting(state, now, older_than))
+            or bool(_orphaned_results(conn, 1)))
 
 
 def _record_mark(conn, state, now):
@@ -91,11 +108,16 @@ def compact_settled_results(conn, older_than=RETRY_HORIZON_S, *, max_rows=MAX_RO
     copies go. Returns the number compacted: at most *max_rows*, stopping once *max_chars* of stored
     text are spent.
 
+    Results that lost both their admission row and any retirement tombstone are unreachable, and are deleted
+    (at most ``MAX_ORPHANS`` per call); they do not count in the return value.
+
     An admission row carries no settlement time. A call at least ``MARK_INTERVAL_S`` after the last
     mark records one: the time, the newest admission, and each unsettled admission tracked once in
     ``waiting``. A result is compacted once a mark at least *older_than* old shows its admission
     settled, so it ages from the first mark after its settlement, and a turn in flight at a mark
     waits for the next one. Each settled admission is visited once."""
+    for key in _orphaned_results(conn, MAX_ORPHANS):
+        conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
     now, state = time.time(), _state(conn)
     before = json.dumps(state)
     mark_due, aged = _due(state, now, older_than)

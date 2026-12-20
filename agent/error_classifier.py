@@ -451,7 +451,7 @@ _MOA_ADAPTER_SHAPE_BUGS = (
 # model_not_found: the model exists, fallback can't help, body has the fix URL.
 _PROVIDER_POLICY_BLOCKED_PATTERNS = (
     "no endpoints available matching your guardrail", "no endpoints available matching your data policy",
-    "no endpoints found matching your data policy",
+    "no endpoints found matching your data policy", "your organization's provider policy is in force",
 )
 
 # Upstream account ban relayed by an aggregator, often as HTTP 200 + an SSE error
@@ -829,6 +829,7 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
+    "provider_policy_may_restrict": _V_POLICY_BLOCKED,
 }
 
 # Provider-native status codes that arrive as a bare ``{"error": {"code": …}}`` body
@@ -1409,6 +1410,8 @@ def _status_404(c: _Ctx) -> Verdict:
     # Structured billing code first, as in _status_429: _by_error_code never sees a 404's code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
+    if c.code == "provider_policy_may_restrict":
+        return _V_POLICY_BLOCKED
     verdict = _first_match(c.msg, _404_RULES)
     if verdict is not None:
         return verdict

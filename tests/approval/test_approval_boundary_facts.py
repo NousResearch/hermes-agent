@@ -145,7 +145,15 @@ def test_automatic_read_only_mounts_are_disclosed_without_host_paths():
                                                 "/root/.hermes/skills (read-only)"]
         persistent = boundary_facts("docker", {})["mounts"]["paths"]
         assert "/root/.hermes/cache/documents (read-only)" in persistent
-        assert persistent[-2:] == ["/root", "/workspace"]
+        assert persistent[:2] == ["/root", "/workspace"]
+        # The desktop card shows 12 mounts at most: writable and explicit binds must lead the list
+        # so the automatic read-only caches can never push them off it.
+        bound = boundary_facts("docker", {"docker_extra_args": ["-v", "/srv:/data", "--mount",
+                                                                 "type=bind,src=/opt,dst=/opt"]})
+        paths = bound["mounts"]["paths"]
+        assert len([p for p in paths if p.startswith(_AUTO)]) > 10
+        assert paths[:4] == ["/data", "/opt", "/root", "/workspace"]
+        assert all(p.startswith(_AUTO) for p in paths[4:])
     finally:
         credential_files.clear_credential_files()
     assert str(home) not in repr(ephemeral) + repr(persistent)

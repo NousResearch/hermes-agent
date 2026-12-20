@@ -112,11 +112,11 @@ def _extra_args(config: dict) -> _ExtraArgs:
 
 
 def _docker_mounts(config: dict, extra: _ExtraArgs) -> list[str]:
-    """Container-side targets only (host paths are the user's; the card needs the scope), in the
-    order DockerEnvironment binds them: the cwd, ``docker_volumes``, the automatic read-only
-    credential/skills mounts (plus the cache dirs when persistent), the ``docker_extra_args`` binds,
-    then the persistent sandbox's ``/root`` and ``/workspace`` (``container_persistent``, on by
-    default)."""
+    """Container-side targets only (host paths are the user's; the card needs the scope): the cwd,
+    ``docker_volumes``, the ``docker_extra_args`` binds and the persistent sandbox's ``/root`` and
+    ``/workspace`` (``container_persistent``, on by default) first, then the automatic read-only
+    credential/skills mounts (plus the cache dirs when persistent). Writable and configured mounts
+    lead so a display cap on the card can only ever drop automatic read-only ones."""
     # health: allow PLC0415 -- credential_files pulls in hermes_cli.config and agent; read only for a docker card
     from terminal_backends.credential_files import readonly_mount_targets
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
@@ -129,12 +129,12 @@ def _docker_mounts(config: dict, extra: _ExtraArgs) -> list[str]:
         # The backend moves its cwd bind aside only for a docker_volumes claim on /workspace.
         targets.append(_free_host_cwd_mount(specs) if _container_mount_taken(specs, "/workspace") else "/workspace")
     targets += [container + (" (read-only)" if "ro" in mode.split(",") else "") for _, container, mode in volumes]
-    targets += [t + " (read-only)" for t in readonly_mount_targets(include_caches=persistent)]
     targets += extra.mounts
+    automatic = [t + " (read-only)" for t in readonly_mount_targets(include_caches=persistent)]
     if persistent:
-        taken = {t.removesuffix(" (read-only)").rstrip("/") for t in targets}
+        taken = {t.removesuffix(" (read-only)").rstrip("/") for t in targets + automatic}
         targets += [d for d in ("/root", "/workspace") if d not in taken]
-    return targets
+    return targets + automatic
 
 
 def _docker_network(config: dict, extra: _ExtraArgs) -> dict:

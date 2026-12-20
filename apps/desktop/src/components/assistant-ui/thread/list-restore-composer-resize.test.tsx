@@ -762,7 +762,7 @@ describe('only reader input changes follow (#171390)', () => {
     expect(failures).toEqual([])
   })
 
-  it('never re-pins an open inline editor, in StrictMode (the real UserEditComposer)', async () => {
+  it('never re-pins an open inline editor, in StrictMode (the real UserEditComposer)', async ({ onTestFinished }) => {
     function EditHarness() {
       const runtime = useExternalStoreRuntime<ThreadMessage>({
         isRunning: true,
@@ -778,6 +778,13 @@ describe('only reader input changes follow (#171390)', () => {
       )
     }
 
+    // Hold the first frame until the editor opens. Timer ticks alone don't tell us
+    // whether the session restore is still settling when the viewport shrinks.
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+
     const { container } = render(
       <StrictMode>
         <EditHarness />
@@ -785,19 +792,28 @@ describe('only reader input changes follow (#171390)', () => {
     )
 
     const vp = viewportEl(container)
-    await settleScroll(3, 5)
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!)
     await screen.findByRole('textbox', { name: 'Edit message' })
-    await settleScroll(3, 5)
     const top = vp.scrollTop
 
     // The window shrinks while the editor is open (inline.py): layout, but the editor stays put.
     viewportClientHeight = CLIENT_H - 84
     fireResizeOf(vp, viewportClientHeight)
     act(() => void vp.dispatchEvent(new Event('scroll')))
-    await settleScroll(3, 20)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(64)
+    })
 
     expect(container.querySelector('[data-slot="aui_edit-composer-root"]')).toBeTruthy()
+    expect(vp.scrollTop).toBe(top)
+
+    // The regular resize path must respect the editor after restore settles too.
+    viewportClientHeight -= 84
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => void vp.dispatchEvent(new Event('scroll')))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(64)
+    })
     expect(vp.scrollTop).toBe(top)
   })
 })

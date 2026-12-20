@@ -47,7 +47,7 @@ from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effe
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
-from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
+from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry, tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -1312,3 +1312,18 @@ def _sanitize_tool_error(error_msg: str) -> str:
     if len(sanitized) > _TOOL_ERROR_MAX_LEN:
         sanitized = sanitized[:_TOOL_ERROR_MAX_LEN - 3] + "..."
     return f"[TOOL_ERROR] {sanitized}"
+
+
+def execution_unknown(message: str, tool_name: str, *, started: bool | None = None) -> str:
+    """Lost outcome. Unknown start (null) must never be interpreted as safe to replay."""
+    hint = ("Check the actual state before proceeding. Do not automatically repeat this action."
+            if tool_may_have_side_effect(tool_name) else "This read-only request can be retried.")
+    return tool_error(message, code="EXECUTION_UNKNOWN", execution_started=started, hint=hint)
+
+
+def worker_failure(message: str, tool_name: str, *, dispatched: bool) -> str:
+    """The dispatch fence can rule out execution, but crossing it does not prove invocation."""
+    if not dispatched:
+        return tool_error(message, code="TOOL_NOT_STARTED", execution_started=False,
+                          hint="Check why dispatch stopped before requesting a new call.")
+    return execution_unknown(message, tool_name)

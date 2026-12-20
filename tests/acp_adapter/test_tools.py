@@ -184,6 +184,15 @@ class TestBuildToolComplete:
 
 
 
+    @pytest.mark.parametrize("code", ["EXECUTION_UNKNOWN", "TOOL_NOT_STARTED"])
+    def test_replayed_plugin_timeout_is_failed(self, code):
+        payload = '{"error":"timed out","code":"' + code + '"}'
+        assert build_tool_complete("tc-lost", "mcp_demo_run", payload).status == "failed"
+
+    def test_plugin_diagnostic_stays_completed(self):
+        payload = '{"error":"diagnostic","code":"INFO"}'
+        assert build_tool_complete("tc-info", "mcp_demo_run", payload).status == "completed"
+
     def test_build_tool_complete_marks_returncode_nonzero_as_failed(self):
         result = build_tool_complete("tc-fail", "execute_code", '{"output": "bad", "returncode": 2}')
         assert result.status == "failed"

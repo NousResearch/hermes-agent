@@ -175,6 +175,8 @@ def _tool_result_failed(result: Optional[str], tool_name: str | None = None) -> 
     data = _json_loads_maybe(result)
     if not isinstance(data, dict):
         return False
+    if data.get("code") in ("EXECUTION_UNKNOWN", "TOOL_NOT_STARTED"):
+        return True
     exit_code = data.get("exit_code", data.get("returncode"))
     if any(data.get(key) is False for key in ("success", "ok")) or (isinstance(exit_code, int) and exit_code != 0):
         return True

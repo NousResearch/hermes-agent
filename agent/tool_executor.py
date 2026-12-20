@@ -45,6 +45,7 @@ from agent.inline_tool_executors import (
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
+from tools.tool_refusal import refusal_fields
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
@@ -59,6 +60,7 @@ from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_fact
 from tools.context import propagate_context_to_thread
 from tools.results import (
     result_environment,
+    worker_failure,
     maybe_persist_tool_result,
     enforce_turn_budget,
     extract_persisted_path,
@@ -689,7 +691,7 @@ def _dispatch_authorized_once(
         resolve = lambda: _pre_tool_block(agent, ref)
         block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
-    block_body = None if block_message is None else {"error": block_message}
+    block_body = None if block_message is None else {"error": block_message, **refusal_fields(block_message)}
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an
@@ -848,6 +850,7 @@ _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset({"delegate_task", "manage_connecti
 
 def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, dispatched: bool, report: bool, **outcome) -> _ManagedToolResult:
     """Report a call the runner gave up on (timeout / interrupt) unless its worker reported it blocked first; wrap ``message``."""
+    message = worker_failure(message, ref.name, dispatched=dispatched)
     if report:
         ref.emit_post(agent, message, **outcome)
     return _ManagedToolResult(result=result_cls(message), args=ref.args, middleware_trace=ref.trace, blocked=False, dispatched=dispatched)
@@ -1583,6 +1586,8 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
         function_result = f"Error executing tool '{ref.name}': thread did not return a result"
         outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
         tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
+    if outcome["status"] != "cancelled":
+        function_result = worker_failure(function_result, ref.name, dispatched=started)
     ref.emit_post(agent, function_result, **outcome)
     return function_result, tool_duration, effect_disposition
 

@@ -18,6 +18,7 @@ from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
+from tools.tool_refusal import refusal_fields
 from hermes_constants import hermes_home_key, normalize_scope
 from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
 
@@ -1028,6 +1029,7 @@ class ToolRegistry:
         refusal, unknown, valid = check_tool_args(entry, args)
         if refusal is not None:
             return refusal
+        started = None
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
@@ -1035,8 +1037,10 @@ class ToolRegistry:
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
 
             def invoke():
+                nonlocal started
                 if _before_handler is not None:
                     _before_handler()
+                started = True
                 return entry.handler(args, **kwargs)
 
             # The guard runs inside the coroutine: a Stop queued on the tool loop before it starts must win.
@@ -1045,21 +1049,22 @@ class ToolRegistry:
 
             result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
-        except ToolNotStarted as e:
-            logger.info("Tool %s not started: %s", name, e)
-            return tool_error(str(e))
         except Exception as e:
+            if isinstance(e, ToolNotStarted) and not started:
+                logger.info("Tool %s not started: %s", name, e)
+                return tool_error(str(e), code="TOOL_NOT_STARTED", execution_started=False,
+                                  hint="Resolve the dispatch refusal before requesting a new call.")
             # exc_info already renders the exception, so keep the message copy bounded.
             logger.exception("Tool %s dispatch error: %s", name, _bound_error_text(str(e)))
             # Sanitize so framing tokens/CDATA/fences in exception text aren't structural noise.
             from storage_user_copy import error_type_name
             raw = f"Tool execution failed: {error_type_name(e)}: {e}"
             try:
-                from tools.results import _sanitize_tool_error
-                sanitized = _sanitize_tool_error(raw)
+                # health: allow PLC0415 -- keep error handling lazy as results imports the registry singleton
+                from tools.results import _sanitize_tool_error, execution_unknown
+                return execution_unknown(_sanitize_tool_error(raw), name, started=started)
             except Exception:
-                sanitized = raw  # defensive: never let the sanitizer block error propagation
-            return tool_error(sanitized)
+                return tool_error(raw)  # defensive: never let the sanitizer block error propagation
 
     # ---- Query helpers -----------------------------------------------
 
@@ -1176,7 +1181,7 @@ registry = ToolRegistry()
 def tool_error(message, **extra) -> str:
     """``'{"error": "<message>", **extra}'`` — the error body is bounded so a raw
     exception can't bloat history across retries."""
-    return json.dumps({"error": _bound_error_text(str(message)), **extra}, ensure_ascii=False)
+    return json.dumps({"error": _bound_error_text(str(message)), **refusal_fields(message), **extra}, ensure_ascii=False)
 
 
 def tool_result(data=None, **kwargs) -> str:

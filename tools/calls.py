@@ -19,7 +19,7 @@ from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
 from tools.registry import registry, tool_error
-from tools.results import _sanitize_tool_error
+from tools.results import _sanitize_tool_error, execution_unknown
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
@@ -221,7 +221,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return tool_error(err or "tool_call could not be resolved"), None
     if underlying_name == ts.CONNECTOR_BATCH_SENTINEL:
         if not ts.connections_in_scope(current_defs):
-            return tool_error("Connectors are not available in this session."), None
+            return tool_error(tool_context.ToolRestricted("Connectors are not available in this session.")), None
         return None, (underlying_name, underlying_args, False)
     # Defense in depth: resolve_underlying_call only checks the global
     # registry; also require membership in the session-scoped catalog.
@@ -350,13 +350,13 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
             if parked_server := lookup_parked_mcp_tool(function_name):
                 if not is_parked_mcp_tool_selected(function_name, parked_server, enabled_toolsets, disabled_toolsets):
-                    return tool_error(f"'{function_name}' is not available in this session.")
+                    return tool_error(tool_context.ToolRestricted(f"'{function_name}' is not available in this session."))
                 if revival_err := try_revive_parked_tool(function_name):
                     return tool_error(revival_err)
                 if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
                     enabled_toolsets, disabled_toolsets, quiet_mode=True
                 ):
-                    return tool_error(f"'{function_name}' is not available in this session.")
+                    return tool_error(tool_context.ToolRestricted(f"'{function_name}' is not available in this session."))
                 next_args = coerce_tool_args(function_name, next_args)
         if validate_deferred_after_revival:
             from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
@@ -471,7 +471,7 @@ def handle_function_call(
     from tools.connectors.gateway.names import parse_connector_name
     if function_name == "manage_connections" or is_connector_name(function_name):
         if "manage_connections" not in _select_tool_names(enabled_toolsets, disabled_toolsets, quiet_mode=True):
-            return _emit(tool_error("Connectors are not available in this session."))
+            return _emit(tool_error(tool_context.ToolRestricted("Connectors are not available in this session.")))
         if is_connector_name(function_name) and parse_connector_name(function_name) is None:
             return _emit(tool_error("Malformed connector tool name; expected connectors__<connector>__{tool}."))
 
@@ -516,5 +516,5 @@ def handle_function_call(
         from storage_user_copy import error_type_name
         error_msg = f"Error executing {function_name}: {e!s}"
         logger.exception(error_msg)
-        return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
+        return _emit(execution_unknown(_sanitize_tool_error(error_msg), function_name), duration_ms=_elapsed_ms(start),
                      status="error", error_type=error_type_name(e), error_message=str(e))

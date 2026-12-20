@@ -705,8 +705,9 @@ class TestPageableText:
     def test_xml_root_named_like_metadata_stays_parseable(self, ending):
         text = ('<?xml version="1.0"?>\n<mcp-result-metadata>\n{part one}\n' + '<entry>example</entry>\n' * 2500
                 + '{part two}\n</mcp-result-metadata>' + ending)
-        page = _pageable_text(json.dumps({"result": text}))
-        assert page.content == text and not page.preview_lead
+        for report in (text, text.replace("{part one}", '{\n "structuredContent": ').replace("{part two}", "}")):
+            page = _pageable_text(json.dumps({"result": report}))
+            assert page.content == report and not page.preview_lead
 
     def test_envelope_metadata_is_kept_after_the_text(self):
         out = _pageable_text(json.dumps({"result": "text\n", "structuredContent": {"answer": 42}})).content
@@ -808,6 +809,16 @@ class TestMcpEnvelopeSpillover:
         literal = json.dumps({"result": body + "\u2028" + _pageable_text(actual).trail[2:]})
         real, quoted = [pageable_archive_text(raw, "a.json", 2000)[0] for raw in (actual, literal)]
         assert real.splitlines() != quoted.splitlines()
+
+    def test_wrap_inside_quoted_object_header(self):
+        for sep in ("\u2028", "\x85", "\r", "\v"):
+            prefix = sep * 2 + "<mcp-result-metadata>" + sep + "{"
+            body = "y" * 2001 + "\n" + "x" * (2000 - len(prefix))
+            real = json.dumps({"result": body, "structuredContent": {"status": "pass"}})
+            rest = _pageable_text(real).trail.split("{\n", 1)[1]
+            literal = json.dumps({"result": body + prefix + rest})
+            a, b = [pageable_archive_text(r, "a.json", 2000)[0] for r in (real, literal)]
+            assert a.splitlines() != b.splitlines()
 
     def test_metadata_survives_after_the_text(self):
         markdown = "body line\n" * 5_000

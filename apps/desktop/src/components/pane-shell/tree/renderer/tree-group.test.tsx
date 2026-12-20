@@ -5,11 +5,13 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
-import type { GroupNode } from '../model'
+import { group, type GroupNode } from '../model'
 import {
   $hiddenStripTabs,
   $hiddenTreePanes,
@@ -199,6 +201,42 @@ describe('TreeGroup', () => {
       expect(header.closest('[data-tree-group]')?.getAttribute('data-tree-group')).toBe('terminal-zone')
       expect(header.querySelector('[data-slot="pane-tab"]')).not.toBeNull()
       expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
+    })
+
+    // A page header (the Kanban board switcher + pinned board tabs) rides one
+    // PaneTab. A normal tab's 12rem cap would squeeze every control into it and
+    // turn the pinned tabs into a scroller on a wide window — it fills the row.
+    it('lets the page-header tab fill the row while normal tabs stay capped', () => {
+      mountCrowdedStrip(800)
+      const normal = container!.querySelector<HTMLElement>('[data-tree-tab="terminal"]')!
+      expect(normal.className.split(/\s+/)).toContain('max-w-48')
+      act(() => {
+        registry.register({
+          area: 'panes',
+          id: 'terminal',
+          title: 'Kanban',
+          data: {
+            placement: 'main',
+            headerVeto: true,
+            headerContent: () => <button type="button">Board picker</button>
+          },
+          render: () => <div>Board content</div>
+        })
+      })
+      const tab = container!.querySelector<HTMLElement>('[data-panel-page-header] [data-slot="pane-tab"]')!
+      const classes = tab.className.split(/\s+/)
+      expect(classes).not.toContain('max-w-48')
+      expect(classes).toContain('max-w-none')
+      expect(classes).toContain('flex-1')
+      // A full-row tab keeps no tab-level no-drag: the redesign header is the
+      // window's drag band, so its empty space must still move the window.
+      // Normal tabs keep their carve-out.
+      expect(normal.className.split(/\s+/)).toContain('[-webkit-app-region:no-drag]')
+      expect(classes).not.toContain('[-webkit-app-region:no-drag]')
+      expect(classes).toContain('[-webkit-app-region:unset]')
+      // Still the active tab: same surface and theme-primary underline.
+      expect(tab.getAttribute('data-active')).toBe('true')
+      expect(tab.className).toContain('shadow-[inset_0_-2px_0_var(--pane-tab-active-accent,var(--theme-primary))]')
     })
 
     it('keeps a fixed drag handle outside the tablist when tabs share the titlebar', () => {
@@ -455,7 +493,8 @@ describe('TreeGroup', () => {
     expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
     expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /reload/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /update/i })).toBeNull()
   })
 
   // A redesign page draws no tab strip, so the body menu's disabled tab verbs
@@ -724,5 +763,78 @@ describe('TreeGroup', () => {
 
     hold(screen.getByText('Pane chrome'))
     expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
+  })
+})
+
+// Windows/Linux draw their own - □ × cluster; the cluster's fixed stage is a real DOM hit
+// target. A `-webkit-app-region: drag` spacer painted over its rect makes the OS swallow every
+// hover and press before the page sees them (the Chats dead-caption bug). macOS traffic lights
+// are native, so the drag spacer stays for them.
+describe('window-controls overlap drag spacer', () => {
+  const VIEWPORT = { bottom: 768, height: 768, left: 0, right: 1024, top: 0, width: 1024, x: 0, y: 0 } as DOMRect
+
+  function mountZone() {
+    disposePane = registry.register({
+      area: 'panes',
+      data: { uncloseable: true },
+      id: 'workspace',
+      render: () => <div>Chats</div>,
+      title: 'Chats'
+    })
+    $shellChoice.set(true)
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        disconnect() {}
+        observe() {}
+        unobserve() {}
+      }
+    )
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => VIEWPORT)
+    render(<TreeGroup node={group(['workspace'], { id: 'chats-zone' })} />)
+
+    return container!.querySelector<HTMLElement>('[data-tree-group="chats-zone"]')!
+  }
+
+  afterEach(() => {
+    $connection.set(null)
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+  })
+
+  it('paints no drag spacer over the renderer-drawn cluster, keeping only the layout padding', () => {
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      windowControls: { custom: true }
+    }
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 144,
+      windowButtonPosition: null
+    } as unknown as HermesConnection)
+
+    const zone = mountZone()
+    expect(zone.querySelector('[data-window-controls-drag]')).toBeNull()
+    // The reservation still shifts layout out of the cluster's band (unchanged behavior).
+    expect(zone.style.paddingTop).toBe('34px')
+  })
+
+  it('keeps the drag spacer under native macOS traffic lights', () => {
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {}
+    $connection.set({
+      customWindowControls: false,
+      isFullscreen: false,
+      nativeChrome: null,
+      nativeOverlayWidth: 0,
+      windowButtonPosition: { x: 11, y: 23 }
+    } as unknown as HermesConnection)
+
+    const zone = mountZone()
+    const spacer = zone.querySelector<HTMLElement>('[data-window-controls-drag]')
+
+    expect(spacer).not.toBeNull()
+    expect(spacer!.className).toContain('[-webkit-app-region:drag]')
+    expect(spacer!.style.width).toBe('69px')
   })
 })

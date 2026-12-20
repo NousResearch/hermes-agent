@@ -3,9 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useI18n } from '@/i18n'
@@ -27,11 +25,8 @@ import { useSettingsPagesCopy } from '../settings-pages-copy'
 
 import { RowValue } from './account-row-value'
 import { BillingApiProvider } from './api'
-import { AutoReloadRow } from './auto-reload-row'
-import { clampAmount, formatMoney } from './billing-amounts'
 import { CurrentPlanCard, CurrentPlanRow } from './current-plan-card'
 import { type BillingDevFixtureName, billingDevFixtures } from './dev-fixtures'
-import { StepUpInlineAction } from './inline-feedback'
 import { KeepGoingOnCreditsRow } from './keep-going-on-credits-row'
 import { externalActionLabel, openExternal } from './open-external'
 import { BillingPlansView } from './plans-view'
@@ -46,8 +41,6 @@ import {
   useBillingState,
   useSubscriptionState
 } from './use-billing-state'
-import { useChargeFlow } from './use-charge-poller'
-import { useStepUpFlow } from './use-step-up'
 
 // `bview` mirrors the settings pview/kview sub-view pattern (deep-linkable, replace
 // navigation). `overview` is the default landing; `plans` is the in-app catalog.
@@ -134,40 +127,7 @@ function NoticeCard({ inStack = false, notice }: { inStack?: boolean; notice: Bi
   )
 }
 
-// The payment method as it rides in the "Payment & credits" heading: the current
-// card (muted) plus a single underline text action (Update / Add payment method).
-function PaymentMethodAside({ row }: { row: BillingAccountRowView }) {
-  return (
-    <div className="flex min-w-0 items-center gap-2.5">
-      {row.value && (
-        <span className="min-w-0 truncate text-[length:var(--conversation-caption-font-size)] font-normal text-(--ui-text-tertiary)">
-          {row.value}
-        </span>
-      )}
-      {row.action && (
-        <Button
-          disabled={row.action.disabled}
-          onClick={row.action.url ? () => openExternal(row.action?.url) : undefined}
-          size="sm"
-          type="button"
-          variant="textStrong"
-        >
-          {row.action.label}
-        </Button>
-      )}
-    </div>
-  )
-}
-
-function AccountRow({ billing, row }: { billing?: BillingStateResponse; row: BillingAccountRowView }) {
-  if (row.id === 'buy_credits' && row.action && row.chips && billing?.can_charge && billing.cli_billing_enabled) {
-    return <BuyCreditsRow billing={billing} row={row} />
-  }
-
-  if (row.id === 'auto_reload' && billing?.auto_reload) {
-    return <AutoReloadRow autoReload={billing.auto_reload} bounds={billing} row={row} />
-  }
-
+function AccountRow({ row }: { row: BillingAccountRowView }) {
   return (
     <ListRow
       action={<RowValue row={row} />}
@@ -182,169 +142,6 @@ function AccountRow({ billing, row }: { billing?: BillingStateResponse; row: Bil
       key={row.id}
       title={row.title}
     />
-  )
-}
-
-function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: BillingAccountRowView }) {
-  const { t } = useI18n()
-  const b = t.settings.billing
-
-  const presets = useMemo(
-    () =>
-      billing.charge_presets.map((amount, index) => ({
-        amount,
-        label: billing.charge_presets_display[index] || formatMoney(amount)
-      })),
-    [billing.charge_presets, billing.charge_presets_display]
-  )
-
-  const initialAmount = presets[0]?.amount ?? billing.min_usd ?? ''
-  const [amount, setAmount] = useState(initialAmount)
-  const flow = useChargeFlow()
-  const busy = flow.phase === 'charging' || flow.phase === 'polling'
-  const controlsDisabled = busy || !billing.card
-  const clampedAmount = clampAmount(amount, billing)
-  const canBuy = !controlsDisabled && clampedAmount !== ''
-
-  const startBuy = () => {
-    if (!canBuy) {
-      return
-    }
-
-    setAmount(clampedAmount)
-    void flow.start(clampedAmount)
-  }
-
-  return (
-    <ListRow
-      action={
-        <>
-          <SegmentedControl
-            disabled={controlsDisabled}
-            onChange={value => setAmount(value)}
-            options={presets.map(preset => ({ id: preset.amount, label: preset.label }))}
-            value={amount}
-          />
-          <Input
-            aria-label={b.buyCredits.customAmount}
-            className="[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            containerClassName="w-24"
-            disabled={controlsDisabled}
-            inputMode="decimal"
-            max={billing.max_usd ?? undefined}
-            min={billing.min_usd ?? undefined}
-            onBlur={() => setAmount(clampedAmount)}
-            onChange={event => {
-              flow.reset()
-              setAmount(event.target.value)
-            }}
-            placeholder={billing.min_usd ?? ''}
-            prefix="$"
-            size="xs"
-            step="0.01"
-            type="number"
-            value={amount}
-          />
-          <Button disabled={!canBuy} onClick={startBuy} size="xs" type="button" variant="secondary">
-            {b.buyCredits.buyButton}
-          </Button>
-        </>
-      }
-      below={
-        <BuyCreditsOutcome
-          amount={clampedAmount}
-          busy={busy}
-          onPortal={openExternal}
-          onRetry={() => {
-            if (!clampedAmount) {
-              return
-            }
-
-            void flow.start(clampedAmount)
-          }}
-          outcome={flow.outcome}
-        />
-      }
-      description={row.description}
-      key={row.id}
-      title={row.title}
-    />
-  )
-}
-
-function BuyCreditsOutcome({
-  amount,
-  busy,
-  onPortal,
-  onRetry,
-  outcome
-}: {
-  amount: string
-  busy: boolean
-  onPortal: (url?: string) => void
-  onRetry: () => void
-  outcome: ReturnType<typeof useChargeFlow>['outcome']
-}) {
-  const { t } = useI18n()
-  const b = t.settings.billing
-  const stepUp = useStepUpFlow()
-
-  if (busy) {
-    return (
-      <div className="mt-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-        {b.buyCredits.processing}
-      </div>
-    )
-  }
-
-  if (!outcome) {
-    return null
-  }
-
-  if (outcome.kind === 'success') {
-    return (
-      <div className="mt-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-        {b.buyCredits.added(formatMoney(outcome.amountUsd ?? amount))}
-      </div>
-    )
-  }
-
-  if (outcome.kind === 'ambiguous') {
-    return (
-      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-        <span>
-          {outcome.title}: {outcome.message}
-        </span>
-        {outcome.portalUrl && (
-          <Button onClick={() => onPortal(outcome.portalUrl)} size="sm" type="button" variant="outline">
-            {b.buyCredits.openPortal}
-            <ExternalLink className="size-3.5" />
-          </Button>
-        )}
-      </div>
-    )
-  }
-
-  const portalUrl = outcome.action?.type === 'portal' ? outcome.action.url : undefined
-
-  return (
-    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-      <span>
-        {outcome.title}: {outcome.message}
-      </span>
-      {outcome.action?.type === 'retry' && (
-        <Button onClick={onRetry} size="sm" type="button" variant="outline">
-          {b.buyCredits.retry}
-        </Button>
-      )}
-      {outcome.action?.type === 'step_up' && <StepUpInlineAction flow={stepUp} />}
-      {portalUrl && (
-        <Button onClick={() => onPortal(portalUrl)} size="sm" type="button" variant="outline">
-          {b.buyCredits.openPortal}
-          <ExternalLink className="size-3.5" />
-        </Button>
-      )}
-    </div>
   )
 }
 
@@ -554,12 +351,11 @@ function BillingSettingsContent({
   const view = deriveBillingView(billingResult, subscriptionResult, b)
   const billing = billingResult?.ok ? billingResult.data : undefined
 
-  const { paymentRow, refillRow, topupRow } = view
+  const { refillRow, topupRow } = view
 
-  // The payment method rides in the section header (right-aligned) — the
-  // "Payment & credits" title already names it, so a full labelled row would just
-  // repeat "Payment method". The stacked rows are the remaining money controls.
-  const accountRows = [topupRow, refillRow].filter((row): row is BillingAccountRowView => row !== undefined)
+  const accountRows = [topupRow, refillRow, view.paymentRow].filter(
+    (row): row is BillingAccountRowView => row !== undefined
+  )
 
   // Gate the plans sub-view on the SAME capability that renders the in-app button
   // (`plan.action`): a team / non-changer deep-linking `bview=plans` must never
@@ -621,14 +417,10 @@ function BillingSettingsContent({
         </SettingsSection>
       )}
 
-      {(paymentRow || accountRows.length > 0 || billing?.keep_going_on_credits != null) && (
-        <SettingsSection
-          aside={paymentRow ? <PaymentMethodAside row={paymentRow} /> : undefined}
-          icon={CreditCard}
-          title={b.sections.paymentAndCredits}
-        >
+      {(accountRows.length > 0 || billing?.keep_going_on_credits != null) && (
+        <SettingsSection icon={CreditCard} title={b.sections.paymentAndCredits}>
           {accountRows.map(row => (
-            <AccountRow billing={billing} key={row.id} row={row} />
+            <AccountRow key={row.id} row={row} />
           ))}
           {/* Window plans only (null for other plans and non-admins). */}
           {billing?.keep_going_on_credits != null && <KeepGoingOnCreditsRow enabled={billing.keep_going_on_credits} />}
@@ -688,9 +480,8 @@ function RedesignBillingOverview({ accountRows, billing, view, onViewPlans }: Re
             />
           ))}
           {accountRows.map(row => (
-            <AccountRow billing={billing} key={row.id} row={row} />
+            <AccountRow key={row.id} row={row} />
           ))}
-          {view.paymentRow && <AccountRow billing={billing} row={view.paymentRow} />}
           {billing?.keep_going_on_credits != null && <KeepGoingOnCreditsRow enabled={billing.keep_going_on_credits} />}
         </SettingsCard>
         {view.planFootnote && <p className="billing-footnote">{view.planFootnote}</p>}

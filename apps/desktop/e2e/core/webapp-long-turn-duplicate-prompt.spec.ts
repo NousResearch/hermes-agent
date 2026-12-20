@@ -1,7 +1,7 @@
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -84,6 +84,18 @@ async function readJournalHasPrompt(page: Page, sessionId: string, marker: strin
     },
     { sid: sessionId, needle: marker }
   )
+}
+
+/**
+ * The reopened latest page holds only the running turn's `todo_list` calls, which render no row of
+ * their own; since 532a8133ae01 a chat run is one row per call instead of a "Used ..." summary, so
+ * the painted page reads as its "Show earlier messages" pager plus the turn's live activity row.
+ */
+async function expectRunningTurnPainted(page: Page, viewport: Locator): Promise<void> {
+  await expect(viewport.getByRole('button', { name: 'Show earlier messages' })).toBeVisible({ timeout: 30_000 })
+  await expect(viewport.locator('[data-slot="aui_turn-activity"][data-state="active"]')).toBeVisible({
+    timeout: 30_000
+  })
 }
 
 async function backfillToPrompt(page: Page, sessionId: string, marker: string): Promise<void> {
@@ -181,7 +193,7 @@ test('a single running turn exceeding one page never duplicates its user prompt 
         expect(latestBody.pagination?.has_more).toBe(true)
         expect((latestBody.messages ?? []).some(row => row.role === 'user')).toBe(false)
 
-        await expect(viewport).toContainText('Used ', { timeout: 30_000 })
+        await expectRunningTurnPainted(page, viewport)
         await expect(page.locator('[data-slot="composer-root"]').getByRole('button', { name: 'Stop' })).toBeVisible({
           timeout: 30_000
         })
@@ -243,7 +255,7 @@ test('a single running turn exceeding one page never duplicates its user prompt 
         expect(latestBody.pagination?.has_more).toBe(true)
         expect((latestBody.messages ?? []).some(row => row.role === 'user')).toBe(false)
 
-        await expect(viewport).toContainText('Used ', { timeout: 30_000 })
+        await expectRunningTurnPainted(page, viewport)
         await expect(page.locator('[data-slot="composer-root"]').getByRole('button', { name: 'Stop' })).toBeVisible({
           timeout: 30_000
         })

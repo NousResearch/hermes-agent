@@ -1,6 +1,7 @@
 /* Type (LANGUAGE §2). Figma sets Rules Compressed and Aeonik Fono Pro (trial-licensed); the redesign
-   ships the bundled SIL OFL stand-ins: Oswald for display, Mona Sans for everything else. Sizes are rem,
-   so the user's text-size preference scales them; each size belongs to one role. */
+   ships the bundled SIL OFL stand-ins: Oswald for display, Mona Sans for everything else (licence texts:
+   public/licenses/fonts/, copied into dist/). Sizes are rem, so the user's text-size preference scales
+   them; each size belongs to one role. */
 @font-face {
   font-family: 'Oswald';
   font-style: normal;
@@ -33,6 +34,10 @@
      so a chosen font leads it too; without one it is the mono face Figma draws. */
   --portal-font-signal: var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono);
 
+  /* The loading screen's headline (HADESK-464): Oswald Regular, 34px at a wide window, down to 30
+     at a narrow one, on the display tracking step. */
+  --portal-type-loading-headline-size: clamp(30px, 3.2vw, 34px);
+  --portal-tracking-loading-headline: -1px;
   /* Page H1, agent name (1036:7378). */
   --portal-type-display-xl-size: 2.5rem;
   /* Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). */

@@ -469,6 +469,39 @@ def other_generations_for_path(
         ]
 
 
+def wal_active(db_path: Path) -> bool:
+    """Whether the live shared holder for *db_path* writes in WAL mode, read from its open state without a
+    connection; False when no holder for that file is open, or when the file now at *db_path* is not the one the
+    holder opened (replaced out of band, or its identity unreadable)."""
+    return wal_active_on(db_path, _stat_db_file_identity(db_path))
+
+
+def wal_active_on(
+    db_path: Path,
+    identity: Optional[tuple[int, int]],
+    *,
+    application_id: Optional[int] = None,
+) -> bool:
+    """Whether the live shared holder for *db_path* writes in WAL mode on the file whose ``(st_dev, st_ino)`` is
+    *identity* (and, when supplied and recorded on the holder, whose SQLite ``application_id`` matches
+    *application_id*); False when no holder for that file is open, or either identity is unknown."""
+    try:
+        path = Path(db_path).resolve()
+    except OSError:
+        path = Path(db_path)
+    with _lock:
+        generation = _generations.get(path)
+        if generation is None or generation.retired or not generation.db._wal_active:
+            return False
+        if identity is None or generation.identity != identity:
+            return False
+        if application_id is not None:
+            holder_app_id = int(generation.db._db_file_application_id or 0)
+            if holder_app_id and int(application_id or 0) != holder_app_id:
+                return False
+        return True
+
+
 def live_shared_session_dbs() -> list[StoreHolder]:
     """Snapshot of every live (non-retired) shared StoreHolder (refcounts untouched), for
     in-process maintenance. A concurrent final release may close an instance, in which

@@ -2,11 +2,14 @@
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import * as sessionApi from '@/api/sessions'
 import { $activeSessionId, $selectedStoredSessionId, $sessions } from '@/store/session'
-import { $sessionStates, $sessionTiles } from '@/store/session-states'
+import * as sessionStates from '@/store/session-states'
 
 import { renameSessionPreferringRpc } from './session-actions-menu'
+
+const { $sessionStates, $sessionTiles } = sessionStates
 
 // The branched-session rename bug: a freshly branched session lives only in the
 // gateway's runtime _sessions map (no state.db row yet), so REST PATCH
@@ -59,6 +62,7 @@ afterEach(() => {
   $sessionTiles.set([])
   $sessionStates.set({})
   $sessions.set([])
+  $apiRequestScope.set({ connectionId: null, profile: null })
 })
 
 describe('renameSessionPreferringRpc', () => {
@@ -83,6 +87,8 @@ describe('renameSessionPreferringRpc', () => {
   })
 
   it('falls back to REST when the RPC fails (e.g. socket mid-reconnect)', async () => {
+    // The active row's profile IS the ambient profile: this window is showing `work`.
+    $apiRequestScope.set({ connectionId: null, profile: 'work' })
     $selectedStoredSessionId.set(STORED_ID)
     $activeSessionId.set(RUNTIME_ID)
     request.mockRejectedValueOnce(new Error('not connected'))
@@ -208,6 +214,55 @@ it('does not combine a cached remote connection from another profile with an exp
     expect(mutate).not.toHaveBeenCalled()
     expect(renameSession).toHaveBeenCalledWith('shared-id', 'Renamed work', 'work')
   } finally {
+    mutate.mockRestore()
+  }
+})
+
+it('renames an untagged non-ambient-profile FTS hit by ITS profile, never by the ambient profile', async () => {
+  // The window is on `default`, and a default-profile chat that happens to share the stored id is
+  // open in a tile. An older FTS-only hit served by `research` arrives untagged (no registry id):
+  // treating it as the ambient owner resolved that default runtime and retitled the wrong chat.
+  const mutate = vi.spyOn(sessionApi, 'mutateSessionHttp').mockResolvedValue({ title: 'Research name' })
+  const owned = vi.spyOn(sessionStates, 'requestForOwnedSession').mockResolvedValue({ title: 'wrong runtime' } as never)
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $sessionTiles.set([
+    {
+      storedSessionId: 'twin-id',
+      runtimeId: 'regular-profile-runtime',
+      ownerRoute: { connectionId: 'local', profile: 'default' }
+    }
+  ])
+
+  try {
+    await renameSessionPreferringRpc('twin-id', 'Research name', 'research')
+
+    // No runtime of the active profile was touched; the write names the hit's own profile.
+    expect(owned).not.toHaveBeenCalled()
+    expect(renameSession).toHaveBeenCalledWith('twin-id', 'Research name', 'research')
+  } finally {
+    owned.mockRestore()
+    mutate.mockRestore()
+  }
+})
+
+it('does not match an unrouted local tile when renaming an untagged non-ambient-profile hit', async () => {
+  const mutate = vi.spyOn(sessionApi, 'mutateSessionHttp').mockResolvedValue({ title: 'Research name' })
+  const owned = vi.spyOn(sessionStates, 'requestForOwnedSession').mockResolvedValue({ title: 'wrong runtime' } as never)
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $sessionTiles.set([
+    {
+      storedSessionId: 'twin-id',
+      runtimeId: 'unrouted-default-runtime'
+    }
+  ])
+
+  try {
+    await renameSessionPreferringRpc('twin-id', 'Research name', 'research')
+
+    expect(owned).not.toHaveBeenCalled()
+    expect(renameSession).toHaveBeenCalledWith('twin-id', 'Research name', 'research')
+  } finally {
+    owned.mockRestore()
     mutate.mockRestore()
   }
 })

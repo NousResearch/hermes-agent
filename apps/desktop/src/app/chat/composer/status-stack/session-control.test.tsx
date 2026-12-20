@@ -304,11 +304,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     renderStack()
 
-    const menuTrigger = screen.getByRole('button', { name: /goal actions/i })
-    fireEvent.click(menuTrigger)
-
-    const pauseItem = await screen.findByRole('menuitem', { name: /pause goal/i })
-    fireEvent.click(pauseItem)
+    fireEvent.click(screen.getByRole('button', { name: /pause goal/i }))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Gateway rejected mutation')
@@ -336,11 +332,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     renderStack(SID, { onSubmit })
 
-    const menuTrigger = screen.getByRole('button', { name: /goal actions/i })
-    fireEvent.click(menuTrigger)
-
-    const resumeItem = await screen.findByRole('menuitem', { name: /resume goal/i })
-    fireEvent.click(resumeItem)
+    fireEvent.click(screen.getByRole('button', { name: /resume goal/i }))
 
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledWith('Continue toward goal: verify tests', {
@@ -348,6 +340,86 @@ describe('ComposerStatusStack session-control UI', () => {
         sessionId: SID
       })
     })
+  })
+
+  it.each(['active', 'paused'] as const)(
+    'edits the full %s goal without replacing a concurrent change',
+    async status => {
+      const title = 'Ship the release\n  Check each platform'
+      const show = (value: string) =>
+        $sessionControlBySession.set({
+          [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal({ status, title: value }) }) })
+        })
+      show(title)
+      renderStack()
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      const editor = screen.getByRole<HTMLTextAreaElement>('textbox')
+      expect(editor.value).toBe(title)
+      fireEvent.change(editor, { target: { value: '  ' } })
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit goal' }))
+      const text = 'Review the release\nThen publish'
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })
+      act(() => show('Changed elsewhere'))
+      mockRunSessionControlAction.mockRejectedValueOnce(new Error('Goal changed'))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.edit', { expected_title: title, text })
+      expect(await screen.findByText(/Goal changed/i, { selector: '[role="alert"]' })).toBeTruthy()
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(text)
+    }
+  )
+
+  it('offers copy on expansion and asks before stopping a live goal', async () => {
+    $sessionControlBySession.set({ [SID]: mockEntry() })
+    renderStack()
+    fireEvent.click(screen.getByRole('button', { name: /goal active/i }))
+    expect(screen.getByRole('button', { name: 'Copy goal' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop goal' }))
+    expect(mockRunSessionControlAction).not.toHaveBeenCalled()
+    mockRunSessionControlAction.mockResolvedValueOnce({ type: 'exec' })
+    fireEvent.click(screen.getByRole('button', { name: 'Clear goal' }))
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.clear', undefined))
+  })
+
+  it('offers a goal that ran out of turns another round from the card, not only a generic resume', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true)
+
+    mockRunSessionControlAction.mockResolvedValue({
+      display: null,
+      message: 'Continue toward goal: ship it',
+      notice: null,
+      output: null,
+      type: 'send'
+    })
+
+    $sessionControlBySession.set({
+      [SID]: mockEntry({
+        snapshot: sampleSnapshot({
+          goal: sampleGoal({
+            max_turns: 50,
+            paused_reason: 'turn budget exhausted (50/50)',
+            status: 'paused',
+            turns_used: 50
+          })
+        })
+      })
+    })
+
+    renderStack(SID, { onSubmit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue for 50 more turns' }))
+
+    await waitFor(() => {
+      expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.resume', undefined)
+      expect(onSubmit).toHaveBeenCalledWith('Continue toward goal: ship it', { displayKind: 'hidden', sessionId: SID })
+    })
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Continue for 50 more turns' }))
+    expect(await screen.findByRole('menuitem', { name: 'Continue for 50 more turns' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /resume goal/i })).toBeNull()
   })
 
   // 21. continuation failure when onSubmit returns false
@@ -370,11 +442,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     renderStack(SID, { onSubmit })
 
-    const menuTrigger = screen.getByRole('button', { name: /goal actions/i })
-    fireEvent.click(menuTrigger)
-
-    const resumeItem = await screen.findByRole('menuitem', { name: /resume goal/i })
-    fireEvent.click(resumeItem)
+    fireEvent.click(screen.getByRole('button', { name: /resume goal/i }))
 
     await waitFor(() => {
       const alert = screen.getByRole('alert')
@@ -388,6 +456,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
     mockRunSessionControlAction.mockResolvedValue({
       display: '/goal resume',
+      goalResume: 'resume-token',
       message: 'Continue toward goal: verify tests',
       notice: null,
       output: null,
@@ -398,16 +467,95 @@ describe('ComposerStatusStack session-control UI', () => {
     })
 
     renderStack(SID, { onSubmit })
-    fireEvent.click(screen.getByRole('button', { name: /goal actions/i }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /resume goal/i }))
+    fireEvent.click(screen.getByRole('button', { name: /resume goal/i }))
 
     await waitFor(() => {
       expect(getQueuedPrompts('stored-1')).toMatchObject([
-        { displayText: '/goal resume', text: 'Continue toward goal: verify tests' }
+        { displayText: '/goal resume', text: 'Continue toward goal: verify tests', goalResume: 'resume-token' }
       ])
     })
     expect(onSubmit).not.toHaveBeenCalled()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByText(/continuation queued/i)).toBeTruthy()
+  })
+
+  // The badge shows the CURRENT lifecycle state; `/goal resume` keeps the judge's last verdict.
+  const lifecycleCases: [string, Partial<SessionControlGoal>, string, string][] = [
+    ['active after a resumed block', { last_verdict: 'blocked', status: 'active' }, 'Goal active', 'text-ds-success'],
+    [
+      'waiting after a block',
+      {
+        last_verdict: 'blocked',
+        status: 'active',
+        wait_barrier: { reason: '', type: 'until', until_at: 1_900_000_000 }
+      },
+      'Goal waiting',
+      'text-ds-warning'
+    ],
+    ['done after a block', { last_verdict: 'blocked', status: 'done' }, 'Goal done', 'text-muted-foreground/70'],
+    [
+      'paused by a blocked verdict',
+      { last_verdict: 'blocked', paused_reason: 'judged unachievable: needs a key', status: 'paused' },
+      'Goal blocked',
+      'text-ds-danger'
+    ],
+    [
+      'user-paused after a resumed block',
+      { last_verdict: 'blocked', paused_reason: 'user-paused', status: 'paused' },
+      'Goal paused',
+      'text-ds-warning'
+    ],
+    ['paused for another reason', { last_verdict: 'continue', status: 'paused' }, 'Goal paused', 'text-ds-warning']
+  ]
+
+  it.each(lifecycleCases)('labels a goal %s by its lifecycle state', (_name, overrides, label, iconClass) => {
+    $sessionControlBySession.set({
+      [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: sampleGoal(overrides) }) })
+    })
+
+    const view = renderStack()
+    const section = view.container.querySelector('[data-slot="session-control-goal"]')
+    const icon = section?.querySelector('.codicon-target')
+
+    expect(section?.textContent).toContain(label)
+    expect(section?.textContent).not.toContain(label === 'Goal blocked' ? 'Goal paused' : 'Goal blocked')
+    expect(icon?.classList.contains(iconClass)).toBe(true)
+    expect(icon?.classList.contains('text-ds-danger')).toBe(iconClass === 'text-ds-danger')
+  })
+
+  it('offers a one-click dismiss only for a goal that died off, never a freshly paused one', async () => {
+    const nowSeconds = Date.now() / 1000
+    const deadReason = 'judge model returned unparseable output 3 turns in a row'
+    mockRunSessionControlAction.mockResolvedValue({
+      type: 'exec',
+      output: null,
+      notice: null,
+      message: null,
+      display: null
+    })
+
+    const show = (updatedAt: number) => {
+      cleanup()
+      $sessionControlBySession.set({
+        [SID]: mockEntry({
+          snapshot: sampleSnapshot({
+            goal: sampleGoal({ paused_reason: deadReason, status: 'paused', updated_at: updatedAt })
+          })
+        })
+      })
+
+      return renderStack()
+    }
+
+    show(nowSeconds - 60)
+    expect(screen.queryByRole('button', { name: 'Dismiss goal' })).toBeNull()
+
+    show(nowSeconds - 2 * 86_400 - 60)
+    expect(screen.getByText(/Goal paused · Turn 3\/20 · idle 2d/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss goal' }))
+
+    // No "this cannot be undone" confirm stands between the user and a dead goal.
+    await waitFor(() => expect(mockRunSessionControlAction).toHaveBeenCalledWith(SID, 'goal.clear', undefined))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 })

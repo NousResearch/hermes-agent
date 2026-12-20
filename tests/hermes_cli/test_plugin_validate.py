@@ -209,6 +209,26 @@ class TestCapabilityProbe:
         assert "terminal" in joined
         assert "built-in" in joined
 
+    def test_loaded_plugin_tools_are_not_builtin_collisions(self):
+        """Tools an installed plugin already registered in this process are not built-ins, so a
+        plugin declaring its own (or another plugin's) tools must not collide with them."""
+        from hermes_cli.plugin_validate import ValidationReport, _check_builtin_collisions
+        import types
+
+        from tools.registry import discover_builtin_tools, registry
+
+        discover_builtin_tools()
+        handler = types.FunctionType((lambda args: "").__code__, {"__name__": "hermes_plugins.fixture_loaded"})
+        registry.register("fixture_loaded_tool", "fixture_loaded", {}, handler)
+        try:
+            report = ValidationReport()
+            manifest = dict(BASE_MANIFEST, provides_tools=["fixture_loaded_tool", "terminal"])
+            _check_builtin_collisions(report, manifest, None)
+        finally:
+            registry.deregister("fixture_loaded_tool")
+        assert any("terminal" in f for f in report.failures)
+        assert not any("fixture_loaded_tool" in f for f in report.failures), report.failures
+
     # Discord is a platform core bundles whose ``hermes-discord`` toolset carries its own extras.
     _DISCORD_TOOLS = ["discord", "discord_admin"]
 

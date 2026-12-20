@@ -32,8 +32,8 @@ class _HeartbeatAdapter(BasePlatformAdapter):
 
 @pytest.fixture
 def poller(monkeypatch):
-    from hermes_cli import goals, heartbeat
-
+    from hermes_cli import heartbeat
+    from hermes_cli.goals import manager as goals
     goals._DB_CACHE.clear()
     goals._get_session_db()
     clock = SimpleNamespace(now=1000.0)

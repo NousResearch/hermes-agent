@@ -1,6 +1,12 @@
 import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import { capabilityScoped, hermesApi, type OwnerScope, sessionFileOwnerScope } from '@/api/client'
+import {
+  ambientOwnerConnectionId,
+  capabilityScoped,
+  hermesApi,
+  type OwnerScope,
+  sessionFileOwnerScope
+} from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
@@ -361,6 +367,12 @@ export function rememberMediaImageFailure(key: string): void {
   rememberMediaImage(key, 'broken')
 }
 
+/** A path the gateway can only resolve against a session (`attachments/clip.m4a`): no scheme,
+ *  drive, root or home prefix. */
+function isSessionRelativePath(path: string): boolean {
+  return !/^(?:[a-z][a-z\d+.-]*:|[\\/~])/i.test(path.trim())
+}
+
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
@@ -370,12 +382,22 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
   }
 
   if (window.hermesDesktop && ['audio', 'video'].includes(mediaKind(path))) {
+    // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
+    // the profile that owns it; with no known owner the clip names no session.
+    const session = sessionId ? sessionFileOwnerScope(sessionId) : null
+    const inheritOwnerConnection = Boolean(
+      session &&
+        !session.connectionId &&
+        owner?.connectionId &&
+        !ambientOwnerConnectionId() &&
+        (!owner.profile || owner.profile === session.profile)
+    )
+    const via: OwnerScope | undefined = session
+      ? { ...session, ...(inheritOwnerConnection ? { connectionId: owner?.connectionId } : {}) }
+      : owner
+
     if (window.hermesDesktop.getGatewayFileStreamUrl) {
       const conn = $connection.get()
-      // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
-      // the profile that owns it; with no known owner the clip names no session.
-      const session = sessionId ? sessionFileOwnerScope(sessionId) : null
-      const via = session ?? owner
 
       // A tile keeps its owner's profile for every ticket, renewals included, as its image reads do.
       return window.hermesDesktop.getGatewayFileStreamUrl({
@@ -387,7 +409,11 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
       })
     }
 
-    return isRemoteGateway() ? mediaGatewayStreamUrl(path) : mediaStreamUrl(path)
+    // A pinned owner, `local` included, may follow a profile SSH/URL override, so main resolves
+    // that owner's backend before reading the clip from this disk or its gateway.
+    return via?.connectionId?.trim() || isRemoteGateway()
+      ? mediaGatewayStreamUrl(path, via, session && isSessionRelativePath(path) ? sessionId : undefined)
+      : mediaStreamUrl(path)
   }
 
   return resolveMediaDisplaySrc(path, owner, sessionId)
@@ -422,15 +448,22 @@ export function mediaExternalUrl(path: string): string {
 // connections intentionally expose no static token to the renderer, so a bare
 // HTTPS source cannot authenticate reliably. The custom protocol keeps secrets
 // out of renderer URLs while forwarding Range requests to /api/files/stream.
-export function mediaGatewayStreamUrl(path: string): string {
+// `sessionId` (only with the profile that owns the session) lets the gateway
+// resolve a session-relative path, which it refuses without one (#167008).
+export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope, sessionId?: string): string {
   const conn = $connection.get()
+  const ownerConnectionId = owner?.connectionId?.trim() || undefined
+  const ownerProfile = owner?.profile?.trim() || undefined
 
-  if (isRemoteGateway()) {
+  if (ownerConnectionId || isRemoteGateway()) {
     const file = encodeURIComponent(path)
+    const connectionId = ownerConnectionId ?? conn?.connectionId
+    const profile = ownerConnectionId ? ownerProfile : ownerProfile || conn?.profile
 
     const scope = [
-      conn?.connectionId ? `connectionId=${encodeURIComponent(conn.connectionId)}` : '',
-      conn?.profile ? `profile=${encodeURIComponent(conn.profile)}` : ''
+      connectionId ? `connectionId=${encodeURIComponent(connectionId)}` : '',
+      profile ? `profile=${encodeURIComponent(profile)}` : '',
+      sessionId ? `sessionId=${encodeURIComponent(sessionId)}` : ''
     ]
       .filter(Boolean)
       .join('&')

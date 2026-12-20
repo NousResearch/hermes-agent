@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from agent.i18n import t
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import FINAL_TEXT_DELIVERED_ATTR, MessageEvent, MessageType
@@ -98,6 +99,13 @@ def _texts(log):
     return [payload for kind, payload in log if kind == "text"]
 
 
+def _reply_texts(log):
+    """Text sends without main's once-per-streak voice failure notice (#151261): that interim
+    diagnostic is the adapter's own contract and must follow, never replace, the reply."""
+    notice = t("gateway.voice.reply_failed", error="").rstrip()
+    return [payload for payload in _texts(log) if not str(payload).startswith(notice)]
+
+
 def _kinds(log):
     return [kind for kind, _ in log]
 
@@ -159,7 +167,8 @@ async def test_base_synthesis_failure_still_delivers_text_once(caplog):
     log = []
     with caplog.at_level("WARNING"):
         await _voice_turn(_Adapter(Platform.SLACK, log), log, fail=True)
-    assert _texts(log) == ["reply text"], log
+    assert _reply_texts(log) == ["reply text"], log
+    assert _texts(log)[-1].startswith(t("gateway.voice.reply_failed", error="").rstrip()), log  # after the text
     assert "upload" not in _kinds(log), log
 
 
@@ -257,7 +266,8 @@ async def test_runner_tts_failure_still_delivers_text_exactly_once():
     with req_patch, tts_patch:
         await _gateway_turn(adapter, runner)
         await _drain(runner)
-    assert _texts(log) == ["reply text"], log
+    assert _reply_texts(log) == ["reply text"], log
+    assert _texts(log)[-1].startswith(t("gateway.voice.reply_failed", error="").rstrip()), log  # after the text
     assert "upload" not in _kinds(log), log
 
 
@@ -271,7 +281,8 @@ async def test_runner_upload_failure_still_delivers_text_exactly_once():
     with req_patch, tts_patch:
         await _gateway_turn(adapter, runner)
         await _drain(runner)
-    assert _texts(log) == ["reply text"], log
+    assert _reply_texts(log) == ["reply text"], log
+    assert _texts(log)[-1].startswith(t("gateway.voice.reply_failed", error="").rstrip()), log  # after the text
 
 
 @pytest.mark.asyncio

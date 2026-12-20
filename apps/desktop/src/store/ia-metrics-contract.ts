@@ -78,6 +78,8 @@ export const IA_ACTIONS = {
   // An explicit Simple / Advanced switch in the redesigned shell (Settings, the layout picker, the
   // ⌘K toggle or its keybinding).
   interface_mode: ['simple', 'advanced'],
+  // Chats sidebar messaging-source filter and platform-icon tooltip (HADESK-611).
+  messaging_filter: ['hidden', 'shown', 'tooltip_shown'],
   // The check-in on a newcomer's landing ("How's Hermes going so far?"): the answer, Dismiss, its
   // return from the tray, and which suggestion was taken.
   check_in: ['going_well', 'could_be_better', 'dismissed', 'reopened', 'try_video', 'try_weekly', 'open_tour'],

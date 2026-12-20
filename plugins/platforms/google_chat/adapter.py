@@ -133,7 +133,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices
+from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -158,6 +158,9 @@ _TRANSPORT_ERROR_PHRASES = ("timeout", "timed out", "broken pipe", "remote disco
 # ``_keep_typing`` from creating a fresh card and ``stop_typing`` from deleting
 # (tombstoning) the response we just patched.
 _TYPING_CONSUMED_SENTINEL = "<consumed>"
+# Per-user token key of the turn running in this context (``_turn_sender_bound``): ``None`` for no
+# Chat-message turn, ``""`` for one with no single sender key (legacy token / setup notice).
+_TURN_SENDER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("google_chat_turn_sender", default=None)
 # SSRF guard: attachment download URIs must target a Google-owned https host
 # (else the SA bearer token could be sent to e.g. the GCE metadata service).
 _TRUSTED_ATTACHMENT_HOSTS = (
@@ -391,6 +394,24 @@ def _create_kwargs(chat_id: str, body: dict[str, Any]) -> dict[str, Any]:
     if (body.get("thread") or {}).get("name"):
         kwargs["messageReplyOption"] = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
     return kwargs
+
+
+def _sender_token_key(msg: dict[str, Any]) -> str:
+    """The per-user OAuth token key of a Chat message's sender (lower-cased email, ``""`` without one)."""
+    return ((msg.get("sender") or {}).get("email") or "").strip().lower()
+
+
+def _turn_sender_bound(raw: Any) -> Any:
+    return _sender_key_bound(_sender_token_key(raw) if isinstance(raw, dict) else None)
+
+
+@contextlib.contextmanager
+def _sender_key_bound(key: Optional[str]) -> Any:
+    token = _TURN_SENDER.set(key)
+    try:
+        yield
+    finally:
+        _TURN_SENDER.reset(token)
 
 
 class GoogleChatAdapter(BasePlatformAdapter):
@@ -941,6 +962,36 @@ class GoogleChatAdapter(BasePlatformAdapter):
         except Exception:
             logger.exception("[GoogleChat] _dispatch_message failed")
 
+    # A later message in the space must not change whose token uploads a turn's files (``_send_file``),
+    # so every place a turn starts binds its own sender: live ingress, startup replay and busy-session
+    # dispatch (handle_message), the adapter's drain (_process_message_background) and each row of the
+    # shared session drain (claim_admission_turn).
+    async def handle_message(self, event: MessageEvent) -> None:
+        with _turn_sender_bound(event.raw_message):
+            await super().handle_message(event)
+
+    async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
+        with _turn_sender_bound(event.raw_message):
+            await super()._process_message_background(event, session_key)
+
+    def claim_admission_turn(self, event: MessageEvent, raw_message: Any) -> Any:
+        # Relay messages may have no message name. Only a restored native input's
+        # source identifies the asker; viewer submissions reuse the session source.
+        if raw_message is None and event._restored_native_input:
+            user = (event.source.user_id or "").strip().lower()
+            return _sender_key_bound(user if "@" in user and not user.startswith("users/") else "")
+        return _turn_sender_bound(raw_message)
+
+    @contextlib.contextmanager
+    def claim_follow_up_event(self, event: MessageEvent) -> Any:
+        """A follow-up the runner drains in-band runs and is delivered in the opener's task, so from
+        here that task's files have a single asker only if both came from the same sender."""
+        opener = _TURN_SENDER.get()
+        with _turn_sender_bound(event.raw_message):
+            yield event
+        if isinstance(event.raw_message, dict) and _sender_token_key(event.raw_message) != opener:
+            _TURN_SENDER.set("")
+
     async def _handle_setup_files_command(self, chat_id: str, thread_id: Optional[str], raw_text: str,
                                           sender_email: Optional[str] = None) -> bool:
         """In-chat OAuth setup flow; see ``setup_files.handle_setup_files_command``."""
@@ -959,7 +1010,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # Cache the asker's email per space so _send_file picks the right per-user
         # OAuth token (lower-cased to match the sanitized token-file lookup).
         if sender_email and space_name:
-            self._last_sender_by_chat[space_name] = sender_email.strip().lower()
+            self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         chat_type = "dm" if space_type in {"DIRECT_MESSAGE", "DM"} else "group"
         text = (msg.get("argumentText") or msg.get("text") or "").strip()
         # Slash command: emit MessageType.COMMAND with normalized text.
@@ -993,7 +1044,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = msg.get("attachment") or []
-        if attachments and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
+        if attachments and await authorization_ready(self) and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
                                                       thread_id=session_thread_id) is not True:
             attachments = []
         for att in attachments:
@@ -1527,15 +1578,19 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self, chat_id: str, path: str, caption: Optional[str], mime_hint: Optional[str],
         thread_id: Optional[str] = None, override_filename: Optional[str] = None,
     ) -> SendResult:
-        """Native attachment: user-authed ``media.upload`` then ``messages.create`` with the
-        latest inbound sender's token (legacy token as fallback; text notice when neither).
+        """Native attachment: user-authed ``media.upload`` then ``messages.create`` with the token
+        of the sender whose turn sends it (the space's latest sender outside a turn; legacy token
+        as fallback; text notice when neither).
         ``messages.patch`` cannot add attachments, so the typing card is patched with the
         caption (or a single space) to retire it without a tombstone."""
         if not os.path.exists(path):
             return SendResult(success=False, error=f"file not found: {path}")
         filename = override_filename or os.path.basename(path) or "upload.bin"
         mime = mime_hint or "application/octet-stream"
-        chat_api, identity = await self._acquire_user_chat_api(self._last_sender_by_chat.get(chat_id))
+        sender = _TURN_SENDER.get()
+        if sender is None:
+            sender = self._last_sender_by_chat.get(chat_id)
+        chat_api, identity = await self._acquire_user_chat_api(sender or None)
         if chat_api is None:
             return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
         try:
@@ -1673,7 +1728,7 @@ Walkthrough:
      point at the topic, enable 1:1 + group, restrict visibility.
   8. Install the bot in a space (fires ADDED_TO_SPACE and resolves its user_id).
 
-Full guide: website/docs/user-guide/messaging/google_chat.md
+Full guide: apps/docs/content/en/user-guide/messaging/google_chat.md
 """
 
 

@@ -523,11 +523,12 @@ export interface ComposerPage {
 
 const COMPOSER_ROOT_SELECTOR = '[data-slot="composer-root"]'
 const COMPOSER_STOP_SELECTOR = 'button[aria-label="Stop"]:visible, button.portal-composer-stop:visible'
+const COMPOSER_SEND_SELECTOR = 'button[type="submit"][aria-label="Send"]:visible'
 const COMPOSER_IDLE_PRIMARY_SELECTOR = [
   'button.portal-composer-talk:visible',
   'button[aria-label="Talk to Hermes"]:visible',
   'button[aria-label="Start voice conversation"]:visible',
-  'button[type="submit"][aria-label="Send"]:visible',
+  COMPOSER_SEND_SELECTOR,
 ].join(', ')
 
 /**
@@ -666,6 +667,10 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
     await expect.poll(async (): Promise<string> => composerText(composer), {
       timeout: 15_000, message: 'The composer must hold the typed prompt before Enter (did the editor accept input?)',
     }).toContain(prompt)
+    // A restored chat accepts typing while its runtime reconnects. Enter is
+    // deliberately ignored until Send is enabled; submit exactly once.
+    const send = page.locator(COMPOSER_ROOT_SELECTOR).locator(COMPOSER_SEND_SELECTOR)
+    await expect(send).toBeEnabled({ timeout: 90_000 })
     await page.keyboard.press('Enter')
     await expect.poll(async (): Promise<string> => composerText(composer),
     { timeout: 90_000, message: 'The submitted draft must clear before the idle control proves completion' }).toBe('')
@@ -689,7 +694,11 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
       throw new Error('New transcript pair disappeared before the turn completed')
     }
 
-    await page.screenshot({ path: screenshot })
+    // The turn is already proven above; the picture is evidence, not a check. A stalled
+    // compositor frame on a macOS runner times this capture out after a passing chat.
+    await page.screenshot({ path: screenshot }).catch((error: unknown): void => {
+      console.warn(`desktop chat smoke: screenshot skipped after a passing turn: ${String(error)}`)
+    })
 
     const receipt: DesktopChatReceipt = {
       status: 'passed', phase, expectedCommit: expectCommit ?? null, identity, provenanceCommit: options.provenanceCommit ?? null, prompt,

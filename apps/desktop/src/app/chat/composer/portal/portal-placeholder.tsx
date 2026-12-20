@@ -1,10 +1,7 @@
-import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { en } from '@/i18n/en'
-import { sessionClarifyOther } from '@/store/clarify'
 import { DEFAULT_AGENT_DISPLAY_NAME } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -17,19 +14,21 @@ export function animationsDisabled(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-export function useAnimationsDisabled(): boolean {
+export function useAnimationsDisabled(enabled = true): boolean {
   const [disabled, setDisabled] = useState(animationsDisabled)
 
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
     const read = () => setDisabled(animationsDisabled())
+    read()
     const query = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
 
     query?.addEventListener?.('change', read)
 
-    const observer =
-      typeof MutationObserver === 'undefined'
-        ? null
-        : new MutationObserver(read)
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(read)
 
     observer?.observe(document.documentElement, {
       attributeFilter: ['data-renderer-animations-paused'],
@@ -40,7 +39,7 @@ export function useAnimationsDisabled(): boolean {
       query?.removeEventListener?.('change', read)
       observer?.disconnect()
     }
-  }, [])
+  }, [enabled])
 
   return disabled
 }
@@ -100,16 +99,16 @@ function portalStarterLines(configured: unknown, name: string): string[] {
 /**
  * The composer's resting headline. Three phrases hold 9.6s each; the outgoing line fades as a
  * whole while the incoming one rises word by word (260ms first-word delay, 45ms stagger), so the
- * crossfade never shows an empty composer. Any interaction pins the first phrase forever. While the
- * composer types a waiting question's "Other" answer, it holds still and asks for that answer.
+ * crossfade never shows an empty composer. Any interaction pins the first phrase forever.
  */
-export function useCyclingPlaceholder({ agent, scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
+export function useCyclingPlaceholder({
+  agent,
+  scopeKey,
+  stopped
+}: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
-  const runtimeId = useStore(useSessionView().$runtimeId)
-  const $clarifyOther = useMemo(() => sessionClarifyOther(runtimeId), [runtimeId])
-  const answeringOther = Boolean(useStore($clarifyOther))
   const redesign = usePortalShell()
-  const motionDisabled = useAnimationsDisabled()
+  const motionDisabled = useAnimationsDisabled(redesign && !stopped)
   const name = agent.trim() || DEFAULT_AGENT_DISPLAY_NAME
   const configuredPlaceholders = t.composer.portalPlaceholders as unknown
   const phrases = useMemo(() => portalStarterLines(configuredPlaceholders, name), [configuredPlaceholders, name])
@@ -171,10 +170,6 @@ export function useCyclingPlaceholder({ agent, scopeKey, stopped }: CyclingPlace
     }
   }, [motionDisabled, phrases, redesign, stopped])
 
-  if (answeringOther) {
-    return { animated: false, leaving: null, phrase: t.assistant.clarify.placeholder }
-  }
-
   return {
     animated: !stopped && !motionDisabled && cycled,
     leaving,
@@ -200,7 +195,11 @@ export function PortalPlaceholder({ animated, leaving, phrase }: PortalPlacehold
       {leaving && <span className="portal-composer-placeholder-phrase is-leaving">{leaving}</span>}
       <span className="portal-composer-placeholder-phrase is-entering" key={phrase}>
         {phrase.split(' ').map((word, index, words) => (
-          <span className="portal-composer-placeholder-word" key={`${word}-${index}`} style={{ ['--word-index' as string]: index }}>
+          <span
+            className="portal-composer-placeholder-word"
+            key={`${word}-${index}`}
+            style={{ ['--word-index' as string]: index }}
+          >
             {word}
             {index < words.length - 1 ? ' ' : ''}
           </span>

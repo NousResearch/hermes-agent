@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
-import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { DirectiveContent } from '@/components/assistant-ui/directive-content'
 import { $layoutEditMode } from '@/components/pane-shell/edit-mode'
 import { group, type GroupNode } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
@@ -106,6 +106,39 @@ describe('resolveDomTarget', () => {
     const dialog = host.firstElementChild
 
     expect(resolveDomTarget(host.querySelector('a')).dialogPortalContainer).toBe(dialog)
+  })
+
+  it('quotes only the marked prose of an assistant message, truncated like the Reply action', () => {
+    const prose = 'word '.repeat(80).trim()
+    const host = attach(`
+      <div data-reply-message-id="assistant-1" data-reply-role="assistant" data-reply-row-id="12" data-reply-session-key="chat-1">
+        <div data-slot="aui_reasoning-text">checked carefully</div>
+        <div data-slot="aui_tool-fallback">tool output</div>
+        <div data-reply-content="">first paragraph</div>
+        <div data-reply-content="">${prose}</div>
+        <div data-slot="aui_stopped-notice">Stopped</div>
+      </div>`)
+
+    const target = resolveDomTarget(host.querySelector('[data-slot="aui_tool-fallback"]'))
+
+    expect(target.reply?.reply.author).toBe('assistant')
+    // Prose parts join in transcript order; tool/reasoning/notice chrome is never scraped in.
+    expect(target.reply?.reply.excerpt.startsWith('first paragraph word word')).toBe(true)
+    expect(target.reply?.reply.excerpt.endsWith('…')).toBe(true)
+    expect(target.reply?.reply.excerpt).toHaveLength(240)
+    expect(target.reply?.reply.excerpt).not.toContain('checked carefully')
+    expect(target.reply?.reply.excerpt).not.toContain('tool output')
+    expect(target.reply?.reply).toMatchObject({ messageId: 'assistant-1', rowId: 12 })
+  })
+
+  it('refuses a tool/reasoning-only assistant message as a quote target', () => {
+    const host = attach(`
+      <div data-reply-message-id="assistant-2" data-reply-role="assistant" data-reply-session-key="chat-1">
+        <div data-slot="aui_reasoning-text">checked carefully</div>
+        <div data-slot="aui_tool-fallback">tool output</div>
+      </div>`)
+
+    expect(resolveDomTarget(host.querySelector('[data-slot="aui_tool-fallback"]')).reply).toBeUndefined()
   })
 })
 
@@ -788,6 +821,7 @@ describe('AppContextMenu', () => {
     fireEvent.contextMenu(host.querySelector('p')!)
 
     expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText('Update Hermes')).toBeNull()
   })
 
   it('skips plain right-clicks inside a skip-marked surface, but not links in it', async () => {

@@ -237,6 +237,26 @@ describe('desktop connection metrics', () => {
     expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toContain('"cards"')
   })
 
+  it('follows a delayed withdrawal through rename without deleting a reused name', async () => {
+    localStorage.setItem('old-permit', '1')
+    setConnectionMetricsPermit(() => 'old-permit')
+    setPortalSidebarStyle('rows')
+    await noteConnectionInUse('old', 'c-ssh', DAY1)
+    await renameConnectionMetricsScope('old', 'renamed')
+    localStorage.setItem('fresh-permit', '1')
+    setConnectionMetricsPermit(() => 'fresh-permit')
+    setPortalSidebarStyle('slim')
+    await noteConnectionInUse('old', null, DAY1)
+    localStorage.removeItem('old-permit')
+    await purgeConnectionMetrics('old', 'old-permit')
+    expect(localStorage.getItem(CONNECTION_METRICS_KEY)).not.toContain('"rows"')
+    const { calls, request } = recorder()
+
+    await flushConnectionDays(request, 'old', DAY2)
+    expect(calls[0].params).toMatchObject({ inventory: { sidebar_style: 'slim' }, used_kinds: ['local'] })
+    expect(JSON.stringify(calls)).not.toContain('permit')
+  })
+
   it('drops pending outcomes when another profile is published before consent resolves', async () => {
     releaseConnectionScope('hold')
     noteConnectionSwitch('ssh', false, 'ok', DAY1)

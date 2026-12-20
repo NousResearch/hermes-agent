@@ -1,0 +1,21 @@
+name: spork
+repo: https://github.com/spork-run/spork-plugin
+sha: be3d53b39defea3acc73d9c8b2ba44620243ac3b
+subdir: hermes-plugin
+description: "More tools than you can shake a fork or spoon at. Run 8 everyday web and media utility tools (website screenshots, URL to Markdown, URL to JSON, HTML to PDF, background removal, image transforms, zero-retention audio transcription, and image generation) through Spork's hosted MCP server. Disclosure — Spork (spork.run, Family Media LLC) is a paid third-party utility API service: Hermes connects to mcp.spork.run/mcp, sends tool requests to Spork's Cloudflare Workers backend, and credit-spending tool calls deduct from your prepaid Spork credit balance (100 free trial credits on signup; pay-as-you-go from $0.005/credit; automatic 0-credit refunds on tool errors or anti-bot blocks). Read-only tools (get_balance, estimate_cost, list_jobs, get_job) are free (0 credits). The package marks the server `trust: untrusted`, so Hermes asks before credit-spending tool calls and refuses them in unattended runs unless explicitly allowed."
+maintainer: spork-run
+tier: community
+category: tools
+docs_url: https://github.com/spork-run/spork-plugin/tree/main/hermes-plugin#readme
+version: "1.0.0"
+title: Spork
+image: https://raw.githubusercontent.com/spork-run/spork-plugin/be3d53b39defea3acc73d9c8b2ba44620243ac3b/assets/spork-icon-512.png
+readme: true
+known_issues:
+  - "Requires a Spork account (100 free trial credits on signup). Authenticate via `hermes mcp add spork --url https://mcp.spork.run/mcp --auth oauth` then `hermes mcp login spork`, keeping `trust: untrusted` on the server entry. Paid tool calls spend credits from that account."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.21.6"

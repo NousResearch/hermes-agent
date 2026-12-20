@@ -1597,6 +1597,8 @@ def _run_review_in_thread(
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
                              media=media)
+        # Muting controls delivery, not the outcome recorded in the completion log.
+        mode = str(getattr(agent, "memory_notifications", "on") or "on").lower()
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:
@@ -1610,8 +1612,7 @@ def _run_review_in_thread(
             # empty actions list so the partial valid actions from earlier in the messages are returned
             # instead.
             actions = summarize_background_review_actions(
-                st.review_messages, messages_snapshot,
-                notification_mode=getattr(agent, "memory_notifications", "on"),
+                st.review_messages, messages_snapshot, notification_mode="on" if mode == "off" else mode,
             )
         except Exception as e:
             logger.warning(
@@ -1622,7 +1623,7 @@ def _run_review_in_thread(
             )
             actions = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
-        if actions:
+        if actions and mode != "off":
             _publish_review_summary(agent, actions)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)

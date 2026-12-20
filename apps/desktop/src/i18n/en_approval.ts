@@ -40,6 +40,19 @@ export const enApproval: ApprovalCopy = {
     alwaysTitle: 'Always allow this site?',
     alwaysDescription: 'The site is added to this profile’s allowed sites. Hermes won’t ask again for it in any chat.'
   },
+  effect: {
+    sendsTo: 'Sends to',
+    draftFor: 'Draft for',
+    draftNotSent: 'Saved as a draft. Nothing is sent.',
+    deletesIn: 'Deletes in',
+    actsAs: 'Acts as',
+    accountUnknown: 'the signed-in account (not known until a call on this app runs)',
+    undoable: 'Can be undone.',
+    notUndoable: 'Can’t be undone.',
+    recipientsUnread: 'recipients not read by Hermes',
+    undoUnknown: 'Hermes can’t tell whether this can be undone.',
+    unread: 'Not read by Hermes'
+  },
   device: {
     badge: 'Your computer',
     badgeHint: 'This ran on your computer, not where the agent runs.',

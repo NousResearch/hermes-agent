@@ -778,7 +778,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   useEffect(() => holdCanonicalRoomLive(binding), [binding])
 
   useEffect(() => {
-    publishCanonicalRoomLive(binding, {
+    // The room's current name (a rename since it was bound) titles its finished notification.
+    publishCanonicalRoomLive({ ...binding, roomName: state?.room.name || binding.roomName }, {
       working,
       failed: [...statuses.values()].some(status => status.kind === 'failed' || status.kind === 'unavailable'),
       needsYou: !!driver?.pending_actions?.length

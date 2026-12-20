@@ -158,6 +158,8 @@ comparison harness in
 It sends the same vision, tool-call and text cases to each local server with
 matched model, quantization and sampling settings, and records first-token
 time for cold and warm runs, the server's peak memory, and every failed case.
+Memory and restart readiness count only for a PID that itself owns the
+server's loopback listener; any other PID leaves that evidence missing.
 It refuses mismatched setups, non-local addresses, proxies and redirects,
 sends nothing until you pass `--run`, and never changes your Hermes settings.
 A candidate is only reported as clearing the bar when memory, cold timings and

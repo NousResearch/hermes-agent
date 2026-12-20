@@ -17,7 +17,13 @@ Per request, per backend, for cold and warm runs:
 - **Peak memory** (`peak_rss_mb`): the server process's peak resident memory,
   sampled in-process with `psutil` every 50 ms, if you give its `server_pid`
   (or a `server_pid_file` the harness re-reads, required with `restart_argv`).
-  Any failed sample voids that request's peak. On Apple silicon,
+  A PID is only a claim: before each request the harness proves that process
+  itself owns the loopback listener behind `base_url` (from that process's own
+  socket table via `psutil`: a TCP listener on the URL's port at a loopback or
+  wildcard address, plus the accepted end of a fresh probe connection), and
+  records no peak when it cannot (wrong or unrelated PID, a wrapper or worker
+  process holding the socket, access denied). Any failed sample, or a PID file
+  that changed mid-request, also voids that request's peak. On Apple silicon,
   Metal buffers may not all show up in RSS, so read this as a lower bound and
   compare it with Activity Monitor's memory footprint when the gap matters.
 - **Correctness**: vision and text cases pass when the answer contains one of
@@ -80,8 +86,12 @@ Without `restart_argv`, only each server's first request is labelled `cold`
 toward neither median, and `runs.cold` must be 1. Restart the servers yourself
 first for a true cold start. With `restart_argv`, the harness runs it before
 every cold request and waits until `server_pid_file` names a new live process,
-the previous process is gone, and `/models` answers (`cold_kind: restarted`);
-after the last restart it runs one `warmup` pass over every case, so warm rounds
+the previous process is gone, `/models` answers, and that new process itself
+owns the loopback listener serving `base_url`, proven as for peak memory
+(`cold_kind: restarted`). A PID file naming any other live process (a shell,
+a launcher, an unrelated sleeper) never certifies a restart: the wait times out
+and the cold request is a failed row. Write the server's own PID, not its
+wrapper's. After the last restart it runs one `warmup` pass over every case, so warm rounds
 start from the same state as without restarts.
 `restart_argv` is a **short-lived restart command** (an argv list): it must
 relaunch the server in the background, write the new PID to
@@ -100,6 +110,14 @@ python -m evals.local_inference_compare.harness report results.json [results-2.j
 Copy `example_spec.json`, set the ports, model ids and PIDs of the servers you
 are running, fill in your hardware, and point the vision case at an image you
 have (paths are relative to the spec file).
+
+## Interpreting a result
+
+The speed threshold compares warm time to the first nonempty content or tool
+fragment. It does not rank cold-start time, decoding speed, or time to the
+complete answer. Separate reasoning fields do not start the clock; reasoning
+sent as ordinary content does. Compare servers with the same reasoning mode
+and output conventions.
 
 ## Status
 

@@ -68,6 +68,77 @@ def servers():
     slow.shutdown()
 
 
+# A direct child that owns a real loopback listener on a fixed port and relays to an in-process server:
+# a restartable stand-in whose PID provably serves base_url, as a real server's would.
+_RELAY = r"""
+import socket, sys, threading
+port, upstream = int(sys.argv[1]), int(sys.argv[2])
+srv = socket.socket()
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", port))
+srv.listen(16)
+def pipe(a, b):
+    try:
+        while data := a.recv(65536):
+            b.sendall(data)
+    except OSError:
+        pass
+    for s in (a, b):
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+def serve(client):
+    try:
+        up = socket.create_connection(("127.0.0.1", upstream))
+    except OSError:
+        return client.close()
+    threading.Thread(target=pipe, args=(client, up), daemon=True).start()
+    pipe(up, client)
+while True:
+    threading.Thread(target=serve, args=(srv.accept()[0],), daemon=True).start()
+"""
+
+
+def _free_port():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _child(*argv):
+    """A direct child with its standard streams on /dev/null (not pytest's capture files)."""
+    import subprocess
+    import sys
+
+    return subprocess.Popen([sys.executable, *argv], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+
+def _relay(upstream: int, port: int | None = None):
+    """Start a relay child on ``port`` (a free one by default) and wait until it listens."""
+    import socket
+
+    port = port or _free_port()
+    child = _child("-c", _RELAY, str(port), str(upstream))
+    for _ in range(500):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return child, port
+        except OSError:
+            threading.Event().wait(0.01)
+    child.kill()
+    child.wait()
+    raise RuntimeError("relay child never listened")
+
+
+def _sleeper():
+    """A live direct child that serves nothing: what an unrelated PID in a PID file looks like."""
+    return _child("-c", "import time; time.sleep(60)")
+
+
 def _spec(tmp_path, fast, slow):
     (tmp_path / "red.png").write_bytes(PNG + b"fake")
     return {
@@ -93,6 +164,8 @@ def _spec(tmp_path, fast, slow):
     (lambda s: s["backends"][1].__setitem__("hardware", {"chip": "other", "memory_gb": 16}), "differ on 'hardware'"),
     (lambda s: s["backends"][0].__setitem__("base_url", "https://api.example.com/v1"), "loopback"),
     (lambda s: s["runs"].__setitem__("warm", 1), "2 warm"),
+    (lambda s: s["runs"].update(cold=None), "1 cold"),
+    (lambda s: s["runs"].update(cold="2"), "1 cold"),
     (lambda s: s["backends"].pop(), "two backends"),
 ])
 def test_unmatched_specs_are_refused_and_nothing_is_sent(tmp_path, servers, mutate, reason):
@@ -278,8 +351,15 @@ def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
 
 
 @pytest.mark.parametrize("mutate, reason", [
-    (lambda r: r.__setitem__("schema", 2), "schema"),
+    (lambda r: r.__setitem__("schema", 4), "schema"),
     (lambda r: r.pop("manifest"), "metadata"),
+    (lambda r: r.update(host={**_LINUX_HOST, "apple_silicon": "false"}), "host"),
+    (lambda r: r.update(host={**_LINUX_HOST, "apple_silicon": True}), "host"),
+    (lambda r: r["manifest"]["runs"].update(warm=1), "manifest"),
+    (lambda r: r["manifest"]["runs"].update(cold=2), "manifest"),
+    (lambda r: r["rows"][-1].update(peak_rss_mb=-1), "measurement"),
+    (lambda r: r["rows"][-1].update(ttft_s=float("inf")), "measurement"),
+    (lambda r: r["rows"][-1].update(ok="false"), "measurement"),
     (lambda r: r["backends"][1].pop("definition"), "definitions"),
     (lambda r: r.__setitem__("rows", r["rows"][:-1]), "manifest"),  # one candidate sample missing
     (lambda r: r["rows"][-1].__setitem__("rep", 0), "manifest"),  # duplicated repetition
@@ -341,7 +421,6 @@ def test_merge_refuses_other_hosts_and_backend_definitions():
 def test_readiness_survives_http_protocol_errors(tmp_path, monkeypatch):
     import http.client
     import io
-    import os
 
     calls = []
 
@@ -352,12 +431,19 @@ def test_readiness_survives_http_protocol_errors(tmp_path, monkeypatch):
         return io.BytesIO(b"{}")
 
     pid_file = tmp_path / "pid"
+    srv, _ = _server(0.0, "x")
+    relay, port = _relay(srv.server_port)  # a direct child owns the listener its PID file names
     monkeypatch.setattr(harness, "_open", flaky)
-    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(os.getpid())))
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(relay.pid)))
     monkeypatch.setattr(harness.time, "sleep", lambda s: None)
-    backend = {"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["restart"],
-               "server_pid_file": str(pid_file)}
-    assert harness._restart(backend, 5) == "restarted" and len(calls) == 2
+    try:
+        backend = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "restart_argv": ["restart"],
+                   "server_pid_file": str(pid_file)}
+        assert harness._restart(backend, 5) == "restarted" and len(calls) == 2
+    finally:
+        relay.kill()
+        relay.wait()
+        srv.shutdown()
 
 
 @pytest.mark.parametrize("delta", [{"content": 5}, {"content": ["x"]},
@@ -454,6 +540,24 @@ def test_peak_rss_is_sampled_in_process_and_fails_closed(monkeypatch):
 
 
 
+def test_malformed_model_identity_does_not_certify_context():
+    props = {"model_alias": ["m"], "default_generation_settings": {"n_ctx": 4096}}
+    assert harness._context_reports("http://localhost/props", props, "m") == []
+
+
+def test_empty_tool_delta_does_not_start_timer(monkeypatch):
+    clock = [1.0]
+    monkeypatch.setattr(harness.time, "perf_counter", lambda: clock[0])
+
+    def stream():
+        yield _stream({"choices": [{"delta": {"tool_calls": [{}]}}]})[0]
+        clock[0] = 3.0
+        call = {"function": {"name": "go", "arguments": "{}"}}
+        yield from _stream({"choices": [{"delta": {"tool_calls": [call]}}]})
+
+    assert harness._read_stream(stream(), 0.0)[0] == 3.0
+
+
 def _stream(*chunks):
     return [f"data: {json.dumps(c)}".encode() for c in chunks] + [b"data: [DONE]"]
 
@@ -479,7 +583,6 @@ def test_usage_or_timings_trailer_after_finish_keeps_the_answer(monkeypatch, tra
 
 def test_restarted_run_turns_processes_over_and_warms_the_last_instance(tmp_path, servers, monkeypatch):
     import subprocess
-    import sys
     from pathlib import Path
 
     monkeypatch.setattr(harness, "host_info", lambda: dict(_APPLE_HOST))
@@ -488,14 +591,15 @@ def test_restarted_run_turns_processes_over_and_warms_the_last_instance(tmp_path
     spec["runs"]["cold"] = 2
     children = {}
     history = {}
+    relays = {}  # backend -> (fixed relay port the instances take in turn, in-process upstream port)
 
     def restart(argv, **kwargs):
-        # Keep each RSS stand-in a direct child; never signal a PID read from disk.
+        # Keep each server stand-in a direct child that owns base_url's listener; never signal a PID read from disk.
         _, name, path = argv
         if name in children:
             children[name].terminate()
             children[name].wait(timeout=5)
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        child = _child("-c", _RELAY, *map(str, relays[name]))
         children[name] = child
         history.setdefault(name, []).append(child.pid)
         Path(path).write_text(str(child.pid))
@@ -504,7 +608,9 @@ def test_restarted_run_turns_processes_over_and_warms_the_last_instance(tmp_path
     monkeypatch.setattr(harness.subprocess, "run", restart)
     for b in spec["backends"]:
         path = str(tmp_path / f"{b['name']}.pid")
-        b.update(restart_argv=["restart", b["name"], path], server_pid_file=path)
+        relays[b["name"]] = (port := _free_port(), int(b["base_url"].rsplit(":", 1)[1].split("/")[0]))
+        b.update(base_url=f"http://127.0.0.1:{port}/v1", restart_argv=["restart", b["name"], path],
+                 server_pid_file=path)
     try:
         results = harness.run(spec, tmp_path, timeout=20)
     finally:
@@ -520,7 +626,7 @@ def test_restarted_run_turns_processes_over_and_warms_the_last_instance(tmp_path
         assert [(r["phase"], r["case"], r["rep"]) for r in rows[:6]] == [
             ("cold", "see", 0), ("cold", "tool", 0), ("cold", "see", 1), ("cold", "tool", 1),
             ("warmup", "see", 0), ("warmup", "tool", 0)]
-        assert all(r["phase"] != "cold" or r["peak_rss_mb"] for r in rows)
+        assert all(r["peak_rss_mb"] for r in rows)  # each instance proved it owns base_url's listener
     assert len(fast_hits) == len(slow_hits) == 2 * 2 + 2 + 2 * 2
     merged = harness.merge_results([results])  # the restarted manifest validates
     summary = harness.summarize(merged)
@@ -547,8 +653,6 @@ def test_failed_restart_is_a_failed_cold_row_with_unverified_context(tmp_path, s
 
 def test_restart_waits_for_a_new_process_and_for_the_old_one_to_go(tmp_path, monkeypatch):
     import io
-    import os
-    import subprocess
 
     real_sleep = time.sleep
     pid_file, dead = tmp_path / "pid", 2 ** 22 + 12345
@@ -559,30 +663,78 @@ def test_restart_waits_for_a_new_process_and_for_the_old_one_to_go(tmp_path, mon
     def late_pid_file(*a, **k):  # the command returns before the PID file is updated
         pass
 
+    srv, _ = _server(0.0, "x")
+    relay, port = _relay(srv.server_port)  # a direct child owns the listener the new PID must prove
+
     def sleep(_):
         polls[0] += 1
         if polls[0] == 3:
-            pid_file.write_text(str(os.getpid()))
+            pid_file.write_text(str(relay.pid))
 
     monkeypatch.setattr(harness.subprocess, "run", late_pid_file)
     monkeypatch.setattr(harness.time, "sleep", sleep)
     monkeypatch.setattr(harness, "_open", lambda url, timeout: seen.append(pid_file.read_text()) or io.BytesIO(b"{}"))
-    backend = {"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"], "server_pid_file": str(pid_file)}
-    assert harness._restart(backend, 5) == "restarted"
-    assert seen == [str(os.getpid())]  # /models was never taken as readiness for the old PID
-
-    # A new PID while the old process still runs is not a restart: fail closed.
-    import sys
-    new = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    backend = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "restart_argv": ["r"],
+               "server_pid_file": str(pid_file)}
     try:
-        pid_file.write_text(str(os.getpid()))
-        monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(new.pid)))
-        monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
-        with pytest.raises(TimeoutError, match="new process"):
-            harness._restart(backend, 0.2)
+        assert harness._restart(backend, 5) == "restarted"
+        assert seen == [str(relay.pid)]  # /models was never taken as readiness for the old PID
+
+        # A new PID while the old process still runs is not a restart: fail closed.
+        new = _sleeper()
+        try:
+            pid_file.write_text(str(relay.pid))  # the old instance, still running
+            monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(new.pid)))
+            monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
+            with pytest.raises(TimeoutError, match="new process"):
+                harness._restart(backend, 0.2)
+        finally:
+            new.kill()
+            new.wait()
     finally:
-        new.kill()
-        new.wait()
+        relay.kill()
+        relay.wait()
+        srv.shutdown()
+
+
+def test_an_unrelated_live_pid_neither_certifies_a_cold_start_nor_lends_its_rss(tmp_path, monkeypatch):
+    import io
+
+    real_sleep = time.sleep
+    srv, _ = _server(0.0, "x")
+    relay, port = _relay(srv.server_port)  # the warm server keeps answering /models on base_url
+    gone, stranger = _sleeper(), _sleeper()  # direct children: the old instance, and an unrelated sleeper
+    gone.kill()
+    gone.wait()
+    pid_file = tmp_path / "pid"
+    pid_file.write_text(str(gone.pid))
+    base_url = f"http://127.0.0.1:{port}/v1"
+    try:
+        # The old PID is gone and the PID file names a new live process, but that process serves nothing.
+        monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(stranger.pid)))
+        monkeypatch.setattr(harness, "_open", lambda url, timeout: io.BytesIO(b"{}"))
+        monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
+        with pytest.raises(TimeoutError, match="serving its base_url"):
+            harness._restart({"name": "b", "base_url": base_url, "restart_argv": ["r"],
+                              "server_pid_file": str(pid_file)}, 0.5)
+        assert harness._serves(stranger.pid, base_url) is False
+        assert harness._serves(relay.pid, base_url) is True  # the listener's real owner
+        assert harness._serves(relay.pid, f"http://localhost:{port}/v1") is True
+        assert harness._serves(relay.pid, f"http://127.0.0.1:{_free_port()}/v1") is False  # nothing listens
+        assert harness._serves(relay.pid, "http://192.0.2.1:1/v1") is False  # never probes off loopback
+        assert harness._serves(gone.pid, base_url) is False
+        monkeypatch.undo()
+        case = harness.Case(id="t", kind="text", prompt="p", expect_any=("square",))
+        spec = {"settings": {"temperature": 0, "max_tokens": 8}}
+        for pid, has_rss in ((stranger.pid, False), (relay.pid, True)):
+            row = harness.measure(spec, {"name": "b", "base_url": base_url, "model_id": "m", "server_pid": pid},
+                                  case, {}, "warm", 5)
+            assert row["ok"] and (row["peak_rss_mb"] is not None) is has_rss
+    finally:
+        for child in (stranger, relay):
+            child.kill()
+            child.wait()
+        srv.shutdown()
 
 
 def test_context_is_verified_on_every_restarted_instance(tmp_path, servers, monkeypatch):

@@ -2405,6 +2405,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         role,
         content: row.get(1)?,
+        images: Vec::new(),
         reasoning: row.get(2)?,
         tool_calls,
         tool_call_id: row.get(4)?,
@@ -2452,6 +2453,12 @@ fn approx_message_bytes(message: &Message) -> usize {
                 .saturating_add(call.arguments.to_string().len())
         })
         .fold(0_usize, usize::saturating_add);
+    let image_bytes = message.images.iter().fold(0_usize, |total, image| {
+        total
+            .saturating_add(image.media_type.len())
+            .saturating_add(image.data_base64.len())
+            .saturating_add(image.detail.as_ref().map_or(0, String::len))
+    });
     message
         .content
         .len()
@@ -2459,6 +2466,7 @@ fn approx_message_bytes(message: &Message) -> usize {
         .saturating_add(message.tool_call_id.as_ref().map_or(0, String::len))
         .saturating_add(message.name.as_ref().map_or(0, String::len))
         .saturating_add(tool_bytes)
+        .saturating_add(image_bytes)
 }
 
 fn compression_from_row(row: &Row<'_>) -> rusqlite::Result<CompressionRecord> {

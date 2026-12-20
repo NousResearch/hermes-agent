@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod registry;
 pub mod state_tools;
 pub mod trait_def;
+pub mod vision;
 pub mod web_tools;
 
 pub use deferred::*;
@@ -21,6 +22,7 @@ pub use mcp::*;
 pub use registry::*;
 pub use state_tools::*;
 pub use trait_def::*;
+pub use vision::*;
 pub use web_tools::*;
 
 use std::io::Write;

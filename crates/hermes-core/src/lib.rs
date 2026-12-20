@@ -51,8 +51,8 @@ pub use tool_outcomes::{
     is_interrupted_tool_result, is_unfinished_message_result, is_unfinished_tool_result,
 };
 pub use types::{
-    AgentEvent, ApprovalChoice, Message, Role, STEER_DISPLAY_KIND, SessionId, SessionMetadata,
-    ThemeName, TokenUsage, ToolCall,
+    AgentEvent, ApprovalChoice, ImageInput, MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_BYTES, Message, Role,
+    STEER_DISPLAY_KIND, SessionId, SessionMetadata, ThemeName, TokenUsage, ToolCall,
 };
 pub use yaml::reject_yaml_aliases;
 
@@ -510,6 +510,7 @@ mod tests {
             "computer_use",
             "speech",
             "media",
+            "vision",
             "code_execution",
             "kanban",
         ] {
@@ -585,6 +586,91 @@ mod tests {
         let json = serde_json::to_string(&ast).unwrap();
         let back: Message = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ast);
+    }
+
+    #[test]
+    fn legacy_message_json_defaults_to_no_images_and_omits_empty_images() {
+        let legacy = r#"{"role":"user","content":"hello","created_at":"1970-01-01T00:00:00Z"}"#;
+        let message: Message = serde_json::from_str(legacy).unwrap();
+        assert_eq!(message.images.len(), 0);
+        let encoded = serde_json::to_value(&message).unwrap();
+        assert!(encoded.get("images").is_none());
+        assert_eq!(encoded["role"], "user");
+        assert_eq!(encoded["content"], "hello");
+
+        for message in [
+            Message::system("system"),
+            Message::user("user"),
+            Message::assistant("assistant", None, Vec::new()),
+            Message::tool_result("call", "tool", "result"),
+        ] {
+            assert_eq!(message.images.len(), 0);
+            assert!(
+                serde_json::to_value(message)
+                    .unwrap()
+                    .get("images")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn image_input_validation_roundtrip_and_size_bounds() {
+        for (media_type, bytes) in [
+            ("image/png", b"\x89PNG\r\n\x1a\n".as_slice()),
+            ("image/jpeg", b"\xff\xd8\xff".as_slice()),
+            ("image/gif", b"GIF89a".as_slice()),
+            ("image/webp", b"RIFF\0\0\0\0WEBP".as_slice()),
+        ] {
+            let image = ImageInput::from_bytes(media_type, bytes, None).unwrap();
+            image.validate().unwrap();
+            assert_eq!(image.media_type, media_type);
+            assert_eq!(image.decoded_len(), bytes.len());
+            let decoded = ImageInput::new(media_type, &image.data_base64, None).unwrap();
+            assert_eq!(decoded, image);
+        }
+        assert_eq!(
+            ImageInput::from_bytes("image/jpg", b"\xff\xd8\xff", None)
+                .unwrap()
+                .media_type,
+            "image/jpeg"
+        );
+
+        assert!(ImageInput::from_bytes("image/svg+xml", b"<svg>", None).is_err());
+        assert!(ImageInput::from_bytes("image/png", b"\xff\xd8\xff", None).is_err());
+        assert!(ImageInput::new("image/png", "not*base64", None).is_err());
+        assert!(ImageInput::new("image/png", "/9j/", None).is_err());
+        assert!(
+            ImageInput::from_bytes("image/png", b"\x89PNG\r\n\x1a\n", Some("huge".to_owned()))
+                .is_err()
+        );
+        let oversized = vec![0_u8; MAX_IMAGE_BYTES + 1];
+        assert!(ImageInput::from_bytes("image/png", &oversized, None).is_err());
+        let oversized_base64 = "A".repeat(MAX_IMAGE_BASE64_BYTES + 4);
+        assert!(ImageInput::new("image/png", oversized_base64, None).is_err());
+    }
+
+    #[test]
+    fn multimodal_message_roundtrip_and_debug_never_dump_base64() {
+        let image = ImageInput::from_bytes("image/png", b"\x89PNG\r\n\x1a\n", None).unwrap();
+        let mut message = Message::with_images("describe", vec![image]);
+        message.created_at = time::OffsetDateTime::UNIX_EPOCH;
+        let encoded = serde_json::to_string(&message).unwrap();
+        assert!(encoded.contains("iVBORw0KGgo="));
+        let decoded: Message = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, message);
+
+        let sensitive = "A".repeat(2 * 1024 * 1024);
+        let image = ImageInput {
+            media_type: "image/png".to_owned(),
+            data_base64: sensitive.clone(),
+            detail: Some("high".to_owned()),
+        };
+        let rendered = format!("{image:?}");
+        assert!(rendered.len() < 256, "{rendered}");
+        assert!(!rendered.contains(&sensitive));
+        assert!(rendered.contains("redacted"));
+        assert!(rendered.contains("2097152"));
     }
 
     #[test]

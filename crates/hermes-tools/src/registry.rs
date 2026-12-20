@@ -250,6 +250,7 @@ pub const UPSTREAM_TOOLSETS: &[(&str, &[&str])] = &[
     ("web", &["web_extract", "web_search"]),
     ("search", &["web_search"]),
     ("image_gen", &["image_generate"]),
+    ("vision", &["vision_analyze"]),
     (
         "video_gen",
         &["video_generate", "xai_video_edit", "xai_video_extend"],

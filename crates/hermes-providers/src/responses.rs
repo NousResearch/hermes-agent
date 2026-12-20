@@ -178,7 +178,7 @@ impl OpenAiResponsesProvider {
         stream_tx: Option<ChunkSender>,
         cancel: Option<watch::Receiver<bool>>,
     ) -> Result<ChatResponse, ProviderError> {
-        let body = request_body(request);
+        let body = request_body(request)?;
         let mut attempt = 0_usize;
         let mut immediate_401_retry_used = false;
         let mut rotated_credential = None;
@@ -330,7 +330,7 @@ impl LlmProvider for OpenAiResponsesProvider {
     }
 }
 
-fn request_body(request: &ChatRequest) -> Value {
+fn request_body(request: &ChatRequest) -> Result<Value, ProviderError> {
     let instructions = request
         .messages
         .iter()
@@ -343,7 +343,7 @@ fn request_body(request: &ChatRequest) -> Value {
     if !instructions.is_empty() {
         body.insert("instructions".to_owned(), json!(instructions));
     }
-    body.insert("input".to_owned(), Value::Array(input_items(request)));
+    body.insert("input".to_owned(), Value::Array(input_items(request)?));
     body.insert("stream".to_owned(), Value::Bool(request.stream));
     if let Some(max_tokens) = request.max_tokens {
         body.insert("max_output_tokens".to_owned(), json!(max_tokens));
@@ -363,24 +363,33 @@ fn request_body(request: &ChatRequest) -> Value {
             body.insert("tool_choice".to_owned(), tool_choice_body(choice));
         }
     }
-    Value::Object(body)
+    Ok(Value::Object(body))
 }
 
-fn input_items(request: &ChatRequest) -> Vec<Value> {
+fn input_items(request: &ChatRequest) -> Result<Vec<Value>, ProviderError> {
     let mut input = Vec::new();
     for message in &request.messages {
         match message.role {
-            Role::System => {}
+            Role::System => reject_unsupported_images(message)?,
             Role::User => {
-                input.push(json!({"role": "user", "content": message.content}));
+                if message.images.is_empty() {
+                    input.push(json!({"role": "user", "content": message.content}));
+                } else {
+                    input.push(json!({
+                        "role": "user",
+                        "content": Value::Array(user_content_parts(message)?),
+                    }));
+                }
             }
             Role::Assistant => {
+                reject_unsupported_images(message)?;
                 if !message.content.is_empty() || message.tool_calls.is_empty() {
                     input.push(json!({"role": "assistant", "content": message.content}));
                 }
                 input.extend(message.tool_calls.iter().map(function_call_item));
             }
             Role::Tool => {
+                reject_unsupported_images(message)?;
                 input.push(json!({
                     "type": "function_call_output",
                     "call_id": message.tool_call_id.clone().unwrap_or_default(),
@@ -389,7 +398,44 @@ fn input_items(request: &ChatRequest) -> Vec<Value> {
             }
         }
     }
-    input
+    Ok(input)
+}
+
+fn user_content_parts(message: &Message) -> Result<Vec<Value>, ProviderError> {
+    let mut parts =
+        Vec::with_capacity(message.images.len() + usize::from(!message.content.is_empty()));
+    if !message.content.is_empty() {
+        parts.push(json!({"type": "input_text", "text": message.content}));
+    }
+    for image in &message.images {
+        image
+            .validate()
+            .map_err(|error| ProviderError::Http(error.to_string()))?;
+        parts.push(json!({
+            "type": "input_image",
+            "image_url": format!(
+                "data:{};base64,{}",
+                image.media_type, image.data_base64
+            ),
+            "detail": image.detail.as_deref().unwrap_or("auto"),
+        }));
+    }
+    Ok(parts)
+}
+
+fn reject_unsupported_images(message: &Message) -> Result<(), ProviderError> {
+    if message.images.is_empty() {
+        return Ok(());
+    }
+    let role = match message.role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    };
+    Err(ProviderError::Http(format!(
+        "OpenAI Responses does not support images on {role} messages"
+    )))
 }
 
 fn function_call_item(call: &ToolCall) -> Value {
@@ -1101,6 +1147,7 @@ mod tests {
     use std::time::Instant;
 
     use axum::{Router, extract::State, http::HeaderMap, response::IntoResponse, routing::post};
+    use hermes_core::ImageInput;
     use zeroize::Zeroizing;
 
     use crate::credential_reload::FileCredentialReload;
@@ -1261,7 +1308,7 @@ mod tests {
         });
         req.temperature = Some(0.4);
         req.stream = true;
-        let body = request_body(&req);
+        let body = request_body(&req).unwrap();
         assert_eq!(body["instructions"], "first\n\nsecond");
         assert_eq!(body["stream"], true);
         assert_eq!(body["max_output_tokens"], 256);
@@ -1291,14 +1338,135 @@ mod tests {
             (ToolChoice::Required, json!("required")),
         ] {
             req.tool_choice = Some(choice);
-            let body = request_body(&req);
+            let body = request_body(&req).unwrap();
             assert_eq!(body["tool_choice"], expected);
         }
         req.tools.clear();
         req.stream = false;
-        let body = request_body(&req);
+        let body = request_body(&req).unwrap();
         assert!(body.get("tool_choice").is_none());
         assert_eq!(body["stream"], false);
+    }
+
+    #[test]
+    fn request_body_preserves_plain_user_message_wire_shape() {
+        let body = request_body(&request(false)).unwrap();
+        assert_eq!(body["input"], json!([{"role": "user", "content": "hello"}]));
+    }
+
+    #[test]
+    fn request_body_serializes_user_images_as_responses_input_parts() {
+        let image =
+            ImageInput::from_bytes("image/png", b"\x89PNG\r\n\x1a\n", Some("high".to_owned()))
+                .unwrap();
+        let mut req = request(false);
+        req.messages = vec![Message::with_images("describe", vec![image])];
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["input"],
+            json!([{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "describe"},
+                    {
+                        "type": "input_image",
+                        "image_url": "data:image/png;base64,iVBORw0KGgo=",
+                        "detail": "high"
+                    }
+                ]
+            }])
+        );
+
+        let image = ImageInput::from_bytes("image/jpeg", b"\xff\xd8\xff", None).unwrap();
+        req.messages = vec![Message::with_images("", vec![image])];
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["input"][0]["content"],
+            json!([{
+                "type": "input_image",
+                "image_url": "data:image/jpeg;base64,/9j/",
+                "detail": "auto"
+            }])
+        );
+    }
+
+    #[test]
+    fn request_body_rejects_invalid_user_images() {
+        let mut req = request(false);
+        req.messages = vec![Message::with_images(
+            "describe",
+            vec![ImageInput {
+                media_type: "image/png".to_owned(),
+                data_base64: "not-base64".to_owned(),
+                detail: None,
+            }],
+        )];
+        let error = request_body(&req).unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Http(message) if message.contains("base64")),
+            "{error}"
+        );
+
+        req.messages = vec![Message::with_images(
+            "describe",
+            vec![ImageInput {
+                media_type: "image/png".to_owned(),
+                data_base64: "/9j/".to_owned(),
+                detail: None,
+            }],
+        )];
+        let error = request_body(&req).unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Http(message) if message.contains("magic bytes")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn request_body_rejects_images_on_non_user_messages() {
+        let image = ImageInput::from_bytes("image/png", b"\x89PNG\r\n\x1a\n", None).unwrap();
+        for (mut message, role) in [
+            (Message::system("system"), "system"),
+            (
+                Message::assistant("assistant", None, Vec::new()),
+                "assistant",
+            ),
+            (Message::tool_result("call_1", "lookup", "result"), "tool"),
+        ] {
+            message.images = vec![image.clone()];
+            let mut req = request(false);
+            req.messages = vec![message];
+            let error = request_body(&req).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    ProviderError::Http(text)
+                        if text.contains(role) && text.contains("does not support images")
+                ),
+                "{role}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_user_image_fails_closed_before_sending() {
+        let (server, base_url) = mock_responses(vec![StatusCode::OK]).await;
+        let provider = pool_provider(&base_url, &[]);
+        let mut req = request(false);
+        req.messages = vec![Message::with_images(
+            "describe",
+            vec![ImageInput {
+                media_type: "image/png".to_owned(),
+                data_base64: "not-base64".to_owned(),
+                detail: None,
+            }],
+        )];
+        let error = provider.chat_inner(&req, None, None).await.unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Http(message) if message.contains("base64")),
+            "{error}"
+        );
+        assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     }
 
     #[test]

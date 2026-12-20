@@ -22,7 +22,7 @@ use hermes_core::{
 use hermes_cron::{JobDispatchResult, JobExecutor, JobFuture};
 use hermes_ecosystem::KanbanTool;
 use hermes_media::{ImageGenerationTool, SpeakTool, TranscribeTool, VideoGenerationTool};
-use hermes_providers::ProviderRouter;
+use hermes_providers::{AuxiliaryTask, ProviderRouter};
 use hermes_sandbox::{
     CodeExecutionKernel, CodeExecutionTool, DaytonaConfig, DaytonaTerminal, KernelLimits,
     ModalConfig, ModalTerminal, VercelSandboxConfig, VercelSandboxTerminal,
@@ -32,7 +32,7 @@ use hermes_storage::{CronJobRecord, StateStore};
 use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
 use hermes_tools::{
     McpClient, McpHttpClient, McpStdioClient, McpToolAdapter, Tool, ToolContext, ToolPinStore,
-    ToolRegistry, ToolResult, build_default_registry, sanitize_mcp_error_text,
+    ToolRegistry, ToolResult, VisionAnalyzeTool, build_default_registry, sanitize_mcp_error_text,
 };
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
 use time::OffsetDateTime;
@@ -244,11 +244,12 @@ impl Environment {
         );
         let kernel_root = self.home.cache_dir().join("kernel");
         let kanban_path = self.home.root().join("kanban.json");
-        let mut registry = build_full_native_registry(
+        let mut registry = build_full_native_registry_with_vision(
             &kernel_root,
             &kanban_path,
             self.secrets.as_ref(),
             Some(&config.toolsets),
+            Some(&provider_router),
         )?;
         register_mcp_tools(&config, self.secrets.as_ref(), &mut registry).await;
         let tool_names = registry.names();
@@ -429,19 +430,27 @@ impl Tool for NativeToolPlaceholder {
     }
 }
 
-/// Build the full 25-tool native registry, optionally filtered by `toolsets`.
-///
-/// Every native tool registers before the single [`ToolRegistry::filtered`]
-/// pass, so configured upstream toolset names (for example `coding` or
-/// `hermes-cli`) govern native tools in both `enabled` and `disabled` exactly
-/// like the default registry tools. The two constructors that touch disk
-/// register a [`NativeToolPlaceholder`] first and are built for real only when
-/// the filter admits the tool.
+/// Build the full 26-tool native registry, optionally filtered by `toolsets`.
 pub(crate) fn build_full_native_registry(
     kernel_root: &Path,
     kanban_path: &Path,
     secrets: &SecretScope,
     toolsets: Option<&ToolsetsConfig>,
+) -> HermesResult<ToolRegistry> {
+    build_full_native_registry_with_vision(kernel_root, kanban_path, secrets, toolsets, None)
+}
+
+/// Every native tool registers before the single [`ToolRegistry::filtered`]
+/// pass, so configured upstream toolset names (for example `coding` or
+/// `hermes-cli`) govern native tools in both `enabled` and `disabled` exactly
+/// like the default registry tools. Constructors that touch disk or build an
+/// auxiliary provider run only when the filter admits their tool.
+fn build_full_native_registry_with_vision(
+    kernel_root: &Path,
+    kanban_path: &Path,
+    secrets: &SecretScope,
+    toolsets: Option<&ToolsetsConfig>,
+    vision_router: Option<&ProviderRouter>,
 ) -> HermesResult<ToolRegistry> {
     let mut registry = build_default_registry();
 
@@ -473,6 +482,7 @@ pub(crate) fn build_full_native_registry(
     registry.register(Arc::new(TranscribeTool::new()));
     registry.register(Arc::new(ImageGenerationTool::new()));
     registry.register(Arc::new(VideoGenerationTool::new()));
+    registry.register(Arc::new(VisionAnalyzeTool::new()));
     registry.register(Arc::new(NativeToolPlaceholder {
         name: "code_execution",
         toolset: "code_execution",
@@ -492,6 +502,12 @@ pub(crate) fn build_full_native_registry(
     }
     if registry.get("kanban").is_some() {
         registry.register(Arc::new(KanbanTool::open(kanban_path)?));
+    }
+    if registry.get("vision_analyze").is_some()
+        && let Some(router) = vision_router
+    {
+        let (provider, model) = router.build_auxiliary_provider(AuxiliaryTask::Vision)?;
+        registry.register(Arc::new(VisionAnalyzeTool::with_provider(provider, model)));
     }
     Ok(registry)
 }
@@ -1323,6 +1339,7 @@ mod tests {
             "browser_exec",
             "terminal",
             "read_file",
+            "vision_analyze",
         ] {
             assert!(
                 !names.iter().any(|name| name == absent),

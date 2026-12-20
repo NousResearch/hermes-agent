@@ -396,16 +396,55 @@ pub(crate) fn tool_choice_body(choice: &ToolChoice) -> Value {
     }
 }
 
-fn message_body(message: &Message) -> Result<Value, ProviderError> {
-    let role = match message.role {
+fn wire_role(role: Role) -> &'static str {
+    match role {
         Role::System => "system",
         Role::User => "user",
         Role::Assistant => "assistant",
         Role::Tool => "tool",
-    };
+    }
+}
+
+fn message_content(message: &Message) -> Result<Value, ProviderError> {
+    if message.images.is_empty() {
+        return Ok(json!(message.content));
+    }
+    if message.role != Role::User {
+        return Err(ProviderError::Http(format!(
+            "OpenAI chat completions does not support images on {} messages",
+            wire_role(message.role)
+        )));
+    }
+    let mut blocks = Vec::with_capacity(message.images.len() + 1);
+    blocks.push(json!({"type": "text", "text": message.content}));
+    for image in &message.images {
+        image
+            .validate()
+            .map_err(|error| ProviderError::Http(error.to_string()))?;
+        let mut image_url = Map::new();
+        image_url.insert(
+            "url".to_owned(),
+            json!(format!(
+                "data:{};base64,{}",
+                image.media_type, image.data_base64
+            )),
+        );
+        if let Some(detail) = &image.detail {
+            image_url.insert("detail".to_owned(), json!(detail));
+        }
+        blocks.push(json!({
+            "type": "image_url",
+            "image_url": Value::Object(image_url),
+        }));
+    }
+    Ok(Value::Array(blocks))
+}
+
+fn message_body(message: &Message) -> Result<Value, ProviderError> {
+    let role = wire_role(message.role);
     let mut value = Map::new();
     value.insert("role".to_owned(), json!(role));
-    value.insert("content".to_owned(), json!(message.content));
+    value.insert("content".to_owned(), message_content(message)?);
     if !message.tool_calls.is_empty() {
         let calls = message
             .tool_calls
@@ -1109,6 +1148,62 @@ mod tests {
             matches!(&err, ProviderError::Protocol(message) if message.contains("256 tool calls")),
             "{err}"
         );
+    }
+
+    #[test]
+    fn request_body_serializes_multimodal_content_and_preserves_plain_text() {
+        let mut req = request(false);
+        let plain = request_body(&req).unwrap();
+        assert_eq!(plain["messages"][0]["content"], json!("hello"));
+
+        let image = hermes_core::ImageInput::from_bytes(
+            "image/png",
+            b"\x89PNG\r\n\x1a\n",
+            Some("high".to_owned()),
+        )
+        .unwrap();
+        req.messages = vec![Message::with_images("describe", vec![image])];
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type": "text", "text": "describe"},
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": "data:image/png;base64,iVBORw0KGgo=",
+                        "detail": "high"
+                    }
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn request_body_rejects_images_on_non_user_messages() {
+        let image =
+            hermes_core::ImageInput::from_bytes("image/png", b"\x89PNG\r\n\x1a\n", None).unwrap();
+        for (mut message, role) in [
+            (Message::system("system"), "system"),
+            (
+                Message::assistant("assistant", None, Vec::new()),
+                "assistant",
+            ),
+            (Message::tool_result("call_1", "lookup", "result"), "tool"),
+        ] {
+            message.images = vec![image.clone()];
+            let mut req = request(false);
+            req.messages = vec![message];
+            let error = request_body(&req).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    ProviderError::Http(text)
+                        if text.contains(role) && text.contains("does not support images")
+                ),
+                "{role}: {error}"
+            );
+        }
     }
 
     #[test]

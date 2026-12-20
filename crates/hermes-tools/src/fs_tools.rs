@@ -77,7 +77,7 @@ const MAX_DISCOVERED_HERMES_PROFILES: usize = 256;
 /// authoritative active profile home, its base Hermes home, the workspace-local
 /// `.hermes` tree, the configured `HERMES_HOME`, the default `$HOME/.hermes`,
 /// and every direct sibling profile discovered under those roots.
-fn file_safety_policy_for(
+pub(crate) fn file_safety_policy_for(
     workspace_root: &Path,
     hermes_home: &HermesHome,
 ) -> Result<OutboundSafetyPolicy, OutboundPathDenial> {

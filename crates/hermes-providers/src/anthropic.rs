@@ -328,9 +328,10 @@ pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError
     let mut messages = Vec::<WireMessage>::new();
     for message in &request.messages {
         if message.role == Role::System {
+            reject_unsupported_images(message)?;
             system_parts.push(message.content.as_str());
         } else {
-            push_coalesced(&mut messages, message_body(message));
+            push_coalesced(&mut messages, message_body(message)?);
         }
     }
     let mut messages = messages
@@ -555,12 +556,68 @@ fn text_block(text: &str) -> Value {
     json!({"type": "text", "text": text})
 }
 
-fn message_body(message: &Message) -> WireMessage {
+fn image_blocks(message: &Message) -> Result<Vec<Value>, ProviderError> {
+    message
+        .images
+        .iter()
+        .map(|image| {
+            image
+                .validate()
+                .map_err(|error| ProviderError::Http(error.to_string()))?;
+            Ok(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.media_type,
+                    "data": image.data_base64,
+                }
+            }))
+        })
+        .collect()
+}
+
+fn multimodal_blocks(message: &Message) -> Result<Vec<Value>, ProviderError> {
+    let mut blocks = Vec::with_capacity(message.images.len() + 1);
+    if !message.content.is_empty() {
+        blocks.push(text_block(&message.content));
+    }
+    blocks.extend(image_blocks(message)?);
+    Ok(blocks)
+}
+
+fn reject_unsupported_images(message: &Message) -> Result<(), ProviderError> {
+    if message.images.is_empty() {
+        return Ok(());
+    }
+    let role = match message.role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    };
+    Err(ProviderError::Http(format!(
+        "Anthropic does not support images on {role} messages"
+    )))
+}
+
+fn message_body(message: &Message) -> Result<WireMessage, ProviderError> {
     match message.role {
-        Role::User | Role::System => WireMessage {
+        Role::System => {
+            reject_unsupported_images(message)?;
+            Err(ProviderError::Http(
+                "Anthropic system messages must be serialized through the system field".to_owned(),
+            ))
+        }
+        Role::User => Ok(WireMessage {
             role: "user",
-            content: WireContent::Text(message.content.clone()),
-        },
+            content: if message.images.is_empty() {
+                WireContent::Text(message.content.clone())
+            } else {
+                WireContent::Blocks(multimodal_blocks(message)?)
+            },
+        }),
+        // Anthropic supports image blocks inside `tool_result` content, so tool
+        // outputs keep their images rather than failing closed.
         Role::Tool => {
             let mut result = Map::new();
             result.insert("type".to_owned(), json!("tool_result"));
@@ -568,32 +625,38 @@ fn message_body(message: &Message) -> WireMessage {
                 "tool_use_id".to_owned(),
                 json!(message.tool_call_id.clone().unwrap_or_default()),
             );
-            result.insert("content".to_owned(), json!(message.content));
-            WireMessage {
+            let content = if message.images.is_empty() {
+                json!(message.content)
+            } else {
+                Value::Array(multimodal_blocks(message)?)
+            };
+            result.insert("content".to_owned(), content);
+            Ok(WireMessage {
                 role: "user",
                 content: WireContent::Blocks(vec![Value::Object(result)]),
-            }
+            })
         }
-        Role::Assistant if message.tool_calls.is_empty() => WireMessage {
-            role: "assistant",
-            content: WireContent::Text(message.content.clone()),
-        },
         Role::Assistant => {
-            let mut content = Vec::new();
-            if !message.content.is_empty() {
-                content.push(text_block(&message.content));
-            }
-            content.extend(message.tool_calls.iter().map(|call| {
-                json!({
-                    "type": "tool_use",
-                    "id": call.id,
-                    "name": call.name,
-                    "input": call.arguments,
+            reject_unsupported_images(message)?;
+            if message.tool_calls.is_empty() {
+                Ok(WireMessage {
+                    role: "assistant",
+                    content: WireContent::Text(message.content.clone()),
                 })
-            }));
-            WireMessage {
-                role: "assistant",
-                content: WireContent::Blocks(content),
+            } else {
+                let mut content = multimodal_blocks(message)?;
+                content.extend(message.tool_calls.iter().map(|call| {
+                    json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": call.arguments,
+                    })
+                }));
+                Ok(WireMessage {
+                    role: "assistant",
+                    content: WireContent::Blocks(content),
+                })
             }
         }
     }
@@ -1335,6 +1398,82 @@ mod tests {
             json!({"type": "ephemeral"})
         );
         assert!(message["content"][1].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn request_body_serializes_multimodal_content_and_preserves_plain_text() {
+        let mut req = request(false);
+        req.messages = vec![
+            Message::user("first"),
+            Message::assistant("ack", None, Vec::new()),
+            Message::user("hello"),
+        ];
+        let plain = request_body(&req).unwrap();
+        assert_eq!(plain["messages"][0]["content"], json!("first"));
+        assert_eq!(
+            plain["messages"][2]["content"],
+            json!([{"type": "text", "text": "hello", "cache_control": {"type": "ephemeral"}}])
+        );
+
+        let mut image = hermes_core::ImageInput::from_bytes(
+            "image/png",
+            b"\x89PNG\r\n\x1a\n",
+            Some("high".to_owned()),
+        )
+        .unwrap();
+        image.detail = None;
+        req.messages = vec![Message::with_images("describe", vec![image])];
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type": "text", "text": "describe"},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": "iVBORw0KGgo="
+                    },
+                    "cache_control": {"type": "ephemeral"}
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn request_body_rejects_images_on_system_and_assistant_messages() {
+        let image =
+            hermes_core::ImageInput::from_bytes("image/png", b"\x89PNG\r\n\x1a\n", None).unwrap();
+
+        let mut system = Message::system("system");
+        system.images = vec![image.clone()];
+        let mut req = request(false);
+        req.messages = vec![system];
+        let error = request_body(&req).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ProviderError::Http(message)
+                    if message.contains("system")
+                        && message.contains("does not support images")
+            ),
+            "{error}"
+        );
+
+        let mut assistant = Message::assistant("assistant", None, Vec::new());
+        assistant.images = vec![image];
+        req.messages = vec![assistant];
+        let error = request_body(&req).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ProviderError::Http(message)
+                    if message.contains("assistant")
+                        && message.contains("does not support images")
+            ),
+            "{error}"
+        );
     }
 
     #[test]

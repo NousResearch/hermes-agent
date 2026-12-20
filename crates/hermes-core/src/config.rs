@@ -530,6 +530,7 @@ impl Default for ToolsetsConfig {
                 "computer_use".to_owned(),
                 "speech".to_owned(),
                 "media".to_owned(),
+                "vision".to_owned(),
                 "code_execution".to_owned(),
                 "kanban".to_owned(),
             ],

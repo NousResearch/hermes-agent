@@ -419,7 +419,7 @@ mod cli_tests {
     async fn tools_list_exposes_native_tools_and_toolsets() {
         let home = tempdir().unwrap();
         let result = decoded(&invoke(&home, &["tools", "list"]).await);
-        assert_eq!(result["count"], 25);
+        assert_eq!(result["count"], 26);
         let tools = result["tools"].as_array().unwrap();
         for expected in [
             ("read_file", "filesystem"),
@@ -431,6 +431,7 @@ mod cli_tests {
             ("transcribe", "speech"),
             ("image_generation", "media"),
             ("video_generation", "media"),
+            ("vision_analyze", "vision"),
             ("code_execution", "code_execution"),
             ("kanban", "kanban"),
         ] {
@@ -2645,14 +2646,14 @@ mod driver_tests {
             ]
         );
 
-        // Default config registers all 25 native tools across all toolsets.
+        // Default config registers all 26 native tools across all toolsets.
         let default_cfg = HermesConfig::default();
         default_cfg
             .save_atomic(&home.path().join("config.yaml"))
             .unwrap();
         let environment = Environment::load(&cli).unwrap();
         let runtime = environment.build_agent(&cli).await.unwrap();
-        assert_eq!(runtime.tool_names.len(), 25);
+        assert_eq!(runtime.tool_names.len(), 26);
         for expected in [
             "browser",
             "browser_exec",
@@ -2661,6 +2662,7 @@ mod driver_tests {
             "transcribe",
             "image_generation",
             "video_generation",
+            "vision_analyze",
             "code_execution",
             "kanban",
         ] {

@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::error::{HermesError, HermesResult};
+
+/// Maximum decoded size of one image attachment (10 MiB).
+pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Maximum encoded size of one image attachment (14 MiB).
+pub const MAX_IMAGE_BASE64_BYTES: usize = 14 * 1024 * 1024;
+
 /// Supported visual themes for the terminal UI and CLI output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -77,6 +85,272 @@ pub struct ToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// One raster image attached to a message as padded standard base64.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageInput {
+    /// Canonical MIME type (`image/png`, `image/jpeg`, `image/gif`, or `image/webp`).
+    pub media_type: String,
+    /// Base64-encoded image bytes.
+    pub data_base64: String,
+    /// Optional provider detail hint (`auto`, `low`, or `high`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+struct RedactedBase64(usize);
+
+impl std::fmt::Debug for RedactedBase64 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "<redacted {} base64 bytes>", self.0)
+    }
+}
+
+impl std::fmt::Debug for ImageInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ImageInput")
+            .field("media_type", &self.media_type)
+            .field("data_base64", &RedactedBase64(self.data_base64.len()))
+            .field("detail", &self.detail)
+            .finish()
+    }
+}
+
+impl ImageInput {
+    /// Validate and construct an image from its encoded representation.
+    pub fn new(
+        media_type: impl AsRef<str>,
+        data_base64: impl AsRef<str>,
+        detail: Option<String>,
+    ) -> HermesResult<Self> {
+        let media_type = canonical_image_media_type(media_type.as_ref())
+            .ok_or_else(unsupported_image_media_type)?;
+        let data_base64 = data_base64.as_ref();
+        let decoded = decode_base64(data_base64)?;
+        validate_image_bytes(media_type, &decoded)?;
+        validate_image_detail(detail.as_deref())?;
+        Ok(Self {
+            media_type: media_type.to_owned(),
+            data_base64: data_base64.to_owned(),
+            detail,
+        })
+    }
+
+    /// Validate and encode raw raster image bytes.
+    pub fn from_bytes(
+        media_type: impl AsRef<str>,
+        bytes: &[u8],
+        detail: Option<String>,
+    ) -> HermesResult<Self> {
+        let media_type = canonical_image_media_type(media_type.as_ref())
+            .ok_or_else(unsupported_image_media_type)?;
+        validate_image_bytes(media_type, bytes)?;
+        validate_image_detail(detail.as_deref())?;
+        Ok(Self {
+            media_type: media_type.to_owned(),
+            data_base64: encode_base64(bytes),
+            detail,
+        })
+    }
+
+    /// Enforce MIME, detail, encoded-size, decoded-size, and magic-byte invariants.
+    pub fn validate(&self) -> HermesResult<()> {
+        let media_type = canonical_image_media_type(&self.media_type)
+            .ok_or_else(unsupported_image_media_type)?;
+        if self.media_type != media_type {
+            return Err(HermesError::Validation(
+                "image media type must use its canonical spelling".to_owned(),
+            ));
+        }
+        validate_image_detail(self.detail.as_deref())?;
+        let decoded = decode_base64(&self.data_base64)?;
+        validate_image_bytes(media_type, &decoded)
+    }
+
+    /// Return the decoded byte length without exposing the encoded payload in diagnostics.
+    #[must_use]
+    pub fn decoded_len(&self) -> usize {
+        let padding = usize::from(self.data_base64.ends_with('='))
+            + usize::from(self.data_base64.ends_with("=="));
+        self.data_base64
+            .len()
+            .checked_div(4)
+            .unwrap_or(0)
+            .saturating_mul(3)
+            .saturating_sub(padding)
+    }
+}
+
+fn unsupported_image_media_type() -> HermesError {
+    HermesError::Validation(
+        "unsupported image media type; expected PNG, JPEG, GIF, or WebP".to_owned(),
+    )
+}
+
+fn canonical_image_media_type(media_type: &str) -> Option<&'static str> {
+    match media_type {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn validate_image_detail(detail: Option<&str>) -> HermesResult<()> {
+    if detail.is_some_and(|value| !matches!(value, "auto" | "low" | "high")) {
+        return Err(HermesError::Validation(
+            "image detail must be 'auto', 'low', or 'high'".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn validate_image_bytes(media_type: &str, bytes: &[u8]) -> HermesResult<()> {
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "raw image size must be between 1 and {MAX_IMAGE_BYTES} bytes"
+        )));
+    }
+    if sniff_image_media_type(bytes) != Some(media_type) {
+        return Err(HermesError::Validation(
+            "image magic bytes do not match the declared media type".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(bytes.len().saturating_add(2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        encoded.push(char::from(ALPHABET[usize::from(first >> 2)]));
+        encoded.push(char::from(
+            ALPHABET[usize::from((first & 0x03) << 4 | second >> 4)],
+        ));
+        if chunk.len() >= 2 {
+            encoded.push(char::from(
+                ALPHABET[usize::from((second & 0x0f) << 2 | third >> 6)],
+            ));
+        } else {
+            encoded.push('=');
+        }
+        if chunk.len() == 3 {
+            encoded.push(char::from(ALPHABET[usize::from(third & 0x3f)]));
+        } else {
+            encoded.push('=');
+        }
+    }
+    encoded
+}
+
+fn decode_base64(encoded: &str) -> HermesResult<Vec<u8>> {
+    if encoded.is_empty()
+        || encoded.len() > MAX_IMAGE_BASE64_BYTES
+        || !encoded.len().is_multiple_of(4)
+    {
+        return Err(HermesError::Validation(format!(
+            "base64 image payload must have a non-empty multiple-of-four length up to {MAX_IMAGE_BASE64_BYTES} bytes"
+        )));
+    }
+    let bytes = encoded.as_bytes();
+    let padding = usize::from(encoded.ends_with('=')) + usize::from(encoded.ends_with("=="));
+    let raw_len = (bytes.len() / 4)
+        .checked_mul(3)
+        .and_then(|length| length.checked_sub(padding))
+        .ok_or_else(|| HermesError::Validation("invalid base64 image length".to_owned()))?;
+    if raw_len == 0 || raw_len > MAX_IMAGE_BYTES {
+        return Err(HermesError::Validation(format!(
+            "decoded image size must be between 1 and {MAX_IMAGE_BYTES} bytes"
+        )));
+    }
+
+    let mut decoded = Vec::with_capacity(raw_len);
+    let chunk_count = bytes.len() / 4;
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let is_last = index + 1 == chunk_count;
+        let chunk_padding = match (chunk[2] == b'=', chunk[3] == b'=') {
+            (false, false) => 0,
+            (false, true) => 1,
+            (true, true) => 2,
+            (true, false) => {
+                return Err(HermesError::Validation(
+                    "invalid base64 padding in image payload".to_owned(),
+                ));
+            }
+        };
+        if !is_last && chunk_padding != 0
+            || chunk[0] == b'='
+            || chunk[1] == b'='
+            || is_last && padding != chunk_padding
+        {
+            return Err(HermesError::Validation(
+                "invalid base64 padding in image payload".to_owned(),
+            ));
+        }
+        let first = decode_base64_value(chunk[0])?;
+        let second = decode_base64_value(chunk[1])?;
+        let third = if chunk_padding < 2 {
+            decode_base64_value(chunk[2])?
+        } else {
+            0
+        };
+        let fourth = if chunk_padding == 0 {
+            decode_base64_value(chunk[3])?
+        } else {
+            0
+        };
+        if chunk_padding == 2 && second & 0x0f != 0 || chunk_padding == 1 && third & 0x03 != 0 {
+            return Err(HermesError::Validation(
+                "non-canonical trailing bits in base64 image payload".to_owned(),
+            ));
+        }
+        decoded.push(first << 2 | second >> 4);
+        if chunk_padding < 2 {
+            decoded.push(second << 4 | third >> 2);
+        }
+        if chunk_padding == 0 {
+            decoded.push(third << 6 | fourth);
+        }
+    }
+    if decoded.len() != raw_len {
+        return Err(HermesError::Validation(
+            "base64 image payload decoded to an unexpected length".to_owned(),
+        ));
+    }
+    Ok(decoded)
+}
+
+fn decode_base64_value(byte: u8) -> HermesResult<u8> {
+    match byte {
+        b'A'..=b'Z' => Ok(byte - b'A'),
+        b'a'..=b'z' => Ok(byte - b'a' + 26),
+        b'0'..=b'9' => Ok(byte - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err(HermesError::Validation(
+            "invalid character in base64 image payload".to_owned(),
+        )),
+    }
+}
+
 /// Display kind for a user message injected by `/steer`.
 pub const STEER_DISPLAY_KIND: &str = "steer";
 
@@ -87,6 +361,9 @@ pub struct Message {
     pub role: Role,
     /// Primary text payload.
     pub content: String,
+    /// Raster images accompanying the text payload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageInput>,
     /// Optional model reasoning / thinking trace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
@@ -126,6 +403,7 @@ impl Message {
         Self {
             role: Role::System,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -141,6 +419,7 @@ impl Message {
         Self {
             role: Role::User,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -149,6 +428,14 @@ impl Message {
             uid: None,
             created_at: OffsetDateTime::now_utc(),
         }
+    }
+
+    /// Construct a user message with raster image attachments.
+    #[must_use]
+    pub fn with_images(content: impl Into<String>, images: Vec<ImageInput>) -> Self {
+        let mut message = Self::user(content);
+        message.images = images;
+        message
     }
 
     /// Construct an assistant text response (optionally with reasoning and tool calls).
@@ -160,6 +447,7 @@ impl Message {
         Self {
             role: Role::Assistant,
             content: content.into(),
+            images: Vec::new(),
             reasoning,
             tool_calls,
             tool_call_id: None,
@@ -179,6 +467,7 @@ impl Message {
         Self {
             role: Role::Tool,
             content: content.into(),
+            images: Vec::new(),
             reasoning: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),

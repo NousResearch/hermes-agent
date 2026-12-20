@@ -37,6 +37,7 @@ logger = logging.getLogger("agent.subagents.spawn")
 
 PLACED_TOOLSETS: tuple[str, ...] = ("terminal", "file")
 PLACED_CUA_TOOLSET = "computer_use"
+PLACED_BROWSER_TOOLSET = "browser"
 REMOTE_PLACED_KEY = "_remote_placed"
 #: Pinned provider name of a session settled on running its tasks here (a name config reserves for "off"), so
 #: it is not mistaken for one that never recorded a pin (absent or ``None``).
@@ -59,6 +60,19 @@ class PlacedTaskState:
     allow_cua: bool = False
     allow_cua_check: Optional[Callable[[], bool]] = None
     windows: bool = False
+    allow_browser: bool = False
+    allow_browser_check: Optional[Callable[[], bool]] = None
+    cdp_url: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _BoundPlacement:
+    remote_cwd: str
+    is_windows: bool
+    allow_cua: bool = False
+    allow_browser: bool = False
+    allow_browser_check: Optional[Callable[[], bool]] = None
+    cdp_url: Optional[str] = None
 
 
 _lock = threading.Lock()
@@ -83,9 +97,14 @@ def bind_placed_task(task_id: Optional[str]):
         _placed_task_var.reset(token)
 
 
+def active_placed_task_id(task_id: Optional[str] = None) -> str:
+    """Return *task_id* when non-empty, else the bound placed-task ID in this context (or ``""``)."""
+    return task_id if isinstance(task_id, str) and task_id else _placed_task_var.get()
+
+
 def active_placed_task(task_id: Optional[str] = None) -> Optional[PlacedTaskState]:
     """Return active :class:`PlacedTaskState` for *task_id* or the bound execution context."""
-    tid = task_id if isinstance(task_id, str) and task_id else _placed_task_var.get()
+    tid = active_placed_task_id(task_id)
     return get_placed_task(tid) if tid else None
 
 
@@ -105,6 +124,9 @@ def mark_placed_task(
     allow_cua: bool = False,
     allow_cua_check: Optional[Callable[[], bool]] = None,
     windows: bool = False,
+    allow_browser: bool = False,
+    allow_browser_check: Optional[Callable[[], bool]] = None,
+    cdp_url: Optional[str] = None,
 ) -> None:
     """Record *task_id* (profile-qualified) as actively bound to a remote target."""
     key = _qualified_key(task_id)
@@ -119,6 +141,9 @@ def mark_placed_task(
         allow_cua=bool(allow_cua),
         allow_cua_check=allow_cua_check if callable(allow_cua_check) else None,
         windows=bool(windows),
+        allow_browser=bool(allow_browser),
+        allow_browser_check=allow_browser_check if callable(allow_browser_check) else None,
+        cdp_url=cdp_url.strip() if isinstance(cdp_url, str) and cdp_url.strip() else None,
     )
     with _lock:
         _placed_tasks[key] = state
@@ -154,13 +179,61 @@ def is_placed_task(task_id: Optional[str]) -> bool:
 
 
 def _reset_placed_state_for_tests() -> None:
-    """Clear active placed tasks and recent placed subagent IDs. Test-only."""
+    """Clear active placed tasks, recent placed subagent IDs, and per-task CDP overrides. Test-only."""
     with _lock:
         _placed_tasks.clear()
         _placed_subagents.clear()
     from tools.builtin.files import state as file_state
 
     file_state.clear_task_target(None)
+    cdp_mod = sys.modules.get("browser.session_cdp")
+    if cdp_mod is not None:
+        cdp_mod._reset_task_cdp_overrides_for_tests()
+
+
+def _eval_live_check(check: Callable[[], bool], label: str, task_id: Any) -> bool:
+    try:
+        return bool(check())
+    except Exception:
+        logger.debug("%s raised for task %r; failing closed", label, task_id, exc_info=True)
+        return False
+
+
+def _combine_live_checks(
+    first: Optional[Callable[[], bool]],
+    second: Optional[Callable[[], bool]],
+) -> Optional[Callable[[], bool]]:
+    checks = tuple(fn for fn in (first, second) if callable(fn))
+    if not checks:
+        return None
+    if len(checks) == 1:
+        return checks[0]
+    return lambda: all(fn() for fn in checks)
+
+
+def _check_placed_route_live(task_id: str, tool_label: str) -> tuple[Any, Optional[str], Optional[str]]:
+    from tools.user_device.binding import env_route_for_task
+
+    route = env_route_for_task(task_id)
+    if route is None:
+        return (
+            None,
+            "remote_route_unavailable",
+            f"Remote worker route is no longer active; refusing to fall back to local {tool_label}.",
+        )
+    if getattr(route, "withdrawn", False):
+        return (
+            None,
+            "remote_route_withdrawn",
+            f"Remote worker route was withdrawn; refusing to run {tool_label}.",
+        )
+    if not _eval_live_check(route.connected, "route.connected()", task_id):
+        return (
+            None,
+            "remote_route_disconnected",
+            f"Remote worker is disconnected; refusing to fall back to local {tool_label}.",
+        )
+    return route, None, None
 
 
 def check_placed_cua_allowed(task_id: Any) -> tuple[bool, Optional[str], Optional[str]]:
@@ -170,49 +243,21 @@ def check_placed_cua_allowed(task_id: Any) -> tuple[bool, Optional[str], Optiona
     ``(False, None, None)``. Placed tasks fail closed on missing/revoked permission or
     dropped/withdrawn/disconnected routes so execution never falls back locally.
     """
-    state = get_placed_task(task_id if isinstance(task_id, str) else None)
-    if state is None:
+    tid = task_id if isinstance(task_id, str) else None
+    state = get_placed_task(tid)
+    if state is None or tid is None:
         return False, None, None
     if state.kind != "device" or not state.allow_cua:
         return True, "cua_not_allowed", "computer_use is not allowed for this remotely placed subagent."
-    if callable(state.allow_cua_check):
-        try:
-            permitted = bool(state.allow_cua_check())
-        except Exception:
-            logger.debug("allow_cua_check raised for task %r; failing closed", task_id, exc_info=True)
-            permitted = False
-        if not permitted:
-            return (
-                True,
-                "cua_revoked",
-                "computer_use permission was revoked or is no longer active for this remote worker.",
-            )
-    from tools.user_device.binding import env_route_for_task
-
-    route = env_route_for_task(task_id)
-    if route is None:
+    if callable(state.allow_cua_check) and not _eval_live_check(state.allow_cua_check, "allow_cua_check", tid):
         return (
             True,
-            "remote_route_unavailable",
-            "Remote worker route is no longer active; refusing to fall back to local computer_use.",
+            "cua_revoked",
+            "computer_use permission was revoked or is no longer active for this remote worker.",
         )
-    if getattr(route, "withdrawn", False):
-        return (
-            True,
-            "remote_route_withdrawn",
-            "Remote worker route was withdrawn; refusing to run computer_use.",
-        )
-    try:
-        connected = bool(route.connected())
-    except Exception:
-        logger.debug("route.connected() raised for task %r; failing closed", task_id, exc_info=True)
-        connected = False
-    if not connected:
-        return (
-            True,
-            "remote_route_disconnected",
-            "Remote worker is disconnected; refusing to fall back to local computer_use.",
-        )
+    route, code, reason = _check_placed_route_live(tid, "computer_use")
+    if code is not None:
+        return True, code, reason
     desc = getattr(route, "descriptor", None)
     if isinstance(desc, Mapping) and desc.get("cua_available") is False:
         reason = _sanitize_field(desc.get("cua_reason"), 160) or "unavailable"
@@ -220,6 +265,45 @@ def check_placed_cua_allowed(task_id: Any) -> tuple[bool, Optional[str], Optiona
             True,
             "cua_unavailable",
             f"Remote worker reports computer_use unavailable ({reason}); refusing to run locally.",
+        )
+    return True, None, None
+
+
+def _placed_cdp_override(task_id: str) -> str:
+    cdp_mod = sys.modules.get("browser.session_cdp")
+    return cdp_mod.get_task_cdp_override(task_id) if cdp_mod is not None else ""
+
+
+def check_placed_browser_allowed(task_id: Any) -> tuple[bool, Optional[str], Optional[str]]:
+    """Verify whether *task_id* (or bound placed task) may drive its remote browser over CDP.
+
+    Returns ``(is_placed, error_code, error_message)``. Non-placed tasks return
+    ``(False, None, None)``. Placed tasks fail closed on missing/revoked permission,
+    dropped/withdrawn/disconnected routes, or a cleared per-task CDP override so execution
+    never falls back to the host browser.
+    """
+    tid = active_placed_task_id(task_id if isinstance(task_id, str) else None)
+    state = get_placed_task(tid) if tid else None
+    if state is None:
+        return False, None, None
+    if state.kind != "device" or not state.allow_browser:
+        return True, "browser_not_allowed", "Browser tools are not allowed for this remotely placed subagent."
+    if callable(state.allow_browser_check) and not _eval_live_check(
+        state.allow_browser_check, "allow_browser_check", tid
+    ):
+        return (
+            True,
+            "browser_revoked",
+            "Browser permission was revoked or is no longer active for this remote worker.",
+        )
+    _route, code, reason = _check_placed_route_live(tid, "browser")
+    if code is not None:
+        return True, code, reason
+    if not _placed_cdp_override(tid):
+        return (
+            True,
+            "browser_cdp_unavailable",
+            "Remote browser CDP endpoint is no longer active; refusing to fall back to the host browser.",
         )
     return True, None, None
 
@@ -663,10 +747,27 @@ def plan_task_placements(
     return (updated_routes, provider, plans, None) if any_remote else (updated_routes, None, None, None)
 
 
-def _allowed_toolsets_for_plan(plan: PlacementPlan) -> tuple[str, ...]:
-    if plan.kind == "device" and plan.allow_cua:
-        return (*PLACED_TOOLSETS, PLACED_CUA_TOOLSET)
-    return PLACED_TOOLSETS
+def _plan_allows_browser(plan: PlacementPlan, override: Optional[bool] = None) -> bool:
+    if plan.kind != "device":
+        return False
+    if override is not None:
+        return bool(override)
+    if not plan.allow_browser:
+        return False
+    if callable(plan.allow_browser_check):
+        return _eval_live_check(plan.allow_browser_check, "allow_browser_check", plan.target_id)
+    return True
+
+
+def _allowed_toolsets_for_plan(plan: PlacementPlan, *, allow_browser: Optional[bool] = None) -> tuple[str, ...]:
+    if plan.kind != "device":
+        return PLACED_TOOLSETS
+    allowed = list(PLACED_TOOLSETS)
+    if plan.allow_cua:
+        allowed.append(PLACED_CUA_TOOLSET)
+    if _plan_allows_browser(plan, allow_browser):
+        allowed.append(PLACED_BROWSER_TOOLSET)
+    return tuple(allowed)
 
 
 def cap_placed_requested_toolsets(
@@ -694,11 +795,13 @@ def finalize_placed_child_toolsets(
     child_toolsets: list[str],
     child_disabled_toolsets: list[str],
     plan: Optional[PlacementPlan],
+    *,
+    effective_allow_browser: Optional[bool] = None,
 ) -> tuple[list[str], list[str]]:
-    """Drop non-allowed/MCP toolsets and disable ``code_execution`` (plus ``computer_use`` unless allowed)."""
+    """Drop non-allowed/MCP toolsets and disable ``code_execution`` (plus ``computer_use``/``browser`` unless allowed)."""
     if plan is None or not plan.is_remote:
         return child_toolsets, child_disabled_toolsets
-    allowed = _allowed_toolsets_for_plan(plan)
+    allowed = _allowed_toolsets_for_plan(plan, allow_browser=effective_allow_browser)
     allowed_set = frozenset(allowed)
     filtered = [t for t in child_toolsets if t in allowed_set]
     if not filtered:
@@ -708,6 +811,8 @@ def finalize_placed_child_toolsets(
     extra_disabled = ["code_execution"]
     if PLACED_CUA_TOOLSET not in allowed_set:
         extra_disabled.append(PLACED_CUA_TOOLSET)
+    if PLACED_BROWSER_TOOLSET not in allowed_set:
+        extra_disabled.append(PLACED_BROWSER_TOOLSET)
     disabled = list(dict.fromkeys(child_disabled_toolsets + extra_disabled))
     return filtered, disabled
 
@@ -758,25 +863,42 @@ def attach_child_placement(
 # ── Workspace seeding, interrupt hooks, and 7-step idempotent teardown ───────
 
 
-def _strip_computer_use_from_child(child: Any) -> None:
-    """Remove ``computer_use`` from a constructed child when ``handle.allow_cua`` is False."""
+def _strip_toolset_from_child(child: Any, toolset_name: str, tool_names: Collection[str]) -> None:
+    """Remove *tool_names* and *toolset_name* from a constructed child when permission is downgraded."""
     child_dict = getattr(child, "__dict__", None)
     if not isinstance(child_dict, dict):
         return
+    blocked = frozenset(tool_names)
     tools = child_dict.get("tools")
     if isinstance(tools, list):
         child_dict["tools"] = [
-            t for t in tools if not (isinstance(t, dict) and (t.get("function") or {}).get("name") == "computer_use")
+            t for t in tools if not (isinstance(t, dict) and (t.get("function") or {}).get("name") in blocked)
         ]
     valid = child_dict.get("valid_tool_names")
     if isinstance(valid, set):
-        valid.discard("computer_use")
+        valid.difference_update(blocked)
     enabled = child_dict.get("enabled_toolsets")
-    if isinstance(enabled, list) and PLACED_CUA_TOOLSET in enabled:
-        child_dict["enabled_toolsets"] = [t for t in enabled if t != PLACED_CUA_TOOLSET]
+    if isinstance(enabled, list) and toolset_name in enabled:
+        child_dict["enabled_toolsets"] = [t for t in enabled if t != toolset_name]
     disabled = child_dict.get("disabled_toolsets")
-    if isinstance(disabled, list) and PLACED_CUA_TOOLSET not in disabled:
-        child_dict["disabled_toolsets"] = [*disabled, PLACED_CUA_TOOLSET]
+    if isinstance(disabled, list) and toolset_name not in disabled:
+        child_dict["disabled_toolsets"] = [*disabled, toolset_name]
+
+
+def _strip_computer_use_from_child(child: Any) -> None:
+    """Remove ``computer_use`` from a constructed child when ``handle.allow_cua`` is False."""
+    _strip_toolset_from_child(child, PLACED_CUA_TOOLSET, ("computer_use",))
+
+
+def _strip_browser_from_child(child: Any) -> None:
+    """Remove browser tools from a constructed child when remote browser access is disallowed."""
+    from tools.toolsets import resolve_toolset
+
+    _strip_toolset_from_child(
+        child,
+        PLACED_BROWSER_TOOLSET,
+        resolve_toolset(PLACED_BROWSER_TOOLSET, include_registry=False),
+    )
 
 
 def _install_interrupt_hooks(run: Any) -> None:
@@ -840,7 +962,7 @@ def cancel_placed_workspace(run: Any) -> None:
             logger.debug("Failed to cancel remote placement: %s", exc, exc_info=True)
 
 
-def _bind_device_handle(run: Any, plan: PlacementPlan, handle: PlacementHandle) -> tuple[str, bool, bool]:
+def _bind_device_handle(run: Any, plan: PlacementPlan, handle: PlacementHandle) -> _BoundPlacement:
     if handle.route is None:
         raise PlacementError("Device placement handle is missing a route.", code="INVALID_HANDLE")
     from tools.terminal_tool import record_session_cwd, register_task_env_overrides
@@ -858,12 +980,35 @@ def _bind_device_handle(run: Any, plan: PlacementPlan, handle: PlacementHandle) 
         isinstance(desc, Mapping) and desc.get("os") == "windows"
     )
     effective_allow_cua = bool(plan.allow_cua and handle.allow_cua)
-    return remote_cwd, is_windows, effective_allow_cua
+    raw_cdp = getattr(handle, "cdp_url", None)
+    cdp_url = raw_cdp.strip() if isinstance(raw_cdp, str) and raw_cdp.strip() else None
+    browser_check = _combine_live_checks(
+        getattr(plan, "allow_browser_check", None),
+        getattr(handle, "allow_browser_check", None),
+    )
+    effective_allow_browser = bool(plan.allow_browser and getattr(handle, "allow_browser", False) and cdp_url)
+    if effective_allow_browser and callable(browser_check):
+        effective_allow_browser = _eval_live_check(browser_check, "allow_browser_check", run.child_task_id)
+    if effective_allow_browser and cdp_url:
+        from browser.session_cdp import set_task_cdp_override
+
+        set_task_cdp_override(run.child_task_id, cdp_url)
+    else:
+        browser_check = None
+        cdp_url = None
+    return _BoundPlacement(
+        remote_cwd=remote_cwd,
+        is_windows=is_windows,
+        allow_cua=effective_allow_cua,
+        allow_browser=effective_allow_browser,
+        allow_browser_check=browser_check,
+        cdp_url=cdp_url,
+    )
 
 
 def _bind_ssh_handle(
     run: Any, plan: PlacementPlan, handle: PlacementHandle, enrolled_target_id: str,
-) -> tuple[str, bool, bool]:
+) -> _BoundPlacement:
     machine_id = (handle.ssh_machine_id or plan.ssh_machine_id or enrolled_target_id.removeprefix("ssh:")).strip()
     if not machine_id or enrolled_target_id != f"ssh:{machine_id}":
         raise PlacementError(
@@ -886,7 +1031,7 @@ def _bind_ssh_handle(
     remote_cwd = handle.remote_cwd or "~"
     record_session_cwd(run.child_task_id, remote_cwd)
     is_windows = (handle.os_name or "").strip().lower() == "windows"
-    return remote_cwd, is_windows, False
+    return _BoundPlacement(remote_cwd=remote_cwd, is_windows=is_windows)
 
 
 def _validate_handle_identity(plan: PlacementPlan, handle: Any) -> tuple[str, str]:
@@ -931,20 +1076,30 @@ def seed_placed_workspace(run: Any, plan: PlacementPlan, provider: Any) -> None:
             kind, enrolled_target_id = _validate_handle_identity(plan, handle)
             _install_interrupt_hooks(run)
             if kind == "device":
-                remote_cwd, is_windows, effective_allow_cua = _bind_device_handle(run, plan, handle)
+                bound = _bind_device_handle(run, plan, handle)
             else:
-                remote_cwd, is_windows, effective_allow_cua = _bind_ssh_handle(run, plan, handle, enrolled_target_id)
-            if not effective_allow_cua:
+                bound = _bind_ssh_handle(run, plan, handle, enrolled_target_id)
+            if not bound.allow_cua:
                 _strip_computer_use_from_child(run.child)
+            if not bound.allow_browser:
+                _strip_browser_from_child(run.child)
             mark_placed_task(
                 run.child_task_id,
                 enrolled_target_id=enrolled_target_id,
                 kind=kind,
-                allow_cua=effective_allow_cua,
-                allow_cua_check=getattr(handle, "allow_cua_check", None) if effective_allow_cua else None,
-                windows=is_windows,
+                allow_cua=bound.allow_cua,
+                allow_cua_check=getattr(handle, "allow_cua_check", None) if bound.allow_cua else None,
+                windows=bound.is_windows,
+                allow_browser=bound.allow_browser,
+                allow_browser_check=bound.allow_browser_check,
+                cdp_url=bound.cdp_url,
             )
-            note = sanitized_workspace_note(handle, remote_cwd=remote_cwd, allow_cua=effective_allow_cua)
+            note = sanitized_workspace_note(
+                handle,
+                remote_cwd=bound.remote_cwd,
+                allow_cua=bound.allow_cua,
+                allow_browser=bound.allow_browser,
+            )
             if getattr(run.child, "_interrupt_requested", False) is True:
                 cancel_placed_workspace(run)
         except BaseException as exc:
@@ -1001,6 +1156,28 @@ def _derive_placement_outcome(run: Any, *, cancelled: bool = False) -> tuple[str
             str(exc_val) or exc_type.__name__,
         )
     return "ok", None, None
+
+
+def _clear_placed_cdp_override(task_id: str) -> None:
+    cdp_mod = sys.modules.get("browser.session_cdp")
+    if cdp_mod is not None:
+        cdp_mod.clear_task_cdp_override(task_id)
+
+
+def _stop_placed_browser_supervisor(task_id: str) -> None:
+    cdp_mod = sys.modules.get("browser.session_cdp")
+    if cdp_mod is not None:
+        cdp_mod.stop_cdp_supervisor(task_id)
+        return
+    sup_mod = sys.modules.get("browser.supervisor")
+    if sup_mod is not None:
+        sup_mod.SUPERVISOR_REGISTRY.stop(task_id)
+
+
+def _stop_placed_harness_daemons(task_id: str) -> None:
+    bu_cli = sys.modules.get("tools.browser_use_cli")
+    if bu_cli is not None:
+        bu_cli.stop_placed_harness_daemons(task_id)
 
 
 def release_placed_workspace(
@@ -1068,6 +1245,9 @@ def release_placed_workspace(
             _run_teardown_step("evict placement environment", _evict)
             _run_teardown_step("clear placement file-ops cache", _clear_cache)
             _run_teardown_step("clear placement env overrides", lambda: clear_task_env_overrides(task_id))
+            _run_teardown_step("clear placement CDP override", lambda: _clear_placed_cdp_override(task_id))
+            _run_teardown_step("stop placement CDP supervisor", lambda: _stop_placed_browser_supervisor(task_id))
+            _run_teardown_step("stop placement browser harness daemon", lambda: _stop_placed_harness_daemons(task_id))
             _run_teardown_step("unmark placed task", lambda: unmark_placed_task(task_id))
         if callable(release_fn):
             _run_teardown_step("release placement handle", _invoke_release)
@@ -1107,6 +1287,7 @@ def sanitized_workspace_note(
     *,
     remote_cwd: str = "",
     allow_cua: bool = False,
+    allow_browser: bool = False,
 ) -> str:
     """Build a short ``[REMOTE WORKSPACE]`` goal note (control chars stripped, length-capped)."""
     worker_id = _sanitize_field(getattr(handle, "worker_id", ""), 64)
@@ -1121,7 +1302,15 @@ def sanitized_workspace_note(
     elif label:
         parts.append(f"target={label}")
     parts.extend((f"os={os_name}", f"arch={arch}", f"shell={shell}"))
-    tools_desc = "terminal, file, and computer_use" if allow_cua else "terminal and file"
+    tool_labels = ["terminal", "file"]
+    if allow_cua:
+        tool_labels.append("computer_use")
+    if allow_browser:
+        tool_labels.append("browser")
+    if len(tool_labels) == 2:
+        tools_desc = "terminal and file"
+    else:
+        tools_desc = f"{', '.join(tool_labels[:-1])}, and {tool_labels[-1]}"
     hints_line = _format_path_hints(getattr(handle, "path_hints", None))
     note = (
         f"\n\n[REMOTE WORKSPACE] Your {tools_desc} tools run on a remote worker ({', '.join(parts)}).\n"

@@ -4,6 +4,7 @@ dialog-policy config and the per-task CDP supervisor lifecycle."""
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from typing import Optional
 
@@ -19,6 +20,11 @@ _live_overrides_lock = threading.Lock()
 # Per-profile count of live-endpoint publishes. A session records the value it saw before resolving its
 # endpoint; ``get_session_info`` closes one whose profile published in between.
 _live_generations: dict[str, int] = {}
+# Per-task CDP endpoints for remotely placed subagents, keyed by ``_qualify_task_key(task_id)``.
+# Kept strictly separate from ``_live_overrides`` so concurrent placed tasks never collide or
+# pollute the parent session or bump the profile's live-publish generation.
+_task_overrides: dict[str, str] = {}
+_task_overrides_lock = threading.Lock()
 
 
 def resolve_cdp_override(cdp_url: str) -> str:
@@ -100,10 +106,89 @@ def env_cdp_url() -> str:
     return (value or "").strip()
 
 
+def _task_cdp_key(task_id: Optional[str]) -> Optional[str]:
+    if not isinstance(task_id, str) or not task_id:
+        return None
+    # health: allow PLC0415 -- avoids pulling terminal_tool and its tool registration into session_cdp import
+    from tools.terminal_tool import _qualify_task_key
+    return _qualify_task_key(task_id)
+
+
+def _active_placed_task_id() -> str:
+    placement = sys.modules.get("agent.subagents.placement")
+    if placement is None:
+        return ""
+    getter = getattr(placement, "active_placed_task_id", None)
+    return getter() if callable(getter) else ""
+
+
+def _check_placed_browser(task_id: Optional[str] = None) -> tuple[bool, Optional[str]]:
+    """Return ``(is_placed, refusal_code)`` for *task_id* (or bound placed task) without importing placement."""
+    placement = sys.modules.get("agent.subagents.placement")
+    if placement is None:
+        return False, None
+    is_placed, code, _reason = placement.check_placed_browser_allowed(task_id)
+    return is_placed, code
+
+
+def set_task_cdp_override(task_id: str, cdp_url: Optional[str]) -> None:
+    """Bind (or with a falsy ``cdp_url`` clear) a per-task CDP endpoint (thread-safe)."""
+    key = _task_cdp_key(task_id)
+    if not key:
+        return
+    raw = cdp_url.strip() if isinstance(cdp_url, str) else ""
+    with _task_overrides_lock:
+        if raw:
+            _task_overrides[key] = raw
+        else:
+            _task_overrides.pop(key, None)
+
+
+def clear_task_cdp_override(task_id: Optional[str]) -> None:
+    """Remove ``task_id``'s per-task CDP endpoint if present (thread-safe no-op when absent)."""
+    if not isinstance(task_id, str) or not task_id:
+        return
+    with _task_overrides_lock:
+        if not _task_overrides:
+            return
+    key = _task_cdp_key(task_id)
+    if not key:
+        return
+    with _task_overrides_lock:
+        _task_overrides.pop(key, None)
+
+
+def get_task_cdp_override(task_id: Optional[str] = None) -> str:
+    """Return the per-task CDP endpoint for ``task_id`` or the bound placed task, else ""."""
+    with _task_overrides_lock:
+        if not _task_overrides:
+            return ""
+    tid = task_id if isinstance(task_id, str) and task_id else _active_placed_task_id()
+    key = _task_cdp_key(tid)
+    if not key:
+        return ""
+    with _task_overrides_lock:
+        return _task_overrides.get(key, "")
+
+
+def _reset_task_cdp_overrides_for_tests() -> None:
+    """Clear all per-task CDP overrides. Test-only."""
+    with _task_overrides_lock:
+        _task_overrides.clear()
+
+
 def get_cdp_override_raw() -> str:
-    """The *configured* CDP override, no network I/O: live ``/browser connect`` > ``BROWSER_CDP_URL`` >
-    ``browser.cdp_url``. Is-it-configured gates (check_fns, local-mode checks, doctor) MUST use this:
-    a 10 s discovery probe against a stale URL would stall every schema build."""
+    """The *configured* CDP override, no network I/O: per-task override > live ``/browser connect`` >
+    ``BROWSER_CDP_URL`` > ``browser.cdp_url``. Is-it-configured gates (check_fns, local-mode checks,
+    doctor) MUST use this: a 10 s discovery probe against a stale URL would stall every schema build."""
+    is_placed, refusal_code = _check_placed_browser()
+    if refusal_code is not None:
+        return ""
+    task_url = get_task_cdp_override()
+    if task_url:
+        return task_url
+    if is_placed:
+        return ""
     from browser.session_cloud import browser_cfg
     return live_cdp_override() or env_cdp_url() or browser_cfg("cdp_url", "", lambda v: str(v or "").strip())
 
@@ -131,9 +216,20 @@ def get_dialog_policy_config() -> tuple[str, float]:
 
 def ensure_cdp_supervisor(task_id: str) -> None:
     """Start the CDP supervisor for ``task_id`` when an endpoint is reachable (idempotent; restarts on a
-    URL change). URL precedence: the CDP override, then the session's own ``cdp_url``. A failed attach
-    never breaks the session."""
-    cdp_url = get_cdp_override()
+    URL change). URL precedence: the per-task CDP override, then the profile CDP override, then the
+    session's own ``cdp_url``. A failed attach never breaks the session."""
+    is_placed, refusal_code = _check_placed_browser(task_id)
+    if not is_placed and task_id and _active_placed_task_id():
+        is_placed, refusal_code = _check_placed_browser()
+    if refusal_code is not None:
+        return
+    task_raw = get_task_cdp_override(task_id)
+    if task_raw:
+        cdp_url = task_raw if "/devtools/browser/" in task_raw.lower() else resolve_cdp_override(task_raw)
+    elif is_placed:
+        return
+    else:
+        cdp_url = get_cdp_override()
     if not cdp_url:
         from browser import session as _bs
         with _bs._cleanup_lock:

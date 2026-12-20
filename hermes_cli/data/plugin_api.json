@@ -144,6 +144,7 @@
       "entries": [
         "agent.context_references",
         "agent.placement_provider",
+        "agent.placement_provider:register_secret_redaction_value",
         "agent.plugin_llm",
         "agent.transcription_provider",
         "agent.tts_provider",

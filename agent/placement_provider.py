@@ -50,6 +50,9 @@ class PlacementPlan:
     reason: str = ""
     spec: Any = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    allow_browser: bool = False
+    allow_browser_check: Optional[Callable[[], bool]] = None
+    cdp_url: Optional[str] = None
 
     @property
     def is_remote(self) -> bool:
@@ -82,6 +85,9 @@ class PlacementHandle:
     release_fn: Optional[Callable[..., Any]] = None
     cancel_fn: Optional[Callable[[], Any]] = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    allow_browser: bool = False
+    allow_browser_check: Optional[Callable[[], bool]] = None
+    cdp_url: Optional[str] = None
 
 
 class PlacementProvider(_ProviderBase):
@@ -158,10 +164,25 @@ def list_sanitized_ssh_machines() -> tuple[dict[str, str], ...]:
     )
 
 
+def register_secret_redaction_value(value: str) -> None:
+    """Register an exact secret value for unconditional model-egress redaction.
+
+    Wraps :func:`agent.redact.register_vault_redaction_value` so placement plugins can
+    protect forwarded secrets without importing private core modules. Stored in memory
+    only, scoped to the active profile, and bounded per profile.
+    """
+    if not isinstance(value, str) or not value:
+        return
+    from agent.redact import register_vault_redaction_value
+
+    register_vault_redaction_value(value)
+
+
 __all__ = [
     "PlacementError",
     "PlacementHandle",
     "PlacementPlan",
     "PlacementProvider",
     "list_sanitized_ssh_machines",
+    "register_secret_redaction_value",
 ]

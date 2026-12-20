@@ -9,6 +9,7 @@ The harness speaks CDP to whatever ``browser.session`` resolved for the call: an
 import contextlib
 import contextvars
 import functools
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -33,7 +34,7 @@ from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
-from browser import session_lifecycle
+from browser import session_cdp, session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from terminal_backends.local import served_profile_child_env
@@ -364,11 +365,99 @@ def _served_profile_tag() -> str:
     return "" if get_hermes_home_override() is None else hermes_home_key()
 
 
+def placed_daemon_name(task_id: str, session_name: str = "") -> str:
+    """Deterministic, valid ``BU_NAME`` for a placed task (never ``"default"``), scoped by optional session."""
+    digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:12]
+    prefix = f"placed-{digest}"
+    name = f"{prefix}-{session_name}" if session_name else prefix
+    if len(name) <= 64:
+        return name
+    # Cutting alone would give two long session names one daemon.
+    return f"{name[:51]}-{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _placement_module() -> Any:
+    return sys.modules.get("agent.subagents.placement")
+
+
+def _current_placed_task_id() -> str:
+    placement = _placement_module()
+    if placement is None:
+        return ""
+    getter = getattr(placement, "active_placed_task_id", None)
+    return getter() if callable(getter) else ""
+
+
+def _effective_task_id(task_id: Optional[str]) -> Optional[str]:
+    if isinstance(task_id, str) and task_id:
+        return task_id
+    return _current_placed_task_id() or None
+
+
+def _is_placed_task(task_id: Optional[str]) -> bool:
+    placement = _placement_module()
+    return placement is not None and placement.active_placed_task(task_id) is not None
+
+
+def _placed_scope_task_id(task_id: Optional[str]) -> str:
+    tid = _effective_task_id(task_id)
+    if not tid:
+        return ""
+    if session_cdp.get_task_cdp_override(tid) or _is_placed_task(tid):
+        return tid
+    return ""
+
+
+def _resolve_cdp_no_discovery(cdp: str) -> str:
+    """Return *cdp* unchanged when it already names ``/devtools/browser/`` (skips ``/json/version``)."""
+    raw = cdp.strip()
+    if "/devtools/browser/" in raw.lower():
+        return raw
+    return session_cdp.resolve_cdp_override(raw)
+
+
+_PLACED_CDP_UNAVAILABLE_MSG = (
+    "Remote browser CDP endpoint is no longer active; refusing to fall back to the host browser."
+)
+
+
+def _resolve_placed_cdp(
+    env: dict, task_id: Optional[str], require_placed: bool = False,
+) -> tuple[bool, Optional[str], Optional[str]]:
+    """Resolve or refuse a placed task's per-task CDP endpoint before host/profile fallbacks.
+
+    Returns ``(handled, error_code, error_message)``. When ``handled`` is True, callers must
+    either surface ``error_message`` (fail closed) or use the ``BU_CDP_*`` endpoint written to
+    ``env`` without consulting real-profile, cloud, or local host browsers.
+    """
+    tid = _effective_task_id(task_id)
+    is_placed = False
+    placement = _placement_module()
+    if placement is not None:
+        is_placed, code, reason = placement.check_placed_browser_allowed(tid)
+        if code is not None:
+            return True, code, reason
+    task_cdp = session_cdp.get_task_cdp_override(tid)
+    if task_cdp:
+        env.pop("BU_CDP_WS", None)
+        env.pop("BU_CDP_URL", None)
+        _set_cdp_env(env, _resolve_cdp_no_discovery(task_cdp))
+        return True, None, None
+    if is_placed or require_placed:
+        return True, "browser_cdp_unavailable", _PLACED_CDP_UNAVAILABLE_MSG
+    return False, None, None
+
+
 def _backend_cache_key(task_id: Optional[str], session_name: str = "", sidecar: bool = False) -> str:
-    """Session-cache key for a backend browser: named sessions get their own; served profiles get their own.
+    """Session-cache key for a backend browser: named sessions get their own; served profiles get their own;
+    placed tasks with per-task CDP overrides include their task id so identical session names never collide.
     ``sidecar`` appends the hybrid ``::local`` suffix, which makes ``_get_session_info`` build local Chromium
     even when a cloud provider is configured."""
-    key = f"bu-named-{session_name}" if session_name else (task_id or "browser-exec-default")
+    placed_tid = _placed_scope_task_id(task_id)
+    if placed_tid:
+        key = f"bu-named-placed:{placed_tid}:{session_name}" if session_name else f"placed:{placed_tid}"
+    else:
+        key = f"bu-named-{session_name}" if session_name else (task_id or "browser-exec-default")
     tag = _served_profile_tag()
     key = f"{key}@{tag}" if tag else key
     return f"{key}::local" if sidecar else key
@@ -421,7 +510,7 @@ def _resolve_local_cdp(env: dict, task_id: Optional[str], session_name: str = ""
 
 
 def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = "",
-                         force_local_sidecar: bool = False) -> Optional[str]:
+                         force_local_sidecar: bool = False, require_placed: bool = False) -> Optional[str]:
     """Point the harness at the configured backend's CDP endpoint; error string on failure.
 
     Precedence: (1) ``BU_CDP_WS``/``BU_CDP_URL`` already in env (operator override); (2) ``BROWSER_CDP_URL``
@@ -437,6 +526,9 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     ``force_local_sidecar`` skips step (3): the call runs on the local engine under the ``::local`` cache
     key (hybrid routing; see ``browser_url_policy.hybrid_routes_locally``). It sits BELOW the two operator overrides, and the
     sidecar verdict never fires while a CDP override is set."""
+    handled, _code, placed_err = _resolve_placed_cdp(env, task_id, require_placed=require_placed)
+    if handled:
+        return placed_err
     if _has_cdp_env(env):
         return None
     from browser.session import get_session_info
@@ -508,7 +600,7 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "")
     ``local`` arg) → the user's browser even under a cloud backend. Operator overrides (BU_CDP_* env,
     /browser connect, ``browser.cdp_url``) own the session either way. A launch error is returned;
     ``_route_backend`` then falls back to the normal backend and reports it, never silently."""
-    if not _real_profile_consented() or _has_cdp_env(env):
+    if not _real_profile_consented() or _has_cdp_env(env) or _placed_scope_task_id(None):
         return None
     from browser.session_cdp import get_cdp_override_raw
     from browser.session_cloud import get_cloud_provider
@@ -542,10 +634,10 @@ def _attach_vault_supervisor(env: dict, task_id: Optional[str]) -> None:
     if not cdp:
         return
     try:
-        from browser.session_cdp import get_dialog_policy_config, resolve_cdp_override
         from browser.supervisor import SUPERVISOR_REGISTRY
-        policy, timeout_s = get_dialog_policy_config()
-        SUPERVISOR_REGISTRY.get_or_start(task_id=task_id or "default", cdp_url=resolve_cdp_override(cdp),
+        policy, timeout_s = session_cdp.get_dialog_policy_config()
+        resolved_task_id = _effective_task_id(task_id) or "default"
+        SUPERVISOR_REGISTRY.get_or_start(task_id=resolved_task_id, cdp_url=_resolve_cdp_no_discovery(cdp),
                                          dialog_policy=policy, dialog_timeout_s=timeout_s)
     except Exception as exc:
         logger.debug("browser_exec: CDP supervisor attach failed (non-fatal): %s", exc)
@@ -557,7 +649,7 @@ def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
     if not (env.get("BU_CDP_WS") or env.get("BU_CDP_URL")):
         return
     from browser.supervisor import SUPERVISOR_REGISTRY
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+    supervisor = SUPERVISOR_REGISTRY.get(_effective_task_id(task_id) or "default")
     if supervisor is not None:
         supervisor.set_driven_target(harness_current_target(env))
 
@@ -584,7 +676,8 @@ def _consume_created_targets(log_path: Optional[str]) -> list[str]:
 
 
 def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
-                   force_local_sidecar: bool = False, real_profile: bool = True) -> Optional[str]:
+                   force_local_sidecar: bool = False, real_profile: bool = True,
+                   require_placed: bool = False) -> Optional[str]:
     """Resolve where the harness connects; returns an error string or None. Real-profile consent runs
     BEFORE provider resolution so a hit short-circuits the cloud path via the BU_CDP_* env contract. Named
     sessions compose with the backend: BU_NAME namespaces the harness daemon (IPC socket, log, pid) and on
@@ -592,6 +685,11 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
 
     ``force_local_sidecar`` (a call carrying a private URL) declines the cloud provider for the hybrid local
     sidecar; unlike ``local`` (the consent-gated real-profile browser) it never touches the user's profile."""
+    # Placed tasks stay bound to their per-task CDP endpoint and fail closed when withdrawn/revoked,
+    # even when local=True is passed (never fall back to the host real-profile or local browser).
+    handled, _code, placed_err = _resolve_placed_cdp(env, task_id, require_placed=require_placed)
+    if handled:
+        return placed_err
     # ``real_profile=False``: this route already fell back, so it stays on its fresh browser instead
     # of swapping browsers mid-task once the profile frees up.
     rp_err = (_resolve_real_profile_cdp(env, force_local=local, cache_key=_backend_cache_key(task_id, session))
@@ -610,7 +708,8 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
         env[_LOCAL_FALLBACK_SENTINEL] = "1"
         force_local_sidecar = True
     return _resolve_backend_cdp(env, task_id, session_name=session,
-                                force_local_sidecar=force_local_sidecar)
+                                force_local_sidecar=force_local_sidecar,
+                                **({"require_placed": True} if require_placed else {}))
 
 
 def _group_popen_kwargs() -> dict:
@@ -845,6 +944,28 @@ def stop_driven_daemons(daemons) -> None:
     _reload_daemons(daemons)
 
 
+def stop_placed_harness_daemons(task_id: Optional[str], home_key: Optional[str] = None) -> None:
+    """Stop every tracked harness daemon driven by placed task *task_id* (base name or ``-<session>``).
+
+    Fast no-op when no daemon was started for *task_id*.
+    """
+    if not isinstance(task_id, str) or not task_id:
+        return
+    prefix = placed_daemon_name(task_id)
+    target_home = hermes_home_key() if home_key is None else home_key
+    with _driven_daemons_lock:
+        daemons = [
+            d for d, home in _driven_daemons.items()
+            if d and (d[-1] == prefix or d[-1].startswith(f"{prefix}-"))
+            and target_home in (None, "", home)
+        ]
+    if not daemons:
+        return
+    claimed = forget_driven_daemons(daemons)
+    if claimed:
+        stop_released_daemons(claimed)
+
+
 def _published_daemon_pid(env: dict) -> Optional[int]:
     """The pid the harness published for the daemon ``env`` drives (``harness_pid_file``: JSON
     ``{"pid", "started"}`` or a bare pid), or None when there is none."""
@@ -946,12 +1067,13 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
 
 
 def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
-                route_key: str) -> tuple[Optional[str], bool]:
+                route_key: str, require_placed: bool = False) -> tuple[Optional[str], bool]:
     """``_route_backend`` for one browser_exec call; returns ``(error, runs on the local sidecar)``.
     A real-profile fallback is remembered per route: the route keeps its fresh browser and the note
     waits until a result carries it (``_take_real_profile_note``)."""
     route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
-                               real_profile=route_key not in _real_profile_fallback)
+                               real_profile=route_key not in _real_profile_fallback,
+                               **({"require_placed": True} if require_placed else {}))
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
     if note:
         _real_profile_fallback.setdefault(route_key, note)
@@ -959,13 +1081,15 @@ def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, lo
 
 
 def _route_exec_current(env: dict, session: str, task_id: Optional[str], local: bool,
-                        local_sidecar: bool, route_key: str) -> tuple[dict, Optional[str], bool, int]:
+                        local_sidecar: bool, route_key: str,
+                        require_placed: bool = False) -> tuple[dict, Optional[str], bool, int]:
     """``_route_exec`` on a copy of ``env`` -> ``(routed env, error, sidecar, generation)``, re-routed (at
     most 3 tries) when /browser connect published meanwhile; ``_reload_if_republished`` covers dispatch."""
+    route_kw = {"require_placed": True} if require_placed else {}
     for _attempt in range(3):
         routed = dict(env)
         generation = _live_generation()
-        route_err, sidecar = _route_exec(routed, session, task_id, local, local_sidecar, route_key)
+        route_err, sidecar = _route_exec(routed, session, task_id, local, local_sidecar, route_key, **route_kw)
         if route_err or _live_generation() == generation:
             break
     return routed, route_err, sidecar, generation
@@ -1027,6 +1151,79 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
     return None, (shown.digests() if reviewed else None)
 
 
+def _placed_exec_refusal(task_id: Optional[str], require_placed: bool = False) -> Optional[str]:
+    tid = _effective_task_id(task_id)
+    is_placed = False
+    placement = _placement_module()
+    if placement is not None:
+        is_placed, code, reason = placement.check_placed_browser_allowed(tid)
+        if code is not None:
+            return tool_error(reason, code=code)
+    if (is_placed or require_placed) and not session_cdp.get_task_cdp_override(tid):
+        return tool_error(_PLACED_CDP_UNAVAILABLE_MSG, code="browser_cdp_unavailable")
+    return None
+
+
+def _route_exec_for_call(
+    env: dict, session: str, task_id: Optional[str], local: bool,
+    local_sidecar: bool, route_key: str, placed_tid: str,
+) -> tuple[dict, Optional[str], bool, int]:
+    if placed_tid:
+        return _route_exec_current(env, session, task_id, local, local_sidecar, route_key, require_placed=True)
+    return _route_exec_current(env, session, task_id, local, local_sidecar, route_key)
+
+
+def _route_error_result(route_err: str, placed_tid: str, task_id: Optional[str]) -> str:
+    if placed_tid and (refusal := _placed_exec_refusal(task_id, require_placed=True)):
+        return refusal
+    return tool_error(route_err)
+
+
+def _placed_spawn_refusal(placed_tid: str, task_id: Optional[str]) -> Optional[dict[str, Any]]:
+    if not placed_tid:
+        return None
+    refusal = _placed_exec_refusal(task_id, require_placed=True)
+    return {"error_result": refusal} if refusal is not None else None
+
+
+def _initial_exec_refusal(code: str, task_id: Optional[str], hosted_refusal: Optional[str]) -> Optional[str]:
+    if msg := hosted_refusal or _no_code_error(code):
+        return tool_error(msg)
+    return _placed_exec_refusal(task_id)
+
+
+def _placed_code_url_verdict(code: str, placed_tid: str) -> _CodeUrlVerdict:
+    placement = _placement_module() if placed_tid and _current_placed_task_id() != placed_tid else None
+    if placement is not None:
+        with placement.bind_placed_task(placed_tid):
+            return _code_url_verdict(code)
+    return _code_url_verdict(code)
+
+
+def _initial_local_sidecar(code: str, verdict: _CodeUrlVerdict, route_key: str, placed_tid: str) -> bool:
+    if placed_tid:
+        return False
+    return verdict.local_sidecar if _URL_RE.search(code) else _exec_route_is_sidecar.get(route_key, False)
+
+
+def _apply_exec_daemon_name(env: dict, session: str, placed_tid: str, local_sidecar: bool) -> None:
+    if placed_tid:
+        env["BU_NAME"] = placed_daemon_name(placed_tid, session)
+    elif local_sidecar:
+        env["BU_NAME"] = sidecar_daemon_name(session)
+    elif session:
+        env["BU_NAME"] = session
+
+
+def _should_enable_autospawn(env: dict, placed_tid: str) -> bool:
+    return not placed_tid and "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg())
+
+
+def _maybe_reload_if_republished(env: dict, generation: int, placed_tid: str) -> None:
+    if not placed_tid:
+        _reload_if_republished(env, generation)
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
@@ -1034,20 +1231,22 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
-    if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
-        return tool_error(refusal)
+    if refusal := _initial_exec_refusal(code, task_id, hosted_tool_refusal("browser_exec")):
+        return refusal
 
+    effective_tid = _effective_task_id(task_id)
+    placed_tid = _placed_scope_task_id(effective_tid)
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
-    verdict = _code_url_verdict(code)
-    refusal, pins = _exec_refusal(code, verdict, task_id)
+    verdict = _placed_code_url_verdict(code, placed_tid)
+    refusal, pins = _exec_refusal(code, verdict, effective_tid)
     if refusal:
         return refusal
 
     # One endpoint per call: any private URL sends the whole call to the local sidecar. A call with no URL
     # literal stays on the route the previous call took.
-    route_key = _backend_cache_key(task_id, session)
-    local_sidecar = verdict.local_sidecar if _URL_RE.search(code) else _exec_route_is_sidecar.get(route_key, False)
+    route_key = _backend_cache_key(effective_tid, session)
+    local_sidecar = _initial_local_sidecar(code, verdict, route_key, placed_tid)
 
     cmd = _find_cli()
     if not cmd:
@@ -1055,17 +1254,15 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                           "Run `hermes update` to re-sync it.")
 
     env = _base_subprocess_env()
-    if session:
-        if not _SESSION_RE.match(session):
-            return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                              "dashes, or underscores (e.g. 'r7k2').")
-        env["BU_NAME"] = session
-    env, route_err, local_sidecar, generation = _route_exec_current(
-        env, session, task_id, bool(local), local_sidecar, route_key)
+    if session and not _SESSION_RE.match(session):
+        return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
+                          "dashes, or underscores (e.g. 'r7k2').")
+    _apply_exec_daemon_name(env, session, placed_tid, False)
+    env, route_err, local_sidecar, generation = _route_exec_for_call(
+        env, session, effective_tid, bool(local), local_sidecar, route_key, placed_tid)
     if route_err:
-        return tool_error(route_err)
-    if local_sidecar:
-        env["BU_NAME"] = sidecar_daemon_name(session)
+        return _route_error_result(route_err, placed_tid, effective_tid)
+    _apply_exec_daemon_name(env, session, placed_tid, local_sidecar)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
@@ -1081,22 +1278,24 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
                           pins=pins)
     session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
-                         or _backend_cache_key(task_id, session, sidecar=local_sidecar))
+                         or _backend_cache_key(effective_tid, session, sidecar=local_sidecar))
 
-    workspace = _workspace_dir(task_id)
+    workspace = _workspace_dir(effective_tid)
     if workspace:
         env["BH_AGENT_WORKSPACE"] = workspace
 
     # BU_AUTOSPAWN makes the CLI start a Browser Use cloud browser when no local
     # Chrome/CDP endpoint is reachable (their API key authenticates it)
-    if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
+    if _should_enable_autospawn(env, placed_tid):
         env["BU_AUTOSPAWN"] = "1"
 
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
 
     def dispatch() -> dict[str, Any]:
-        _attach_vault_supervisor(env, task_id)
+        if pre_refusal := _placed_spawn_refusal(placed_tid, effective_tid):
+            return pre_refusal
+        _attach_vault_supervisor(env, effective_tid)
         daemon = daemon_identity(env)
         try:
             lease = harness_lease.acquire(harness_pid_file(env))  # other processes' expiry sees this call
@@ -1105,6 +1304,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
             register_driven_daemon(daemon, harness_owner(env))
+            if pre_refusal := _placed_spawn_refusal(placed_tid, effective_tid):
+                return pre_refusal
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()
@@ -1134,7 +1335,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                         session_cache_key, created,
                         cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
                     )
-                _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
+                _record_driven_tab(env, effective_tid)  # only a call that ran: the supervisor is this call's browser's
         finally:
             release_driven_daemon(daemon)
             harness_lease.release(lease)
@@ -1144,7 +1345,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         dispatched = run_fenced({"features": {"local": True}}, dispatch)
     else:
         dispatched = dispatch()
-    _reload_if_republished(env, generation)
+    _maybe_reload_if_republished(env, generation, placed_tid)
     _own_harness_daemon(env)
     if "proc" not in dispatched:
         if "error_result" in dispatched:

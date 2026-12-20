@@ -8,6 +8,7 @@ appears together with ``browser_cdp``. Design: ``apps/docs/content/en/developer-
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any, Dict, Optional
 
 from browser.supervisor import SUPERVISOR_REGISTRY
@@ -64,6 +65,18 @@ BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
 }
 
 
+def _resolve_dialog_task(task_id: Optional[str]) -> tuple[str, Optional[tuple[str, str]]]:
+    """Resolve the active task ID (honoring the placed-task ContextVar) and enforce placed browser permission."""
+    placement = sys.modules.get("agent.subagents.placement")
+    if placement is None:
+        return task_id or "default", None
+    resolved = placement.active_placed_task_id(task_id) or "default"
+    _is_placed, code, reason = placement.check_placed_browser_allowed(resolved)
+    if code is not None:
+        return resolved, (code, reason or "Browser tools are not allowed for this remotely placed subagent.")
+    return resolved, None
+
+
 def browser_dialog(
     action: str,
     prompt_text: Optional[str] = None,
@@ -71,7 +84,11 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+    resolved_task_id, refusal = _resolve_dialog_task(task_id)
+    if refusal is not None:
+        code, reason = refusal
+        return json.dumps({"success": False, "code": code, "error": reason})
+    supervisor = SUPERVISOR_REGISTRY.get(resolved_task_id)
     if supervisor is None:
         return json.dumps({
             "success": False,

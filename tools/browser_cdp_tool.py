@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import traceback
 from typing import Any, Callable, Dict, Optional
 
@@ -371,6 +372,28 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
                        "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
 
 
+def _resolve_cdp_task(task_id: Optional[str]) -> tuple[str, bool, Optional[str]]:
+    """Resolve the active task ID (honoring the placed-task ContextVar) and enforce placed browser permission."""
+    placement = sys.modules.get("agent.subagents.placement")
+    if placement is None:
+        return task_id or "default", False, None
+    resolved = placement.active_placed_task_id(task_id) or "default"
+    is_placed, code, reason = placement.check_placed_browser_allowed(resolved)
+    if code is not None:
+        msg = reason or "Browser tools are not allowed for this remotely placed subagent."
+        return resolved, True, tool_error(msg, code=code)
+    return resolved, is_placed, None
+
+
+def _resolve_cdp_endpoint_for_task(task_id: str, is_placed: bool) -> str:
+    """Resolve the CDP endpoint for *task_id*, keeping placed tasks strictly on their per-task override."""
+    if is_placed:
+        cdp_mod = sys.modules.get("browser.session_cdp")
+        raw = (cdp_mod.get_task_cdp_override(task_id) or "").strip() if cdp_mod is not None else ""
+        return cdp_mod.resolve_cdp_override(raw) if raw and cdp_mod is not None else ""
+    return _resolve_cdp_endpoint()
+
+
 def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id: Optional[str] = None,
                 frame_id: Optional[str] = None, timeout: float = 30.0, task_id: Optional[str] = None) -> str:
     """Send a raw CDP command (see ``CDP_DOCS_URL``). ``target_id`` attaches a fresh stateless connection
@@ -378,12 +401,15 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     WebSocket instead — the only reliable way to evaluate inside an iframe where fresh per-call connections
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
-    effective_task_id = task_id or "default"
+    effective_task_id, is_placed, placed_refusal = _resolve_cdp_task(task_id)
+    if placed_refusal is not None:
+        return placed_refusal
 
     if frame_id:
         # An OOPIF's frame id is its iframe target id, so the guard judges that frame (or fails closed).
+        endpoint = _resolve_cdp_endpoint_for_task(effective_task_id, is_placed) if _WS_AVAILABLE else ""
         blocked = _browser_cdp_private_guard(method=method, params=params or {}, target_id=frame_id,
-                                             endpoint=_resolve_cdp_endpoint() if _WS_AVAILABLE else "")
+                                             endpoint=endpoint)
         if blocked:
             return blocked
         return _browser_cdp_via_supervisor(task_id=effective_task_id, frame_id=frame_id, method=method,
@@ -394,7 +420,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     if not _WS_AVAILABLE:
         return tool_error("The 'websockets' Python package is required but not installed. "
                           "Run: hermes pm repair")
-    endpoint = _resolve_cdp_endpoint()
+    endpoint = _resolve_cdp_endpoint_for_task(effective_task_id, is_placed)
     if not endpoint:
         return tool_error("No CDP endpoint is available. Run '/browser connect' to attach to a running Chrome, "
                           "Brave, Chromium, or Edge browser, or set 'browser.cdp_url' in config.yaml.", cdp_docs=CDP_DOCS_URL)

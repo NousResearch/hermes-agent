@@ -26,6 +26,7 @@ from hermes_cli.plugins_state import PluginState
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
+    from hermes_cli.plugin_media import PluginMedia
     from hermes_cli.plugins import PluginManager
 
 _UNSET = object()
@@ -190,6 +191,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         )
         _facade().logger.info("Plugin '%s' registered %s: %s", self.manifest.name, label, registry_name)
         return handle
+
+    @cached_property
+    def media(self) -> PluginMedia:
+        """Profile-scoped speech, wake settings, generated media and inline vision."""
+        from hermes_cli.plugin_media import PluginMedia
+        return PluginMedia(self._manager.home_path)
 
     @property
     def llm(self) -> Any:

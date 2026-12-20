@@ -16,7 +16,7 @@
 
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { atom, computed } from 'nanostores'
+import { atom, computed, type ReadableAtom } from 'nanostores'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
@@ -46,10 +46,12 @@ import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import { sessionAwaitingInput } from '@/store/prompts'
 import {
+  $activeSessionId,
   $connection,
   $cronSessions,
   $gatewayState,
@@ -71,9 +73,11 @@ import {
   $sessionTiles,
   closeSessionTile,
   discardSessionTile,
+  dropSessionState,
   patchSessionTile,
   type SessionTile,
-  sessionTileDelegate
+  sessionTileDelegate,
+  unbindTileRuntime
 } from '@/store/session-states'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
@@ -193,17 +197,54 @@ export function shouldResumeSessionTile(opts: {
   return !opts.removalPending && opts.gatewayOpen && !opts.runtimeId && !opts.tileError && !opts.resuming
 }
 
+export type SessionTileContent = { kind: 'chat'; runtimeId: string } | { error: string; kind: 'error' } | { kind: 'spinner' }
+
+/** What a mounted tile paints.
+ *
+ *  A tile that has EVER bound a runtime keeps its chat (transcript + composer)
+ *  mounted while the binding is cleared for a reconnect or the owning machine
+ *  drops offline: `paintedRuntimeId` holds the last binding, so the pane never
+ *  falls back to the cold loader and the typed draft in the composer survives.
+ *  Only a tile that has never painted (a first open, or a first open that
+ *  failed) uses the spinner / full-pane error wall. */
+export function sessionTileContent(
+  boundRuntimeId: null | string | undefined,
+  paintedRuntimeId: null | string | undefined,
+  error: string | undefined,
+  hasMessages: boolean
+): SessionTileContent {
+  const runtimeId = boundRuntimeId || paintedRuntimeId
+
+  // A wrong-backend latch, a first-open failure and an empty tile with no
+  // painted rows all own the full-pane card (there is no transcript to keep
+  // readable). Only a chat with rows keeps its chat mounted behind the strip.
+  if (error && (!runtimeId || !hasMessages || error === WRONG_BACKEND_TILE_ERROR)) {
+    return { error, kind: 'error' }
+  }
+
+  return runtimeId ? { kind: 'chat', runtimeId } : { kind: 'spinner' }
+}
+
 /** The tile's SessionView: the same atom shape the primary chat renders
- *  from, computed from this session's slice of `$sessionStates`. */
-function buildTileView(storedSessionId: string): SessionView {
-  const $runtimeId = computed(
+ *  from, computed from this session's slice of `$sessionStates`. *$heldRuntimeId*
+ *  is the last binding this pane painted, used while a fresh resume is in flight. */
+function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<null | string>): SessionView {
+  const $boundRuntimeId = computed(
     $sessionTiles,
     tiles => tiles.find(t => t.storedSessionId === storedSessionId)?.runtimeId ?? null
   )
-
-  const $state = computed([$runtimeId, $sessionStates], (runtimeId, states) =>
-    runtimeId ? states[runtimeId] : undefined
+  const $runtimeId = computed(
+    [$boundRuntimeId, $heldRuntimeId],
+    (boundRuntimeId, heldRuntimeId) => boundRuntimeId ?? heldRuntimeId
   )
+
+  const $state = computed([$runtimeId, $sessionStates], (runtimeId, states) => {
+    const state = runtimeId ? states[runtimeId] : undefined
+
+    // A respawned backend can recycle a runtime id; never paint another chat's
+    // transcript under this tile's stored id.
+    return !state || state.storedSessionId === storedSessionId ? state : undefined
+  })
 
   const $messages = computed($state, state => state?.messages ?? NO_MESSAGES)
 
@@ -251,10 +292,12 @@ export function toggleTilePin(storedSessionId: string): void {
 }
 
 function TileChat({
+  resumeError,
   runtimeId,
   storedSessionId,
   view
 }: {
+  resumeError?: string
   runtimeId: string
   storedSessionId: string
   view: SessionView
@@ -364,7 +407,14 @@ function TileChat({
   const onPickFolders = useCallback(() => void pickContextPaths('folder'), [pickContextPaths])
   const onPickImages = useCallback(() => void pickImages(), [pickImages])
   const onRemoveAttachment = useCallback((id: string) => void removeAttachment(id), [removeAttachment])
-  const onRetryResume = useCallback(() => patchSessionTile(storedSessionId, { error: undefined }), [storedSessionId])
+  const onRetryResume = useCallback(() => {
+    patchSessionTile(storedSessionId, { error: undefined })
+    const bound = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
+
+    if (bound) {
+      unbindTileRuntime(bound)
+    }
+  }, [storedSessionId])
 
   // Pin toggle for the tile's title/header menu — shares the implementation
   // with the tab context menu so both agree on pinned state and pin identity.
@@ -450,6 +500,8 @@ function TileChat({
           onTranscribeAudio={transcribeVoiceClip}
           reasoningMenuContent={reasoningMenuContent}
           requestModelOptionsForOwner={requestTileGateway}
+          resumeError={resumeError}
+          resumePending={!tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId)}
         />
       </ComposerScopeProvider>
     </SessionViewProvider>
@@ -463,10 +515,65 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const tile = tiles.find(t => t.storedSessionId === storedSessionId)
   const ownerRoute = tile?.ownerRoute
   const runtimeId = tile?.runtimeId ?? null
-  const gatewayOpen = useStore($gatewayState) === 'open'
+  const machine = useMachineState(ownerRoute?.connectionId ?? null)
+  const machineOpen = machine === 'open'
+  // A secondary with no socket or roster report needs its first resume to dial.
+  const canResume = machineOpen || (machine === 'idle' && Boolean(ownerRoute?.connectionId))
   const delegateRevision = useStore($sessionTileDelegateRevision)
   const resumingRef = useRef(false)
-  const view = useMemo(() => buildTileView(storedSessionId), [storedSessionId])
+  // The last runtime this pane painted. `resetTileRuntimeBindings` clears the
+  // tile's binding on a reconnect and the resume effect re-binds a fresh id;
+  // until that lands the pane keeps reading the old runtime's slice so the
+  // transcript and composer stay mounted (and the draft in the editor survives)
+  // instead of collapsing into the cold loader.
+  const $heldRuntimeId = useRef(atom<null | string>(runtimeId)).current
+  const paintedRuntimeId = useStore($heldRuntimeId)
+  const heldSessionRef = useRef(storedSessionId)
+
+  // Reset the held binding when this pane is reused for another session (a
+  // respawned backend can recycle runtime ids).
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- pane identity, not an atom mirror
+  useEffect(() => {
+    if (heldSessionRef.current !== storedSessionId) {
+      heldSessionRef.current = storedSessionId
+      $heldRuntimeId.set(runtimeId)
+    }
+  }, [$heldRuntimeId, runtimeId, storedSessionId])
+
+  useEffect(() => {
+    if (!runtimeId) {
+      return
+    }
+
+    const previous = $heldRuntimeId.get()
+    $heldRuntimeId.set(runtimeId)
+
+    // The replacement bound after a reclaim: retire the stale slice the pane
+    // kept readable, unless something else still shows it.
+    if (previous && previous !== runtimeId) {
+      const stillBound = $sessionTiles.get().some(tile => tile.runtimeId === previous)
+
+      if (!stillBound && previous !== $activeSessionId.get()) {
+        dropSessionState(previous)
+      }
+    }
+  }, [$heldRuntimeId, runtimeId])
+
+  // A pane closed before its replacement bound must not strand the slice the
+  // reclaim handler kept for it.
+  useEffect(
+    () => () => {
+      const held = $heldRuntimeId.get()
+      const stillBound = $sessionTiles.get().some(tile => tile.runtimeId === held)
+
+      if (held && !stillBound && held !== $activeSessionId.get()) {
+        dropSessionState(held)
+      }
+    },
+    [$heldRuntimeId]
+  )
+
+  const view = useMemo(() => buildTileView(storedSessionId, $heldRuntimeId), [$heldRuntimeId, storedSessionId])
   // Same quiet window as the primary thread: a warm tile resume usually lands
   // before the timer, so it never flashes the loader (HADESK-620).
   const showSessionSpinner = useDelayedLoading(!runtimeId)
@@ -528,7 +635,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   useEffect(() => {
     if (
       !shouldResumeSessionTile({
-        gatewayOpen,
+        gatewayOpen: canResume,
         removalPending: isSessionRemovalPending(storedSessionId),
         resuming: resumingRef.current,
         runtimeId,
@@ -546,8 +653,11 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 
     resumingRef.current = true
 
-    delegate
-      .resumeTile(storedSessionId)
+    const resume = hasMessages
+      ? delegate.resumeTile(storedSessionId, { requireTranscript: true })
+      : delegate.resumeTile(storedSessionId)
+
+    resume
       .then(id => patchSessionTile(storedSessionId, { error: undefined, runtimeId: id }))
       .catch(async (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
@@ -581,20 +691,22 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       .finally(() => {
         resumingRef.current = false
       })
-  }, [delegateRevision, gatewayOpen, ownerRoute, runtimeId, storedSessionId, tile?.error])
+  }, [canResume, delegateRevision, hasMessages, ownerRoute, runtimeId, storedSessionId, tile?.error])
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it
   // retriggers the resume effect: one bounded auto-retry per (re)connect,
   // mirroring the primary path's became-open resync.
   useEffect(() => {
-    if (gatewayOpen && tile?.error && tile.error !== WRONG_BACKEND_TILE_ERROR) {
+    if (machineOpen && tile?.error && tile.error !== WRONG_BACKEND_TILE_ERROR) {
       patchSessionTile(storedSessionId, { error: undefined })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gatewayOpen, storedSessionId])
+  }, [machineOpen, storedSessionId])
 
-  if (tile?.error) {
+  const content = sessionTileContent(runtimeId, paintedRuntimeId, tile?.error, hasMessages)
+
+  if (content.kind === 'error') {
     return (
       <div className="grid h-full place-items-center p-4">
         <div className="max-w-[24rem] space-y-2 text-center font-mono text-[11px]">
@@ -602,7 +714,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
           <div className="text-(--ui-danger,#f87171)">
             {portal ? t.desktop.sessionOpenFailed : "Couldn't open this session"}
           </div>
-          <div className="break-words text-(--ui-text-quaternary)">{tile.error}</div>
+          <div className="break-words text-(--ui-text-quaternary)">{content.error}</div>
           <Button onClick={() => patchSessionTile(storedSessionId, { error: undefined })} size="sm" variant="outline">
             {portal ? t.common.retry : 'Retry'}
           </Button>
@@ -611,14 +723,21 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     )
   }
 
-  if (!runtimeId) {
+  if (content.kind === 'spinner') {
     // The SAME session loader the primary thread shows (Thread's
     // loading === 'session' branch) — one loading language everywhere, after
     // the same quiet window.
     return <div className="relative h-full">{showSessionSpinner && <CenteredThreadSpinner />}</div>
   }
 
-  return <TileChat runtimeId={runtimeId} storedSessionId={storedSessionId} view={view} />
+  return (
+    <TileChat
+      resumeError={tile?.error}
+      runtimeId={content.runtimeId}
+      storedSessionId={storedSessionId}
+      view={view}
+    />
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,7 +1200,13 @@ export function SessionTileTabLead({ storedSessionId }: { storedSessionId: strin
     )
   }
 
-  return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
+  return (
+    <SessionStatusDot
+      botChatTab={canonicalBotChat}
+      session={tileStoredRow(storedSessionId)}
+      storedSessionId={storedSessionId}
+    />
+  )
 }
 
 /** The spoken twin of `SessionTileTabLead` — only a Portal chat's tab, never a

@@ -36,7 +36,8 @@ if TYPE_CHECKING:
 
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
-    declared_member, decode, describe_signature, encode, is_async_callable, restore, restore_arguments, serving_request,
+    declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
+    serving_request,
 )
 
 logger = logging.getLogger("hermes_cli.plugin_host_child")
@@ -273,8 +274,30 @@ class HostRuntime:
 
     def facade_call(self, plugin_key: str, facade: str, method: str, *args: Any, _probe: bool = False,
                     **kwargs: Any) -> Any:
-        return self._send_call("facade", plugin_key, {"facade": facade, "method": method, "probe": _probe,
-                                                      "args": args, "kwargs": kwargs}, allow_objects=False)
+        payload = {"facade": facade, "method": method, "probe": _probe, "args": args, "kwargs": kwargs}
+        if facade != "media" or _probe:
+            return self._send_call("facade", plugin_key, payload, allow_objects=False)
+        from hermes_cli.plugin_media import PluginMedia
+
+        refs: list[int] = []
+
+        def receiver(value: object) -> dict[str, object] | None:
+            if not callable(value):
+                return None
+            if is_async_callable(value):
+                raise TypeError("Expected a synchronous receiver")
+            refs.append(self._remember(plugin_key, value))
+            return {"__callable__": refs[-1]}
+
+        try:
+            result = self.channel.call("facade", {**payload, "plugin": plugin_key,
+                                                  "args": encode(list(args), receiver), "kwargs": encode(kwargs, receiver)})
+            return restore(decode(result, self.resolve_from_parent), declared_return(PluginMedia, method))
+        finally:
+            with self._lock:
+                for ref in refs:
+                    self.refs.pop(ref, None)
+                    self.owners.pop(ref, None)
 
     def session_event(self, plugin_id: str, session_id: str, event: str, payload: dict) -> Any:
         """``emit_plugin_session_event`` in the gateway process, which holds the sessions, sent as the

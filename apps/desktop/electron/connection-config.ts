@@ -703,6 +703,8 @@ export interface ProfileRouteOptions {
   backendProfile?: null | string
   globalRemote?: boolean
   primaryProfile?: null | string
+  /** A named primary can itself be served by the root multiplexer. */
+  localPrimaryOwner?: null | string
   profileRemoteOverride?: boolean
   /** The primary profile's own backend resolves to a remote host. */
   primaryRemoteActive?: boolean
@@ -994,6 +996,13 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
 
     // A stored local profile must not be redirected into the remote primary,
     // even when its REST endpoint supports profile scoping.
+    return { backend: 'pool', descriptorProfile: null, scopePath: false }
+  }
+
+  // Only the root can multiplex. A named profile owning its own socket cannot
+  // issue tickets for the root. Resolve default through its canonical gateway
+  // even for scopable reads, keeping the shared path for a root-owned primary.
+  if (scopedProfile === 'default' && opts.localPrimaryOwner && opts.localPrimaryOwner !== 'default') {
     return { backend: 'pool', descriptorProfile: null, scopePath: false }
   }
 

@@ -2843,7 +2843,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if store is None:
             return None
         home = store.scope.profile_dir
-        from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
+        from bots.live_delivery import bot_chat_target, deliver_to_live_owner, find_canonical_live_owner
 
         def _admit() -> Optional[dict[str, Any]]:
             try:
@@ -2852,7 +2852,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 # No reachable profile authority to hand the chat to: this process runs the turn.
                 return None
             # Only the canonical Bot Chat's own lineage: a peer turn into any other session runs here.
-            if owner is None or store.lineage.tip(session_id) != owner["session_id"]:
+            if owner is None or not bot_chat_target(store, owner["session_id"], member=session_id):
                 return None
             return deliver_to_live_owner(home, owner, message, author=author)
 

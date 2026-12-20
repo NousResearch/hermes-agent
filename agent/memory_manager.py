@@ -815,27 +815,36 @@ class MemoryManager:
         return isinstance(result, dict) and result.get("success") is True and result.get("staged") is not True
 
     def notify_memory_tool_write(self, tool_result: Any, tool_args: dict[str, Any], *,
-                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None) -> None:
+                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None,
+                                 scope_version: Optional[str] = None) -> None:
         """Mirror a built-in memory tool call to external providers.
 
         Gates on a committed write, expands single-op and batched ``operations`` shapes, keeps only
-        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``.
+        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``. An add
+        the store reports as already present changed nothing and is not mirrored, so repeated
+        identical writes reach a provider once. ``scope_version`` is the target's committed content
+        version after the write (``MemoryStore.committed_version``).
         ``previous_content`` comes only from the committed store result, never the search
         argument: a partial provider registry cannot safely resolve that argument itself.
         """
         if not self._memory_tool_result_succeeded(tool_result):
             return
         result = json.loads(tool_result) if isinstance(tool_result, str) else tool_result
+        if result.get("unchanged") is True:
+            return
         target = str(tool_args.get("target") or "memory")
         operations = tool_args.get("operations")
         batched = isinstance(operations, list) and bool(operations)
+        unchanged = set(result.get("unchanged_operations") or ()) if batched else set()
         for index, op in enumerate(operations if batched else [tool_args], start=1):
             action = str(op.get("action") or "") if isinstance(op, dict) else ""
-            if action not in self._MIRRORED_MEMORY_ACTIONS:
+            if action not in self._MIRRORED_MEMORY_ACTIONS or index in unchanged:
                 continue
             try:
                 metadata = dict(build_metadata() if build_metadata else {})
                 metadata.pop("previous_content", None)
+                if scope_version:
+                    metadata["scope_version"] = scope_version
                 old_text = op.get("old_text")
                 if old_text:
                     metadata["old_text"] = str(old_text)

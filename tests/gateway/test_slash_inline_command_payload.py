@@ -272,6 +272,31 @@ async def test_resume_with_inline_message_runs_it_after_the_switch(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_resume_with_slash_leading_message_is_text_not_a_command(tmp_path):
+    from tests.fixtures.storage_seed import seed_session
+
+    db = _storage_handle(tmp_path)
+    seed_session(db, "saved_session", "telegram", user_id="12345", chat_id="67890", title="Earlier Work")
+    seed_session(db, "current_session_001", "telegram", user_id="12345", chat_id="67890")
+
+    event = MessageEvent(text="/resume Earlier Work\n/start", source=_source())
+    runner = _resume_runner(db, event)
+    turns = []
+
+    async def fake_handle_message(turn):
+        turns.append(turn)
+        return "Antwort"
+
+    runner._handle_message = fake_handle_message
+
+    await runner._handle_resume_command(event)
+
+    assert [t.text for t in turns] == ["/start"]
+    assert turns[0].allow_gateway_control is False
+    assert turns[0].is_command() is False
+
+
+@pytest.mark.asyncio
 async def test_resume_unknown_name_does_not_send_the_inline_message(tmp_path):
     from tests.fixtures.storage_seed import seed_session
 

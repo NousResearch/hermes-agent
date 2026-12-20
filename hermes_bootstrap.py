@@ -714,9 +714,13 @@ def _is_hermes_launch(root: Path) -> bool:
     The decision is deliberate about cron-style shims too: a ``-c`` shim that rebuilds
     ``sys.argv`` around a real in-tree script (the cron ``.py`` runner's shape) is rejected
     on an interpreter this install does not own, because ``sys.orig_argv`` still names the
-    anonymous ``-c``. Cron already runs its script process tree with
+    anonymous ``-c``. Cron's POSIX managed-store path runs its script tree with
     ``HERMES_DISABLE_LAZY_INSTALLS=1`` for exactly this exec hazard
     (``cron.scheduler_script``), so a rejected shim there has nothing to complete either.
+    The Windows uv-venv fallback is the exception — its ``-c`` shim overlays only
+    ``PYTHONPATH``/``VIRTUAL_ENV``, never ``HERMES_DISABLE_LAZY_INSTALLS`` — but refusing
+    its relaunch is still safe: the shim runs as-is with the environment it was given,
+    which is the correct one for that venv.
     """
     if getattr(sys, "_hermes_relaunched", False) or getattr(sys, "_hermes_pin_default_home", False):
         return True

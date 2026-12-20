@@ -208,7 +208,8 @@ def test_install_copy_from_refreshes_stale_digest_and_skips_matching_digest(tmp_
 
 
 @pytest.mark.platforms("any")
-def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", [None, "disabled", "read-only"])
+def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkeypatch, failure, caplog):
     from types import SimpleNamespace
 
     from pm import paths, registry
@@ -216,6 +217,7 @@ def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkey
     from pm.packages import Ripgrep
     from pm.store import current_target, tree_digest
     from tools.builtin.files.operations import Shell
+    from tools.builtin.files.search import _bundled_rg
 
     programs = tmp_path / "Program Files"
     shipped = programs / "WindowsApps/Hermes_1.0.0.0_x64__publisher/payload/tools"
@@ -242,8 +244,29 @@ def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkey
     monkeypatch.setenv("ProgramFiles", str(programs))
     assert pm.user_facing.in_package()
     copied = writable / entry.name / binary.name
+
+    if failure:
+        with monkeypatch.context() as blocked:
+            if failure == "disabled":
+                blocked.setattr(pm.install, "lazy_installs_allowed", lambda: False)
+            else:
+                def read_only(*args, **kwargs):
+                    raise PermissionError("read-only store")
+
+                blocked.setattr(pm.install, "_install", read_only)
+            assert _bundled_rg() is None
+            assert pm.user_facing.copies([str(binary.parent)]) == []
+            assert "Install ripgrep" in caplog.text
+            assert not copied.exists()
+
     shell = Shell(SimpleNamespace(uses_host_filesystem=True))
     assert shell.resolve_command("rg") == copied.as_posix()
-    assert pm.user_facing.copies([str(binary.parent)]) == [str(copied.parent)]
+    copied.write_bytes(b"damaged")
+    with monkeypatch.context() as blocked:
+        blocked.setattr(pm.install, "lazy_installs_allowed", lambda: False)
+        assert _bundled_rg() is None
+        assert copied.read_bytes() == b"damaged"
+    assert shell.resolve_command("rg") == copied.as_posix()
     assert copied.read_bytes() == binary.read_bytes()
+    assert pm.user_facing.copies([str(binary.parent)]) == [str(copied.parent)]
     assert pm.installed_package("ripgrep").binary == binary

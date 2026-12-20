@@ -148,7 +148,10 @@ def _bundled_rg() -> Optional[str]:
         if binary is not None:
             # An absolute path bypasses the terminal PATH. Apply the same MSIX
             # directory swap so the external bash can launch our pinned rg.
-            binary = Path(terminal_tool_dirs([str(binary.parent)])[0]) / binary.name
+            dirs = terminal_tool_dirs([str(binary.parent)])
+            if not dirs:
+                return None
+            binary = Path(dirs[0]) / binary.name
     except (OSError, RuntimeError, ValueError):
         return None
     return str(binary).replace("\\", "/") if binary is not None and binary.is_file() else None

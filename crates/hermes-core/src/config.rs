@@ -152,6 +152,7 @@ struct HermesConfigSeed {
     context_file_max_chars: Option<usize>,
     save_trajectories: Option<bool>,
     display: Option<DisplayConfig>,
+    #[serde(alias = "approvals")]
     approval: Option<ApprovalConfig>,
     security: Option<SecurityConfig>,
     terminal: Option<TerminalConfig>,
@@ -167,6 +168,7 @@ struct HermesConfigSeed {
 const TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "api_mode",
     "approval",
+    "approvals",
     "auxiliary",
     "base_url",
     "compression",
@@ -339,6 +341,13 @@ pub struct ApprovalConfig {
     pub allow_patterns: Vec<String>,
     /// Additional regex patterns always denied (fail-closed).
     pub deny_patterns: Vec<String>,
+    /// Keep the permanent `Always` option on shared-chat approvals.
+    ///
+    /// When false, only a chat the transport positively identified as
+    /// one-to-one keeps the permanent option; shared and unidentified chat
+    /// kinds offer at most a session-scoped grant. Defaults to true.
+    #[serde(default = "default_true")]
+    pub shared_chat_always: bool,
 }
 
 impl Default for ApprovalConfig {
@@ -347,6 +356,7 @@ impl Default for ApprovalConfig {
             mode: ApprovalMode::Smart,
             allow_patterns: Vec::new(),
             deny_patterns: Vec::new(),
+            shared_chat_always: true,
         }
     }
 }

@@ -3429,7 +3429,7 @@ mod tests {
         })
         .await
         .unwrap();
-        broker.associate_call_id("call-ws-42", "sess-approve-1");
+        broker.associate_call_id("sess-approve-1", "call-ws-42");
 
         client
             .send_text(

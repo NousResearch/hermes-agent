@@ -3240,7 +3240,7 @@ pub(crate) fn build_gateway_slack_socket(
     let allowlist = build_slack_clicker_allowlist(secrets)?;
     let approval_handler: Arc<dyn SlackActionHandler> =
         Arc::new(SlackApprovalActionHandler::new(Arc::clone(approval_broker)));
-    let handlers = ["approve", "approve_session", "deny"]
+    let handlers = ["approve", "approve_session", "approve_always", "deny"]
         .into_iter()
         .map(|action_id| (action_id.to_owned(), Arc::clone(&approval_handler)))
         .collect();

@@ -23,11 +23,12 @@
 
 pub use hermes_core::ApprovalMode;
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
-use hermes_core::{ApprovalConfig, HermesResult};
+use hermes_core::{ApprovalConfig, HermesConfig, HermesResult};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -409,6 +410,115 @@ static COMPILED_THREAT_RULES: LazyLock<Result<Vec<ThreatRule>, String>> = LazyLo
     Ok(threats)
 });
 
+/// Persisted and process-local permanent approval patterns.
+///
+/// Persisted grants mirror the profile's configured allowlist. Process-local
+/// grants cover approvals whose durable write failed or was refused (for
+/// example a managed install); a later reload of an empty persisted list clears
+/// stale persisted entries without dropping those still-valid local grants.
+#[derive(Debug, Clone, Default)]
+pub struct ApprovalAllowlist {
+    persisted: BTreeMap<String, Regex>,
+    unsaved: BTreeMap<String, Regex>,
+}
+
+impl ApprovalAllowlist {
+    /// Build an allowlist from persisted pattern strings.
+    pub fn from_persisted<I, S>(patterns: I) -> HermesResult<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Ok(Self {
+            persisted: compile_pattern_map(patterns)?,
+            unsaved: BTreeMap::new(),
+        })
+    }
+
+    /// Whether either tier covers `command`.
+    #[must_use]
+    pub fn allows(&self, command: &str) -> bool {
+        self.persisted
+            .values()
+            .chain(self.unsaved.values())
+            .any(|pattern| pattern.is_match(command))
+    }
+
+    /// Sorted persisted pattern strings.
+    #[must_use]
+    pub fn persisted_patterns(&self) -> Vec<String> {
+        self.persisted.keys().cloned().collect()
+    }
+
+    /// Sorted process-local pattern strings.
+    #[must_use]
+    pub fn unsaved_patterns(&self) -> Vec<String> {
+        self.unsaved.keys().cloned().collect()
+    }
+
+    /// Add a durable grant to the persisted tier.
+    pub fn grant_persisted(&mut self, pattern: impl Into<String>) -> HermesResult<()> {
+        let raw = pattern.into();
+        let compiled = compile_pattern(&raw)?;
+        self.persisted.insert(raw, compiled);
+        Ok(())
+    }
+
+    /// Keep a grant in memory when it could not be written durably.
+    pub fn grant_unsaved(&mut self, pattern: impl Into<String>) -> HermesResult<()> {
+        let raw = pattern.into();
+        let compiled = compile_pattern(&raw)?;
+        self.unsaved.insert(raw, compiled);
+        Ok(())
+    }
+
+    /// Remove `pattern` from both tiers. Returns whether anything was removed.
+    pub fn revoke(&mut self, pattern: &str) -> bool {
+        let persisted = self.persisted.remove(pattern).is_some();
+        let unsaved = self.unsaved.remove(pattern).is_some();
+        persisted || unsaved
+    }
+
+    /// Replace the persisted tier while retaining process-local grants.
+    ///
+    /// Compilation happens before the swap, so a malformed replacement leaves
+    /// the previous allowlist intact.
+    pub fn reload_persisted<I, S>(&mut self, patterns: I) -> HermesResult<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.persisted = compile_pattern_map(patterns)?;
+        Ok(())
+    }
+
+    /// Number of grants in both tiers.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.persisted.len() + self.unsaved.len()
+    }
+
+    /// Whether no grant is present.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.persisted.is_empty() && self.unsaved.is_empty()
+    }
+}
+
+fn compile_pattern_map<I, S>(patterns: I) -> HermesResult<BTreeMap<String, Regex>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut compiled = BTreeMap::new();
+    for raw in patterns {
+        let raw = raw.as_ref().to_owned();
+        let pattern = compile_pattern(&raw)?;
+        compiled.insert(raw, pattern);
+    }
+    Ok(compiled)
+}
+
 /// Fail-closed approval engine for shell commands and tool invocations.
 #[derive(Debug, Clone)]
 pub struct ApprovalEngine {
@@ -417,6 +527,7 @@ pub struct ApprovalEngine {
     deny_patterns: Arc<[Regex]>,
     threats: &'static [ThreatRule],
     session_allow: Vec<Regex>,
+    always_allow: Arc<RwLock<ApprovalAllowlist>>,
 }
 
 impl ApprovalEngine {
@@ -429,7 +540,10 @@ impl ApprovalEngine {
             mode,
             allow_patterns,
             deny_patterns,
+            shared_chat_always: _,
         } = config;
+        let always_allow =
+            ApprovalAllowlist::from_persisted(allow_patterns.iter().map(String::as_str))?;
         let mut compiled_allow = Vec::with_capacity(allow_patterns.len());
         for raw in allow_patterns {
             compiled_allow.push(compile_pattern(&raw)?);
@@ -448,6 +562,7 @@ impl ApprovalEngine {
             deny_patterns: Arc::from(compiled_deny),
             threats,
             session_allow: Vec::new(),
+            always_allow: Arc::new(RwLock::new(always_allow)),
         })
     }
 
@@ -459,7 +574,95 @@ impl ApprovalEngine {
             deny_patterns: Arc::clone(&self.deny_patterns),
             threats: self.threats,
             session_allow: self.session_allow.clone(),
+            always_allow: Arc::clone(&self.always_allow),
         }
+    }
+
+    /// Add a durable permanent grant visible to every clone of this engine.
+    pub fn grant_persisted_always(&self, pattern: impl Into<String>) -> HermesResult<()> {
+        let mut allowlist = self
+            .always_allow
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        allowlist.grant_persisted(pattern)
+    }
+
+    /// Add a process-local permanent grant when the durable write is unavailable.
+    pub fn grant_unsaved_always(&self, pattern: impl Into<String>) -> HermesResult<()> {
+        let mut allowlist = self
+            .always_allow
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        allowlist.grant_unsaved(pattern)
+    }
+
+    /// Replace persisted grants from a successful config read.
+    ///
+    /// An empty list clears every stale persisted grant; process-local grants are
+    /// retained. A failed read must be handled by the caller and does not mutate
+    /// this allowlist, so the next successful read is authoritative.
+    pub fn reload_persisted_always<I, S>(&self, patterns: I) -> HermesResult<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut allowlist = self
+            .always_allow
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        allowlist.reload_persisted(patterns)
+    }
+
+    /// Reload persisted grants from a profile config file.
+    ///
+    /// A malformed or unreadable file returns its error without changing the
+    /// current grants. Retrying after the file is repaired succeeds normally:
+    /// read failures are never cached on file metadata.
+    pub fn reload_persisted_always_from_config(&self, path: &Path) -> HermesResult<()> {
+        let config = HermesConfig::load(path)?;
+        self.reload_persisted_always(config.approval.allow_patterns)
+    }
+
+    /// Revoke one permanent pattern immediately for every clone and session.
+    pub fn revoke_always(&self, pattern: &str) -> bool {
+        let mut allowlist = self
+            .always_allow
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        allowlist.revoke(pattern)
+    }
+
+    /// Sorted persisted permanent patterns.
+    #[must_use]
+    pub fn persisted_always_patterns(&self) -> Vec<String> {
+        self.always_allow
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .persisted_patterns()
+    }
+
+    /// Sorted process-local permanent patterns.
+    #[must_use]
+    pub fn unsaved_always_patterns(&self) -> Vec<String> {
+        self.always_allow
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unsaved_patterns()
+    }
+
+    /// Whether a permanent pattern covers `command`.
+    #[must_use]
+    pub fn is_always_allowed(&self, command: &str) -> bool {
+        self.always_allow
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .allows(command)
+    }
+
+    fn session_allows(&self, command: &str) -> bool {
+        self.session_allow
+            .iter()
+            .any(|pattern| pattern.is_match(command))
     }
 
     /// The active approval mode.
@@ -496,13 +699,11 @@ impl ApprovalEngine {
             return self.decide_by_risk(*risk, description.clone());
         }
 
-        // 3. Session-approved and user-configured allow patterns.
-        if self
-            .allow_patterns
-            .iter()
-            .chain(self.session_allow.iter())
-            .any(|pattern| pattern.is_match(command))
-        {
+        // 3. Session-approved and permanent allow patterns. The shared
+        //    allowlist is consulted on every evaluation so revocation applies
+        //    to the chat that answered `Always` without restarting or rebuilding
+        //    its session engine.
+        if self.is_always_allowed(command) || self.session_allows(command) {
             return ApprovalDecision::Allow;
         }
 
@@ -3213,6 +3414,14 @@ fn contains_ssh_remote_power(command: &str) -> bool {
     scan_power_script(command, false, 0, 0, &mut RemotePowerBudget::default())
 }
 
+/// Validate one approval regex without mutating any policy.
+///
+/// Callers that are about to persist a pattern use this first so an invalid
+/// expression can never be written to disk or added to an allowlist.
+pub fn validate_pattern(pattern: &str) -> HermesResult<()> {
+    compile_pattern(pattern).map(|_| ())
+}
+
 /// Compile an approval pattern, failing closed on invalid regex syntax.
 fn compile_pattern(raw: &str) -> HermesResult<Regex> {
     Regex::new(raw).map_err(|err| {
@@ -5606,6 +5815,7 @@ mod tests {
             mode: ApprovalMode::Smart,
             allow_patterns: vec!["^cargo check$".to_owned()],
             deny_patterns: vec!["^forbidden$".to_owned()],
+            ..ApprovalConfig::default()
         })
         .unwrap_or_else(|error| panic!("first engine must build: {error}"));
         let second = engine();
@@ -5765,5 +5975,109 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod shared_chat_allowlist_tests {
+    use super::*;
+
+    const COMMAND: &str = "mkdir artifacts";
+    const PATTERN: &str = "^mkdir artifacts$";
+
+    fn smart_engine() -> ApprovalEngine {
+        ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Smart,
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"))
+    }
+
+    fn requires_approval(engine: &ApprovalEngine) -> bool {
+        matches!(
+            engine.evaluate_command(COMMAND),
+            ApprovalDecision::RequireApproval { .. }
+        )
+    }
+
+    #[test]
+    fn revoking_always_stops_the_originating_session_immediately() {
+        let engine = smart_engine();
+        engine
+            .grant_persisted_always(PATTERN)
+            .unwrap_or_else(|error| panic!("pattern must compile: {error}"));
+        let originating_session = engine.clone();
+        assert_eq!(
+            originating_session.evaluate_command(COMMAND),
+            ApprovalDecision::Allow
+        );
+
+        assert!(engine.revoke_always(PATTERN));
+        assert!(requires_approval(&originating_session));
+        assert!(!engine.revoke_always(PATTERN));
+    }
+
+    #[test]
+    fn empty_config_reload_clears_stale_persisted_but_keeps_managed_grants() {
+        let engine = smart_engine();
+        engine
+            .grant_persisted_always(PATTERN)
+            .unwrap_or_else(|error| panic!("pattern must compile: {error}"));
+        engine
+            .grant_unsaved_always("^mkdir managed$")
+            .unwrap_or_else(|error| panic!("pattern must compile: {error}"));
+
+        engine
+            .reload_persisted_always(std::iter::empty::<&str>())
+            .unwrap_or_else(|error| panic!("empty reload must succeed: {error}"));
+
+        assert!(requires_approval(&engine));
+        assert_eq!(
+            engine.evaluate_command("mkdir managed"),
+            ApprovalDecision::Allow
+        );
+        assert_eq!(engine.persisted_always_patterns(), Vec::<String>::new());
+        assert_eq!(
+            engine.unsaved_always_patterns(),
+            vec!["^mkdir managed$".to_owned()]
+        );
+    }
+
+    #[test]
+    fn malformed_live_config_is_not_cached_and_recovers_on_the_next_read() {
+        let directory =
+            tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir must build: {error}"));
+        let path = directory.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "approval:\n  allow_patterns:\n    - '^mkdir artifacts$'\n",
+        )
+        .unwrap_or_else(|error| panic!("config fixture must write: {error}"));
+
+        let engine = smart_engine();
+        engine
+            .reload_persisted_always_from_config(&path)
+            .unwrap_or_else(|error| panic!("valid config must load: {error}"));
+        assert_eq!(engine.evaluate_command(COMMAND), ApprovalDecision::Allow);
+
+        std::fs::write(&path, ": [broken\n")
+            .unwrap_or_else(|error| panic!("broken fixture must write: {error}"));
+        assert!(engine.reload_persisted_always_from_config(&path).is_err());
+        assert_eq!(
+            engine.evaluate_command(COMMAND),
+            ApprovalDecision::Allow,
+            "a failed read must keep the last known grants"
+        );
+
+        std::fs::write(&path, "approval:\n  allow_patterns: []\n")
+            .unwrap_or_else(|error| panic!("repaired fixture must write: {error}"));
+        engine
+            .reload_persisted_always_from_config(&path)
+            .unwrap_or_else(|error| panic!("repaired config must load: {error}"));
+        assert!(requires_approval(&engine));
+
+        engine
+            .reload_persisted_always_from_config(&path)
+            .unwrap_or_else(|error| panic!("repeat read must not reuse the old failure: {error}"));
     }
 }

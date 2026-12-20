@@ -26,8 +26,8 @@ use hermes_agent::{
     AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
 };
 use hermes_core::{
-    AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesHome, HermesResult, Message,
-    SecretScope, SessionId, SessionMetadata, TokenUsage,
+    AgentEvent, ApprovalAudience, ApprovalChoice, GatewayConfig, HermesError, HermesHome,
+    HermesResult, Message, SecretScope, SessionId, SessionMetadata, TokenUsage,
 };
 use hermes_cron::CronScheduler;
 use hermes_security::{PairingGate, Redactor};
@@ -156,17 +156,53 @@ const MAX_MODEL_NAME_CHARS: usize = 256;
 #[cfg(test)]
 pub(crate) type WsReadHook = dyn Fn(&str) + Send + Sync + 'static;
 
+struct BrokerEntry {
+    entry_id: u64,
+    session_id: String,
+    approval_id: String,
+    allow_always: bool,
+    allow_session: bool,
+    audience: String,
+    sender: oneshot::Sender<ApprovalChoice>,
+}
+
+impl BrokerEntry {
+    fn settled(&self, requested: ApprovalChoice) -> ApprovalChoice {
+        requested.settled_for(self.allow_always, self.allow_session)
+    }
+}
+
+/// Build the collision-free pending key for one session's approval.
+///
+/// The session prefix makes two transports that mint the same provider call ID
+/// (`call_1`) into distinct entries, so one chat can never overwrite, answer, or
+/// deny another chat's prompt.
+fn scoped_approval_key(session_id: &str, approval_id: &str) -> String {
+    let mut key = String::with_capacity(session_id.len() + approval_id.len() + 1);
+    key.push_str(session_id);
+    key.push('\u{0}');
+    key.push_str(approval_id);
+    key
+}
+
+/// Split a composite key back into `(session_id, approval_id)`.
+fn split_scoped_approval_key(key: &str) -> (&str, &str) {
+    key.split_once('\u{0}').unwrap_or((key, ""))
+}
+
 #[derive(Default)]
 struct BrokerInner {
-    pending: HashMap<String, (u64, oneshot::Sender<ApprovalChoice>)>,
+    /// Pending approvals keyed by `"<session_id>\0<approval_id>"`.
+    pending: HashMap<String, BrokerEntry>,
+    /// Call-ID aliases keyed by `"<session_id>\0<call_id>"`.
     aliases: HashMap<String, String>,
 }
 
 impl BrokerInner {
     fn prune_closed_pending(&mut self) {
         let mut removed = std::collections::HashSet::new();
-        self.pending.retain(|key, (_, tx)| {
-            if tx.is_closed() {
+        self.pending.retain(|key, entry| {
+            if entry.sender.is_closed() {
                 removed.insert(key.clone());
                 false
             } else {
@@ -176,6 +212,48 @@ impl BrokerInner {
         if !removed.is_empty() {
             self.aliases.retain(|_, target| !removed.contains(target));
         }
+    }
+
+    fn keys_for_session(&self, session_id: &str) -> Vec<String> {
+        let mut keys: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, entry)| entry.session_id == session_id)
+            .map(|(key, entry)| (entry.entry_id, key.clone()))
+            .collect();
+        keys.sort_by_key(|(entry_id, _)| *entry_id);
+        keys.into_iter().map(|(_, key)| key).collect()
+    }
+
+    fn remove_entry(&mut self, key: &str) -> Option<BrokerEntry> {
+        let entry = self.pending.remove(key)?;
+        self.aliases.retain(|_, target| target != key);
+        Some(entry)
+    }
+
+    /// Every live pending key whose per-request identifier equals `approval_id`.
+    fn keys_for_approval(&self, approval_id: &str) -> Vec<String> {
+        let mut keys: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, entry)| entry.approval_id == approval_id)
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// Every alias target whose call-ID component equals `call_id`.
+    fn alias_targets_for_call(&self, call_id: &str) -> Vec<String> {
+        let mut targets: Vec<_> = self
+            .aliases
+            .iter()
+            .filter(|(alias, _)| split_scoped_approval_key(alias).1 == call_id)
+            .map(|(_, target)| target.clone())
+            .collect();
+        targets.sort();
+        targets.dedup();
+        targets
     }
 }
 
@@ -194,7 +272,7 @@ impl Drop for PendingApprovalGuard {
         if inner
             .pending
             .get(&self.key)
-            .is_some_and(|(id, _)| *id == self.entry_id)
+            .is_some_and(|entry| entry.entry_id == self.entry_id)
         {
             inner.pending.remove(&self.key);
             inner.aliases.retain(|_, target| target != &self.key);
@@ -262,12 +340,33 @@ impl GatewayApprovalBroker {
 
     /// Register a pending approval channel under `approval_id`.
     ///
-    /// Superseding an existing entry with the same identifier drops its sender,
-    /// causing the older waiter to fail closed.
+    /// The legacy helper has no transport session context, so the identifier
+    /// also acts as the session key. Production connectors use
+    /// [`Self::register_scoped`].
     pub fn register(&self, approval_id: impl Into<String>) -> oneshot::Receiver<ApprovalChoice> {
+        let approval_id = approval_id.into();
+        self.register_scoped(approval_id.clone(), approval_id, true, true, String::new())
+    }
+
+    /// Register a pending approval scoped to `session_id`.
+    ///
+    /// `approval_id` is the per-request identifier (normally the live tool call
+    /// ID). Entries are keyed by `(session_id, approval_id)`, so two sessions
+    /// that mint the same provider call ID never collide or overwrite each
+    /// other. Repeating the same pair supersedes only that session's request.
+    pub fn register_scoped(
+        &self,
+        approval_id: impl Into<String>,
+        session_id: impl Into<String>,
+        allow_always: bool,
+        allow_session: bool,
+        audience: impl Into<String>,
+    ) -> oneshot::Receiver<ApprovalChoice> {
         let (sender, receiver) = oneshot::channel();
         let entry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let key = approval_id.into();
+        let approval_id = approval_id.into();
+        let session_id = session_id.into();
+        let key = scoped_approval_key(&session_id, &approval_id);
         let mut inner = match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -281,38 +380,65 @@ impl GatewayApprovalBroker {
             drop(sender);
             return receiver;
         }
-        inner.pending.insert(key, (entry_id, sender));
+        inner.pending.insert(
+            key,
+            BrokerEntry {
+                entry_id,
+                session_id,
+                approval_id,
+                allow_always,
+                allow_session,
+                audience: audience.into(),
+                sender,
+            },
+        );
         receiver
     }
 
-    /// Associate a live tool `call_id` emitted on the event stream with the
-    /// session key under which its [`ApprovalRequest`] is parked.
-    pub fn associate_call_id(&self, call_id: impl Into<String>, key: impl Into<String>) {
+    /// Associate a live `call_id` with this session's parked approval.
+    ///
+    /// The alias key includes `session_id`, so the same call ID in another
+    /// session can never overwrite or answer this prompt. When the request was
+    /// parked under the call ID directly the alias targets it; otherwise this
+    /// session must have exactly one live prompt, which is then the
+    /// unambiguous target.
+    pub fn associate_call_id(&self, session_id: &str, call_id: impl Into<String>) {
         let call_id = call_id.into();
-        let key = key.into();
-        if call_id.is_empty()
-            || key.is_empty()
+        if session_id.is_empty()
+            || call_id.is_empty()
+            || session_id.eq_ignore_ascii_case("current")
             || call_id.eq_ignore_ascii_case("current")
-            || key.eq_ignore_ascii_case("current")
         {
             return;
         }
+        let alias = scoped_approval_key(session_id, &call_id);
         let mut inner = match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
         inner.prune_closed_pending();
-        if let Some(existing) = inner.aliases.get(&call_id)
+        let direct = scoped_approval_key(session_id, &call_id);
+        let key = if inner.pending.contains_key(&direct) {
+            direct
+        } else {
+            let mut keys = inner.keys_for_session(session_id);
+            if keys.len() != 1 {
+                return;
+            }
+            keys.remove(0)
+        };
+        if let Some(existing) = inner.aliases.get(&alias)
             && existing != &key
         {
             tracing::warn!(
                 target: "hermes::audit::approval",
+                session_key = sanitize_audit_identifier(session_id),
                 approval_id = sanitize_audit_identifier(&call_id),
-                "refusing to overwrite approval call_id alias bound to another session"
+                "refusing to overwrite an approval call_id alias already bound"
             );
             return;
         }
-        if !inner.aliases.contains_key(&call_id) && inner.aliases.len() >= MAX_APPROVAL_ALIASES {
+        if !inner.aliases.contains_key(&alias) && inner.aliases.len() >= MAX_APPROVAL_ALIASES {
             inner.prune_closed_pending();
             if inner.aliases.len() >= MAX_APPROVAL_ALIASES {
                 let live_keys: std::collections::HashSet<String> =
@@ -327,14 +453,16 @@ impl GatewayApprovalBroker {
                 return;
             }
         }
-        inner.aliases.insert(call_id, key);
+        inner.aliases.insert(alias, key);
     }
 
-    /// Deliver `choice` to the parked approval identified by `approval_id`.
+    /// Deliver `choice` to a pending approval identified only by `approval_id`.
     ///
-    /// Matches direct approval/session keys, `call_id` aliases recorded from
-    /// live `ApprovalRequested` events, or `"current"` when exactly one prompt
-    /// is pending. Returns `true` if a waiting approval was unblocked.
+    /// This legacy surface carries no session scope, so it succeeds only when
+    /// exactly one live prompt matches the direct approval key, a recorded
+    /// `call_id` alias, or the `"current"` shorthand. When two sessions happen
+    /// to use the same provider call ID the match is ambiguous and the decision
+    /// is rejected instead of stealing another chat's prompt.
     pub fn respond(&self, approval_id: &str, choice: ApprovalChoice) -> bool {
         let safe_approval = sanitize_audit_identifier(approval_id);
         if approval_id.is_empty() || safe_approval == "[invalid]" {
@@ -348,42 +476,50 @@ impl GatewayApprovalBroker {
             );
             return false;
         }
-        let (sender, session_key) = {
+        let (entry, session_key, ambiguous) = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let direct = inner
-                .pending
-                .remove(approval_id)
-                .map(|(_, tx)| (approval_id.to_owned(), tx));
-            let resolved = direct
-                .or_else(|| {
-                    let target = inner.aliases.remove(approval_id)?;
-                    inner.pending.remove(&target).map(|(_, tx)| (target, tx))
-                })
-                .or_else(|| {
-                    if approval_id == "current" && inner.pending.len() == 1 {
-                        let only_key = inner.pending.keys().next()?.clone();
-                        inner
-                            .pending
-                            .remove(&only_key)
-                            .map(|(_, tx)| (only_key, tx))
-                    } else {
-                        None
-                    }
-                });
-            if let Some((resolved_key, tx)) = resolved {
-                inner.aliases.retain(|_, target| target != &resolved_key);
-                (Some(tx), Some(resolved_key))
+            inner.prune_closed_pending();
+            let mut candidates = if approval_id.eq_ignore_ascii_case("current") {
+                if inner.pending.len() == 1 {
+                    inner.pending.keys().cloned().collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
             } else {
-                (None, None)
+                let mut keys = inner.keys_for_approval(approval_id);
+                keys.extend(
+                    inner
+                        .alias_targets_for_call(approval_id)
+                        .into_iter()
+                        .filter(|target| inner.pending.contains_key(target)),
+                );
+                keys.sort();
+                keys.dedup();
+                keys
+            };
+            let ambiguous = candidates.len() > 1;
+            if candidates.len() == 1 {
+                let key = candidates.remove(0);
+                if let Some(entry) = inner.remove_entry(&key) {
+                    let session_id = entry.session_id.clone();
+                    (Some(entry), Some(session_id), false)
+                } else {
+                    (None, None, false)
+                }
+            } else {
+                (None, None, ambiguous)
             }
         };
         let safe_session = session_key
             .as_deref()
             .map_or("[unknown]", sanitize_audit_identifier);
-        let accepted = sender.is_some_and(|tx| tx.send(choice).is_ok());
+        let accepted = entry.is_some_and(|entry| {
+            let settled = entry.settled(choice);
+            entry.sender.send(settled).is_ok()
+        });
         if accepted {
             tracing::info!(
                 target: "hermes::audit::approval",
@@ -398,22 +534,39 @@ impl GatewayApprovalBroker {
                 session_key = safe_session,
                 approval_id = safe_approval,
                 decision = ?choice,
-                "Approval decision rejected because no matching prompt is pending"
+                ambiguous,
+                "Approval decision rejected because no unambiguous prompt is pending"
             );
         }
         accepted
     }
 
-    /// Deliver `choice` only to the approval parked directly under `session_id`.
+    /// Deliver `choice` only to the approval parked under `(session_id, approval_id)`.
     ///
-    /// `approval_id` must be that exact session key or a call alias which targets
-    /// it. The global `"current"` shorthand and every foreign key are rejected.
+    /// `approval_id` may be the exact per-request identifier or a call alias
+    /// recorded for this session. The global `"current"` shorthand and every
+    /// foreign key are rejected, so this can never answer another chat.
     pub fn respond_for_session(
         &self,
         session_id: &str,
         approval_id: &str,
         choice: ApprovalChoice,
     ) -> bool {
+        self.respond_for_session_settled(session_id, approval_id, choice)
+            .is_some()
+    }
+
+    /// Session-scoped settlement that reports the tier actually granted.
+    ///
+    /// A request that withheld permanent or session approval downgrades the
+    /// requested choice, and the caller receives that effective tier so its
+    /// acknowledgement can state what really happened.
+    pub fn respond_for_session_settled(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        choice: ApprovalChoice,
+    ) -> Option<ApprovalChoice> {
         let safe_session = sanitize_audit_identifier(session_id);
         let safe_approval = sanitize_audit_identifier(approval_id);
         if session_id.is_empty()
@@ -430,35 +583,55 @@ impl GatewayApprovalBroker {
                 decision = ?choice,
                 "Approval decision rejected because the session-scoped identifier is invalid"
             );
-            return false;
+            return None;
         }
-        let sender = {
+        let entry = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let target = if approval_id == session_id {
-                Some(session_id.to_owned())
+            let direct = scoped_approval_key(session_id, approval_id);
+            let target = if inner.pending.contains_key(&direct) {
+                Some(direct)
+            } else if approval_id == session_id {
+                let keys = inner.keys_for_session(session_id);
+                if keys.len() == 1 {
+                    keys.into_iter().next()
+                } else {
+                    None
+                }
             } else {
                 inner
                     .aliases
-                    .get(approval_id)
-                    .filter(|target| target.as_str() == session_id)
+                    .get(&scoped_approval_key(session_id, approval_id))
                     .cloned()
             };
             target.and_then(|target| {
-                let (_, sender) = inner.pending.remove(&target)?;
-                inner.aliases.retain(|_, key| key != &target);
-                Some(sender)
+                let matches_session = inner
+                    .pending
+                    .get(&target)
+                    .is_some_and(|entry| entry.session_id == session_id);
+                if matches_session {
+                    inner.remove_entry(&target)
+                } else {
+                    if !inner.pending.contains_key(&target) {
+                        inner.aliases.retain(|_, key| key != &target);
+                    }
+                    None
+                }
             })
         };
-        let accepted = sender.is_some_and(|tx| tx.send(choice).is_ok());
-        if accepted {
+        let settled = entry.and_then(|entry| {
+            let settled = entry.settled(choice);
+            entry.sender.send(settled).ok().map(|()| settled)
+        });
+        if let Some(effective) = settled {
             tracing::info!(
                 target: "hermes::audit::approval",
                 session_key = safe_session,
                 approval_id = safe_approval,
                 decision = ?choice,
+                effective = ?effective,
                 "Approval decision accepted"
             );
         } else {
@@ -470,14 +643,16 @@ impl GatewayApprovalBroker {
                 "Approval decision rejected because the prompt is missing or belongs to another session"
             );
         }
-        accepted
+        settled
     }
 
     /// Deliver `choice` only to an approval registered under a non-empty `call_id` alias.
     ///
-    /// Unlike [`Self::respond`], this never accepts a direct session key or the
-    /// global `"current"` shorthand. This is intended for connector buttons that
-    /// carry only the `call_id` exposed when the approval was requested.
+    /// Unlike [`Self::respond`], this never accepts a direct approval key or the
+    /// global `"current"` shorthand. It is intended for connector buttons that
+    /// carry only the `call_id` exposed when the approval was requested. If two
+    /// sessions recorded the same call ID the alias is ambiguous and the
+    /// decision is rejected rather than answering a foreign prompt.
     pub fn respond_by_call_id(&self, call_id: &str, choice: ApprovalChoice) -> bool {
         let safe_call = sanitize_audit_identifier(call_id);
         if call_id.is_empty() || call_id.eq_ignore_ascii_case("current") || safe_call == "[invalid]"
@@ -491,30 +666,38 @@ impl GatewayApprovalBroker {
             );
             return false;
         }
-        let (sender, session_key) = {
+        let (entry, session_key, ambiguous) = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let target = inner.aliases.get(call_id).cloned();
-            let resolved = target.and_then(|target| {
-                inner
-                    .pending
-                    .remove(&target)
-                    .map(|(_, sender)| (target, sender))
-            });
-            if let Some((resolved_key, sender)) = resolved {
-                inner.aliases.retain(|_, key| key != &resolved_key);
-                (Some(sender), Some(resolved_key))
+            inner.prune_closed_pending();
+            let mut targets: Vec<String> = inner
+                .alias_targets_for_call(call_id)
+                .into_iter()
+                .filter(|target| inner.pending.contains_key(target))
+                .collect();
+            targets.dedup();
+            let ambiguous = targets.len() > 1;
+            if targets.len() == 1 {
+                let target = targets.remove(0);
+                if let Some(entry) = inner.remove_entry(&target) {
+                    let session_id = entry.session_id.clone();
+                    (Some(entry), Some(session_id), false)
+                } else {
+                    (None, None, false)
+                }
             } else {
-                inner.aliases.remove(call_id);
-                (None, None)
+                (None, None, ambiguous)
             }
         };
         let safe_session = session_key
             .as_deref()
             .map_or("[unknown]", sanitize_audit_identifier);
-        let accepted = sender.is_some_and(|tx| tx.send(choice).is_ok());
+        let accepted = entry.is_some_and(|entry| {
+            let settled = entry.settled(choice);
+            entry.sender.send(settled).is_ok()
+        });
         if accepted {
             tracing::info!(
                 target: "hermes::audit::approval",
@@ -529,24 +712,31 @@ impl GatewayApprovalBroker {
                 session_key = safe_session,
                 approval_id = safe_call,
                 decision = ?choice,
-                "Approval decision rejected because no prompt is pending for the call-ID alias"
+                ambiguous,
+                "Approval decision rejected because no unambiguous prompt is pending for the call-ID alias"
             );
         }
         accepted
     }
 
-    /// Fail closed to deny only the approval parked under `session_id`.
+    /// Fail closed to deny every approval parked under `session_id`.
     pub fn deny_for_session(&self, session_id: &str) -> bool {
-        let sender = {
+        let entries = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let removed = inner.pending.remove(session_id);
-            inner.aliases.retain(|_, target| target != session_id);
-            removed.map(|(_, sender)| sender)
+            inner
+                .keys_for_session(session_id)
+                .into_iter()
+                .filter_map(|key| inner.remove_entry(&key))
+                .collect::<Vec<_>>()
         };
-        sender.is_some_and(|tx| tx.send(ApprovalChoice::Deny).is_ok())
+        let mut denied_any = false;
+        for entry in entries {
+            denied_any |= entry.sender.send(ApprovalChoice::Deny).is_ok();
+        }
+        denied_any
     }
 
     /// Number of currently parked approval requests.
@@ -564,16 +754,90 @@ impl GatewayApprovalBroker {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        usize::from(
+        inner
+            .keys_for_session(session_id)
+            .into_iter()
+            .filter(|key| {
+                inner
+                    .pending
+                    .get(key)
+                    .is_some_and(|entry| !entry.sender.is_closed())
+            })
+            .count()
+    }
+
+    /// Return the pinned choices and audience for a call ID in one session.
+    pub fn approval_policy_for_call_in_session(
+        &self,
+        session_id: &str,
+        call_id: &str,
+    ) -> Option<(bool, bool, String)> {
+        let inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let direct = scoped_approval_key(session_id, call_id);
+        let key = if inner.pending.contains_key(&direct) {
+            direct
+        } else {
             inner
-                .pending
-                .get(session_id)
-                .is_some_and(|(_, tx)| !tx.is_closed()),
-        )
+                .aliases
+                .get(&scoped_approval_key(session_id, call_id))?
+                .clone()
+        };
+        let entry = inner.pending.get(&key)?;
+        if entry.session_id != session_id {
+            return None;
+        }
+        Some((
+            entry.allow_always,
+            entry.allow_session,
+            entry.audience.clone(),
+        ))
+    }
+
+    /// Settle every pending approval in `session_id`, each at its own offered tier.
+    ///
+    /// Returns the effective choices actually sent, in request order. A request
+    /// that withheld `Always` is downgraded to session (or once) without changing
+    /// the tier another request in the same batch receives.
+    pub fn respond_all_for_session(
+        &self,
+        session_id: &str,
+        choice: ApprovalChoice,
+    ) -> Vec<ApprovalChoice> {
+        let entries = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            inner
+                .keys_for_session(session_id)
+                .into_iter()
+                .filter_map(|key| inner.remove_entry(&key))
+                .collect::<Vec<_>>()
+        };
+        let mut settled = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let effective = entry.settled(choice);
+            if entry.sender.send(effective).is_ok() {
+                settled.push(effective);
+            }
+        }
+        settled
     }
 
     async fn park(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
-        let key = request.session_id.to_string();
+        let session_id = request.session_id.to_string();
+        let approval_id = request
+            .request_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map_or_else(|| session_id.clone(), str::to_owned);
+        let key = scoped_approval_key(&session_id, &approval_id);
+        let allow_always = request.allow_always;
+        let allow_session = request.allow_session;
+        let audience = request.audience_line();
         let entry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         {
@@ -589,7 +853,18 @@ impl GatewayApprovalBroker {
                 );
                 return Ok(ApprovalChoice::Deny);
             }
-            inner.pending.insert(key.clone(), (entry_id, sender));
+            inner.pending.insert(
+                key.clone(),
+                BrokerEntry {
+                    entry_id,
+                    session_id,
+                    approval_id,
+                    allow_always,
+                    allow_session,
+                    audience,
+                    sender,
+                },
+            );
         }
         let _guard = PendingApprovalGuard {
             inner: Arc::clone(&self.inner),
@@ -820,6 +1095,12 @@ pub(crate) trait GatewayAgent: Send + Sync {
         false
     }
 
+    /// Pin the audience for approvals raised by this session's next turn.
+    fn set_approval_audience(&self, _session_id: &SessionId, _audience: ApprovalAudience) {}
+
+    /// Drop any pinned audience so a later surface cannot inherit it.
+    fn clear_approval_audience(&self, _session_id: &SessionId) {}
+
     /// Whether [`GatewayAgent::execute_turn`] forwards live agent events itself.
     fn streams_events(&self) -> bool {
         false
@@ -967,6 +1248,14 @@ impl GatewayAgent for AIAgent {
         Some(self.secrets())
     }
 
+    fn set_approval_audience(&self, session_id: &SessionId, audience: ApprovalAudience) {
+        AIAgent::set_approval_audience(self, session_id.clone(), audience);
+    }
+
+    fn clear_approval_audience(&self, session_id: &SessionId) {
+        AIAgent::clear_approval_audience(self, session_id);
+    }
+
     fn fork_session(
         &self,
         _store: &StateStore,
@@ -1037,7 +1326,11 @@ impl GatewayAgent for AIAgent {
             result
         } else {
             self.run_turn(session_id, prompt, cancel).await
-        }?;
+        };
+        // The audience pin is per turn: never let it leak into a later turn
+        // that did not re-pin one, including on failure.
+        AIAgent::clear_approval_audience(self, session_id);
+        let output = output?;
         Ok(TurnOutput {
             content: output.final_response,
             usage: output.usage,
@@ -1140,8 +1433,67 @@ impl GatewayAgent for AIAgent {
 pub(crate) enum ControlAction {
     Stop,
     Approve(ApprovalChoice),
+    ApproveAll(ApprovalChoice),
     Pair(String),
     None,
+}
+
+fn control_approval_choice(raw: Option<&str>) -> Option<ApprovalChoice> {
+    match raw {
+        None | Some("once" | "1") => Some(ApprovalChoice::ApproveOnce),
+        Some("deny" | "no" | "reject") => Some(ApprovalChoice::Deny),
+        Some("session") => Some(ApprovalChoice::ApproveSession),
+        Some("always") => Some(ApprovalChoice::ApproveAlways),
+        Some(_) => None,
+    }
+}
+
+/// Short, user-facing label for the tier a decision actually settled at.
+pub(crate) fn approval_choice_label(choice: ApprovalChoice) -> &'static str {
+    match choice {
+        ApprovalChoice::ApproveOnce => "approved once",
+        ApprovalChoice::ApproveSession => "approved for this session",
+        ApprovalChoice::ApproveAlways => "approved permanently",
+        ApprovalChoice::Deny => "denied",
+    }
+}
+
+/// Summarize the effective tiers of a batch settlement.
+///
+/// A `/approve all always` batch can downgrade individual prompts that withheld
+/// `Always`; this names what each one actually received instead of implying
+/// every request was approved permanently.
+pub(crate) fn summarize_approval_choices(choices: &[ApprovalChoice]) -> String {
+    let mut once = 0_usize;
+    let mut session = 0_usize;
+    let mut always = 0_usize;
+    let mut denied = 0_usize;
+    for choice in choices {
+        match choice {
+            ApprovalChoice::ApproveOnce => once += 1,
+            ApprovalChoice::ApproveSession => session += 1,
+            ApprovalChoice::ApproveAlways => always += 1,
+            ApprovalChoice::Deny => denied += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if always > 0 {
+        parts.push(format!("{always} permanently"));
+    }
+    if session > 0 {
+        parts.push(format!("{session} for this session"));
+    }
+    if once > 0 {
+        parts.push(format!("{once} once"));
+    }
+    if denied > 0 {
+        parts.push(format!("{denied} denied"));
+    }
+    if parts.is_empty() {
+        "no decisions".to_owned()
+    } else {
+        parts.join(", ")
+    }
 }
 
 pub(crate) fn control_action(input: &str) -> ControlAction {
@@ -1152,19 +1504,20 @@ pub(crate) fn control_action(input: &str) -> ControlAction {
     };
     match command.to_ascii_lowercase().as_str() {
         "/stop" | "/cancel" => ControlAction::Stop,
-        "/approve" => match (
-            words.next().map(str::to_ascii_lowercase).as_deref(),
-            words.next(),
-        ) {
-            (None | Some("once" | "1"), None) => {
-                ControlAction::Approve(ApprovalChoice::ApproveOnce)
+        "/approve" => {
+            let first = words.next().map(str::to_ascii_lowercase);
+            let second = words.next().map(str::to_ascii_lowercase);
+            let third = words.next();
+            if first.as_deref() == Some("all") && third.is_none() {
+                return control_approval_choice(second.as_deref())
+                    .map_or(ControlAction::None, ControlAction::ApproveAll);
             }
-            (Some("deny" | "no" | "reject"), None) => ControlAction::Approve(ApprovalChoice::Deny),
-            (Some("session" | "always"), None) => {
-                ControlAction::Approve(ApprovalChoice::ApproveSession)
+            if second.is_some() || third.is_some() {
+                return ControlAction::None;
             }
-            _ => ControlAction::None,
-        },
+            control_approval_choice(first.as_deref())
+                .map_or(ControlAction::None, ControlAction::Approve)
+        }
         "/deny" | "/reject" => ControlAction::Approve(ApprovalChoice::Deny),
         "/pair" => words.next().map_or(ControlAction::None, |code| {
             ControlAction::Pair(code.to_owned())
@@ -1583,13 +1936,43 @@ async fn run_controlled_turn_traced(
             ));
         }
         ControlAction::Approve(choice) => {
-            let resolved = approval_broker.as_ref().is_some_and(|broker| {
-                broker.respond_for_session(session_id.as_str(), session_id.as_str(), choice)
-            }) || agent.respond_approval(session_id.as_str(), choice);
-            let content = if resolved {
+            let settled = approval_broker.as_ref().and_then(|broker| {
+                broker.respond_for_session_settled(session_id.as_str(), session_id.as_str(), choice)
+            });
+            let resolved = settled.is_some() || agent.respond_approval(session_id.as_str(), choice);
+            let content = if let Some(effective) = settled {
+                format!(
+                    "Approval decision recorded: {}.",
+                    approval_choice_label(effective)
+                )
+            } else if resolved {
                 "Approval decision recorded.".to_owned()
             } else {
                 "No approval prompt is pending.".to_owned()
+            };
+            return Ok(TurnOutput {
+                content,
+                usage: TokenUsage::default(),
+            });
+        }
+        ControlAction::ApproveAll(choice) => {
+            let settled = approval_broker.as_ref().map_or_else(Vec::new, |broker| {
+                broker.respond_all_for_session(session_id.as_str(), choice)
+            });
+            let resolved =
+                !settled.is_empty() || agent.respond_approval(session_id.as_str(), choice);
+            let content = if settled.is_empty() {
+                if resolved {
+                    "Approval decision recorded.".to_owned()
+                } else {
+                    "No approval prompt is pending.".to_owned()
+                }
+            } else {
+                format!(
+                    "Approval decisions recorded ({}): {}.",
+                    settled.len(),
+                    summarize_approval_choices(&settled)
+                )
             };
             return Ok(TurnOutput {
                 content,
@@ -2242,7 +2625,7 @@ async fn chat_completions(
     };
     let immediate_control = matches!(
         control_action(&prompt),
-        ControlAction::Stop | ControlAction::Approve(_)
+        ControlAction::Stop | ControlAction::Approve(_) | ControlAction::ApproveAll(_)
     );
     let turn_permit = if immediate_control {
         None
@@ -2360,7 +2743,7 @@ fn stream_chat(
 ) -> Response {
     let immediate_control = matches!(
         control_action(&prompt),
-        ControlAction::Stop | ControlAction::Approve(_)
+        ControlAction::Stop | ControlAction::Approve(_) | ControlAction::ApproveAll(_)
     );
     let prebooked = if immediate_control {
         None
@@ -3604,7 +3987,7 @@ fn handle_ws_approval_respond(
         .ok_or_else(|| {
             (
                 -32602,
-                "choice must be approve_once, approve_session, or deny".to_owned(),
+                "choice must be approve_once, approve_session, approve_always, or deny".to_owned(),
             )
         })?;
     if raw_approval_id == Some("") {
@@ -3690,7 +4073,7 @@ async fn spawn_ws_turn(
     let immediate_control = mode == WsTurnMode::Native
         && matches!(
             control_action(&prompt),
-            ControlAction::Stop | ControlAction::Approve(_)
+            ControlAction::Stop | ControlAction::Approve(_) | ControlAction::ApproveAll(_)
         );
     let permits = if immediate_control {
         let Ok(conn_permit) = Arc::clone(conn_control_permits).try_acquire_owned() else {
@@ -4480,7 +4863,7 @@ fn spawn_upstream_ws_event_forwarder(
             if let AgentEvent::ApprovalRequested { ref call_id, .. } = event
                 && let Some(broker) = approval_broker.as_ref()
             {
-                broker.associate_call_id(call_id.clone(), session_id.as_str());
+                broker.associate_call_id(session_id.as_str(), call_id.clone());
             }
             let payload = match event {
                 AgentEvent::TextDelta { delta } => {
@@ -4557,7 +4940,7 @@ fn spawn_ws_event_forwarder_inner(
             if let AgentEvent::ApprovalRequested { ref call_id, .. } = event
                 && let Some(broker) = approval_broker.as_ref()
             {
-                broker.associate_call_id(call_id.clone(), session_id.as_str());
+                broker.associate_call_id(session_id.as_str(), call_id.clone());
             }
             let event_payload = match &event {
                 AgentEvent::TextDelta { delta } => {
@@ -4930,7 +5313,8 @@ fn optional_session(params: &Value) -> Option<SessionId> {
 fn parse_approval_choice(raw: &str) -> Option<ApprovalChoice> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "approve" | "approve_once" | "once" | "yes" => Some(ApprovalChoice::ApproveOnce),
-        "approve_session" | "session" | "always" => Some(ApprovalChoice::ApproveSession),
+        "approve_session" | "session" => Some(ApprovalChoice::ApproveSession),
+        "approve_always" | "always" => Some(ApprovalChoice::ApproveAlways),
         "deny" | "reject" | "no" => Some(ApprovalChoice::Deny),
         _ => None,
     }
@@ -5117,6 +5501,7 @@ async fn whatsapp_webhook_post(
             sender_id: webhook_sender("whatsapp", &payload),
             event_id,
             text: webhook_text(&payload).unwrap_or_default(),
+            chat_type: webhook_chat_type("whatsapp", &payload),
         },
     )
     .await
@@ -5256,6 +5641,7 @@ async fn msgraph_webhook(
             sender_id: webhook_sender("msgraph", &payload),
             event_id,
             text: webhook_text(&payload).unwrap_or_default(),
+            chat_type: webhook_chat_type("msgraph", &payload),
         },
     )
     .await
@@ -5432,6 +5818,7 @@ async fn webhook_inner(
             sender_id: webhook_sender(platform, &payload),
             event_id,
             text: webhook_text(&payload).unwrap_or_default(),
+            chat_type: webhook_chat_type(platform, &payload),
         },
     )
     .await
@@ -5441,6 +5828,31 @@ struct WebhookMessage {
     sender_id: Option<String>,
     event_id: Option<String>,
     text: String,
+    /// Chat kind reported by the platform payload, when it exposes one.
+    chat_type: Option<String>,
+}
+
+/// Pins one turn's approval audience and clears it even on early return.
+struct ApprovalAudiencePin {
+    agent: Arc<dyn GatewayAgent>,
+    session_id: SessionId,
+}
+
+impl ApprovalAudiencePin {
+    fn new(
+        agent: Arc<dyn GatewayAgent>,
+        session_id: SessionId,
+        audience: ApprovalAudience,
+    ) -> Self {
+        agent.set_approval_audience(&session_id, audience);
+        Self { agent, session_id }
+    }
+}
+
+impl Drop for ApprovalAudiencePin {
+    fn drop(&mut self) {
+        self.agent.clear_approval_audience(&self.session_id);
+    }
 }
 
 async fn process_webhook_messages(
@@ -5713,9 +6125,11 @@ async fn dispatch_webhook_message(
             .await);
         }
         ControlAction::Approve(choice) => {
-            let resolved = state.approval_broker.as_ref().is_some_and(|broker| {
-                broker.respond_for_session(session_id.as_str(), session_id.as_str(), choice)
-            }) || state.agent.respond_approval(session_id.as_str(), choice);
+            let effective = state.approval_broker.as_ref().and_then(|broker| {
+                broker.respond_for_session_settled(session_id.as_str(), session_id.as_str(), choice)
+            });
+            let resolved =
+                effective.is_some() || state.agent.respond_approval(session_id.as_str(), choice);
             if let Err(error) =
                 finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
             {
@@ -5723,7 +6137,31 @@ async fn dispatch_webhook_message(
             }
             return Ok((
                 StatusCode::OK,
-                json!({ "accepted": true, "resolved": resolved }),
+                json!({ "accepted": true, "resolved": resolved, "effective": effective }),
+            ));
+        }
+        ControlAction::ApproveAll(choice) => {
+            let effective = state
+                .approval_broker
+                .as_ref()
+                .map_or_else(Vec::new, |broker| {
+                    broker.respond_all_for_session(session_id.as_str(), choice)
+                });
+            let resolved =
+                !effective.is_empty() || state.agent.respond_approval(session_id.as_str(), choice);
+            if let Err(error) =
+                finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
+            {
+                return Err(hermes_error(&error, state.secrets()));
+            }
+            return Ok((
+                StatusCode::OK,
+                json!({
+                    "accepted": true,
+                    "resolved": resolved,
+                    "settled": effective.len(),
+                    "effective": effective
+                }),
             ));
         }
         ControlAction::Pair(_) | ControlAction::None => {}
@@ -5786,6 +6224,18 @@ async fn dispatch_webhook_message(
         )
         .await);
     }
+    // Pin the chat kind this payload actually reported for the duration of the
+    // turn. A platform that omits it leaves the audience unidentified, which
+    // withholds permanent grants when the shared-chat policy is narrowed. The
+    // guard clears the pin on every exit path.
+    let audience = message
+        .chat_type
+        .as_deref()
+        .map_or_else(ApprovalAudience::default, |chat_type| {
+            ApprovalAudience::for_chat_type(chat_type).with_requester(sender_id, None)
+        });
+    let _audience_pin =
+        ApprovalAudiencePin::new(Arc::clone(&state.agent), session_id.clone(), audience);
     let result = run_controlled_turn_prebooked_with_broker(
         state.agent.clone(),
         state.controls.clone(),
@@ -6041,6 +6491,7 @@ fn extract_whatsapp_cloud_messages(
                         item.get("id").or_else(|| item.get("event_id")),
                     ),
                     text: text.to_owned(),
+                    chat_type: webhook_chat_type("whatsapp", item),
                 });
                 if messages.len() > MAX_WEBHOOK_BATCH_MESSAGES {
                     return Some(messages);
@@ -6088,6 +6539,7 @@ fn extract_msgraph_messages(
                     .or_else(|| item.get("event_id")),
             ),
             text: text.to_owned(),
+            chat_type: webhook_chat_type("msgraph", resource),
         });
         if messages.len() > MAX_WEBHOOK_BATCH_MESSAGES {
             break;
@@ -6178,6 +6630,75 @@ fn webhook_sender(platform: &str, payload: &Value) -> Option<String> {
         _ => payload.get("sender_id").or_else(|| payload.get("user_id")),
     };
     valid_webhook_sender_value(value)
+}
+
+/// Normalize a platform chat kind to the vocabulary used for audience gating.
+///
+/// Unknown or malformed values return `None`, which the approval policy treats
+/// as an unidentified (and therefore fail-closed) chat.
+fn normalized_webhook_chat_type(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 32
+        || !trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    Some(match lowered.as_str() {
+        "dm" | "im" | "direct" | "private" | "oneonone" | "one_on_one" => "private".to_owned(),
+        other => other.to_owned(),
+    })
+}
+
+/// Extract the chat kind a webhook payload actually reports, when it has one.
+///
+/// Platforms whose payloads do not identify group versus direct chats return
+/// `None`, so the approval policy withholds permanent grants whenever
+/// `shared_chat_always` is disabled instead of assuming a private chat.
+fn webhook_chat_type(platform: &str, payload: &Value) -> Option<String> {
+    let raw = match platform {
+        "telegram" => payload
+            .pointer("/message/chat/type")
+            .or_else(|| payload.pointer("/callback_query/message/chat/type"))
+            .and_then(Value::as_str),
+        "discord" => {
+            if payload.get("guild_id").is_some() {
+                return Some("group".to_owned());
+            }
+            return payload
+                .pointer("/channel/type")
+                .and_then(Value::as_u64)
+                .map(|kind| {
+                    if kind == 1 {
+                        "private".to_owned()
+                    } else {
+                        "group".to_owned()
+                    }
+                });
+        }
+        "slack" => {
+            if let Some(kind) = payload
+                .pointer("/event/channel_type")
+                .and_then(Value::as_str)
+                .and_then(normalized_webhook_chat_type)
+            {
+                return Some(kind);
+            }
+            if payload.pointer("/event/team").is_some() || payload.get("team_id").is_some() {
+                return Some("group".to_owned());
+            }
+            return None;
+        }
+        "msgraph" => payload
+            .pointer("/value/0/resourceData/chatType")
+            .or_else(|| payload.get("chatType"))
+            .and_then(Value::as_str),
+        _ => payload.get("chat_type").and_then(Value::as_str),
+    }?;
+    normalized_webhook_chat_type(raw)
 }
 
 fn webhook_text(payload: &Value) -> Option<String> {
@@ -6859,6 +7380,75 @@ mod approval_tests {
         let current = broker.register("current-target");
         assert!(broker.respond("current", ApprovalChoice::Deny));
         assert_eq!(current.await.unwrap(), ApprovalChoice::Deny);
+    }
+
+    #[test]
+    fn identical_call_ids_in_two_sessions_stay_isolated() {
+        let broker = GatewayApprovalBroker::new();
+        let mut first = broker.register_scoped("call_1", "session-a", true, true, "");
+        let mut second = broker.register_scoped("call_1", "session-b", true, true, "");
+        broker.associate_call_id("session-a", "call_1");
+        broker.associate_call_id("session-b", "call_1");
+
+        assert_eq!(broker.pending_count(), 2);
+        // Unscoped legacy surfaces are ambiguous and must fail closed.
+        assert!(!broker.respond("call_1", ApprovalChoice::ApproveOnce));
+        assert!(!broker.respond_by_call_id("call_1", ApprovalChoice::ApproveOnce));
+        assert_eq!(broker.pending_count(), 2);
+
+        assert!(broker.respond_for_session("session-b", "call_1", ApprovalChoice::ApproveSession));
+        assert_eq!(second.try_recv().unwrap(), ApprovalChoice::ApproveSession);
+        assert!(
+            first.try_recv().is_err(),
+            "session-a was answered by mistake"
+        );
+
+        assert!(broker.respond_for_session("session-a", "call_1", ApprovalChoice::ApproveAlways));
+        assert_eq!(first.try_recv().unwrap(), ApprovalChoice::ApproveAlways);
+        assert_eq!(broker.pending_count(), 0);
+    }
+
+    #[test]
+    fn session_scoped_denial_never_reaches_a_foreign_prompt() {
+        let broker = GatewayApprovalBroker::new();
+        let mut victim = broker.register_scoped("call_9", "victim", true, true, "");
+        let mut attacker = broker.register_scoped("call_9", "attacker", true, true, "");
+
+        assert!(broker.deny_for_session("attacker"));
+        assert_eq!(attacker.try_recv().unwrap(), ApprovalChoice::Deny);
+        assert!(victim.try_recv().is_err(), "foreign prompt was denied");
+        assert_eq!(broker.pending_count_for_session("victim"), 1);
+    }
+
+    #[test]
+    fn downgraded_permanent_choice_reports_the_effective_tier() {
+        let broker = GatewayApprovalBroker::new();
+        let _pending = broker.register_scoped("request-once", "shared", false, false, "");
+        assert_eq!(
+            broker.respond_for_session_settled(
+                "shared",
+                "request-once",
+                ApprovalChoice::ApproveAlways
+            ),
+            Some(ApprovalChoice::ApproveOnce)
+        );
+    }
+
+    #[test]
+    fn settlement_summary_names_each_effective_tier() {
+        assert_eq!(
+            summarize_approval_choices(&[
+                ApprovalChoice::ApproveAlways,
+                ApprovalChoice::ApproveSession,
+                ApprovalChoice::ApproveOnce,
+            ]),
+            "1 permanently, 1 for this session, 1 once"
+        );
+        assert_eq!(
+            approval_choice_label(ApprovalChoice::ApproveSession),
+            "approved for this session"
+        );
+        assert_eq!(summarize_approval_choices(&[]), "no decisions");
     }
 }
 
@@ -7670,13 +8260,27 @@ mod security_hardening_tests {
         );
         assert_eq!(
             control_action("/approve always"),
-            ControlAction::Approve(ApprovalChoice::ApproveSession)
+            ControlAction::Approve(ApprovalChoice::ApproveAlways)
+        );
+        assert_eq!(
+            control_action("/approve all always"),
+            ControlAction::ApproveAll(ApprovalChoice::ApproveAlways)
+        );
+        assert_eq!(
+            control_action("/approve all session"),
+            ControlAction::ApproveAll(ApprovalChoice::ApproveSession)
+        );
+        assert_eq!(
+            control_action("/approve all"),
+            ControlAction::ApproveAll(ApprovalChoice::ApproveOnce)
         );
         for unknown in [
             "/approve cancel",
             "/approve stop",
             "/approve not-now",
             "/approve once extra",
+            "/approve all invalid",
+            "/approve all always extra",
         ] {
             assert_eq!(control_action(unknown), ControlAction::None, "{unknown}");
         }
@@ -7684,8 +8288,8 @@ mod security_hardening_tests {
         // HS-06: alias overwrite across distinct sessions refused; cross-session /approve blocked.
         let broker = Arc::new(GatewayApprovalBroker::new());
         let mut victim_rx = broker.register("victim-session");
-        broker.associate_call_id("shared-call", "victim-session");
-        broker.associate_call_id("shared-call", "attacker-session");
+        broker.associate_call_id("victim-session", "shared-call");
+        broker.associate_call_id("attacker-session", "shared-call");
         assert!(!broker.respond_for_session(
             "attacker-session",
             "shared-call",
@@ -8191,6 +8795,7 @@ mod security_hardening_tests {
                     sender_id: Some("alice".to_owned()),
                     event_id: Some("abort-evt-1".to_owned()),
                     text: "slow".to_owned(),
+                    chat_type: Some("group".to_owned()),
                 };
                 let _ = dispatch_webhook_message(&runtime, "webhook", &msg).await;
             }
@@ -9906,5 +10511,44 @@ mod tests {
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["result"]["state"], "completed");
         assert_eq!(body["result"]["output"], "gateway test response");
+    }
+
+    #[tokio::test]
+    async fn approve_all_settles_mixed_requests_at_their_own_offered_tier() {
+        let broker = GatewayApprovalBroker::new();
+        let always = broker.register_scoped(
+            "request-always",
+            "shared-session",
+            true,
+            true,
+            "Shared chat approval — any authorized member of this chat can answer.",
+        );
+        let session_only =
+            broker.register_scoped("request-session", "shared-session", false, true, "");
+        let once_only = broker.register_scoped("request-once", "shared-session", false, false, "");
+
+        let settled =
+            broker.respond_all_for_session("shared-session", ApprovalChoice::ApproveAlways);
+
+        assert_eq!(
+            settled,
+            vec![
+                ApprovalChoice::ApproveAlways,
+                ApprovalChoice::ApproveSession,
+                ApprovalChoice::ApproveOnce,
+            ]
+        );
+        assert_eq!(always.await.unwrap(), ApprovalChoice::ApproveAlways);
+        assert_eq!(session_only.await.unwrap(), ApprovalChoice::ApproveSession);
+        assert_eq!(once_only.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert_eq!(broker.pending_count_for_session("shared-session"), 0);
+
+        let forged = broker.register_scoped("forged-always", "shared-session", false, true, "");
+        assert!(broker.respond_for_session(
+            "shared-session",
+            "forged-always",
+            ApprovalChoice::ApproveAlways
+        ));
+        assert_eq!(forged.await.unwrap(), ApprovalChoice::ApproveSession);
     }
 }

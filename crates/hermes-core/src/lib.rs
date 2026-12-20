@@ -51,8 +51,9 @@ pub use tool_outcomes::{
     is_interrupted_tool_result, is_unfinished_message_result, is_unfinished_tool_result,
 };
 pub use types::{
-    AgentEvent, ApprovalChoice, ImageInput, MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_BYTES, Message, Role,
-    STEER_DISPLAY_KIND, SessionId, SessionMetadata, ThemeName, TokenUsage, ToolCall,
+    AgentEvent, ApprovalAudience, ApprovalChoice, ImageInput, MAX_IMAGE_BASE64_BYTES,
+    MAX_IMAGE_BYTES, Message, Role, STEER_DISPLAY_KIND, SessionId, SessionMetadata, ThemeName,
+    TokenUsage, ToolCall,
 };
 pub use yaml::reject_yaml_aliases;
 

@@ -1105,6 +1105,11 @@ impl SlackActionHandler for SlackApprovalActionHandler {
         event: &SlackInteractiveEvent,
         action: &SlackInteractiveAction,
     ) -> HermesResult<Option<Value>> {
+        // Interactive callbacks do not execute turns: Slack messages enter
+        // through the signed webhook route, which pins the channel's shared
+        // audience before running the turn. Here we only settle an already
+        // parked prompt, and the broker resolves the call ID only when exactly
+        // one session owns that alias.
         if event.callback_type != "block_actions"
             || event.actions.len() != 1
             || action.action_type != "button"
@@ -1116,6 +1121,7 @@ impl SlackActionHandler for SlackApprovalActionHandler {
         let choice = match action.action_id.as_str() {
             "approve" => ApprovalChoice::ApproveOnce,
             "approve_session" => ApprovalChoice::ApproveSession,
+            "approve_always" => ApprovalChoice::ApproveAlways,
             "deny" => ApprovalChoice::Deny,
             _ => {
                 return Err(HermesError::Validation(
@@ -1708,7 +1714,7 @@ mod tests {
         let broker = Arc::new(crate::server::GatewayApprovalBroker::new());
         let handler = SlackApprovalActionHandler::new(Arc::clone(&broker));
         let _pending = broker.register("slack-session");
-        broker.associate_call_id("slack-call", "slack-session");
+        broker.associate_call_id("slack-session", "slack-call");
 
         let (mut event, action) = approval_action("slack-call");
         event.callback_type = "view_submission".to_owned();
@@ -1730,7 +1736,7 @@ mod tests {
         let broker = Arc::new(crate::server::GatewayApprovalBroker::new());
         let handler = SlackApprovalActionHandler::new(Arc::clone(&broker));
         let pending = broker.register("slack-session");
-        broker.associate_call_id("slack-call", "slack-session");
+        broker.associate_call_id("slack-session", "slack-call");
         let (event, action) = approval_action("slack-call");
 
         let response = handler

@@ -31,7 +31,8 @@ use hermes_core::HermesError;
 use thiserror::Error;
 
 pub use approval::{
-    ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel, is_sensitive_home_credential_path,
+    ApprovalAllowlist, ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel,
+    is_sensitive_home_credential_path, validate_pattern,
 };
 pub use environment::{is_dangerous_env_key, validate_env_entry, validate_env_key};
 pub use outbound_safety::{
@@ -102,6 +103,7 @@ mod tests {
             mode,
             allow_patterns: allow.iter().map(|p| (*p).to_owned()).collect(),
             deny_patterns: deny.iter().map(|p| (*p).to_owned()).collect(),
+            ..ApprovalConfig::default()
         })
         .unwrap()
     }

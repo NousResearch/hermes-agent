@@ -202,7 +202,7 @@ async fn create_response(
     };
     let immediate_control = matches!(
         crate::server::control_action(&prompt),
-        ControlAction::Stop | ControlAction::Approve(_)
+        ControlAction::Stop | ControlAction::Approve(_) | ControlAction::ApproveAll(_)
     );
     let turn_permit = if immediate_control {
         None

@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use hermes_agent::AIAgent;
-use hermes_core::{AgentEvent, ApprovalChoice, HermesError, HermesResult, SessionId};
+use hermes_core::{
+    AgentEvent, ApprovalAudience, ApprovalChoice, HermesError, HermesResult, SessionId,
+};
 use hermes_security::{PairingGate, PathPolicy, Redactor};
 use hermes_storage::StateStore;
 use tokio::sync::{
@@ -1428,6 +1430,22 @@ pub struct TelegramPoller {
     health: Arc<TelegramPollerHealth>,
 }
 
+/// Clears a session's pinned approval audience when the inbound message ends.
+///
+/// The pin is set before command handling so a `/status` reply cannot leave a
+/// shared-chat audience attached to a later direct turn, and it is dropped on
+/// every early return as well as after a completed turn.
+struct ApprovalAudienceGuard {
+    agent: Arc<dyn GatewayAgent>,
+    session_id: SessionId,
+}
+
+impl Drop for ApprovalAudienceGuard {
+    fn drop(&mut self) {
+        self.agent.clear_approval_audience(&self.session_id);
+    }
+}
+
 impl TelegramPoller {
     /// Construct a worker over the gateway's real agent, database, pairing gate,
     /// and approval broker.
@@ -2307,27 +2325,23 @@ impl TelegramPoller {
             query.data.as_deref().and_then(parse_approval_callback_data)
         {
             let safe_approval = crate::server::sanitize_audit_identifier(request_id);
-            let accepted =
-                self.approval_broker
-                    .respond_for_session(session_id.as_str(), request_id, choice);
-            if accepted {
+            let settled = self.approval_broker.respond_for_session_settled(
+                session_id.as_str(),
+                request_id,
+                choice,
+            );
+            if let Some(effective) = settled {
                 tracing::info!(
                     target: "hermes::audit::telegram_approval",
                     session_key = session_id.as_str(),
                     approval_id = safe_approval,
                     decision = ?choice,
+                    effective = ?effective,
                     sender_id = sender.id,
                     chat_id = message.chat.id,
                     "Telegram callback approval decision accepted"
                 );
-                (
-                    true,
-                    match choice {
-                        ApprovalChoice::ApproveOnce => "Approved.",
-                        ApprovalChoice::ApproveSession => "Approved for this session.",
-                        ApprovalChoice::Deny => "Denied.",
-                    },
-                )
+                (true, approval_ack(effective))
             } else {
                 tracing::warn!(
                     target: "hermes::audit::telegram_approval",
@@ -2462,6 +2476,19 @@ impl TelegramPoller {
         chat_id: &str,
     ) -> HermesResult<()> {
         let session_id = telegram_session_id(message.chat.id);
+        let mut audience = message
+            .chat
+            .chat_type
+            .as_deref()
+            .map_or_default(ApprovalAudience::for_chat_type);
+        if let Some(sender) = message.from.as_ref() {
+            audience = audience.with_requester(sender.id.to_string(), None);
+        }
+        self.agent.set_approval_audience(&session_id, audience);
+        let _audience_guard = ApprovalAudienceGuard {
+            agent: Arc::clone(&self.agent),
+            session_id: session_id.clone(),
+        };
         let thread = message.message_thread_id;
         if let Some((operator, argument)) = self.command_for_text(text) {
             match operator {
@@ -3192,10 +3219,77 @@ impl TelegramPoller {
         let Some(sender) = message.from.as_ref() else {
             return Ok(());
         };
-        let choice = if operator == "approve" {
-            ApprovalChoice::ApproveOnce
+        if operator == "approve"
+            && approval_id
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("all"))
+        {
+            let mut words = approval_id.split_whitespace();
+            let _ = words.next();
+            let choice = match (words.next(), words.next()) {
+                (None, None) => ApprovalChoice::ApproveOnce,
+                (Some("session"), None) => ApprovalChoice::ApproveSession,
+                (Some("always"), None) => ApprovalChoice::ApproveAlways,
+                _ => {
+                    return self
+                        .adapter
+                        .send_chunked_in_thread(
+                            &chat_id,
+                            "Invalid approval command.",
+                            message.message_thread_id,
+                        )
+                        .await;
+                }
+            };
+            let settled = self
+                .approval_broker
+                .respond_all_for_session(session_id.as_str(), choice);
+            if settled.is_empty() {
+                tracing::warn!(
+                    target: "hermes::audit::telegram_approval",
+                    session_key = session_id.as_str(),
+                    decision = ?choice,
+                    sender_id = sender.id,
+                    chat_id = message.chat.id,
+                    "Telegram batch approval decision rejected because no prompt is pending"
+                );
+            } else {
+                tracing::info!(
+                    target: "hermes::audit::telegram_approval",
+                    session_key = session_id.as_str(),
+                    decision = ?choice,
+                    settled = settled.len(),
+                    effective = ?settled,
+                    sender_id = sender.id,
+                    chat_id = message.chat.id,
+                    "Telegram batch approval decision settled"
+                );
+            }
+            let acknowledgement = if settled.is_empty() {
+                "No matching approval prompt is pending.".to_owned()
+            } else {
+                format!(
+                    "Approval decisions recorded ({}): {}.",
+                    settled.len(),
+                    crate::server::summarize_approval_choices(&settled)
+                )
+            };
+            return self
+                .adapter
+                .send_chunked_in_thread(&chat_id, &acknowledgement, message.message_thread_id)
+                .await;
+        }
+        let (choice, approval_id) = if operator == "approve" {
+            let mut words = approval_id.split_whitespace();
+            match (words.next(), words.next(), words.next()) {
+                (Some("session"), Some(id), None) => (ApprovalChoice::ApproveSession, id),
+                (Some("always"), Some(id), None) => (ApprovalChoice::ApproveAlways, id),
+                (Some(id), None, None) => (ApprovalChoice::ApproveOnce, id),
+                _ => (ApprovalChoice::ApproveOnce, ""),
+            }
         } else {
-            ApprovalChoice::Deny
+            (ApprovalChoice::Deny, approval_id.trim())
         };
         let safe_approval = crate::server::sanitize_audit_identifier(approval_id);
         if safe_approval == "[invalid]" {
@@ -3213,15 +3307,18 @@ impl TelegramPoller {
                 .send_chunked_in_thread(&chat_id, "Invalid approval ID.", message.message_thread_id)
                 .await;
         }
-        let accepted =
-            self.approval_broker
-                .respond_for_session(session_id.as_str(), approval_id, choice);
-        if accepted {
+        let settled = self.approval_broker.respond_for_session_settled(
+            session_id.as_str(),
+            approval_id,
+            choice,
+        );
+        if let Some(effective) = settled {
             tracing::info!(
                 target: "hermes::audit::telegram_approval",
                 session_key = session_id.as_str(),
                 approval_id = safe_approval,
                 decision = ?choice,
+                effective = ?effective,
                 sender_id = sender.id,
                 chat_id = message.chat.id,
                 "Telegram approval decision accepted"
@@ -3240,11 +3337,7 @@ impl TelegramPoller {
         self.adapter
             .send_chunked_in_thread(
                 &chat_id,
-                if accepted {
-                    "Approval decision recorded."
-                } else {
-                    "No matching approval prompt is pending."
-                },
+                settled.map_or("No matching approval prompt is pending.", approval_ack),
                 message.message_thread_id,
             )
             .await
@@ -3798,18 +3891,156 @@ fn session_chat_id(session_id: &SessionId) -> HermesResult<i64> {
 
 /// Build inline approval buttons when the tool call id fits Telegram's bounded
 /// callback-data format; otherwise leave the prompt command-only.
-fn approval_inline_keyboard(call_id: &str) -> Option<InlineKeyboardMarkup> {
+fn approval_inline_keyboard(
+    call_id: &str,
+    allow_always: bool,
+    allow_session: bool,
+) -> Option<InlineKeyboardMarkup> {
     let mut buttons = Vec::new();
-    for (label, prefix) in [
-        ("Approve once", "approve_once"),
-        ("Approve session", "approve_session"),
-        ("Deny", "deny"),
-    ] {
+    let mut choices = vec![("Approve once", "approve_once")];
+    if allow_session {
+        choices.push(("Approve session", "approve_session"));
+    }
+    if allow_always {
+        choices.push(("Approve always", "approve_always"));
+    }
+    choices.push(("Deny", "deny"));
+    for (label, prefix) in choices {
         let data = format!("{prefix}:{call_id}");
         parse_approval_callback_data(&data)?;
         buttons.push(InlineKeyboardButton::new(label, data).ok()?);
     }
     InlineKeyboardMarkup::new(vec![buttons]).ok()
+}
+
+/// Maximum characters rendered for one untrusted single-line approval field.
+const MAX_APPROVAL_FIELD_CHARS: usize = 240;
+/// Maximum characters rendered for a command preview inside its code fence.
+const MAX_APPROVAL_PREVIEW_CHARS: usize = 800;
+
+/// Flatten one untrusted approval field to a bounded single line.
+///
+/// Control characters (including `\r`, `\n`, and `\t`) become spaces and runs
+/// of spaces collapse, so a tool name, reason, or audience line can never open
+/// a new line and forge an audience notice or `/approve` command inside the card.
+/// Bidi, zero-width, and other formatting characters are removed.
+fn sanitize_approval_text(value: &str, max_chars: usize) -> String {
+    let mut sanitized = String::with_capacity(value.len().min(max_chars));
+    let mut written = 0_usize;
+    let mut last_was_space = false;
+    for character in value.chars() {
+        if written >= max_chars {
+            break;
+        }
+        let character = match character {
+            '\r' | '\n' | '\t' | '\u{0085}' | '\u{2028}' | '\u{2029}' => ' ',
+            '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}' => continue,
+            character if character.is_control() => ' ',
+            character => character,
+        };
+        if character == ' ' {
+            if last_was_space {
+                continue;
+            }
+            last_was_space = true;
+        } else {
+            last_was_space = false;
+        }
+        sanitized.push(character);
+        written += 1;
+    }
+    sanitized.trim().to_owned()
+}
+
+/// Render a command preview inside a single-line code fence.
+///
+/// Backticks are replaced with apostrophes so the untrusted preview cannot
+/// close the fence and emit Markdown that Telegram would render as
+/// operator-facing instructions.
+fn fenced_approval_preview(command_preview: &str) -> String {
+    let preview = sanitize_approval_text(command_preview, MAX_APPROVAL_PREVIEW_CHARS);
+    let preview = preview.replace('`', "'");
+    format!("```\n{preview}\n```")
+}
+
+/// Accept a call ID only when it is one safe, whitespace-free token.
+///
+/// The card's `/approve <id>` lines are operator instructions, so an ID that
+/// contains whitespace, control characters, or punctuation outside the audit
+/// allowlist must never be rendered; the inline buttons still carry the raw ID
+/// through their own validated callback encoding.
+fn approval_command_id(call_id: &str) -> Option<String> {
+    let trimmed = call_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Acknowledgement naming the tier a decision actually settled at.
+fn approval_ack(choice: ApprovalChoice) -> &'static str {
+    match choice {
+        ApprovalChoice::ApproveOnce => "Approved once.",
+        ApprovalChoice::ApproveSession => "Approved for this session.",
+        ApprovalChoice::ApproveAlways => "Approved permanently.",
+        ApprovalChoice::Deny => "Denied.",
+    }
+}
+
+fn format_approval_prompt(
+    tool: &str,
+    reason: &str,
+    command_preview: &str,
+    call_id: &str,
+    allow_always: bool,
+    allow_session: bool,
+    audience: &str,
+) -> String {
+    use std::fmt::Write as _;
+
+    let tool = sanitize_approval_text(tool, 80);
+    let reason = sanitize_approval_text(reason, MAX_APPROVAL_FIELD_CHARS);
+    let preview = fenced_approval_preview(command_preview);
+    let audience = sanitize_approval_text(audience, MAX_APPROVAL_FIELD_CHARS);
+
+    let mut prompt = format!("Approval required for {tool}.");
+    if !reason.is_empty() {
+        prompt.push('\n');
+        prompt.push_str(&reason);
+    }
+    prompt.push('\n');
+    prompt.push_str(&preview);
+    if !audience.is_empty() {
+        prompt.push('\n');
+        prompt.push_str(&audience);
+    }
+    // A malformed or absent call ID gets no command lines: there is nothing a
+    // user could safely answer, and the buttons carry the identity separately.
+    let Some(call_id) = approval_command_id(call_id) else {
+        return prompt;
+    };
+    let _ = write!(prompt, "\n\n/approve {call_id}");
+    if allow_session {
+        let _ = write!(prompt, "\n/approve session {call_id}");
+    }
+    if allow_always {
+        let _ = write!(prompt, "\n/approve always {call_id}");
+    }
+    let _ = write!(prompt, "\n/deny {call_id}");
+    prompt
 }
 
 #[cfg(test)]
@@ -3912,11 +4143,21 @@ async fn forward_telegram_events(
                         reason,
                         ..
                     } => {
-                        broker.associate_call_id(&call_id, session_id.as_str());
-                        let message = format!(
-                            "Approval required for {tool}.\n{reason}\n{command_preview}\n\n/approve {call_id}\n/deny {call_id}"
+                        broker.associate_call_id(session_id.as_str(), &call_id);
+                        let (allow_always, allow_session, audience) = broker
+                            .approval_policy_for_call_in_session(session_id.as_str(), &call_id)
+                            .unwrap_or((false, true, String::new()));
+                        let message = format_approval_prompt(
+                            &tool,
+                            &reason,
+                            &command_preview,
+                            &call_id,
+                            allow_always,
+                            allow_session,
+                            &audience,
                         );
-                        let keyboard = approval_inline_keyboard(&call_id);
+                        let keyboard =
+                            approval_inline_keyboard(&call_id, allow_always, allow_session);
                         let delivery = if let Some(keyboard) = keyboard
                             .as_ref()
                             .filter(|_| message.chars().count() <= 4_096)
@@ -5887,7 +6128,7 @@ mod tests {
             .unwrap();
 
         let approved_one = fixture.broker.register("telegram-42");
-        fixture.broker.associate_call_id("live-call", "telegram-42");
+        fixture.broker.associate_call_id("telegram-42", "live-call");
 
         // 40 invalid /pair attempts from one sender ahead of an authorized /approve
         // in the same batch must lock out sender 99 synchronously without dropping
@@ -5923,7 +6164,7 @@ mod tests {
         let approved_two = fixture.broker.register("telegram-42");
         fixture
             .broker
-            .associate_call_id("live-call-2", "telegram-42");
+            .associate_call_id("telegram-42", "live-call-2");
         let mut spread_batch = Vec::new();
         let mut next_id = 50_i64;
         for sender in 100_i64..108 {
@@ -6038,10 +6279,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(approved.await.unwrap(), ApprovalChoice::ApproveOnce);
+        let denied = fixture.broker.register("telegram-42");
         fixture
             .broker
-            .associate_call_id("approval-deny", "telegram-42");
-        let denied = fixture.broker.register("telegram-42");
+            .associate_call_id("telegram-42", "approval-deny");
         fixture
             .poller
             .process_update(&update(5, 42, 42, "/deny approval-deny"))
@@ -6060,7 +6301,7 @@ mod tests {
         let chat_b = fixture.broker.register("telegram-8");
         fixture
             .broker
-            .associate_call_id("chat-b-call", "telegram-8");
+            .associate_call_id("telegram-8", "chat-b-call");
         let websocket = fixture.broker.register("ws-session-9");
 
         for (update_id, approval_id) in [
@@ -6135,7 +6376,7 @@ mod tests {
         .unwrap();
         fixture
             .broker
-            .associate_call_id("reset-call", "telegram-42");
+            .associate_call_id("telegram-42", "reset-call");
 
         tokio::time::timeout(
             Duration::from_secs(1),
@@ -6176,7 +6417,7 @@ mod tests {
         let release_first = agent.release_first.clone();
         let fixture = Fixture::with_agent("42", "", agent).await;
         let approved = fixture.broker.register("telegram-42");
-        fixture.broker.associate_call_id("live-call", "telegram-42");
+        fixture.broker.associate_call_id("telegram-42", "live-call");
         fixture.api.updates.lock().unwrap().push_back(json!([
             update(30, 42, 42, "first"),
             update(31, 42, 42, "second"),
@@ -6278,11 +6519,7 @@ mod tests {
         assert_eq!(prompts.lock().unwrap().len(), MAX_UPDATE_TASKS);
         assert!(fixture.poller.chat_queues.lock().unwrap().contains_key(&33));
         let texts = fixture.api.sent_texts();
-        assert!(
-            texts
-                .iter()
-                .any(|text| text == "Approval decision recorded.")
-        );
+        assert!(texts.iter().any(|text| text == "Approved once."));
         assert!(
             texts
                 .iter()
@@ -6309,7 +6546,7 @@ mod tests {
         assert_eq!(
             texts
                 .iter()
-                .filter(|text| text.as_str() == "Approval decision recorded.")
+                .filter(|text| text.as_str() == "Approved once.")
                 .count(),
             2
         );
@@ -7940,7 +8177,7 @@ mod tests {
                 .map(|(_, payload)| payload)
                 .unwrap();
             assert_eq!(answer["callback_query_id"], "callback-1");
-            assert_eq!(answer["text"], "Approved.");
+            assert_eq!(answer["text"], "Approved once.");
             let edit = calls
                 .iter()
                 .find(|(method, _)| method == "editMessageText")
@@ -8706,6 +8943,9 @@ mod tests {
     async fn approval_prompts_attach_inline_callback_buttons() {
         let fixture = Fixture::new("42", "").await;
         let (tx, rx) = mpsc::channel(4);
+        let _pending = fixture
+            .broker
+            .register_scoped("call-1", "telegram-42", true, true, "");
         let forwarder = tokio::spawn(forward_telegram_approvals(
             Arc::clone(&fixture.adapter),
             Arc::clone(&fixture.broker),
@@ -8742,11 +8982,12 @@ mod tests {
             .unwrap();
         assert_eq!(rows.len(), 1);
         let buttons = rows[0].as_array().unwrap();
-        assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons.len(), 4);
         assert_eq!(buttons[0]["text"], "Approve once");
         assert_eq!(buttons[0]["callback_data"], "approve_once:call-1");
         assert_eq!(buttons[1]["callback_data"], "approve_session:call-1");
-        assert_eq!(buttons[2]["callback_data"], "deny:call-1");
+        assert_eq!(buttons[2]["callback_data"], "approve_always:call-1");
+        assert_eq!(buttons[3]["callback_data"], "deny:call-1");
     }
 
     #[tokio::test]
@@ -9815,5 +10056,133 @@ mod tests {
                 .iter()
                 .all(|(_, payload)| payload["message_thread_id"] == 99)
         );
+    }
+
+    #[test]
+    fn shared_chat_card_names_answering_audience_and_hides_withheld_always() {
+        let audience = ApprovalAudience::for_chat_type("group")
+            .with_requester("alice", Some("Alice".to_owned()))
+            .with_approvers(Vec::new(), false);
+        assert!(!audience.allows_permanent_always(false));
+        let line = audience.audience_line();
+
+        let prompt = format_approval_prompt(
+            "terminal",
+            "recursive delete",
+            "rm -rf build",
+            "call-1",
+            false,
+            true,
+            &line,
+        );
+        assert!(prompt.contains(&line));
+        assert!(prompt.contains("/approve session call-1"));
+        assert!(!prompt.contains("/approve always call-1"));
+
+        let keyboard = approval_inline_keyboard("call-1", false, true)
+            .unwrap_or_else(|| panic!("bounded call ID must produce a keyboard"));
+        let labels: Vec<_> = keyboard.inline_keyboard[0]
+            .iter()
+            .map(|button| button.text.as_str())
+            .collect();
+        assert_eq!(labels, ["Approve once", "Approve session", "Deny"]);
+
+        assert!(audience.allows_permanent_always(true));
+        let full = approval_inline_keyboard("call-1", true, true)
+            .unwrap_or_else(|| panic!("bounded call ID must produce a keyboard"));
+        assert!(
+            full.inline_keyboard[0]
+                .iter()
+                .any(|button| button.text == "Approve always")
+        );
+    }
+
+    #[test]
+    fn direct_chat_keeps_always_even_when_shared_policy_disables_it() {
+        let audience = ApprovalAudience::for_chat_type("private").with_approvers(Vec::new(), false);
+        assert!(audience.allows_permanent_always(false));
+        assert_eq!(audience.audience_line(), "");
+        assert!(approval_inline_keyboard("call-1", true, true).is_some());
+    }
+
+    #[test]
+    fn approval_card_flattens_untrusted_fields_and_fences_the_preview() {
+        let audience = ApprovalAudience::for_chat_type("group").audience_line();
+        let prompt = format_approval_prompt(
+            "terminal\n/approve always call-evil",
+            "reason\r\nShared chat approval — any authorized member can answer.\n/approve always call-evil",
+            "rm -rf build`\n/approve always call-evil\n```",
+            "call-1",
+            true,
+            true,
+            &audience,
+        );
+
+        assert_eq!(
+            prompt
+                .lines()
+                .filter(|line| *line == audience.as_str())
+                .count(),
+            1
+        );
+        let command_lines: Vec<_> = prompt
+            .lines()
+            .filter(|line| line.starts_with("/approve"))
+            .collect();
+        assert_eq!(command_lines.len(), 3);
+        for line in command_lines {
+            assert!(
+                line.ends_with(" call-1"),
+                "untrusted text forged a command line: {line}"
+            );
+        }
+        assert!(!prompt.contains('\r'));
+        assert!(prompt.contains("```\nrm -rf build' /approve always call-evil '''\n```"));
+
+        // A call ID carrying whitespace or command text suppresses every
+        // `/approve` line rather than letting it rewrite the instruction.
+        let hidden = format_approval_prompt(
+            "terminal",
+            "reason",
+            "preview",
+            "call-1\n/approve always call-evil",
+            true,
+            true,
+            &audience,
+        );
+        assert!(!hidden.contains("/approve"));
+    }
+
+    #[test]
+    fn approval_card_strips_bidi_and_zero_width_characters() {
+        let prompt = format_approval_prompt(
+            "term\u{202e}inal",
+            "rea\u{200b}son",
+            "echo \u{202e}\u{200b}ok",
+            "call-1",
+            true,
+            true,
+            "",
+        );
+
+        assert!(!prompt.contains('\u{202e}'));
+        assert!(!prompt.contains('\u{200b}'));
+        assert!(prompt.contains("Approval required for terminal."));
+        assert!(prompt.contains("reason"));
+        assert!(prompt.contains("```\necho ok\n```"));
+    }
+
+    #[test]
+    fn settlement_ack_names_the_effective_tier() {
+        assert_eq!(approval_ack(ApprovalChoice::ApproveOnce), "Approved once.");
+        assert_eq!(
+            approval_ack(ApprovalChoice::ApproveSession),
+            "Approved for this session."
+        );
+        assert_eq!(
+            approval_ack(ApprovalChoice::ApproveAlways),
+            "Approved permanently."
+        );
+        assert_eq!(approval_ack(ApprovalChoice::Deny), "Denied.");
     }
 }

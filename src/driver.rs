@@ -825,6 +825,10 @@ mod tests {
             metadata: serde_json::Map::new(),
             reason: "gated".to_owned(),
             risk: RiskLevel::High,
+            request_id: None,
+            allow_always: true,
+            allow_session: true,
+            audience: hermes_core::ApprovalAudience::default(),
         }
     }
 

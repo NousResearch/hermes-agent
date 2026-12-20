@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use hermes_core::{
-    AgentEvent, ApprovalChoice, ApprovalMode, HermesConfig, HermesError, HermesHome, HermesResult,
-    Message, Role, STEER_DISPLAY_KIND, SecretScope, SessionId, SessionMetadata,
-    TerminalBackendKind, TokenUsage, ToolCall, truncate_head_tail,
+    AgentEvent, ApprovalAudience, ApprovalChoice, ApprovalMode, HermesConfig, HermesError,
+    HermesHome, HermesResult, Message, Role, STEER_DISPLAY_KIND, SecretScope, SessionId,
+    SessionMetadata, TerminalBackendKind, TokenUsage, ToolCall, truncate_head_tail,
 };
 use hermes_providers::MAX_PENDING_TOOL_CALLS;
 use hermes_providers::diagnostics::{
@@ -453,6 +453,40 @@ impl<V> BoundedSessionMap<V> {
     }
 }
 
+/// Cheap identity for the profile config file used to detect live edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConfigStamp {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+}
+
+impl ConfigStamp {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+
+        Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            #[cfg(unix)]
+            dev: metadata.dev(),
+            #[cfg(unix)]
+            ino: metadata.ino(),
+            #[cfg(unix)]
+            ctime: metadata.ctime(),
+        }
+    }
+}
+
+/// Serializes read-modify-write cycles that persist permanent approvals.
+static ALWAYS_PERSIST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Mutable state shared by every clone of an [`AIAgent`].
 ///
 /// This type is public only to satisfy the public [`Deref`] implementation;
@@ -484,6 +518,10 @@ pub struct AgentInner {
     session_approvals: Mutex<BoundedSessionMap<ApprovalEngine>>,
     /// Tool names approved for the remainder of each session (bounded, LRU-evicted).
     session_approved_tools: Mutex<BoundedSessionMap<HashSet<String>>>,
+    /// Audience pinned for the next approval in each session (bounded, LRU-evicted).
+    approval_audiences: Mutex<BoundedSessionMap<ApprovalAudience>>,
+    /// Last successfully loaded config stamp for live permanent-approval reloads.
+    permanent_approval_stamp: Mutex<Option<ConfigStamp>>,
     /// Learning-loop cadence tracker.
     curator: Mutex<LearningCurator>,
     /// Ordered tool interceptors run before and after tool execution.
@@ -639,6 +677,10 @@ impl AIAgent {
                 session_approved_tools: Mutex::new(BoundedSessionMap::new(
                     MAX_TRACKED_APPROVAL_SESSIONS,
                 )),
+                approval_audiences: Mutex::new(BoundedSessionMap::new(
+                    MAX_TRACKED_APPROVAL_SESSIONS,
+                )),
+                permanent_approval_stamp: Mutex::new(None),
                 curator: Mutex::new(curator),
                 interceptors,
                 turn_observers: RwLock::new(Vec::new()),
@@ -2422,11 +2464,14 @@ impl AIAgent {
     /// Non-MCP tools are evaluated under [`ToolRegistry::policy_name`] so a
     /// call made as `execute_code` is screened like `code_execution` when
     /// aliased, while directly registered tools keep their own policy name.
+    /// Every check first applies a live config reload so removing an `always`
+    /// entry stops the originating chat on its very next decision.
     fn evaluate_tool_for_session(
         &self,
         session_id: &SessionId,
         call: &ToolCall,
     ) -> ApprovalDecision {
+        self.refresh_permanent_approvals_if_changed();
         let is_mcp_tool = self.is_mcp_tool_name(&call.name);
         let evaluation_name = if is_mcp_tool {
             format!("mcp::{}", call.name)
@@ -2443,6 +2488,127 @@ impl AIAgent {
         drop(engines);
         self.base_approval
             .evaluate_tool(&evaluation_name, &call.arguments)
+    }
+
+    /// Reload persisted permanent approvals when the profile config changed.
+    ///
+    /// The check is one `stat` per approval decision while the file is
+    /// unchanged. A failed read or parse leaves every current grant in place,
+    /// logs a warning, and records no stamp, so the next decision retries and
+    /// recovers as soon as the operator writes valid config. A relabeled file
+    /// whose modification time is unavailable is reloaded on every decision
+    /// rather than silently serving a stale allowlist.
+    fn refresh_permanent_approvals_if_changed(&self) {
+        let path = self.config.home.config_file();
+        let stamp = match std::fs::metadata(&path) {
+            Ok(metadata) => ConfigStamp::from_metadata(&metadata),
+            Err(error) => {
+                tracing::debug!(
+                    %error,
+                    path = %path.display(),
+                    "cannot stat approval config; keeping current permanent approvals"
+                );
+                return;
+            }
+        };
+        if stamp.modified.is_some() {
+            let unchanged = match self.permanent_approval_stamp.lock() {
+                Ok(loaded) => *loaded == Some(stamp),
+                Err(poisoned) => *poisoned.into_inner() == Some(stamp),
+            };
+            if unchanged {
+                return;
+            }
+        }
+        match self
+            .base_approval
+            .reload_persisted_always_from_config(&path)
+        {
+            Ok(()) => {
+                let mut loaded = match self.permanent_approval_stamp.lock() {
+                    Ok(loaded) => loaded,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                *loaded = Some(stamp);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "failed to reload permanent approvals; keeping previous grants and retrying on the next decision"
+                );
+            }
+        }
+    }
+
+    /// Pin the audience for approvals raised by this session's next turn.
+    ///
+    /// Transports call this after admitting a message and before executing the
+    /// turn, so a shared chat never borrows a previous direct-chat audience.
+    pub fn set_approval_audience(&self, session_id: SessionId, audience: ApprovalAudience) {
+        let mut audiences = match self.approval_audiences.lock() {
+            Ok(audiences) => audiences,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        audiences.insert(session_id, audience);
+    }
+
+    /// Drop any pinned audience so later approvals use the default direct scope.
+    pub fn clear_approval_audience(&self, session_id: &SessionId) {
+        let mut audiences = match self.approval_audiences.lock() {
+            Ok(audiences) => audiences,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        audiences.remove(session_id);
+    }
+
+    fn approval_audience_for(&self, session_id: &SessionId) -> ApprovalAudience {
+        let mut audiences = match self.approval_audiences.lock() {
+            Ok(audiences) => audiences,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        audiences.get_mut(session_id).cloned().unwrap_or_default()
+    }
+
+    /// Reload persisted permanent approvals from the live profile config.
+    ///
+    /// A malformed read leaves the current grants untouched and is not cached;
+    /// the next call after the operator repairs the file applies its contents.
+    /// Approval checks perform the same reload automatically when the file's
+    /// stamp changes, so transports rarely need to call this directly.
+    pub fn reload_permanent_approvals(&self) -> HermesResult<()> {
+        let path = self.config.home.config_file();
+        // Stamp before reading: if the file changes mid-reload the next check
+        // sees a different stamp and reloads again instead of missing an edit.
+        let stamp = std::fs::metadata(&path)
+            .ok()
+            .map(|metadata| ConfigStamp::from_metadata(&metadata));
+        self.base_approval
+            .reload_persisted_always_from_config(&path)?;
+        let mut loaded = match self.permanent_approval_stamp.lock() {
+            Ok(loaded) => loaded,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *loaded = stamp;
+        Ok(())
+    }
+
+    /// Revoke a permanent approval immediately across every session and clone.
+    pub fn revoke_permanent_approval(&self, pattern: &str) -> bool {
+        self.base_approval.revoke_always(pattern)
+    }
+
+    /// Sorted permanent approvals currently honoured by the engine.
+    ///
+    /// Durable grants and process-local grants whose write failed are both
+    /// included, so audit output and tests never hide an active grant.
+    #[must_use]
+    pub fn permanent_approval_patterns(&self) -> Vec<String> {
+        let mut patterns = self.base_approval.persisted_always_patterns();
+        patterns.extend(self.base_approval.unsaved_always_patterns());
+        patterns.sort();
+        patterns.dedup();
+        patterns
     }
 
     /// Record a session approval pattern without widening any other session.
@@ -2922,22 +3088,20 @@ impl AIAgent {
                     is_mcp_tool,
                     prepared.as_ref(),
                 );
-                match self.approval_handler.request_approval(request).await {
-                    Ok(ApprovalChoice::ApproveOnce) => {
-                        if let Some(prepared) = prepared.as_ref() {
-                            prepared.grant.issue()?;
-                        }
-                        self.run_registered_tool(
-                            session_id,
-                            call,
-                            delegation_depth,
-                            max_delegation_depth,
-                            cancel,
-                            checkpoint_state,
-                        )
-                        .await
+                let allow_always = request.allow_always;
+                let allow_session = request.allow_session;
+                let choice = match self.approval_handler.request_approval(request).await {
+                    Ok(choice) => choice.settled_for(allow_always, allow_session),
+                    Err(error) => {
+                        return Ok(ToolResult::err(format!(
+                            "Approval handler failed for tool '{}': {error}",
+                            call.name
+                        )));
                     }
-                    Ok(ApprovalChoice::ApproveSession) => {
+                };
+                match choice {
+                    ApprovalChoice::ApproveOnce => {}
+                    ApprovalChoice::ApproveSession => {
                         self.record_session_approval(
                             session_id,
                             policy,
@@ -2945,28 +3109,35 @@ impl AIAgent {
                             is_mcp_tool,
                             prepared.is_some(),
                         );
-                        if let Some(prepared) = prepared.as_ref() {
-                            prepared.grant.issue()?;
-                        }
-                        self.run_registered_tool(
-                            session_id,
-                            call,
-                            delegation_depth,
-                            max_delegation_depth,
-                            cancel,
-                            checkpoint_state,
-                        )
-                        .await
                     }
-                    Ok(ApprovalChoice::Deny) => Ok(ToolResult::err(format!(
-                        "Tool '{}' denied by operator at {risk:?} risk: {reason}",
-                        call.name
-                    ))),
-                    Err(error) => Ok(ToolResult::err(format!(
-                        "Approval handler failed for tool '{}': {error}",
-                        call.name
-                    ))),
+                    ApprovalChoice::ApproveAlways => {
+                        self.record_always_approval(
+                            session_id,
+                            policy,
+                            call,
+                            is_mcp_tool,
+                            prepared.is_some(),
+                        );
+                    }
+                    ApprovalChoice::Deny => {
+                        return Ok(ToolResult::err(format!(
+                            "Tool '{}' denied by operator at {risk:?} risk: {reason}",
+                            call.name
+                        )));
+                    }
                 }
+                if let Some(prepared) = prepared.as_ref() {
+                    prepared.grant.issue()?;
+                }
+                self.run_registered_tool(
+                    session_id,
+                    call,
+                    delegation_depth,
+                    max_delegation_depth,
+                    cancel,
+                    checkpoint_state,
+                )
+                .await
             }
         }
     }
@@ -2987,6 +3158,15 @@ impl AIAgent {
         let summary_fields = prepared.map_or_else(serde_json::Map::new, |prepared| {
             prepared.summary_fields.clone()
         });
+        let audience = self.approval_audience_for(session_id);
+        let (allow_always, allow_session) = approval_grant_tiers(
+            call,
+            policy,
+            is_mcp_tool,
+            prepared.is_some(),
+            &audience,
+            self.config.config.approval.shared_chat_always,
+        );
         let request = ApprovalRequest::new(
             session_id.clone(),
             policy.to_owned(),
@@ -2994,7 +3174,9 @@ impl AIAgent {
             reason.to_owned(),
             risk,
         )
-        .with_metadata(summary_fields.clone());
+        .with_metadata(summary_fields.clone())
+        .with_request_id(call.id.clone())
+        .with_approval_policy(allow_always, allow_session, audience);
         let preview_value = if summary_fields.is_empty() {
             call.arguments.clone()
         } else {
@@ -3032,22 +3214,16 @@ impl AIAgent {
         is_mcp_tool: bool,
         has_prepared: bool,
     ) {
-        let downgrade_to_oneshot = has_prepared
-            || is_mcp_tool
-            || is_browser_evaluate_call(call)
-            || is_browser_exec_call(&call.name)
-            || is_commandless_terminal_call(call)
-            || matches!(
-                policy,
-                "code_execution"
-                    | "cronjob"
-                    | "memory"
-                    | "skills"
-                    | "delegate_task"
-                    | "process_manage"
-                    | TOOL_CALL_NAME
-            );
-        if downgrade_to_oneshot {
+        let audience = self.approval_audience_for(session_id);
+        let (_, allow_session) = approval_grant_tiers(
+            call,
+            policy,
+            is_mcp_tool,
+            has_prepared,
+            &audience,
+            self.config.config.approval.shared_chat_always,
+        );
+        if !allow_session {
             tracing::info!(
                 tool = %call.name,
                 "downgraded session approval to one-shot; per-call approval is enforced"
@@ -3058,8 +3234,97 @@ impl AIAgent {
             {
                 tracing::warn!(%error, "failed to persist per-session approval pattern");
             }
-        } else if !tool_name_requires_per_call_approval(&call.name) {
+        } else {
             self.approve_tool_for_session(session_id, &call.name);
+        }
+    }
+
+    fn record_always_approval(
+        &self,
+        session_id: &SessionId,
+        policy: &str,
+        call: &ToolCall,
+        is_mcp_tool: bool,
+        has_prepared: bool,
+    ) {
+        let audience = self.approval_audience_for(session_id);
+        let (allow_always, allow_session) = approval_grant_tiers(
+            call,
+            policy,
+            is_mcp_tool,
+            has_prepared,
+            &audience,
+            self.config.config.approval.shared_chat_always,
+        );
+        if !allow_always {
+            if allow_session {
+                self.record_session_approval(session_id, policy, call, is_mcp_tool, has_prepared);
+            } else {
+                tracing::info!(
+                    tool = %call.name,
+                    "downgraded permanent approval to one-shot; per-call approval is enforced"
+                );
+            }
+            return;
+        }
+        let Some(pattern) = approval_pattern_for_call(call) else {
+            return;
+        };
+        let persisted = self.persist_always_pattern(&pattern);
+        let granted = if persisted {
+            self.base_approval.grant_persisted_always(pattern)
+        } else {
+            self.base_approval.grant_unsaved_always(pattern)
+        };
+        if let Err(error) = granted {
+            tracing::warn!(%error, "failed to retain permanent approval pattern");
+        }
+    }
+
+    /// Persist one permanent approval pattern into the profile config.
+    ///
+    /// The pattern is compiled before any file write, and the whole
+    /// load-mutate-save cycle is serialized so two concurrent `Always` answers
+    /// cannot drop each other's pattern. `false` means the caller must keep the
+    /// grant in memory; it is never a permission to write an invalid regex.
+    fn persist_always_pattern(&self, pattern: &str) -> bool {
+        if let Err(error) = hermes_security::validate_pattern(pattern) {
+            tracing::warn!(
+                %error,
+                "refusing to persist an invalid permanent approval pattern"
+            );
+            return false;
+        }
+        let path = self.config.home.config_file();
+        let _persist_guard = match ALWAYS_PERSIST_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut config = match HermesConfig::load(&path) {
+            Ok(config) => config,
+            Err(error) => {
+                tracing::warn!(%error, "could not read config before saving permanent approval");
+                return false;
+            }
+        };
+        if !config
+            .approval
+            .allow_patterns
+            .iter()
+            .any(|existing| existing == pattern)
+        {
+            config.approval.allow_patterns.push(pattern.to_owned());
+            config.approval.allow_patterns.sort();
+        }
+        match config.save_atomic(&path) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "could not save permanent approval; keeping it for this process"
+                );
+                false
+            }
         }
     }
 
@@ -3409,6 +3674,40 @@ fn is_commandless_terminal_call(call: &ToolCall) -> bool {
             .get("command")
             .and_then(|value| value.as_str())
             .is_none_or(|command| command.trim().is_empty())
+}
+
+fn approval_grant_tiers(
+    call: &ToolCall,
+    policy: &str,
+    is_mcp_tool: bool,
+    has_prepared: bool,
+    audience: &ApprovalAudience,
+    shared_chat_always: bool,
+) -> (bool, bool) {
+    let downgrade_to_oneshot = has_prepared
+        || is_mcp_tool
+        || is_browser_evaluate_call(call)
+        || is_browser_exec_call(&call.name)
+        || is_commandless_terminal_call(call)
+        || matches!(
+            policy,
+            "code_execution"
+                | "cronjob"
+                | "memory"
+                | "skills"
+                | "delegate_task"
+                | "process_manage"
+                | TOOL_CALL_NAME
+        );
+    if downgrade_to_oneshot {
+        (false, false)
+    } else if call.name == "terminal" {
+        (audience.allows_permanent_always(shared_chat_always), true)
+    } else if !tool_name_requires_per_call_approval(&call.name) {
+        (false, true)
+    } else {
+        (false, false)
+    }
 }
 
 /// Build a session approval regex for a `terminal` command call, returning `None`
@@ -4627,6 +4926,181 @@ mod tests {
         )
         .unwrap();
         (agent, dir)
+    }
+
+    fn live_approval_agent(
+        allow_patterns: Vec<String>,
+    ) -> (AIAgent, tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "live-reload").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        config.approval.allow_patterns = allow_patterns;
+        let path = home.config_file();
+        config.save_atomic(&path).unwrap();
+        let agent = AIAgent::new_scripted(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Vec::new(),
+        )
+        .unwrap();
+        (agent, dir, path)
+    }
+
+    fn terminal_call(id: &str, command: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_owned(),
+            name: "terminal".to_owned(),
+            arguments: serde_json::json!({ "command": command }),
+        }
+    }
+
+    #[test]
+    fn approval_requests_offer_only_enforceable_grant_tiers() {
+        let (agent, _dir) =
+            agent_with_tools(HermesConfig::default(), ToolRegistry::new(), Vec::new());
+        let session = SessionId("approval-grant-tiers".to_owned());
+        let call = |name: &str| ToolCall {
+            id: "call".to_owned(),
+            name: name.to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        let tiers = |call: &ToolCall, policy: &str, is_mcp_tool: bool| {
+            let request = agent.emit_approval_request(
+                &session,
+                policy,
+                call,
+                "test",
+                super::RiskLevel::Medium,
+                is_mcp_tool,
+                None,
+            );
+            (request.allow_always, request.allow_session)
+        };
+
+        assert_eq!(tiers(&call("cronjob"), "cronjob", false), (false, false));
+        assert_eq!(
+            tiers(&call("remote_read"), "remote_read", true),
+            (false, false)
+        );
+        assert_eq!(
+            tiers(&call("write_file"), "write_file", false),
+            (false, true)
+        );
+        assert_eq!(
+            tiers(&terminal_call("call-terminal", "ls"), "terminal", false),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn removing_a_persisted_always_entry_revokes_it_on_the_next_evaluation() {
+        let (agent, _dir, path) = live_approval_agent(vec!["^cargo install ripgrep$".to_owned()]);
+        let session = SessionId("live-reload-session".to_owned());
+        let call = terminal_call("call-live-reload", "cargo install ripgrep");
+
+        assert_eq!(
+            agent.evaluate_tool_for_session(&session, &call),
+            ApprovalDecision::Allow
+        );
+        assert_eq!(
+            agent.permanent_approval_patterns(),
+            vec!["^cargo install ripgrep$".to_owned()]
+        );
+
+        // The operator removes the entry from config.yaml without restarting.
+        let mut config = HermesConfig::load(&path).unwrap();
+        config.approval.allow_patterns.clear();
+        config.save_atomic(&path).unwrap();
+
+        let decision = agent.evaluate_tool_for_session(&session, &call);
+        assert!(
+            matches!(decision, ApprovalDecision::RequireApproval { .. }),
+            "removed always grant still allowed the call: {decision:?}"
+        );
+        assert_eq!(agent.permanent_approval_patterns(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn malformed_live_config_keeps_the_previous_grants_and_recovers() {
+        let (agent, _dir, path) = live_approval_agent(vec!["^cargo install ripgrep$".to_owned()]);
+        let session = SessionId("live-reload-malformed".to_owned());
+        let call = terminal_call("call-malformed", "cargo install ripgrep");
+
+        assert_eq!(
+            agent.evaluate_tool_for_session(&session, &call),
+            ApprovalDecision::Allow
+        );
+
+        std::fs::write(&path, "approval: [unterminated\\n").unwrap();
+        // A transient parse failure must never clear the active grant ...
+        assert_eq!(
+            agent.evaluate_tool_for_session(&session, &call),
+            ApprovalDecision::Allow
+        );
+        assert_eq!(
+            agent.permanent_approval_patterns(),
+            vec!["^cargo install ripgrep$".to_owned()]
+        );
+
+        // ... and a later valid file is applied without a restart.
+        let mut config = HermesConfig::load(&path).unwrap_or_default();
+        config.approval.allow_patterns.clear();
+        config.save_atomic(&path).unwrap();
+        assert!(matches!(
+            agent.evaluate_tool_for_session(&session, &call),
+            ApprovalDecision::RequireApproval { .. }
+        ));
+    }
+
+    #[test]
+    fn permanent_approval_patterns_include_process_local_grants() {
+        let (agent, _dir) =
+            agent_with_tools(HermesConfig::default(), ToolRegistry::new(), Vec::new());
+        agent
+            .base_approval
+            .grant_unsaved_always("^mkdir artifacts$")
+            .unwrap();
+        assert_eq!(
+            agent.permanent_approval_patterns(),
+            vec!["^mkdir artifacts$".to_owned()]
+        );
+    }
+
+    #[test]
+    fn invalid_permanent_pattern_is_rejected_before_any_write() {
+        let (agent, _dir, path) = live_approval_agent(Vec::new());
+
+        assert!(!agent.persist_always_pattern("("));
+        let config = HermesConfig::load(&path).unwrap();
+        assert_eq!(config.approval.allow_patterns, Vec::<String>::new());
+        assert_eq!(agent.permanent_approval_patterns(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn concurrent_permanent_grants_are_all_persisted() {
+        let (agent, _dir, path) = live_approval_agent(Vec::new());
+
+        std::thread::scope(|scope| {
+            let first = agent.clone();
+            let second = agent.clone();
+            scope.spawn(move || assert!(first.persist_always_pattern("^mkdir one$")));
+            scope.spawn(move || assert!(second.persist_always_pattern("^mkdir two$")));
+        });
+
+        let config = HermesConfig::load(&path).unwrap();
+        assert_eq!(
+            config.approval.allow_patterns,
+            vec!["^mkdir one$".to_owned(), "^mkdir two$".to_owned()]
+        );
     }
 
     fn structured_schema() -> serde_json::Value {

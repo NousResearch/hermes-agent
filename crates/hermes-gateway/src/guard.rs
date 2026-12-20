@@ -121,7 +121,8 @@ pub const MAX_APPROVAL_CALLBACK_DATA_BYTES: usize = 64;
 /// Parse bounded inline-keyboard approval data into an [`ApprovalChoice`].
 ///
 /// Accepted forms are exactly `approve_once:<request_id>`,
-/// `approve_session:<request_id>`, and `deny:<request_id>`.  The request
+/// `approve_session:<request_id>`, `approve_always:<request_id>`, and
+/// `deny:<request_id>`.  The request
 /// identifier must be non-empty ASCII alphanumeric, `-`, or `_`, and at most
 /// [`MAX_APPROVAL_CALLBACK_REQUEST_BYTES`] bytes.  The complete callback value
 /// must be at most [`MAX_APPROVAL_CALLBACK_DATA_BYTES`] bytes.  Anything else
@@ -142,6 +143,7 @@ pub fn parse_approval_callback_data(data: &str) -> Option<(ApprovalChoice, &str)
     let choice = match action {
         "approve_once" => ApprovalChoice::ApproveOnce,
         "approve_session" => ApprovalChoice::ApproveSession,
+        "approve_always" => ApprovalChoice::ApproveAlways,
         "deny" => ApprovalChoice::Deny,
         _ => return None,
     };
@@ -785,6 +787,10 @@ mod tests {
         assert_eq!(
             parse_approval_callback_data("approve_session:session_2"),
             Some((ApprovalChoice::ApproveSession, "session_2"))
+        );
+        assert_eq!(
+            parse_approval_callback_data("approve_always:session_2"),
+            Some((ApprovalChoice::ApproveAlways, "session_2"))
         );
         assert_eq!(
             parse_approval_callback_data("deny:call_3"),

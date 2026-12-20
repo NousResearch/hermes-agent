@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use hermes_core::{ApprovalChoice, HermesResult, SessionId, ToolCall};
+use hermes_core::{ApprovalAudience, ApprovalChoice, HermesResult, SessionId, ToolCall};
 use hermes_security::RiskLevel;
 use hermes_tools::trait_def::ToolResult;
 use serde_json::Value;
@@ -22,6 +22,14 @@ pub struct ApprovalRequest {
     pub reason: String,
     /// Classified risk tier for the invocation.
     pub risk: RiskLevel,
+    /// Opaque request identifier matching the live tool call, when known.
+    pub request_id: Option<String>,
+    /// Whether a permanent `Always` grant may be offered.
+    pub allow_always: bool,
+    /// Whether a session grant may be offered.
+    pub allow_session: bool,
+    /// Who may answer this approval and which chat raised it.
+    pub audience: ApprovalAudience,
 }
 
 impl ApprovalRequest {
@@ -40,6 +48,10 @@ impl ApprovalRequest {
             metadata: serde_json::Map::new(),
             reason,
             risk,
+            request_id: None,
+            allow_always: true,
+            allow_session: true,
+            audience: ApprovalAudience::default(),
         }
     }
 
@@ -48,6 +60,33 @@ impl ApprovalRequest {
     pub fn with_metadata(mut self, metadata: serde_json::Map<String, Value>) -> Self {
         self.metadata = metadata;
         self
+    }
+
+    /// Pin the request identifier used by approval buttons and `/approve` batches.
+    #[must_use]
+    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = Some(request_id.into());
+        self
+    }
+
+    /// Pin the choices this request may grant and the audience allowed to answer.
+    #[must_use]
+    pub fn with_approval_policy(
+        mut self,
+        allow_always: bool,
+        allow_session: bool,
+        audience: ApprovalAudience,
+    ) -> Self {
+        self.allow_always = allow_always;
+        self.allow_session = allow_session;
+        self.audience = audience;
+        self
+    }
+
+    /// The audience line to render on a card, empty for the default audience.
+    #[must_use]
+    pub fn audience_line(&self) -> String {
+        self.audience.audience_line()
     }
 }
 

@@ -93,7 +93,12 @@ function sanitizePersistedAvatarConfig(value: unknown): Omit<PortalAgentAvatarCo
   const raw = value as Record<string, unknown>
   const out: Omit<PortalAgentAvatarConfig, 'image'> = {}
 
-  if (typeof raw.index === 'number' && Number.isInteger(raw.index) && raw.index >= 0 && raw.index < PORTAL_AVATAR_COUNT) {
+  if (
+    typeof raw.index === 'number' &&
+    Number.isInteger(raw.index) &&
+    raw.index >= 0 &&
+    raw.index < PORTAL_AVATAR_COUNT
+  ) {
     out.index = raw.index
   }
 
@@ -227,11 +232,7 @@ export function setPortalAgentAvatar(
   $portalAgentAvatars.set({ ...current, [key]: sanitized })
 }
 
-export function rekeyPortalAgentAvatar(
-  fromProfile: string,
-  toProfile?: string,
-  connectionId?: null | string
-): void {
+export function rekeyPortalAgentAvatar(fromProfile: string, toProfile?: string, connectionId?: null | string): void {
   const fromKey = portalAgentAvatarKey(fromProfile, connectionId)
   const current = $portalAgentAvatars.get()
   const photos = $portalAgentPhotos.get()
@@ -303,15 +304,14 @@ export function resolvePortalAgentAvatar(
   const isRemote = portalAgentAvatarKey(key, connectionId) !== key
   const stored = storedAvatarFor(storedAvatars, key, connectionId)
   const parsedShape = parseOrbShape(overrides?.shape)
-  const index = clampAvatarIndex(
-    overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key)
-  )
+  const index = clampAvatarIndex(overrides?.index ?? parsedShape?.index ?? stored?.index ?? defaultAvatarIndexFor(key))
   const inverted = overrides?.inverted ?? parsedShape?.inverted ?? stored?.inverted ?? false
   const image = overrides && 'image' in overrides ? (overrides.image ?? null) : (stored?.image ?? null)
   const resolvedColor =
     overrides?.color !== undefined && overrides.color !== null
       ? overrides.color
-      : (stored?.color ?? (isRemote ? resolveProfileColor(key, {}) : (profileColors[key] ?? resolveProfileColor(key, profileColors))))
+      : (stored?.color ??
+        (isRemote ? resolveProfileColor(key, {}) : (profileColors[key] ?? resolveProfileColor(key, profileColors))))
   const mask = portalAgentSwatch(resolvedColor)
 
   return { image, index, inverted, mask }

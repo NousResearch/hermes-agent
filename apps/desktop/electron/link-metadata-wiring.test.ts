@@ -144,7 +144,14 @@ describe('link-metadata wiring', () => {
     expect(await fetchLinkTitle('http://perm.wiring.test/')).toBe('')
     expect(h.loaded).toContain('http://perm.wiring.test/')
 
-    for (const permission of ['notifications', 'clipboard-read', 'media', 'geolocation', 'openExternal', 'fullscreen']) {
+    for (const permission of [
+      'notifications',
+      'clipboard-read',
+      'media',
+      'geolocation',
+      'openExternal',
+      'fullscreen'
+    ]) {
       const callback = vi.fn()
       h.permissionRequest!({}, permission, callback, {})
       expect(callback).toHaveBeenCalledWith(false)

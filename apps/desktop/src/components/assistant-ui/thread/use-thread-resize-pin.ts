@@ -85,7 +85,10 @@ function isEditing(scroller: Element): boolean {
  * where the browser scrolls the scroller last clicked), or Enter/Space with
  * focus inside the timeline.
  */
-export function readerScrollKey(event: Pick<KeyboardEvent, 'key' | 'target'>, scroller: Element): ReaderDirection | null {
+export function readerScrollKey(
+  event: Pick<KeyboardEvent, 'key' | 'target'>,
+  scroller: Element
+): ReaderDirection | null {
   const target = event.target as HTMLElement | null
 
   if (!target || target.isContentEditable || target.closest?.('input, textarea, select')) {
@@ -369,7 +372,10 @@ export function useThreadResizePin({
         return
       }
 
-      if (!activePress && Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
+      if (
+        !activePress &&
+        Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX
+      ) {
         markReaderInput(el, event.clientY < pressedAt.y ? 'up' : 'down')
       }
     }
@@ -599,7 +605,11 @@ export function useThreadResizePin({
       // Layout can replace the visible reply without a scroll. Capture before
       // switch cleanup (which may already see the next transcript), but not
       // for bottom follow, composer-only resizes or our own restore writes.
-      if (resolvedTop === top && state.kind === 'offset' && shouldRefreshAnchor(state, settledLive, nextResizeMetrics)) {
+      if (
+        resolvedTop === top &&
+        state.kind === 'offset' &&
+        shouldRefreshAnchor(state, settledLive, nextResizeMetrics)
+      ) {
         state.anchor = captureReadingAnchor(el)
       }
       previousResizeMetrics = nextResizeMetrics

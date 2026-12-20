@@ -490,11 +490,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
               <span>{label}</span>
             </ContextMenuItem>
           ))}
-          <ContextMenuItem
-            disabled={isBusy}
-            onSelect={stop.run}
-            variant={dismissable ? 'default' : 'destructive'}
-          >
+          <ContextMenuItem disabled={isBusy} onSelect={stop.run} variant={dismissable ? 'default' : 'destructive'}>
             <Codicon name={stop.menuIcon} size="0.8rem" />
             <span>{stop.menuLabel}</span>
           </ContextMenuItem>

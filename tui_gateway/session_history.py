@@ -4,6 +4,8 @@ turn tracking and turn-failure detail. Bodies are rebound onto server.py's globa
 from __future__ import annotations
 
 import re
+from pathlib import Path
+from typing import Any
 
 from .method_ctx import bind_module
 from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -69,6 +71,61 @@ def _build_persist_user_message(user_text: str, image_paths: list[str], run_mess
         return persist_text
     image_parts = [p for p in run_message if not (isinstance(p, dict) and p.get("type") == "text")]
     return [{"type": "text", "text": persist_text}, *image_parts]
+
+
+def _persist_turn_message(user_text: str, attachments: list[str], run_message: Any) -> Any:
+    """Persisted user turn: images-only turns keep the ``@image:`` form; a turn with audio or video
+    keeps the model's own message (its hint lines and video group labels are what displays parse;
+    the durable writer drops the audio payload)."""
+    from agent.media_input import split_media_paths
+    images, audio, video = split_media_paths(attachments)
+    if not (audio or video):
+        return _build_persist_user_message(user_text, images, run_message)
+    return run_message
+
+
+_MEDIA_HINT_RE = re.compile(r"\[(Audio|Video) attached at: ([^\n\]|]+?)(?: \| [^\n\]]*)?\]")
+_MEDIA_NOTE_RE = re.compile(r"\[The user attached (an audio file|a video) at: ([^\n\]]+)\]")
+# The messaging/owner text-mode note (gateway/run_inbound.py::_prepend_inbound_media_file_notes).
+_INBOUND_MEDIA_NOTE_RE = re.compile(
+    r"\[The user sent (an audio file|a video) attachment: '[^\n]*?'\. It is saved at: ([^\n]+?)\. "
+    r"Its content is not inlined here\.[^\n]*\]")
+_IMAGE_NOTE_RE = re.compile(r"\[The user attached an image: ([^\n\]]+)\]")
+_MEDIA_CAPTIONS = frozenset({"What's in this attachment?", "What do you see in this image?"})
+
+
+def _user_media_display_text(content: Any) -> str | None:
+    """Display form of a user turn that carried audio or video: the caption plus one
+    ``[Audio|Video attached at: <path>]`` hint / ``@image:`` line per attachment. The hint keeps the
+    path, so Desktop renders a player after a reload and the TUI labels it ``[audio: name]`` with its
+    own note parser; text-mode path notes become the same hint, and video group labels and media
+    payloads never reach the transcript. None when no clip is attached."""
+    if isinstance(content, list):
+        first = content[0] if content and isinstance(content[0], dict) else {}
+        text = first.get("text") if first.get("type") == "text" else None
+    else:
+        text = content
+    if not isinstance(text, str) or not (_MEDIA_HINT_RE.search(text) or _MEDIA_NOTE_RE.search(text)
+                                         or _INBOUND_MEDIA_NOTE_RE.search(text)):
+        return None
+    from agent.context_references import format_reference_value
+    caption: list[str] = []
+    labels: list[str] = []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if _MEDIA_HINT_RE.fullmatch(stripped):
+            labels.append(stripped)
+        elif m := (_MEDIA_NOTE_RE.fullmatch(stripped) or _INBOUND_MEDIA_NOTE_RE.fullmatch(stripped)):
+            labels.append(f"[{'Audio' if 'audio' in m[1] else 'Video'} attached at: {m[2].strip()}]")
+        elif m := _IMAGE_HINT_RE.fullmatch(stripped):
+            labels.append(f"@image:{format_reference_value(m[1])}")
+        elif _IMAGE_NOTE_RE.fullmatch(stripped) or stripped.startswith("[Examine it with the vision_analyze tool"):
+            continue
+        else:
+            caption.append(line)
+    body = "\n".join(caption).strip()
+    body = "" if body in _MEDIA_CAPTIONS else body
+    return "\n\n".join(x for x in (body, "\n".join(labels)) if x)
 
 
 _HISTORY_TEXT_KINDS = frozenset({"text", "input_text", "output_text"})
@@ -301,6 +358,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
     from session_rules.turns import withheld_prompt_text
+    from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
     messages = []
     tool_call_args = {}
@@ -319,7 +377,9 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         # turn's commentary too: its tool rows still render, labelled from the calls read above).
         if m.get("display_kind") == "hidden":
             continue
-        content_text = _user_image_display_text(m.get("content")) if role == "user" else None
+        content_text = (_user_media_display_text(m.get("content")) if role == "user" else None)
+        if content_text is None and role == "user":
+            content_text = _user_image_display_text(m.get("content"))
         if content_text is None:
             content_text = _coerce_message_text(m.get("content"), image_urls=image_urls)
         if _is_display_hidden_marker(role, content_text):
@@ -346,6 +406,9 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
                                 if m.get(key) is not None},
                              **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
             continue
+        # Verified native images already projected as refs; bound every remaining inline payload
+        # (including captions, withheld prompts and /steer text) before emitting the display row.
+        content_text = bounded_display_text(content_text)
         # Assistant detail sidecars can carry the only visible reply or reasoning after resume/reload.
         has_assistant_detail = role == "assistant" and any(m.get(key) for key in _HISTORY_ASSISTANT_DETAIL_KEYS)
         if not content_text.strip() and not has_assistant_detail:
@@ -370,7 +433,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if display_kind:
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
-            msg["display_metadata"] = m["display_metadata"]
+            msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
         messages.append(msg)
     return project_history_commentary(messages, home=profile_home)
 

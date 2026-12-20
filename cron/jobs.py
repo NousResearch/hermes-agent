@@ -34,7 +34,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
-from cron.jobs_invariants import _validate_job_mode_invariants, validate_schedule_knobs
+from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
@@ -426,7 +426,7 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 
 # Fields that must never change after creation: ``id`` is a path component under OUTPUT_DIR, so an
 # update could leak ``../escape``/absolute/nested values into output writes/deletes.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id"})
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft"})
 
 
 def _job_output_dir(job_id: str) -> Path:
@@ -785,10 +785,11 @@ def _interval_schedule(minutes: int) -> dict[str, Any]:
     return {"kind": "interval", "minutes": minutes, "display": f"every {minutes}m"}
 
 
-def parse_schedule(schedule: str) -> dict[str, Any]:
+def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
     """Parse a schedule string into ``{"kind": "once"|"interval"|"cron", ...}`` with ``run_at`` /
     ``minutes`` / ``expr``. "30m" and "every 30m" are recurring intervals; "every monday 9am" and
-    "0 9 * * *" are cron; an ISO timestamp is once."""
+    "0 9 * * *" are cron; an ISO timestamp is once — offset-less, it is the wall clock of the job's
+    pinned *timezone* (record or zone name, as for ``compute_next_run``), else the profile's."""
     schedule = schedule.strip()
     original = schedule
     schedule_lower = schedule.lower()
@@ -818,15 +819,15 @@ def parse_schedule(schedule: str) -> dict[str, Any]:
     if 'T' in schedule or re.match(r'^\d{4}-\d{2}-\d{2}', schedule):
         try:
             dt = datetime.fromisoformat(schedule)
-            # Naive timestamps become aware in the CONFIGURED Hermes timezone (not server-local):
-            # the due-check compares against hermes_time.now().
+            # Naive timestamps become aware in the job's pinned zone, else the CONFIGURED Hermes
+            # timezone (not server-local): the due-check compares against hermes_time.now().
             # Make naive timestamps timezone-aware at parse time so the stored value doesn't depend on the
             # system timezone matching at check time. UTC) while now() runs in Asia/Kolkata, the stored
             # instant would land hours off from the user's wall-clock intent — far enough that one-shots
             # never become due and recurring jobs fire at the wrong time. Using the configured zone makes
             # "20:07" mean 20:07 on the same clock the scheduler checks against (#51021).
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=_hermes_now().tzinfo)
+                dt = dt.replace(tzinfo=jobs_time.zone_for_job(timezone) or _hermes_now().tzinfo)
             return {
                 "kind": "once",
                 "run_at": dt.isoformat(),
@@ -1634,6 +1635,9 @@ def save_jobs(
 ):
     """Save all jobs under the lock; see ``_save_jobs_unlocked`` for ``removed_ids``/``replace``."""
     with _jobs_lock():
+        if removed_ids:
+            from cron.job_definition import retire_paused_drafts
+            retire_paused_drafts(_peek_jobs_unlocked(), removed_ids)
         _save_jobs_unlocked(jobs, removed_ids=removed_ids, replace=replace)
 
 
@@ -1735,6 +1739,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "interpreter": _normalize_job_optional_text,
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    "jitter_seconds": jobs_time.normalize_jitter_seconds,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1750,6 +1755,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # ``in {None, "", False}`` test — ``0 == False`` would silently clear it.
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    "jitter_seconds": jobs_time.normalize_jitter_seconds,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1806,7 +1812,9 @@ def create_job(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
+    jitter_seconds: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    _paused_draft: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1819,14 +1827,11 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
-    if not isinstance(paused, bool):
-        raise ValueError("paused must be a boolean.")
-    if paused_reason is not None and not isinstance(paused_reason, str):
-        raise ValueError("paused_reason must be a string.")
-    if paused_reason is not None and not paused:
-        raise ValueError("paused_reason requires paused=True.")
-    parsed_schedule = parse_schedule(schedule)
+    (0 = never catch up). jitter_seconds: each cron slot starts a fixed 0..N seconds late
+    (None/0 = on time; one-shots and manual runs are exact). wrap_response: None inherits
+    cron.wrap_response, a bool overrides it."""
+    validate_pause_options(paused, paused_reason)
+    parsed_schedule = parse_schedule(schedule, timezone=jobs_time.normalize_timezone(timezone))
     # Normalize repeat: treat 0 or negative values as None (infinite). String forms
     # ('forever'/'once'/numeric) coerce via normalize_repeat_value — the shared chokepoint with update paths
     # (#66824/#64520/#7142/#71987/#95706).
@@ -1910,7 +1915,8 @@ def create_job(
         ("attach_to_session", normalized_attach), ("reasoning_effort", normalized_reasoning_effort),
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
-        ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("paused_draft", _paused_draft),
     ):
         if value is not None:
             job[key] = value
@@ -2038,7 +2044,8 @@ def _rederive_repeat_for_schedule_change(
         return
     new_schedule = updates["schedule"]
     if isinstance(new_schedule, str):
-        new_schedule = parse_schedule(new_schedule)
+        new_schedule = parse_schedule(
+            new_schedule, timezone=updates.get("timezone", job.get("timezone")))
         updates["schedule"] = new_schedule
     old_kind = (job.get("schedule") or {}).get("kind")
     new_kind = new_schedule.get("kind")
@@ -2060,7 +2067,7 @@ def _apply_schedule_update(updated: dict[str, Any], updates: dict[str, Any], job
     """Parse a string schedule, refresh ``schedule_display`` and (unless paused) ``next_run_at``."""
     updated_schedule = updated["schedule"]
     if isinstance(updated_schedule, str):
-        updated_schedule = parse_schedule(updated_schedule)
+        updated_schedule = parse_schedule(updated_schedule, timezone=updated)
         updated["schedule"] = updated_schedule
     updated["schedule_display"] = updates.get(
         "schedule_display", updated_schedule.get("display", updated.get("schedule_display")))
@@ -2114,6 +2121,8 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
             validate_schedule_knobs(
                 updated.get("schedule") or {}, updated.get("timezone"),
                 updated.get("grace_minutes"))
+            jobs_time.prune_inherited_knobs(updated)
+        if "jitter_seconds" in updates:
             jobs_time.prune_inherited_knobs(updated)
         if "schedule" in updates:
             _apply_schedule_update(updated, updates, job_id)
@@ -2269,7 +2278,7 @@ def rearm_oneshot(job_id: str, run_at: Any) -> Optional[dict[str, Any]]:
         return None
     if isinstance(run_at, datetime):
         run_at = run_at.isoformat()
-    parsed_schedule = parse_schedule(str(run_at))
+    parsed_schedule = parse_schedule(str(run_at), timezone=job_ref)
     if parsed_schedule.get("kind") != "once":
         raise ValueError(_REARM_RECURRING_ERROR)
     next_run_at = compute_next_run(parsed_schedule, timezone=job_ref.get("timezone"))
@@ -2415,12 +2424,12 @@ def _record_run_outcome(
         # (scheduler._failure_streak_nudge).
         job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
         # Sticky last-failure stamp (#118354): the next success resets last_status and
-        # failure_streak, which erases the only job-level trace that a run ever failed —
-        # a monitor sampling jobs.json then sees a permanently green job. last_failure
-        # survives success (latest failure wins); the recency window is the consumer's
-        # call. Delivery failures keep their own sticky last_delivery_error.
+        # failure_streak, erasing the only job-level trace that a run ever failed, so a monitor
+        # sampling jobs.json sees a permanently green job. last_failure survives success (latest
+        # failure wins); the recency window is the consumer's call.
         job["last_failure"] = {"at": now, "detail": jobs_error_text.sanitize_persisted_error(error) or (status or "run failed")}
-    job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
+    if delivery_failed or not (silent or status == "delivery_queued"):  # no send finished yet
+        job["last_delivery_error"] = jobs_error_text.sanitize_persisted_error(delivery_error)
     # Clear both claims: the run is over, so the job is claimable again.
     job["fire_claim"] = None
     job.pop("pending_slot", None)
@@ -2779,17 +2788,14 @@ def claim_job_for_fire(
         # Per-acquisition token: a process may legitimately reclaim its own stale lease, and the
         # previous runner must not heartbeat the new claim merely because hostname + PID match.
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}
-        # Claimed: the occurrence is now owned by a run (its ledger row + fire claim carry it).
-        job.pop("pending_slot", None)
-        if slot := extra_fire.pending_slot(job, now, manual_fire):
-            extra_fire.stamp_claim(job, slot)  # off-schedule: the pending occurrence stays
-        elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
-            nxt = compute_next_run(
-                job["schedule"], now.isoformat(), timezone=job.get("timezone"))
-            if nxt:
-                job["next_run_at"] = nxt
+        undo = extra_fire.claim_slot(job, now, manual_fire, save_manual_undo=manual and return_job)
         save_jobs(jobs)
-        return dict(copy.deepcopy(job), _scheduled_instant=instant) if return_job else True
+        if not return_job:
+            return True
+        claimed = dict(copy.deepcopy(job), _scheduled_instant=instant)
+        if undo is not None:
+            claimed["_unstarted_undo"] = undo
+        return claimed
 
     return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
 
@@ -3205,7 +3211,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     # into both fields, and any rewrite of next_run_at (edit, re-anchor, fire-claim advance) must
     # invalidate the marker. Do not "fix" this with _ensure_aware normalization.
     manual_run = job.get("manual_run_at") == next_run
-    from cron.occurrences import completed_occurrence, scheduled_instant
+    from cron.occurrences import completed_occurrence, scheduled_instant, spread_holds
 
     if not manual_run and completed_occurrence(job, next_run):
         new_next = d.recompute_next() if recurring else None
@@ -3218,7 +3224,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     if kind == "cron" and not manual_run and zone is None and _repair_timezone_shifted_cron(d):
         return False
     d.next_run_dt = _rearm_stale_error_recurring(d)
-    if _instant_after(d.next_run_dt, now):
+    if _instant_after(d.next_run_dt, now) or spread_holds(job, d.next_run_dt, now):
         return False
 
     # Only the dispatch snapshot carries this field; never infer it from a later stamp.
@@ -3227,6 +3233,8 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     if not manual_run and kind == "cron" and _reanchor_stale_cron(d):
         return False
     grace = _compute_grace_seconds(d.schedule, job.get("grace_minutes"))
+    if spread_s := int(job.get("_spread_seconds") or 0):
+        grace = max(grace, spread_s + 60)
     from cron.missed_runs import fast_forward_missed_recurring, retire_expired_oneshot
 
     if not manual_run and recurring and fast_forward_missed_recurring(d, grace):
@@ -3254,7 +3262,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
             "scheduled_at": next_run,
             "dispatched_at": now.isoformat(),
             "lateness_seconds": round(lateness, 1),
-            "kind": _classify_dispatch_lateness(lateness, grace),
+            "kind": _classify_dispatch_lateness(lateness - job.get("_spread_seconds", 0), grace),
         }
         job["last_dispatch"] = dispatch_stamp
         # The tick advances next_run_at past this occurrence before any fire claim exists; the

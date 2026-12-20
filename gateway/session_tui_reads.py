@@ -11,11 +11,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
+import json
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from gateway.session_persistence import authority_persistence
 from persistence.conversation.messages import ConversationRequest
+from persistence.gateway.routing import gateway_runtime
+
+if TYPE_CHECKING:
+    from agent.codex_responses_adapter import NativeReplayRoute
 
 # The TUI surfaces whose /status and /context read as main's TUI sidecar did.
 _TUI_SOURCES = frozenset({'tui'})
@@ -53,7 +61,7 @@ def _model_history(store, tip) -> list:
 def _status(authority, ref, live, policy, agent, arg) -> str:
     """``tui_gateway/methods_session.py`` ``session.status`` on main, for the owner's session."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
+    from hermes_cli.status_report import build_status_fields, status_lines, status_sections
     from tui_gateway import server
     stored = _stored_id(authority, ref)
     row = {}
@@ -73,11 +81,11 @@ def _status(authority, ref, live, policy, agent, arg) -> str:
                 getattr(agent, 'base_url', None) or policy.base_url, fields['model'])
     project = server._project_info_for_cwd(policy.cwd)
     with _profile_runtime_scope(Path(authority.profile_id)):  # /egress's section reads the owner's profile
-        egress = egress_status_lines()
+        sections = status_sections(fields["provider"])
     return '\n'.join([
         'Hermes TUI Status', '', *status_lines(fields, 'session_id', 'path'),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running'), *egress])
+        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running'), *sections])
 
 
 def _context(authority, ref, live, policy, agent, arg) -> str:
@@ -94,8 +102,9 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     if agent is not None:
         with contextlib.suppress(Exception):
             from agent.context_breakdown import (
-                compute_context_details, compute_session_context_breakdown, render_context_breakdown_lines)
-            payload = compute_session_context_breakdown(agent, _model_history(authority_persistence(authority), stored))
+                compute_context_details, live_context_breakdown, render_context_breakdown_lines)
+            payload = live_context_breakdown(agent, _model_history(authority_persistence(authority), stored),
+                                             replay=_resident_replay(authority, live, agent))
             details = None
             if arg.strip().lower() in {'all', 'full', 'details'}:
                 with contextlib.suppress(Exception):
@@ -112,7 +121,8 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     if breakdown:
         return '\n'.join([*lines, '', *breakdown])
     compressor = getattr(agent, 'context_compressor', None) if agent is not None else None
-    used, maximum = (int(getattr(compressor, name, 0) or 0) for name in ('last_prompt_tokens', 'context_length'))
+    from agent.context_breakdown import display_prompt_tokens
+    used, maximum = display_prompt_tokens(compressor), int(getattr(compressor, 'context_length', 0) or 0)
     if used and maximum:
         lines.append(f'Context usage: {used:,} / {maximum:,} tokens ({used / maximum * 100:.1f}%)')
     elif used:
@@ -159,7 +169,7 @@ async def context_breakdown(connection, ref, params) -> dict:
     from gateway.session_commands import _session_workspace
 
     def build():
-        from agent.context_breakdown import compute_session_context_breakdown
+        from agent.context_breakdown import live_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         store = authority_persistence(authority)
         with owner_scope(authority), _session_workspace(authority.runner, live.source):
@@ -167,44 +177,43 @@ async def context_breakdown(connection, ref, params) -> dict:
             # Agentless, the categories come from the frozen prompt and tools pin, which a compute worker
             # can rewrite (session.prompt / session.tools) without moving the transcript.
             row = None if agent is not None else store.sessions.get(tip)
+            window, replay = (_idle_context(authority, live, row) if agent is None
+                              else (0, _resident_replay(authority, live, agent)))
             # A revision probe is two indexed reads; the rebuild walks the whole transcript and the
             # system prompt. Reuse the payload while neither the transcript nor the agent moved.
-            key = (id(agent), _agent_context_marks(agent), store.messages.conversation_revision(tip),
+            key = (id(agent), replay, _agent_context_marks(agent), store.messages.conversation_revision(tip),
                    *((row.system_prompt, row.tool_pin, row.prompt_cache_clock, row.model, row.model_config)
                      if row is not None else (None,) * 5))
             cached = live.context_breakdown
             if cached is not None and cached[0] == key:
-                return dict(cached[1])
-            conversation = _model_history(store, tip)
-            if agent is None:
-                payload = _stored_breakdown(row, conversation, usage, tip=tip, store=store)
+                payload = cached[1]
             else:
-                payload = compute_session_context_breakdown(agent, conversation)
-                payload['context_files'] = context_file_sources_for_agent(agent)
-            live.context_breakdown = (key, payload)
-            return dict(payload)
+                conversation = _model_history(store, tip)
+                if agent is None:
+                    payload = _stored_breakdown(row, conversation, usage, tip=tip, store=store, replay=replay)
+                else:
+                    payload = live_context_breakdown(agent, conversation, replay=replay)
+                    payload['context_files'] = context_file_sources_for_agent(agent)
+                live.context_breakdown = (key, payload)
+            # A window edit alone doesn't change the categories. Apply it even on a cache hit.
+            return {**payload, **_idle_gauge(payload, window)} if agent is None else dict(payload)
 
-    def gauge(payload):
-        # Outside the cache: the window follows the profile's config, which no cache key covers.
-        with owner_scope(authority):
-            row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
-            return {**payload, **_idle_gauge(payload, _idle_window(authority, live, row))}
-    payload = await asyncio.to_thread(build)
-    return await asyncio.to_thread(gauge, payload) if agent is None else payload
+    return await asyncio.to_thread(build)
 
 
-def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
+def _stored_breakdown(row, conversation, usage, *, tip, store, replay: NativeReplayRoute | None) -> dict:
     """``stored_context_breakdown`` over the session row's frozen system prompt and tools[] pin (*row*, a
     ``SessionRecord`` or None), beside its stored usage and saved prompt-cache clock. Tools are measured as
     the next agent restores them (``pinned_tool_defs``); a pin hash whose row was swept reads as no pin."""
     from agent.context_breakdown import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
     from agent.tool_snapshot import pinned_tool_defs
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, anchored_reading
+    from agent.usage_anchor import anchored_reading
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):
-        breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation)
+        breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation, replay=replay)
     # The last provider reading while it still prices this transcript (what a resident agent would show).
     used, source = anchored_reading(conversation, (row.model_config if row is not None else {}).get(
         USAGE_ANCHOR_MODEL_CONFIG_KEY)) or (int(usage.get('context_used') or 0), usage.get('context_source'))
@@ -233,27 +242,84 @@ def _idle_gauge(payload: dict, window: int) -> dict:
             'context_source': payload['context_source'] if measured else 'local_estimate'}
 
 
-def _idle_window(authority, live, row) -> int:
-    """The window the session's next turn would get (:func:`_idle_lookup`), from its policy read as the
-    turn reads it (a hosted room member reads its owning profile only in turn scope)."""
+def _idle_context(authority, live, row) -> tuple[int, NativeReplayRoute | None]:
+    """Resolve window and checkpoint eligibility from the same owner-scoped route as the next turn."""
     from gateway.session_policy import policy_for_source, profile_read_scope
     try:
         policy = policy_for_source(authority.runner, live.source)
         if policy is None:
-            return 0
+            return 0, None
         with profile_read_scope(policy, authority, for_turn=True):
             config, model = policy.effective(authority, secrets=False)
-        return _idle_lookup(config, model, row)
-    except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
-        return 0
+            launch_url = json.loads(policy.request_json).get('base_url')
+            window = _idle_lookup(config, model, row, launch_url=launch_url)
+            return window, _idle_replay(authority, policy, config, model, row, launch_url)
+    except Exception:  # health: allow BLE001 -- an unreadable route leaves the breakdown without a gauge
+        return 0, None
 
 
-def _idle_lookup(config: dict, model, row=None) -> int:
+def _resident_replay(authority, live, agent) -> NativeReplayRoute | None:
+    from gateway.session_policy import policy_for_source
+    if getattr(agent, 'api_mode', None) != 'codex_responses':
+        return None
+    policy = policy_for_source(authority.runner, live.source)
+    return _policy_replay(authority, policy, agent)
+
+
+def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeReplayRoute | None:
+    """Only reuse a saved Responses transport while it still describes the session's route."""
+    if row is None or not model:
+        return None
+    runtime = gateway_runtime(row.model_config)
+    if runtime.api_mode != 'codex_responses':
+        return None
+    provider, url = _idle_route(config, model, row)
+    block = config.get('model') if isinstance(config.get('model'), dict) else {}
+    if runtime.provider != provider or (runtime.base_url or '').rstrip('/') != url.rstrip('/'):
+        return None
+    mode = block.get('api_mode') or runtime.api_mode
+    if provider == 'openai-codex':
+        from hermes_cli.runtime_provider import _pool_entry_mode_and_url
+        _, configured = _pool_entry_mode_and_url(provider, None, block, model, '')
+    else:
+        from hermes_cli.runtime_provider import _detect_api_mode_for_url
+        from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+        # The named runtime resolves both api_mode and transport on the selected entry,
+        # not on the model block. Changing only the protocol leaves the saved URL intact.
+        entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
+        configured = _configured_url(config, provider, launch_url)
+        if entry:
+            mode = entry.get('api_mode') or _detect_api_mode_for_url(configured) or 'chat_completions'
+    if configured.rstrip('/') != url.rstrip('/') or mode != runtime.api_mode:
+        return None
+    route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
+    return _policy_replay(authority, policy, route, config)
+
+
+def _policy_replay(authority, policy, route, config=None) -> NativeReplayRoute | None:
+    """As on a local turn, refresh compression even when the session froze the model."""
+    from agent.context_breakdown import breakdown_replay_route
+    from agent.native_compaction import apply_live_compaction_settings
+    from gateway.session_policy import profile_config
+    if policy is not None and policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
+        config = policy.read_profile(authority) if policy.follows_profile else profile_config(authority)
+    if config is None:
+        return breakdown_replay_route(route)
+    compression = config.get('compression', {})
+    if not isinstance(compression, dict):
+        return None
+    route = copy.copy(route)
+    apply_live_compaction_settings(route, compression)
+    return breakdown_replay_route(route)
+
+
+def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
     """The turn's own resolver for the session's *config* and *model*, on the endpoint its last call ran
     on (*row*'s persisted route, while its model and provider still hold), with the network, credentials
     and cache writes off and *config* (not the ambient profile's) read for overrides. The status bar reads
     this on every open, so it never asks a provider (Bedrock's probe is a model call) and never refreshes
-    a credential. 0 (the token total) where that answer is the resolver's guess."""
+    a credential. 0 (the token total) where that answer is the resolver's guess. *launch_url* is the
+    session's creation-request ``base_url``, which the turn still calls while ``model.base_url`` names it."""
     from agent.context_default_record import last_defaulted_context_length
     from agent.model_metadata import get_model_context_length
     from agent.model_metadata_http import offline
@@ -269,14 +335,49 @@ def _idle_lookup(config: dict, model, row=None) -> int:
         window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
                                           config_context_length=pinned)
         guessed = last_defaulted_context_length() is not None
-    return 0 if guessed else int(window or 0)
+    return _saved_window(row, model, _configured_url(config, provider, launch_url)) if guessed else int(window or 0)
+
+
+def _saved_window(row, model: str, configured_url: str) -> int:
+    """The window the session's agent last resolved for this model on this endpoint (saved beside its last
+    provider reading), else 0: what a turn got where offline the resolver could only guess (a custom
+    endpoint's own ``/models`` decides its window). The saved endpoint must match *configured_url* (the
+    route config names now, not the saved one :func:`_idle_route` reuses), so a ``base_url`` edit never
+    inherits the previous server's window; an unknown current endpoint keeps no saved window."""
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
+    window = ran.get('context_length')
+    saved_url = str(ran.get('base_url') or '').rstrip('/')
+    same = ran.get('model') == model and bool(configured_url) and saved_url == configured_url.rstrip('/')
+    return window if same and type(window) is int and window > 0 else 0
+
+
+def _configured_url(config: dict, provider: str, launch_url=None) -> str:
+    """The endpoint *config* names for the next turn, or '' where an environment base-URL override (which
+    the runtime resolver ranks above config) makes it uncertain. As the turn's resolver (``route_runtime``)
+    ranks them: the creation request's *launch_url* while ``model.base_url`` still names it, then a named
+    custom provider's entry URL, then ``model.base_url``."""
+    from agent.secret_scope import get_secret_str
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.route_identity import normalize_route_base_url
+    model_cfg = config.get('model')
+    configured = model_cfg.get('base_url') if isinstance(model_cfg, dict) else ''
+    if launch_url and normalize_route_base_url(launch_url) == normalize_route_base_url(configured):
+        return str(launch_url).rstrip('/')
+    if named := _named_entry_url(provider, config):
+        return named
+    env_vars = ['CUSTOM_BASE_URL', 'OPENROUTER_BASE_URL', 'OPENAI_BASE_URL',
+                getattr(PROVIDER_REGISTRY.get(provider.strip().lower()), 'base_url_env_var', '')]
+    if any(name and get_secret_str(name, '').strip() for name in env_vars):
+        return ''
+    return str(configured or '') or _provider_url(provider, config)
 
 
 def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
     """``(provider, base_url)`` the next turn calls: the endpoint the session's last API call ran on (the
     runtime resolver chose it, mirrors and env included) while the session's model and provider are still
     the ones it ran, else the route *config* names (a switch not sent on yet)."""
-    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
     provider = str(model_cfg.get('provider') or '')
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
@@ -293,17 +394,22 @@ def _provider_url(provider: str, config: dict) -> str:
     session switched to a named endpoint persists only the provider name. OpenRouter is the one built-in
     the registry leaves out."""
     from hermes_cli.auth import PROVIDER_REGISTRY
-    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
     from hermes_constants import OPENROUTER_BASE_URL
     if not provider:
         return ''
-    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
-    if entry:
-        return str(_entry_url(entry) or '').rstrip('/')
+    if named := _named_entry_url(provider, config):
+        return named
     name = provider.strip().lower()
     if name == 'openrouter':
         return OPENROUTER_BASE_URL
     return str(getattr(PROVIDER_REGISTRY.get(name), 'inference_base_url', '') or '').rstrip('/')
+
+
+def _named_entry_url(provider: str, config: dict) -> str:
+    """The URL of the ``providers:`` / ``custom_providers:`` entry *provider* names, else ''. No credential read."""
+    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False) if provider else None
+    return str(_entry_url(entry) or '').rstrip('/') if entry else ''
 
 
 def _saved_route(row) -> tuple:
@@ -320,5 +426,6 @@ def _agent_context_marks(agent) -> tuple:
     measured prompt tokens, compressions and the usage anchors."""
     comp = getattr(agent, 'context_compressor', None)
     return (getattr(agent, 'model', None), getattr(agent, 'provider', None), len(getattr(agent, 'tools', None) or ()),
-            *(getattr(comp, name, None) for name in ('context_length', 'last_prompt_tokens', 'compression_count')),
+            *(getattr(comp, name, None) for name in ('context_length', 'last_prompt_tokens', 'compression_count',
+                                                    'awaiting_real_usage_after_compression')),
             repr(getattr(agent, '_turn_base_usage_anchor', None)), repr(getattr(agent, '_usage_anchor', None)))

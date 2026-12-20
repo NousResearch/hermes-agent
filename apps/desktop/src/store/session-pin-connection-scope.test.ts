@@ -6,18 +6,19 @@ import { connectionScopeSuffix } from '@/lib/connection-scoped'
 import { readKey, storedStringArray, writeKey } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
-const patch = vi.fn<(id: string, pinned: boolean, profile?: null | string) => Promise<{ ok: boolean }>>(() =>
+const patch = vi.fn<(id: string, pinned: boolean, profile?: unknown) => Promise<{ ok: boolean }>>(() =>
   Promise.resolve({ ok: true })
 )
 
 vi.mock('@/hermes', () => ({
   setApiRequestProfile: () => {},
-  setSessionPinnedRemote: (id: string, pinned: boolean, profile?: null | string) => patch(id, pinned, profile)
+  setSessionPinnedRemote: (id: string, pinned: boolean, profile?: unknown) => patch(id, pinned, profile)
 }))
 
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
-import { $sessions, setConnection } from '@/store/session'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection, $sessions, setConnection } from '@/store/session'
 
 import { resetSessionPinMirror, watchSessionPins } from './session-pin-sync'
 
@@ -163,6 +164,41 @@ describe('desktop pin list is connection-scoped, not profile-scoped', () => {
     expect($pinnedSessionIds.get()).not.toContain('s1')
     expect(patch).not.toHaveBeenCalledWith('s1', true, expect.anything())
     expect(patch).not.toHaveBeenCalledWith('s1', true, 'k9')
+  })
+
+  it('passes the active registry connectionId and active profile on pin writes even when the row is untagged or unloaded', async () => {
+    $primaryGatewayRoute.set({ connectionId: 'local', mode: 'local' })
+    $activeGatewayProfile.set('work')
+    setConnection({ connectionId: 'local', mode: 'local', profile: 'work' } as unknown as HermesConnection)
+    $sessions.set([row('shared-1', { pinned: false, profile: 'work' })])
+    await flush()
+
+    try {
+      pinSession('shared-1')
+      await flush()
+      expect(patch).toHaveBeenCalledWith('shared-1', true, { connectionId: 'local', profile: 'work' })
+
+      patch.mockClear()
+      $sessions.set([])
+      unpinSession('shared-1')
+      await flush()
+      expect(patch).toHaveBeenCalledWith('shared-1', false, { connectionId: 'local', profile: 'work' })
+    } finally {
+      $activeGatewayProfile.set('default')
+    }
+  })
+
+  it('does not push the bare list while a new connection is published but not yet rescoped', async () => {
+    // setConnection publishes $connection before rescopeConnectionScopedStores
+    // repoints the connection-scoped stores. A reconcile that lands in that gap
+    // would read $pinnedSessionIds still holding the previous scope's list and
+    // push it to the new gateway, re-pinning chats unpinned there.
+    $connection.set(remote('default', 'https://other-gw.example'))
+    $sessions.set([row('stale-pin', { pinned: false, profile: 'default' })])
+    $pinnedSessionIds.set(['stale-pin'])
+    await flush()
+
+    expect(patch).not.toHaveBeenCalledWith('stale-pin', true, expect.anything())
   })
 })
 

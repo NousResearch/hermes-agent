@@ -367,7 +367,13 @@ def _resolve_script_path(script_path: str) -> tuple[Optional[Path], Optional[str
             f"Blocked: script path resolves outside the scripts directory "
             f"({scripts_dir_resolved}): {script_path!r}"
         )
-    if not path.exists():
+    try:
+        exists = path.exists()
+    except OSError:
+        # Before Python 3.14, Path.exists() raises ENAMETOOLONG instead of returning False — a script
+        # body stored as the path (#99988) then escaped every caller unprefixed, body included.
+        exists = False
+    if not exists:
         # Scripts resolve against THIS profile's scripts/ dir by design (profiles never share files),
         # which is the usual reason a copied job cannot find a script that exists elsewhere (#94821).
         return None, (

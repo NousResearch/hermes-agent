@@ -198,6 +198,34 @@ export function secondaryWindowOwnerRoute(
   }
 }
 
+export function relayedWindowOwnerRoute(
+  search = typeof window === 'undefined' ? '' : window.location.search
+): { connectionId: string; profile: string } | null {
+  const secondary = secondaryWindowOwnerRoute(search)
+
+  if (secondary) {
+    return secondary
+  }
+
+  try {
+    const params = new URLSearchParams(search)
+
+    if (params.get('peer') !== '1' || params.get('profileWindow') !== '1') {
+      return null
+    }
+
+    const connectionId = params.get('connectionId')?.trim() || ''
+
+    if (!connectionId || connectionId === LOCAL_CONNECTION_ID) {
+      return null
+    }
+
+    return { connectionId, profile: params.get('profile')?.trim() || 'default' }
+  } catch {
+    return null
+  }
+}
+
 // True when running inside the Electron desktop shell (the preload bridge is
 // present). The "open in new window" affordance is desktop-only.
 export function canOpenSessionWindow(): boolean {

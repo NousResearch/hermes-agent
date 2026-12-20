@@ -444,7 +444,7 @@ class TestSaveAndLoadRoundtrip:
 
 class TestLoadEnvInlineComments:
     def test_unquoted_hash_is_a_comment_quoted_hash_is_data(self, tmp_path):
-        """load_env is the one dotenv reader (agent.secret_scope.load_env_file): an unquoted ` #...` tail
+        """load_env is the one dotenv reader (hermes_cli.profile_env.load_env_file): an unquoted ` #...` tail
         is a comment, a quoted value keeps its hash. Hermes' own writer (_quote_env_value) always quotes
         values containing `#`, so a saved secret round-trips."""
         from hermes_cli.config import invalidate_env_cache
@@ -989,7 +989,7 @@ class TestCustomProviderCompatibility:
 
     @staticmethod
     def _run_ladder(current_ver: int):
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         results = {"env_added": [], "config_added": [], "warnings": []}
         run_migrations(current_ver, results, quiet=True)
@@ -1221,7 +1221,7 @@ class TestDiscordChannelPromptsConfig:
         )
 
         results = {"env_added": [], "config_added": [], "warnings": []}
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
             # Drive the ladder directly: migrate_config() refuses sub-v12
             # configs since the support floor, but the write-invariant this

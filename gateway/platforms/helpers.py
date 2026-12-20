@@ -21,6 +21,7 @@ from typing import Any, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
+from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
 
 logger = logging.getLogger(__name__)
@@ -256,6 +257,18 @@ def inline_document_text(caption: str, injection: Optional[str], inlined: list) 
     if not injection or caption_is_command(caption):
         return caption, [False] * len(inlined)
     return (f"{injection}\n\n{caption}" if caption else injection), inlined
+
+
+def skipped_attachment_notice(platform: str, label: str, size: Any, limit: int, kind: str = "") -> str:
+    """The line an attachment notice gives the agent for a file the size gate skipped, so a
+    "see attached" turn does not arrive with nothing attached and nothing said. Sizes keep their
+    precision at any limit (a 1 KB cap reads ``1.0 KB``, never ``0 MB``). The label's ``@`` is
+    neutralized: it is the uploader's filename, and the notice joins text read for ``@`` references."""
+    label = label.replace("@", "_")
+    detail = ", ".join(p for p in (format_bytes(size) if size else "size unknown", kind) if p)
+    reason = (f"it is over the {format_bytes(limit)} attachment limit" if size
+              else f"no size was reported, and files over {format_bytes(limit)} are skipped")
+    return f"{platform} attachment {label} ({detail}) was not downloaded: {reason}."
 
 
 def bounded_put(store: MutableMapping[str, Any], key: str, value: Any, cap: int) -> None:
@@ -641,14 +654,29 @@ def _gate_stt_scope(adapter: Any, source: Any) -> Any:
     return enter(source)
 
 
-def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
+async def authorization_ready(adapter: Any) -> bool:
+    """Wait, off the loop, for the runner-registered authorization check's transport policy
+    (``check.prepare``: a cold or reloading secret-source pull) before an async adapter entry calls
+    the synchronous predicate, so a button tap or inline query is judged on the loaded policy
+    (#152902). Always True: it only waits; a failed pull leaves the predicate to answer as before."""
+    prepare = getattr(getattr(adapter, "_authorization_check", None), "prepare", None)
+    if callable(prepare):
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- the predicate meets it
+            await prepare()
+    return True
+
+
+async def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
     """The runner's own allowlist verdict for *source*, checked BEFORE gate STT: a sender the turn
-    would refuse must not spend the operator's STT provider. True outside a runner."""
-    authorize = getattr(getattr(adapter, "gateway_runner", None), "_is_user_authorized_for_source", None)
+    would refuse must not spend the operator's STT provider. True outside a runner. Waits for the
+    transport profile's scope off the loop when the runner offers that (#152902)."""
+    runner = getattr(adapter, "gateway_runner", None)
+    authorize = getattr(runner, "_is_user_authorized_for_source", None)
     if source is None or not callable(authorize):
         return True
     adapter._canonicalize(source)
-    return bool(authorize(source))
+    prepared = getattr(runner, "_authorize_source_prepared", None)
+    return bool(await prepared(source) if callable(prepared) else authorize(source))
 
 
 def bypasses_chat_order(text: Any) -> bool:
@@ -679,7 +707,7 @@ async def spoken_mention_clips(paths: list[str], patterns, *, adapter: Any = Non
         async with _gate_stt_scope(adapter, source):
             from speech.transcription.transcriber import is_stt_enabled
             enabled = stt_enabled_for_turn(getattr(adapter, "gateway_runner", None)) \
-                and _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
+                and await _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
             for path in paths if enabled else ():
                 try:
                     results[path] = await transcribe_one_clip(path)

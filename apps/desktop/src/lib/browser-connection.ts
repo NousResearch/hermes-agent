@@ -7,6 +7,7 @@ import type {
   HermesApiRequest,
   HermesConnection
 } from '@/global'
+import { confirmCloudMachineAwake, reachCloudMachine } from '@/lib/browser-cloud-open'
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
@@ -15,6 +16,7 @@ import {
   type AudioSocketPath,
   type BrowserBootstrap,
   BrowserReauthRequiredError,
+  CloudSignInRequiredError,
   endpointUrl,
   GATEWAY_TICKET_MINT_TIMEOUT_MS,
   gatewaySocketUrl,
@@ -250,6 +252,12 @@ export function createBrowserConnectionBridge({
             return { agents, error: 'connect-on-demand', reachable: true, row }
           }
 
+          if (error instanceof CloudSignInRequiredError) {
+            const agents = lastAgents.get(dialKey(row)) ?? [asleepAgent(row)]
+
+            return { agents, error: error.message, needsSignIn: true, reachable: true, row }
+          }
+
           return { agents: [], error: error instanceof Error ? error.message : String(error), row }
         }
       })
@@ -262,8 +270,26 @@ export function createBrowserConnectionBridge({
         kind: entry.row.kind,
         label: entry.row.label,
         reachable: !('error' in entry) || entry.reachable === true,
-        ...('error' in entry ? { error: entry.error } : {})
+        ...('error' in entry ? { error: entry.error } : {}),
+        ...('needsSignIn' in entry && entry.needsSignIn ? { needsSignIn: true } : {})
       }))
+    }
+  }
+
+  const ensureRelayedGatewayLoaded = async (connectionId: string): Promise<void> => {
+    if (relays!.gateway(connectionId)) {
+      return
+    }
+
+    try {
+      await relays!.gateways()
+    } catch (error) {
+      if (
+        error instanceof BrowserReauthRequiredError ||
+        (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
+      ) {
+        throw error
+      }
     }
   }
 
@@ -334,22 +360,17 @@ export function createBrowserConnectionBridge({
       connectionId: LOCAL_CONNECTION_ID
     }),
     getConnectionConfig: async (profile?: null | string) => browserConnectionConfig(bootstrap, profile),
-    getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string }) => {
+    getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string; wake?: boolean }) => {
       if (relayed(relays, payload.connectionId)) {
-        // A tab restored before this page read its saved connections; surface
-        // sign-in/launch gates directly, while an unreadable list otherwise
-        // names no connection and fails closed by id below.
-        if (!relays!.gateway(payload.connectionId)) {
-          try {
-            await relays!.gateways()
-          } catch (error) {
-            if (
-              error instanceof BrowserReauthRequiredError ||
-              (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
-            ) {
-              throw error
-            }
-          }
+        await ensureRelayedGatewayLoaded(payload.connectionId!)
+
+        // The user's own open (`wake`, the store's foreground dial; the store gives bring-up the
+        // source-switch budget): a Cloud machine is reached first by that request, which wakes a
+        // sleeping one within its cold start, and a refused Nous login comes back as itself instead
+        // of a socket closed before its handshake. No other caller sends anything here, so a
+        // reconnect, probe or boot read never wakes a machine (INTENT rule 3).
+        if (payload.wake === true) {
+          await reachCloudMachine(relays!, payload.connectionId!)
         }
 
         return relays!.connection(payload.connectionId!, payload.profile)
@@ -367,11 +388,19 @@ export function createBrowserConnectionBridge({
     },
     getGatewayWsUrl,
     getGatewayWsUrlFor: async (
-      payload: { connectionId?: null | string; profile?: null | string },
+      payload: { connectionId?: null | string; profile?: null | string; wake?: boolean },
       options?: { signal?: AbortSignal }
     ) => {
       if (relayed(relays, payload.connectionId)) {
         const connectionId = payload.connectionId!
+        await ensureRelayedGatewayLoaded(connectionId)
+
+        // The store's automatic dial (`wake: false`: a redial after this gateway restarted, a nudge)
+        // must not wake a sleeping Cloud machine: its socket's ticket mint would. The user's open
+        // (`wake: true`) already reached it (getConnectionFor).
+        if (payload.wake === false) {
+          await confirmCloudMachineAwake(relays!, connectionId)
+        }
 
         // As for this gateway's own: the dial would open, then close without a reason to show. A
         // profile created there since the last roster read is not in the set yet, so the set is read

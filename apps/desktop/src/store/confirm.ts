@@ -1,10 +1,11 @@
 import { atom } from 'nanostores'
+import type { ReactNode } from 'react'
 
 import { getApiRequestConnection, getApiRequestProfile } from '@/api/client'
 
 export interface ConfirmRequest {
   title: string
-  description?: string
+  description?: ReactNode
   confirmLabel?: string
   busyLabel?: string
   doneLabel?: string
@@ -12,6 +13,10 @@ export interface ConfirmRequest {
   onConfirm?: () => Promise<void>
   cancelLabel?: string
   destructive?: boolean
+  /** A third, non-destructive way out beside Cancel (ConfirmDialog's
+   *  secondaryAction), so niche flows keep their escape hatch in the shared
+   *  dialog instead of mounting a sidebar-local copy that unmounts on resize. */
+  secondaryAction?: { label: string; onClick: () => void }
 }
 
 export interface PendingConfirm extends ConfirmRequest {

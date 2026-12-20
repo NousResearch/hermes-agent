@@ -470,11 +470,12 @@ def _restart_gateway(target: Path) -> str | None:
     from hermes_cli._launchers import runtime_command
     from hermes_cli.config import get_project_root
     from hermes_constants import profile_name_for_home
-    from terminal_backends.local import keep_deployment_stamps, served_profile_child_env
+    from terminal_backends.local import gateway_child_env
 
     name = profile_name_for_home(target)
-    # Pinned to the gateway's home with that home's own credentials: it may start the gateway again.
-    env = keep_deployment_stamps(served_profile_child_env(target_home=target, inherit_credentials=True))
+    # Pinned to the gateway's home with that home's own credentials and the env a gateway it starts
+    # needs (launch stamps, the launch dashboard login name): it may start the gateway again.
+    env = gateway_child_env(target)
     # --detach: a gateway started by hand is replaced the way `gateway ensure` starts one, instead of
     # running in this piped child until the timeout kills it; a service manager ignores it.
     command = runtime_command(get_project_root(),
@@ -598,8 +599,9 @@ def _gated_note(host: str) -> str | None:
     if not should_require_auth(host):
         return None
     return (f"webapp.host {host} reaches beyond this machine, so the gateway serves the Webapp only behind "
-            "sign-in, and keeps it off without a sign-in provider. Set a password with hermes dashboard "
-            "password, or keep 127.0.0.1 and use an SSH tunnel.")
+            "sign-in, and keeps it off without a sign-in provider. Register Nous Portal sign-in with "
+            "hermes webapp register, set a password with hermes webapp password, or keep 127.0.0.1 "
+            "and use an SSH tunnel.")
 
 
 def _save_and_launch(target: Path, home: Path, changes: dict, *, asked: bool) -> dict | None:

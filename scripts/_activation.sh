@@ -117,6 +117,12 @@ hermes_activation_current() {
 hermes_ensure_env() {
     local repo="$1" script
     hermes_activation_current "$repo" && return 0
+    # An ordinary git command must not bootstrap into the implicit user home.
+    if [[ ${__HERMES_GIT_HOOK:-} == 1 ]] &&
+       [[ ${HERMES_HOME:-} != *[![:space:]]* || ${HERMES_RUNTIME_DIR:-} != *[![:space:]]* ]]; then
+        echo "git hook needs the Hermes dev environment: run 'source ./activate' at the checkout root, then retry" >&2
+        return 1
+    fi
     hermes_sync "$repo" || {
         echo "setup failed" >&2
         return 1

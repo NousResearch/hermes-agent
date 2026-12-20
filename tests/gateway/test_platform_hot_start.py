@@ -7,6 +7,8 @@ reachable port, so "started" is a socket that accepts and "stopped" is one that 
 import asyncio
 import os
 import socket
+import sys
+import threading
 import types
 from pathlib import Path
 
@@ -16,12 +18,8 @@ from gateway.config import Platform, PlatformConfig
 from tests.gateway.test_multiplex_hot_serve_live import control, start_daemon, stop, tail
 from tests.waiting import wait_until
 from tests.fixtures.child_env import hermes_child_env
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from hermes_cli.profile_env import invalidate_env_file_cache
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _reconcile(root, params=None):
@@ -101,6 +99,63 @@ def test_a_platform_configured_by_the_launch_environment_survives_a_reconcile(tm
         assert _accepts(port), tail(mux)
     finally:
         stop(proc, expect=None)
+
+
+_SLOW_MCP_SERVER = """\
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as hold:
+    hold.recv(1)  # discovery waits on this server until the test closes the connection
+"""
+
+
+_SMS = ("TWILIO_ACCOUNT_SID=AC0\nTWILIO_AUTH_TOKEN=token\nTWILIO_PHONE_NUMBER=+15550000000\n"
+        "SMS_INSECURE_NO_SIGNATURE=true\nSMS_WEBHOOK_HOST=127.0.0.1\n")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike
+@pytest.mark.parametrize("before, after", [
+    ("", "WEBHOOK_ENABLED=true\nWEBHOOK_PORT={port}\n"),
+    # SMS reads its port from os.environ when built: boot's adapter has the old one.
+    (_SMS + "SMS_WEBHOOK_PORT={old}\n", _SMS + "SMS_WEBHOOK_PORT={port}\n"),
+], ids=["platform enabled", "port of a running platform moved"])
+def test_an_edit_while_the_gateway_boots_is_applied_once_it_runs(tmp_path, before, after):
+    """The start reads its config, then still discovers MCP tools (up to the servers' connect timeout)
+    before the runner starts. A ``.env`` edit in that window is in no adapter boot built: the watcher's
+    baseline, and the build print of what boot built, have to be the files as that read saw them, or
+    the edit reads as already applied."""
+    user, root, mcp = tmp_path / "user", tmp_path / "state", tmp_path / "mcp"
+    user.mkdir()
+    root.mkdir(mode=0o700)
+    mcp.mkdir()
+    (mcp / "server.py").write_text(_SLOW_MCP_SERVER, encoding="utf-8")
+    gate = socket.create_server(("127.0.0.1", 0))
+    gate.settimeout(60)
+    (root / "config.yaml").write_text(
+        "gateway:\n  multiplex_profiles: false\n"
+        f"mcp_servers:\n  slow:\n    command: {sys.executable}\n"
+        f"    args: [{str(mcp / 'server.py')!r}, '{gate.getsockname()[1]}']\n"
+        "    connect_timeout: 60\n", encoding="utf-8")
+    old, port = _free_port(), _free_port()
+    (root / ".env").write_text(before.format(old=old), encoding="utf-8")
+    repo = Path(__file__).resolve().parents[2]
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
+    env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1")
+    mux = {"root": root, "env": env, "log": tmp_path / "gateway.log"}
+    booting = threading.Thread(target=lambda: mux.update(started=start_daemon(mux)), daemon=True)
+    booting.start()
+    try:
+        held, _peer = gate.accept()  # MCP discovery is running: boot has read its config
+        (root / ".env").write_text(after.format(port=port), encoding="utf-8")
+        held.close()
+        booting.join(timeout=120)
+        assert "started" in mux, tail(mux)
+        wait_until(lambda: _accepts(port), timeout=20, interval=0.1, what="listening on the edited port")
+    finally:
+        gate.close()
+        booting.join(timeout=120)
+        if "started" in mux:
+            stop(mux["started"][0], expect=None)
 
 
 def _closed_port():
@@ -280,7 +335,6 @@ def test_build_print_tracks_env_only_credentials_and_typed_settings(tmp_path):
 
     def print_of(text, **settings):
         env.write_text(text, encoding="utf-8")
-        from agent.secret_scope import invalidate_env_file_cache
         invalidate_env_file_cache(env)
         return platform_build_print(Platform.SLACK, PlatformConfig(enabled=True, token="xoxb-1", **settings), tmp_path)
 
@@ -1034,6 +1088,48 @@ def test_explicit_gateway_config_is_not_reconciled_from_home_files(tmp_path, mon
     answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="control-socket"))
     assert answer["applied"] is True and answer["changed"] is False and answer["stopped"] == [], answer
     assert retired == [] and runner.adapters.get(Platform.WEBHOOK) is live
+
+
+def test_a_value_edited_while_the_gateway_boots_restarts_the_adapter_built_before_it(tmp_path, monkeypatch):
+    """Boot's adapters read ``os.environ``, which holds the ``.env`` as the start's config read saw it.
+    A running platform's value edited after that read must read as a change once the watcher applies
+    it: boot's print is of the values its adapter was built from, not of the file at build time."""
+    from gateway.config import load_gateway_config
+    from gateway.run import GatewayRunner
+    from gateway.run_platform_reconcile import boot_platform_baseline
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("platforms: {}\n", encoding="utf-8")
+    env = tmp_path / ".env"
+    for key, value in (("SLACK_BOT_TOKEN", "xoxb-1"), ("SLACK_APP_TOKEN", "xapp-1")):
+        monkeypatch.setenv(key, value)  # the launch loaded the .env into the environment adapters read
+    env.write_text("SLACK_BOT_TOKEN=xoxb-1\nSLACK_APP_TOKEN=xapp-1\n", encoding="utf-8")
+    invalidate_env_file_cache(env)
+    baseline = boot_platform_baseline(tmp_path)  # the start, just before its config read
+    runner = GatewayRunner(load_gateway_config())
+    runner._boot_platform_baseline = baseline
+    env.write_text("SLACK_BOT_TOKEN=xoxb-1\nSLACK_APP_TOKEN=xapp-2\n", encoding="utf-8")  # during MCP discovery
+    invalidate_env_file_cache(env)
+    asyncio.run(runner._note_boot_platform_signature())
+    settings = runner.config.platforms[Platform.SLACK]
+    runner.adapters[Platform.SLACK] = types.SimpleNamespace(config=settings)  # built with xapp-1
+    runner._primary_build_prints = {Platform.SLACK: runner._primary_build_print(Platform.SLACK, settings)}
+    from gateway.run_platform_reconcile import _credential_print
+    runner._primary_credential_print = _credential_print(tmp_path)  # no credential change: no plugin recovery
+    runner._running = True
+    retired, started = [], []
+
+    async def _retire(platform):
+        retired.append(platform)
+        runner.adapters.pop(platform, None)
+
+    async def _hot_start(items):
+        started.extend(platform for platform, *_rest in items)
+
+    runner._retire_primary_platform = _retire
+    runner._hot_start_primary_platforms = _hot_start
+    asyncio.run(runner._reconcile_primary_platforms_if_changed(reason="watcher"))
+    assert retired == [Platform.SLACK] and started == [Platform.SLACK]
 
 
 def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):

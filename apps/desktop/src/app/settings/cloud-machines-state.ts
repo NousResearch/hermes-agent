@@ -179,10 +179,15 @@ export function withOwnConnectionIds(
     ...snapshot,
     accounts: snapshot.accounts.map(entry => ({
       ...entry,
-      machines: entry.machines.map(machine => ({
-        ...machine,
-        connectionId: isSelfMachine(machine, snapshot) ? null : own(entry.account.id, machine)
-      }))
+      machines: entry.machines.map(machine => {
+        const connectionId = isSelfMachine(machine, snapshot) ? null : own(entry.account.id, machine)
+
+        return {
+          ...machine,
+          connectionId,
+          disconnected: connectionId ? false : Boolean(machine.disconnected)
+        }
+      })
     }))
   }
 }
@@ -220,6 +225,10 @@ export function actionErrorMessage(error: unknown, copy: CloudMachinesCopy): str
 
   if (parsed?.code === NO_GATEWAY_CODE) {
     return copy.noGateway
+  }
+
+  if (parsed?.code === ROUTE_MISSING_CODE) {
+    return copy.tooOld
   }
 
   if (parsed?.code === 'insufficient_balance') {

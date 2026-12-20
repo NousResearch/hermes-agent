@@ -1483,13 +1483,13 @@ function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMes
     // The owner has advanced beyond this snapshot. Only its open reply, not
     // the matched interim row, may receive the next delta or completion.
     if (saved === tail.length) {
-      const live = base.at(-1)!
-      if (live.role === 'assistant' && live.pending && base.slice(i + 1, -1).every(continuesPromptRun)) {
-        return { messages, streamId: live.id }
-      }
+      const rest = base.slice(i + 1).filter(row => !queuedPromptAwaitsNextTurn([row]))
+      const reply = rest.at(-1)
+      const open = reply?.role === 'assistant' && reply.pending && rest.slice(0, -1).every(continuesPromptRun)
+      return { messages, streamId: open ? reply.id : null }
     }
   }
-  return { messages, streamId: null }
+  return { messages, streamId: undefined }
 }
 
 function locatePromptRun(baseMessages: ChatMessage[], tail: ChatMessage[]) {
@@ -1570,7 +1570,7 @@ export function mergeInFlightMessages(
   if (options.sameActiveTurn && options.keepPending && firstUserIndex >= 0) {
     const start = turnStart < 0 ? matchingUserIndex : turnStart
     const sealed = overlaySealedSegments(baseMessages, start, tail.slice(turnStart < 0 ? tailUserIndex : firstUserIndex))
-    if (sealed.streamId) {
+    if (sealed.streamId !== undefined) {
       return { ...noop, ...sealed, applied: true }
     }
     baseMessages = sealed.messages

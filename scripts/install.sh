@@ -264,9 +264,14 @@ run_logged() {
     fi
     local start cols rc line
     # Git redraws on bare CR. Split before read waits for a newline.
-    # macOS tr buffers pipe output unless given -u.
+    # The splitter's stdout is also a pipe. Unbuffer it on macOS and
+    # GNU systems so a short update reaches the terminal before EOF.
     local redraw=(tr)
-    if [ "$(uname -s)" = Darwin ]; then redraw=(/usr/bin/tr -u); fi
+    if [ "$(uname -s)" = Darwin ]; then
+        redraw=(/usr/bin/tr -u)
+    elif command -v stdbuf >/dev/null 2>&1; then
+        redraw=(stdbuf -o0 tr)
+    fi
     start=$(( $(wc -l < "$INSTALL_LOG") + 1 ))
     cols="$(tput cols 2>/dev/null)" || cols=80
     [ "${cols:-0}" -gt 20 ] 2>/dev/null || cols=80

@@ -45,6 +45,9 @@ import {
 } from 'electron'
 import type { BrowserWindowConstructorOptions, Session } from 'electron'
 
+// Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { isAgentToolsOnlyConnection } from '../../shared/src/connection-role'
+
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { ExpectedApiNotFound } from './api-expected-404'
 import {
@@ -7975,6 +7978,27 @@ function writeDesktopConnectionsRegistry(...args: Parameters<typeof gatewayConne
   _nativeTokenCache.forgetMemory()
 }
 
+/** Persist the host's tool-only annotation (probe-derived) and publish the registry change. */
+function setConnectionAgentToolsOnly(connectionId: string, value: boolean): boolean {
+  const registry = readDesktopConnectionsRegistry()
+  const existing = registry.connections.find(c => c.id === connectionId)
+
+  if (!existing || existing.kind !== 'ssh' || (existing.agentToolsOnly === true) === value) {
+    return false
+  }
+
+  // Edit the stored row directly: normalizeConnectionInput would drop its adopted ssh
+  // token/ownerTokens, which are independent of this host annotation.
+  const entry = { ...existing, ...(value ? { agentToolsOnly: true } : {}) }
+  if (!value) {
+    delete entry.agentToolsOnly
+  }
+  writeDesktopConnectionsRegistry(upsertConnection(registry, entry))
+  broadcastConnectionsChanged({ connectionId: existing.id, reason: 'saved' })
+
+  return true
+}
+
 /**
  * Renderer-facing view of a registry entry: token bytes never cross the IPC
  * boundary — the renderer gets a preview + set flag, mirroring
@@ -13942,7 +13966,33 @@ async function probeSshProfileInventory(connection) {
   )
 
   try {
-    const platform = await ssh.open().then(() => detectRemotePlatform(ssh, sshConfig.remoteHermesPath || ''))
+    await ssh.open()
+    const platform = await detectRemotePlatform(ssh, sshConfig.remoteHermesPath || '')
+
+    // A reachable POSIX host with no Hermes executable is an agent-tools target, not
+    // a backend: annotate it so every agent surface and background dial leaves it alone.
+    // An explicit remoteHermesPath is not treated as evidence of absence (a wrong path
+    // must stay a configuration error, not silently hide the machine).
+    if (platform?.os !== 'Windows' && !sshConfig.remoteHermesPath) {
+      try {
+        await remoteLifecycle.locateHermes(ssh, '')
+      } catch (error: any) {
+        if (error?.kind === 'hermes-not-found') {
+          setConnectionAgentToolsOnly(connection.id, true)
+          sshRosterCache.delete(connection.id)
+          connectionInstallIds.delete(connection.id)
+
+          return 'tool-only'
+        }
+
+        throw error
+      }
+    }
+
+    if (connection.agentToolsOnly === true) {
+      setConnectionAgentToolsOnly(connection.id, false)
+    }
+
     const profiles = await remoteLifecycle.listRemoteHermesProfiles(ssh, platform)
 
     if (profiles.length > 0) {
@@ -13987,9 +14037,11 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
   // hung >30s in live repro). Bound each source's enumeration; a timeout is
   // reported like any other unreachable source and retried on the next poll.
 
-  return withoutInteractiveOauthLogin(() =>
-    Promise.all(
-      registry.connections.map(async connection => {
+  return withoutInteractiveOauthLogin(async () => {
+    const rows = await Promise.all(
+      registry.connections
+        .filter(connection => !isAgentToolsOnlyConnection(connection))
+        .map(async connection => {
         let sourceFailureDetail = ''
 
         let raw: {
@@ -14007,7 +14059,9 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
           // respawn Spark/Mini every Bot Mode poll (~5s), then the mux died
           // (ECONNRESET / liveness probe drop).
           if (connection.kind === 'ssh') {
-            await probeSshProfileInventory(connection)
+            if ((await probeSshProfileInventory(connection)) === 'tool-only') {
+              return null
+            }
             // The inventory probe learns the backend's install id on its own session; carrying it
             // here is what lets two ssh addresses for one machine collapse to one row.
             raw = {
@@ -14111,9 +14165,11 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
           ...(raw.installId ? { installId: raw.installId } : {}),
           ...(raw.profileMetadata ? { profileMetadata: raw.profileMetadata } : {})
         }
-      })
+        })
     )
-  )
+
+    return rows.filter(Boolean)
+  })
 }
 
 ipcMain.handle('hermes:agents:roster', async () => {

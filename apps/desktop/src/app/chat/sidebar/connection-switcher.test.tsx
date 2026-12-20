@@ -87,6 +87,30 @@ describe('ConnectionSwitcher', () => {
     expect(screen.queryByRole('group', { name: 'Registered gateways' })).toBeNull()
   })
 
+  it('leaves a tool-only SSH machine out of the gateway switcher', () => {
+    $connectionsRegistry.set(
+      registry([
+        connection('local', 'This device', 'local'),
+        connection('homelab', 'Homelab'),
+        {
+          ...connection('hass', 'Home Assistant', 'remote'),
+          kind: 'ssh',
+          host: 'hass.lan',
+          agentExec: true,
+          agentToolsOnly: true,
+          tokenPreview: null,
+          tokenSet: false
+        } as never
+      ])
+    )
+    render(<ConnectionSwitcher onConnect={onConnect} />)
+
+    const trigger = screen.getByRole('button', { name: 'Registered gateways: This device' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    expect(screen.queryByRole('menuitemradio', { name: 'Home Assistant' })).toBeNull()
+    expect(screen.getByRole('menuitemradio', { name: 'Homelab' })).toBeTruthy()
+  })
+
   it('shows a named source selector instead of profile-like gateway glyphs', () => {
     $connectionsRegistry.set(
       registry([

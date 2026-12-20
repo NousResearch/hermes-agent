@@ -323,6 +323,8 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     clean.update(_ssh_fields(ssh))
     if entry.get("agentExec") is True:
         clean["agentExec"] = True
+    if entry.get("agentToolsOnly") is True:
+        clean["agentToolsOnly"] = True
     if "token" in entry:
         clean["token"] = entry["token"]
     owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
@@ -461,6 +463,8 @@ def _ssh_input(data: dict, cid: str, registry: dict) -> dict:
         if cid in RESERVED_DEVICE_NAMES:
             raise ConnectionStoreError(f'The machine id "{cid}" is reserved; pick another label.')
         entry["agentExec"] = True
+    if data.get("agentToolsOnly") is True:
+        entry["agentToolsOnly"] = True
     if "token" in data:
         entry["token"] = data["token"]
     return entry
@@ -520,11 +524,19 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
         inherit(field)
     if data.get("kind") == "cloud" and ("url" not in data or _same_url(data["url"], existing.get("url"))):
         inherit("name")
-    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "headers"):
+    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "agentToolsOnly", "headers"):
         inherit(field)
     if "host" not in data or not js_string(data["host"]).strip():
         inherit("user")
         inherit("port")
+    if (data.get("kind") == "ssh" and existing.get("kind") == "ssh"
+            and "agentToolsOnly" not in data and existing.get("agentToolsOnly") is True):
+        before = normalize_ssh_config({**existing, "mode": "ssh"})
+        after = normalize_ssh_config({**merged, "mode": "ssh"})
+        if before and after and any(
+                (before.get(field) or default) != (after.get(field) or default)
+                for field, default in (("host", ""), ("user", ""), ("port", 22), ("remoteHermesPath", ""))):
+            merged.pop("agentToolsOnly", None)
     return merged
 
 

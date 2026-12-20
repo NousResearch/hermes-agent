@@ -374,6 +374,32 @@ describe('ConnectionsRegistrySection', () => {
     expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
   })
 
+  it('shows Agent tools only on a tool-only SSH machine row', async () => {
+    const sshRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        {
+          agentExec: true,
+          agentToolsOnly: true,
+          host: 'hass.lan',
+          id: 'hass',
+          kind: 'ssh',
+          label: 'Home Assistant',
+          tokenPreview: null,
+          tokenSet: false
+        }
+      ]
+    }
+
+    list.mockResolvedValueOnce(sshRegistry)
+    render(<ConnectionsRegistrySection />)
+
+    await screen.findByText('Home Assistant')
+    expect(screen.getByText('Agent tools only')).toBeTruthy()
+    expect(checkHermesUpdate.mock.calls.some(([, owner]) => owner?.connectionId === 'hass')).toBe(false)
+  })
+
   it('disables Local on create while the managed entry exists', async () => {
     render(<ConnectionsRegistrySection />)
 

@@ -8,7 +8,7 @@
  * does not answer after a bounded number of tries reads `unknown`, never "up to date".
  */
 
-import { isHermesCloudUrl } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, isHermesCloudUrl } from '@hermes/shared'
 import { computed, map, type ReadableAtom } from 'nanostores'
 
 import { checkHermesUpdate } from '@/api/system'
@@ -218,7 +218,7 @@ export function recheckAfterUpdate(rows: readonly DesktopRegistryConnection[]): 
 export async function refreshMachineVersions(
   options: ProbeOptions = {}
 ): Promise<Partial<Record<string, MachineVersion>>> {
-  const rows = $connectionsRegistry.get()?.connections ?? []
+  const rows = ($connectionsRegistry.get()?.connections ?? []).filter(row => !isAgentToolsOnlyConnection(row))
   const answers = await Promise.all(rows.map(row => refreshMachineVersion(row, options)))
 
   return Object.fromEntries(rows.map((row, index) => [row.id, answers[index]]))
@@ -254,6 +254,10 @@ function followClientUpdater(client: DesktopUpdateStatus | null): void {
 /** A socket to a machine just opened, so it is warm: a background probe can now get its answer. */
 function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState>>, previous: Readonly<Record<string, ConnectionSocketState>>) {
   for (const row of $connectionsRegistry.get()?.connections ?? []) {
+    if (isAgentToolsOnlyConnection(row)) {
+      continue
+    }
+
     if (next[row.id] === 'open' && previous[row.id] !== 'open' && $machineVersions.get()[row.id]?.state !== 'known') {
       void refreshMachineVersion(row)
     }
@@ -326,6 +330,10 @@ export interface MachineBehind {
 /** The machines an update is waiting on that the app can update (Hermes Cloud updates its own). */
 export const $machinesBehind = computed([$machineVersions, $connectionsRegistry], (versions, registry) =>
   (registry?.connections ?? []).flatMap((row): MachineBehind[] => {
+    if (isAgentToolsOnlyConnection(row)) {
+      return []
+    }
+
     const version = versions[row.id]
 
     return version?.state === 'known' && version.behind && version.updatable
@@ -348,7 +356,9 @@ export function updateAllPlan(
   connections: readonly DesktopRegistryConnection[],
   versions: Readonly<Partial<Record<string, MachineVersion>>>
 ): UpdateAllPlan {
-  const rows = connections.map(connection => ({ connection, version: versions[connection.id] }))
+  const rows = connections
+    .filter(connection => !isAgentToolsOnlyConnection(connection))
+    .map(connection => ({ connection, version: versions[connection.id] }))
 
   return {
     rows,

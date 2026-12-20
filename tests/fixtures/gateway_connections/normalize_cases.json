@@ -85,6 +85,7 @@
           "keyPath": " ~/.ssh/id ",
           "remoteHermesPath": "/opt/hermes",
           "remoteProfile": "coder",
+          "agentToolsOnly": true,
           "token": {
             "encoding": "plain",
             "value": "t"
@@ -366,7 +367,8 @@
         "host": "box.lan",
         "user": "alice",
         "port": 2222,
-        "remoteProfile": "coder"
+        "remoteProfile": "coder",
+        "agentToolsOnly": true
       }
     ]
   },
@@ -610,6 +612,7 @@
           "keyPath": "~/.ssh/id",
           "remoteHermesPath": "/opt/hermes",
           "remoteProfile": "coder",
+          "agentToolsOnly": true,
           "token": {
             "encoding": "plain",
             "value": "t"
@@ -978,7 +981,8 @@
         "host": "box.lan",
         "user": "alice",
         "port": 2222,
-        "remoteProfile": "coder"
+        "remoteProfile": "coder",
+        "agentToolsOnly": true
       }
     },
     {

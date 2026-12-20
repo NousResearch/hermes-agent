@@ -8,6 +8,8 @@
  * nor hides the others.
  */
 
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
+
 import { machinePlanCopy } from '@/app/settings/machine-version-copy'
 import type { DesktopConnectionUpdateResult, DesktopRegistryConnection } from '@/global'
 import { translateNow } from '@/i18n'
@@ -90,7 +92,9 @@ async function fanOutOne(
 export async function runEverythingFanOut(excludeIds: string[]): Promise<void> {
   const bridge = window.hermesDesktop?.connections
   const registry = $connectionsRegistry.get() ?? (await refreshConnectionsRegistry().catch(() => null))
-  const remaining = (registry?.connections ?? []).filter(connection => !excludeIds.includes(connection.id))
+  const remaining = (registry?.connections ?? []).filter(
+    connection => !excludeIds.includes(connection.id) && !isAgentToolsOnlyConnection(connection)
+  )
   const updateAll = bridge?.updateAll
 
   if (!updateAll) {

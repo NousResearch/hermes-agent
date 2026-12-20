@@ -67,6 +67,11 @@ def _remote_target(entry: dict, rejected_token: str, background: bool,
 
 def _ssh_target(entry: dict, _rejected_token: str, _background: bool,
                 _actor_token: str = "") -> tuple[str, dict[str, str]]:
+    if entry.get("agentToolsOnly") is True:
+        raise store.ConnectionStoreError(
+            f'"{entry.get("label") or entry.get("id")}" is an SSH machine saved for agent tools only; '
+            "it does not run a Hermes gateway."
+        )
     from hermes_cli import gateway_connections_ssh as ssh
 
     tunnel = ssh.ensure_tunnel(entry)

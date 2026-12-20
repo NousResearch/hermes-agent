@@ -892,6 +892,20 @@ describe('saved SSH machines in the Webapp', () => {
     return { fetchMock, signals }
   }
 
+  it('leaves a tool-only SSH machine out of the roster and never relays to it', async () => {
+    const { fetchMock } = sshGateway({
+      box: { own: 'default', row: { ...SSH_BOX, agentExec: true, agentToolsOnly: true } }
+    })
+    const desktop = install()
+    const roster = await desktop.getAgentRoster!()
+
+    expect(roster.sources.map(source => [source.connectionId, source.reachable])).toEqual([['local', true]])
+    expect(roster.agents.some(agent => agent.connectionId === 'box')).toBe(false)
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/relay/box/'))).toBe(false)
+    // It stays in the saved machine list for Settings → Machines.
+    expect((await desktop.connections!.list()).connections.map(row => row.id)).toContain('box')
+  })
+
   it("lists a saved SSH machine's profiles in the roster and opens its descriptor, socket and pop-out through the relay", async () => {
     sshGateway({ boxServes: ['default', 'research'] })
     window.history.replaceState(null, '', '/hermes?profile=default#/local-chat')

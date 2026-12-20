@@ -121,6 +121,78 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert "BatchMode" in fail["error"]
 
 
+def _probe(entry: dict, *, installed: bool, ok: bool = True) -> dict:
+    if not ok:
+        return {"id": entry["id"], "label": entry["label"], "target": "", "ok": False,
+                "error_kind": "unreachable", "error": "SSH unreachable"}
+    return {
+        "id": entry["id"], "label": entry["label"], "target": "", "ok": True,
+        "os": "Linux", "arch": "x86_64", "hostname": "box",
+        "hermes_installed": installed, "hermes_path": "/usr/bin/hermes" if installed else None,
+    }
+
+
+def test_machines_add_and_probe_annotate_a_tool_only_host(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    state = {"installed": False, "ok": True}
+    monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine",
+                        lambda entry: _probe(entry, installed=state["installed"], ok=state["ok"]))
+
+    rc, out, _ = _run_cli(["add", "hass", "ssh://mike@hass.lan", "--json"], capsys)
+    assert rc == 0
+    saved = json.loads(out)["saved"]
+    assert saved["agentToolsOnly"] is True
+    assert saved["agentExec"] is True
+
+    rc, out, _ = _run_cli(["list", "--json"], capsys)
+    row = next(m for m in json.loads(out)["machines"] if m["id"] == "hass")
+    assert row["agent_tools_only"] is True
+
+    # allow/deny edits must carry the annotation forward
+    _run_cli(["deny", "hass", "--json"], capsys)
+    assert store.find_connection("hass").get("agentToolsOnly") is True
+    _run_cli(["allow", "hass", "--json"], capsys)
+    assert store.find_connection("hass").get("agentExec") is True
+    assert store.find_connection("hass").get("agentToolsOnly") is True
+
+    # a successful probe that finds Hermes clears the stale annotation
+    state["installed"] = True
+    rc, out, _ = _run_cli(["test", "hass", "--json"], capsys)
+    assert rc == 0
+    assert json.loads(out)["results"][0]["agent_tools_only"] is False
+    assert store.find_connection("hass").get("agentToolsOnly") is None
+
+    # and an unannotated row gets it from a probe that finds no Hermes
+    state["installed"] = False
+    rc, out, _ = _run_cli(["test", "hass", "--json"], capsys)
+    assert rc == 0
+    assert store.find_connection("hass").get("agentToolsOnly") is True
+
+
+def test_machines_probe_does_not_annotate_without_a_verdict(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    state = {"installed": False, "ok": True}
+    monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine",
+                        lambda entry: _probe(entry, installed=state["installed"], ok=state["ok"]))
+
+    # --no-test saves with no annotation; a failed probe leaves it that way.
+    rc, out, _ = _run_cli(["add", "hass", "ssh://mike@hass.lan", "--no-test", "--json"], capsys)
+    assert rc == 0
+    assert "agentToolsOnly" not in json.loads(out)["saved"]
+    state["ok"] = False
+    rc, out, _ = _run_cli(["test", "hass", "--json"], capsys)
+    assert rc == 1
+    assert store.find_connection("hass").get("agentToolsOnly") is None
+
+    # An explicit remoteHermesPath is a configuration choice, not evidence Hermes is absent.
+    state.update(installed=False, ok=True)
+    rc, out, _ = _run_cli([
+        "add", "build", "ssh://mike@build.lan", "--hermes-path", "/opt/hermes/bin/hermes", "--json",
+    ], capsys)
+    assert rc == 0
+    assert "agentToolsOnly" not in json.loads(out)["saved"]
+
+
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):
     from hermes_cli import main as cli_main
 

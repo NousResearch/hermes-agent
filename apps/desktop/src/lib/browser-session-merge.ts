@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { DesktopRegistryConnection, HermesApiRequest } from '@/global'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
@@ -618,7 +618,7 @@ function resolveSavedGatewaysBounded(
   const cached = relays.cachedGateways()
 
   if (cached !== null) {
-    return Promise.resolve(cached)
+    return Promise.resolve(cached.filter(row => !isAgentToolsOnlyConnection(row)))
   }
 
   return new Promise(resolve => {
@@ -629,7 +629,7 @@ function resolveSavedGatewaysBounded(
       .then(
         rows => {
           clearTimeout(timer)
-          resolve(rows)
+          resolve(rows.filter(row => !isAgentToolsOnlyConnection(row)))
         },
         () => {
           clearTimeout(timer)
@@ -823,7 +823,7 @@ export async function fetchMergedBrowserSessions<T>(
       error => ({ error, ok: false as const, response: null })
     )
 
-  const cachedGateways = relays.cachedGateways()
+  const cachedGateways = relays.cachedGateways()?.filter(row => !isAgentToolsOnlyConnection(row)) ?? null
 
   // Warm single-gateway fast path: no merge needed, so forward the requested
   // offset directly without rereading preceding pages.

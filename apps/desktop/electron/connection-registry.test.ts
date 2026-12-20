@@ -1475,6 +1475,43 @@ test('normalizeRegistry guarantees local, dedupes labels, fixes dangling primary
   assert.equal(registry.connections.filter(c => c.kind === 'remote').length, 2)
 })
 
+test('tool-only annotation is normalized, inherited on same-host edits, and cleared on re-point', () => {
+  const registry = normalizeRegistry({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      {
+        id: 'hass',
+        kind: 'ssh',
+        label: 'Hass',
+        host: 'hass.lan',
+        agentExec: true,
+        agentToolsOnly: true
+      }
+    ]
+  })
+  const existing = registry.connections[1]
+  assert.equal(existing.agentToolsOnly, true)
+
+  const renamed = normalizeConnectionInput(
+    mergeConnectionInput({ id: 'hass', kind: 'ssh', label: 'Home Assistant' }, existing),
+    registry
+  )
+  assert.equal(renamed.agentToolsOnly, true)
+
+  // A payload that spells the stored host in the editor's full form is the same host.
+  const composite = normalizeConnectionInput(
+    mergeConnectionInput({ id: 'hass', kind: 'ssh', label: 'Home Assistant', host: 'hass.lan:22' }, existing),
+    registry
+  )
+  assert.equal(composite.agentToolsOnly, true)
+
+  const moved = normalizeConnectionInput(
+    mergeConnectionInput({ id: 'hass', kind: 'ssh', label: 'Home Assistant', host: 'other.lan' }, existing),
+    registry
+  )
+  assert.equal(moved.agentToolsOnly, undefined)
+})
+
 test('normalizeRegistry round-trips a valid registry unchanged in shape', () => {
   const input = {
     version: 2,

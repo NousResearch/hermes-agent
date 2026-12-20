@@ -168,6 +168,28 @@ def _emit(payload: Any, *, as_json: bool, lines: list[str]) -> None:
             print(line)
 
 
+def _sync_tool_only_from_probe(entry: dict[str, Any], probe: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Persist the host's tool-only annotation from a successful probe.
+
+    A probe that reached the host but found no ``hermes`` executable says the row cannot
+    ever be an agent backend. A successful probe that finds Hermes clears a stale
+    annotation. Failed probes and rows with an explicit ``remoteHermesPath`` (a path
+    failure is not proof Hermes is absent) say nothing.
+    """
+    if not probe or not probe.get("ok") or entry.get("remoteHermesPath"):
+        return entry
+    mark = not bool(probe.get("hermes_installed"))
+    if mark == (entry.get("agentToolsOnly") is True):
+        return entry
+    updated, _registry = store.save_connection({
+        "id": entry["id"],
+        "kind": "ssh",
+        "label": entry["label"],
+        "agentToolsOnly": mark,
+    })
+    return updated
+
+
 def _cmd_list(args) -> int:
     reg = store.public_registry(store.read_registry())
     rows = []
@@ -175,6 +197,7 @@ def _cmd_list(args) -> int:
     for entry in reg["connections"]:
         is_primary = entry["id"] == reg["primary"]
         agent_exec = entry["kind"] == "ssh" and entry.get("agentExec") is True
+        tool_only = entry["kind"] == "ssh" and entry.get("agentToolsOnly") is True
         rows.append({
             "id": entry["id"],
             "label": entry["label"],
@@ -182,12 +205,15 @@ def _cmd_list(args) -> int:
             "target": _format_target(entry),
             "primary": is_primary,
             "agent_exec": agent_exec,
+            "agent_tools_only": tool_only,
         })
         flags = []
         if is_primary:
             flags.append("primary")
         if entry["kind"] == "ssh":
             flags.append("agent:on" if agent_exec else "agent:off")
+            if tool_only:
+                flags.append("tools-only")
         suffix = f"  [{', '.join(flags)}]" if flags else ""
         lines.append(f"{entry['id']:<18} {entry['kind']:<7} {_format_target(entry)}{suffix}")
     _emit({"primary": reg["primary"], "machines": rows}, as_json=args.json, lines=lines)
@@ -216,10 +242,15 @@ def _cmd_add(args) -> int:
         payload["remoteProfile"] = args.remote_profile
     entry, _reg = store.save_connection(payload)
     probe = None if args.no_test else probe_ssh_machine(entry)
+    if probe is not None:
+        entry = _sync_tool_only_from_probe(entry, probe)
     out = {"saved": entry, "probe": probe}
+    flags = ["agent:on" if entry.get("agentExec") else "agent:off"]
+    if entry.get("agentToolsOnly") is True:
+        flags.append("tools-only")
     lines = [
         f"Saved machine {entry['id']} ({entry['label']}) -> {_format_target(entry)} "
-        f"[agent:{'on' if entry.get('agentExec') else 'off'}]"
+        f"[{', '.join(flags)}]"
     ]
     if probe is not None:
         prefix = "Reachable: " if probe["ok"] else "Probe failed "
@@ -265,7 +296,11 @@ def _cmd_test(args) -> int:
         if not entries:
             _emit({"results": []}, as_json=args.json, lines=["No SSH machines saved."])
             return 0
-    results = [probe_ssh_machine(entry) for entry in entries]
+    results = []
+    for entry in entries:
+        res = probe_ssh_machine(entry)
+        updated = _sync_tool_only_from_probe(entry, res)
+        results.append({**res, "agent_tools_only": updated.get("agentToolsOnly") is True})
     lines = []
     for res in results:
         tag = "OK  " if res["ok"] else "FAIL"

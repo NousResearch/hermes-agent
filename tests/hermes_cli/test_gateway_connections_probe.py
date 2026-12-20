@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_probe as probe
+from hermes_cli import gateway_connections_reach as reach
 from hermes_cli import gateway_connections_ssh as ssh
 from hermes_cli import web_server
 
@@ -76,6 +77,19 @@ async def test_ssh_test_reaches_status_off_loop_and_preserves_selection(connecti
     assert status_server.seen == [("/api/status", status_server.token)]
     assert status_server.token not in json.dumps(result)
     assert store.read_registry() == before
+
+
+def test_a_tool_only_ssh_machine_is_refused_as_a_gateway(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    saved = store.save_connection({
+        "kind": "ssh", "label": "Tools box", "host": "tools.example", "agentExec": True, "agentToolsOnly": True,
+    })[0]
+
+    with pytest.raises(store.ConnectionStoreError, match="agent tools only"):
+        reach.resolve_target(saved["id"])
+    with pytest.raises(ssh.SshReachError, match="agent tools only"):
+        ssh.ensure_tunnel(store.find_connection(saved["id"]))
 
 
 @pytest.mark.parametrize("failure", ["auth-failed", "unreachable", "host-key-changed", "credential"])

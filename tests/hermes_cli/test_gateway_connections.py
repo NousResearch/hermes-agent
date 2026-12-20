@@ -94,6 +94,28 @@ def test_saves_keep_electrons_rules(home):
         store.set_launch_mode("sometimes")
 
 
+def test_tool_only_annotation_survives_same_host_edits_and_drops_on_a_new_host(home):
+    connection, _ = store.save_connection({
+        "kind": "ssh", "label": "Hass", "host": "alice@box.lan", "port": 2222,
+        "agentExec": True, "agentToolsOnly": True,
+    })
+    assert connection["agentToolsOnly"] is True
+
+    # Renaming or spelling the same normalized target differently keeps the annotation.
+    renamed, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Home Assistant", "host": "alice@box.lan:2222",
+    })
+    assert renamed["agentToolsOnly"] is True
+    assert store.public_registry(store.read_registry())["connections"][1]["agentToolsOnly"] is True
+
+    # Moving the row to another host requires a fresh probe.
+    moved, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Home Assistant", "host": "bob@other.lan",
+    })
+    assert "agentToolsOnly" not in moved
+    assert store.find_connection(connection["id"]).get("agentToolsOnly") is None
+
+
 def test_an_undecrypted_desktop_envelope_reads_as_unset_and_survives_python_writes(home):
     """Desktop keeps a secret its keychain would not open as the original envelope; the Webapp
     neither uses nor drops it."""

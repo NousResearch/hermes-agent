@@ -1469,6 +1469,8 @@ export interface DesktopRegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  /** SSH host with no Hermes gateway: only an agent tools target (`device="<id>"`). */
+  agentToolsOnly?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1527,6 +1529,7 @@ export interface DesktopRegistryConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  agentToolsOnly?: boolean
 }
 
 // One agent in the union roster: a profile on a registered source, with the

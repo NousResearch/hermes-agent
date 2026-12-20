@@ -18,7 +18,7 @@ import {
   useSortable
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -275,7 +275,10 @@ export function ProfileRail() {
   useFleetRoster(multipleConnections)
   const unserved = useUnservedProfiles(profiles)
 
-  const connections = registry?.connections
+  const connections = useMemo(
+    () => registry?.connections?.filter(connection => !isAgentToolsOnlyConnection(connection)),
+    [registry?.connections]
+  )
   const rowFacts = useMachineRowFactsOf()
 
   const restGroups = useMemo(

@@ -86,6 +86,10 @@ export interface RegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  /** ssh: true when the host has no Hermes gateway and exists only as an agent
+   *  tools target (`device="<id>"`), annotated from a successful SSH probe that
+   *  found no `hermes` install. Never dialed or listed as an agent source. */
+  agentToolsOnly?: boolean
   /** ssh: adopted served-token envelopes keyed by SSH ownership id. Each
    * Desktop profile on one SSH connection owns its own remote serve and lock
    * fingerprint, so one shared `token` made every reconnect reap the other
@@ -118,7 +122,7 @@ export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown>
 }
 
 function sshStoredTokens(
-  entry: { agentExec?: unknown; ownerTokens?: unknown; token?: unknown },
+  entry: { agentExec?: unknown; agentToolsOnly?: unknown; ownerTokens?: unknown; token?: unknown },
   reservedId?: string
 ): Partial<RegistryConnection> {
   if (entry.agentExec === true && (reservedId === 'agent' || reservedId === 'user')) {
@@ -127,6 +131,7 @@ function sshStoredTokens(
   const ownerTokens = normalizeSshOwnerTokens(entry.ownerTokens)
   return {
     ...(entry.agentExec === true ? { agentExec: true } : {}),
+    ...(entry.agentToolsOnly === true ? { agentToolsOnly: true } : {}),
     ...(entry.token !== undefined ? { token: entry.token } : {}),
     ...(ownerTokens ? { ownerTokens } : {})
   }
@@ -1069,6 +1074,7 @@ export interface ConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  agentToolsOnly?: boolean
 }
 
 /**
@@ -1163,7 +1169,10 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
       kind: 'ssh',
       label,
       ...sshFields,
-      ...sshStoredTokens({ agentExec: input.agentExec, token: input.token }, id)
+      ...sshStoredTokens(
+        { agentExec: input.agentExec, agentToolsOnly: input.agentToolsOnly, token: input.token },
+        id
+      )
     }
     return entry
   }
@@ -1265,6 +1274,7 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
   inherit('remoteHermesPath')
   inherit('remoteProfile')
   inherit('agentExec')
+  inherit('agentToolsOnly')
   // Headers inherit like other dial fields: an edit payload that omits the
   // field keeps the stored set; an explicit payload (even {}) is
   // authoritative so the editor can clear them.
@@ -1279,6 +1289,36 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
   if (input.host === undefined || !String(input.host).trim()) {
     inherit('user')
     inherit('port')
+  }
+
+  // The tool-only annotation belongs to the host; a move to another address must be
+  // re-probed instead of inheriting the old verdict. Compare the normalized target so
+  // an editor's full `user@host:port` string equal to the stored fields keeps it.
+  if (
+    input.kind === 'ssh' &&
+    existing.kind === 'ssh' &&
+    input.agentToolsOnly === undefined &&
+    existing.agentToolsOnly === true
+  ) {
+    const before = normalizeSshConfig({ ...existing, mode: 'ssh' })
+    const after = normalizeSshConfig({ ...merged, mode: 'ssh' })
+    const sameHost =
+      before &&
+      after &&
+      [
+        ['host', ''],
+        ['user', ''],
+        ['port', 22],
+        ['remoteHermesPath', '']
+      ].every(
+        ([field, fallback]) =>
+          ((before as Record<string, unknown>)[field] || fallback) ===
+          ((after as Record<string, unknown>)[field] || fallback)
+      )
+
+    if (before && after && !sameHost) {
+      delete merged.agentToolsOnly
+    }
   }
 
   return merged

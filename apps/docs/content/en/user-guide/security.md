@@ -395,7 +395,9 @@ do not read the profile file for these checks.
 If the "always" answer cannot be saved (the file cannot be read or written, or
 the install's configuration is managed by a package manager), the approval
 still applies in the running Hermes process until it exits, and is not written
-to `config.yaml`.
+to `config.yaml` by that save. It stays process-local, so a later "always" answer
+in the same process whose save succeeds may write it to `config.yaml` along
+with the new entry.
 
 Entries can be exact command text, a shell-style glob (`podman *`), or a
 dangerous-pattern rule key such as `script execution via heredoc` (the key shown

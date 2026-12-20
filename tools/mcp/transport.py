@@ -205,9 +205,10 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
     return url, headers
 
 
-def _stdio_launch(config: dict) -> tuple:
+def _stdio_launch(config: dict, *, draft: bool = False) -> tuple:
     """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""
-    command, env = _resolve_stdio_command(config["command"], _build_safe_env(config.get("env")))
+    env = _build_safe_env(config.get("env"), include_sources=not draft)
+    command, env = _resolve_stdio_command(config["command"], env)
     cwd = config.get("cwd")
     if cwd is None:
         cwd = _runtime_cwd.resolve_context_cwd() or None
@@ -836,7 +837,7 @@ class _StderrTee:
             self._write_lines([rest])
 
     def _write_lines(self, lines: list[str]) -> None:
-        if not lines:
+        if self._log is None or not lines:
             return
         try:
             self._log.write("".join(stamp_line(line) for line in lines))
@@ -946,7 +947,7 @@ class _RenderedStr(str):
         return rendered
 
 
-def _build_safe_env(user_env: Optional[dict]) -> dict:
+def _build_safe_env(user_env: Optional[dict], *, include_sources: bool = True) -> dict:
     """Filtered env for stdio subprocesses so API keys/tokens don't leak: the safe baseline
     keys, ``XDG_*``, vars injected by an external secret source (users configured that backend
     precisely so subprocesses can consume them), plus the server config's own ``env``."""
@@ -956,7 +957,8 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}
-    source_names = secret_source_names()
+    # A draft receives only explicitly requested variables, not unrelated external credentials.
+    source_names = secret_source_names() if include_sources else ()
     withheld = hermes_consumed_credentials(source_names) if source_names else ()
     for key in source_names:
         if key in withheld:

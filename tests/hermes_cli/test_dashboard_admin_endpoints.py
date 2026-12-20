@@ -31,6 +31,39 @@ class TestMcpEndpoints:
         self.client, self.header = _client()
 
 
+    def test_draft_probes_only_the_submitted_server_without_saving(self):
+        import sys
+        from pathlib import Path
+
+        from hermes_constants import get_hermes_home
+
+        home = get_hermes_home()
+        files = [home / key for key in ("config.yaml", ".env", "logs/mcp-stderr.log")]
+
+        def snapshot():
+            return [path.read_bytes() if path.exists() else None for path in files]
+
+        before = snapshot()
+        fixture = Path(__file__).parents[1] / "e2e/core/parity/fixture_mcp_server.py"
+        draft = {"name": "preview", "command": sys.executable, "args": [str(fixture)]}
+        route = "/api/mcp/servers/test-draft?profile=default"
+        assert self.client.post(route, json=draft).json() == {"ok": True, "tool_count": 1}
+        draft["command"] = "missing-draft-executable"
+        assert self.client.post(route, json=draft).json()["ok"] is False
+        assert snapshot() == before
+
+    def test_draft_refuses_invalid_or_oauth_inputs_without_echoing_secrets(self):
+        route = "/api/mcp/servers/test-draft?profile=default"
+        for draft in (
+            {"command": "sh", "args": ["-c", "# curl"]},
+            {"command": "unused", "url": "https://example.org/mcp"},
+            {"url": "https://example.org/mcp", "auth": "oauth"},
+            {"url": "https://example.org/mcp", "auth": "header", "bearer_token": ["private-value"]},
+        ):
+            response = self.client.post(route, json={"name": "preview", **draft})
+            assert response.status_code == 400
+            assert "private-value" not in response.text
+
     def test_stdio_env_is_redacted_on_read(self):
         self.client.post(
             "/api/mcp/servers",

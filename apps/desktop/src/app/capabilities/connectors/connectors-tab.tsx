@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { capabilityScoped } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import type { HermesGateway, ProfileScope } from '@/hermes'
+import { type HermesGateway, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $freeTierSignIn, $openAppWindows } from '@/store/free-tier-sign-in'
@@ -380,7 +380,13 @@ export function ConnectorsTab({
         />
       ) : null}
 
-      <AddServerDialog controller={mcp} onOpenChange={setAddOpen} open={addOpen} profile={profile} />
+      <AddServerDialog
+        controller={mcp}
+        key={profileScopeKey(profile)}
+        onOpenChange={setAddOpen}
+        open={addOpen}
+        profile={profile}
+      />
 
       <RemoveServerConfirm
         card={removeServer}

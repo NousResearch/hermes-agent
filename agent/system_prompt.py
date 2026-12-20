@@ -159,11 +159,15 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
         return ()
     framed = prompt[start:after_end]
     restored = []
+    content_end = 0
     for match in _PLUGIN_SECTION_FRAME_RE.finditer(framed):
+        if match.start() < content_end:  # A frame example inside a length-delimited body is literal text.
+            continue
         content_len = int(match.group("chars"))
         content = framed[match.end() : match.end() + content_len]
         if content_len > MAX_SYSTEM_PROMPT_SECTION_CHARS or len(content) != content_len:
             continue
+        content_end = match.end() + content_len
         restored.append(RenderedPluginSystemPromptSection(id=match.group("id"), content=content,
                                                           position="after_memory", plugin="persisted-prompt"))
     return tuple(restored) if format_system_prompt_sections(restored) == framed else ()

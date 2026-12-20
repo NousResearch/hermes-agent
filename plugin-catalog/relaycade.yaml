@@ -1,12 +1,12 @@
 name: relaycade
 repo: https://github.com/tinyguardgit/hermes-plugin-relaycade
-sha: 68abef4abac1259f08f9490cac8e5c51a4ec4646
+sha: 10c9f1ce43d8004e0abd1f9e8e09d88978591aa1
 description: Browse the Relaycade community game charts, publish browser games on Relaycade for free, and follow its cash-prize game contest.
 maintainer: tinyguardgit
 tier: community
 category: web
 docs_url: "https://relaycade.com/agents"
-version: "0.6.0"
+version: "0.6.1"
 readme: true
 capabilities:
   provides_tools: [relaycade_chart, relaycade_submit, relaycade_contest, relaycade_my_games]

@@ -14,6 +14,7 @@ import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { $projectTree } from '@/store/project-tree'
 import * as session from '@/store/session'
 import * as states from '@/store/session-states'
 
@@ -68,7 +69,7 @@ function mountPlus() {
 }
 
 /** An agent card's "+" while main holds a chat (`onNewSessionSplit('center', target)`). */
-function mountAgentPlus(target: { profile: string; route: typeof OLD }) {
+function mountAgentPlus(target: { cwd?: string; profile: string; route: typeof OLD }) {
   const openNewSessionTile = mountPlusActions()
 
   return () => openNewSessionTabFor(openNewSessionTile, target)
@@ -299,5 +300,50 @@ describe('an agent card "+" that stacks a tab', () => {
 
     expect(creates()).toHaveLength(2)
     expect($pendingNewSessionTabs.get().size).toBe(0)
+  })
+
+  it('fronts the blank draft once the create settles instead of stacking a twin (#173782)', async () => {
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce({
+      session_id: 'rt-1',
+      stored_session_id: 'draft-1',
+      info: {}
+    })
+    const plus = mountAgentPlus({ profile: NEW.profile, route: NEW })
+
+    plus()
+    await flush()
+    plus()
+    await flush()
+    plus()
+    await flush()
+
+    expect(creates()).toHaveLength(1)
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-1'])
+  })
+
+  it('keeps blank drafts scoped to their own project', async () => {
+    const atlas = '/work/atlas'
+    const beta = '/work/beta'
+    $projectTree.set([
+      { id: 'p_atlas', label: 'Atlas', path: atlas, repos: [], sessionCount: 0 },
+      { id: 'p_beta', label: 'Beta', path: beta, repos: [], sessionCount: 0 }
+    ])
+    vi.mocked(requestGatewayForAgent).mockImplementation(async (_c, _p, _m, params) => ({
+      session_id: `rt-${String((params as { cwd?: string }).cwd)}`,
+      stored_session_id: `draft-${String((params as { cwd?: string }).cwd)}`,
+      info: {}
+    }))
+    const plusAtlas = mountAgentPlus({ cwd: atlas, profile: NEW.profile, route: NEW })
+    const plusBeta = mountAgentPlus({ cwd: beta, profile: NEW.profile, route: NEW })
+
+    plusAtlas()
+    await flush()
+    plusBeta()
+    await flush()
+    plusAtlas()
+    await flush()
+
+    expect(creates()).toHaveLength(2)
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([`draft-${atlas}`, `draft-${beta}`])
   })
 })

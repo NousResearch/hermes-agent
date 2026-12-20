@@ -77,6 +77,8 @@ function reset() {
   tree.$activeTreeGroup.set(null)
   session.$selectedStoredSessionId.set(null)
   session.$activeSessionId.set(null)
+  session.$sessionsLoading.set(true)
+  session.$sessionsLoadError.set(false)
   session.setSessions([])
   session.setNewChatWorkspaceTarget(undefined)
   session.setCurrentCwd('')
@@ -155,6 +157,33 @@ describe('the tab-strip "+" reuses an untouched New session draft (#145594)', ()
   })
 
   it('does not reuse a tab whose session state is not known yet', () => {
+    session.$selectedStoredSessionId.set('loaded-chat')
+    states.openSessionTile('draft-a', 'center', 'workspace', undefined, { workspaceMode: 'sessions' })
+
+    expect(frontUntouchedDraftTab()).toBe(false)
+  })
+
+  it('fronts a persisted blank draft restored before its runtime binds (#173782)', () => {
+    session.$sessionsLoading.set(false)
+    session.$selectedStoredSessionId.set('loaded-chat')
+    states.openSessionTile('draft-a', 'center', 'workspace', undefined, { workspaceMode: 'sessions' })
+
+    expect(frontUntouchedDraftTab()).toBe(true)
+    expect(activePane()).toBe('session-tile:draft-a')
+  })
+
+  it('does not reuse a restored tab the loaded session list already lists', () => {
+    session.$sessionsLoading.set(false)
+    session.$selectedStoredSessionId.set('loaded-chat')
+    states.openSessionTile('draft-a', 'center', 'workspace', undefined, { workspaceMode: 'sessions' })
+    session.setSessions([{ id: 'draft-a' } as SessionInfo])
+
+    expect(frontUntouchedDraftTab()).toBe(false)
+  })
+
+  it('does not guess a restored tab is a draft when the session list failed to load', () => {
+    session.$sessionsLoading.set(false)
+    session.$sessionsLoadError.set(true)
     session.$selectedStoredSessionId.set('loaded-chat')
     states.openSessionTile('draft-a', 'center', 'workspace', undefined, { workspaceMode: 'sessions' })
 

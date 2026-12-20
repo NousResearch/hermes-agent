@@ -7,7 +7,7 @@ import { $previewTabs, closeRightRail } from '@/store/preview'
 
 import { clearTerminalFileLinkCache, registerTerminalFileLinks } from './file-links'
 
-const FILES = new Set(['/repo/src/app.ts', '/repo/README.md', '/repo/Notes.md', '/other/a.ts'])
+const FILES = new Set(['/repo/src/app.ts', '/repo/README.md', '/repo/Notes.md', '/tmp/hello world.ts', '/other/a.ts'])
 const DIRS = new Set(['/repo/src'])
 
 beforeEach(() => {
@@ -65,12 +65,13 @@ const linksIn = async (text: string, row = 1, options?: Parameters<typeof termin
 
 describe('terminal file links', () => {
   it('links only exact existing paths, whole, on the cells they occupy', async () => {
-    const line = '界 src/app.ts:12:3 see ./README.md, missing.ts v1.2.3 https://x.io/a.ts'
+    const line = '界 src/app.ts:12:3 see ./README.md, missing.ts v1.2.3 https://x.io/a.ts cat /tmp/hello\\ world.ts:2'
     const links = await linksIn(line)
 
-    expect(links.map(link => link.text)).toEqual(['src/app.ts:12:3', './README.md'])
+    expect(links.map(link => link.text)).toEqual(['src/app.ts:12:3', './README.md', '/tmp/hello\\ world.ts:2'])
     // `界` takes two cells, so the first path starts on column 4, not 3.
     expect(links[0].range.start).toEqual({ x: 4, y: 1 })
+    expect(links[2].range.end.x).toBe(line.length + 1)
 
     // A quoted path with a space is one lookup; `Notes.md` alone exists but is not offered.
     expect(await linksIn('modified: "docs/Release Notes.md"')).toEqual([])

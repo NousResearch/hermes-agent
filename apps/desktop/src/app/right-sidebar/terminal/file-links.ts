@@ -19,9 +19,10 @@ const CACHE_LIMIT = 500
 const CACHE_TTL_MS = 10_000
 
 const PATH_CHAR = String.raw`[^\s"'\x60<>()[\]{}|,;]`
-// Runs of non-space path characters. Quotes, brackets and trailing punctuation
-// are trimmed rather than linked, so `"x.py",` and `(src/a.ts)` still yield their path.
-const TOKEN_RE = new RegExp(`${PATH_CHAR}+`, 'g')
+// Runs of non-space path characters; a shell-escaped space (`my\ file.ts`)
+// stays inside the run. Quotes, brackets and trailing punctuation are trimmed
+// rather than linked, so `"x.py",` and `(src/a.ts)` still yield their path.
+const TOKEN_RE = new RegExp(String.raw`(?:\\ (?=${PATH_CHAR})|${PATH_CHAR})+`, 'g')
 // A quoted run holding a space (`"docs/Release Notes.md"`) is one path or none:
 // its pieces are never offered. Apostrophes inside words do not open a quote.
 const QUOTED_RE = /(?<![\w\\])(["'])([^"'\n]*\s[^"'\n]*)\1(?!\w)/g
@@ -35,7 +36,7 @@ export interface PathCandidate {
   start: number
   /** Exclusive end offset of the clickable range. */
   end: number
-  /** The path to look up, without its location suffix. */
+  /** The path to look up: location suffix removed, escaped spaces decoded. */
   path: string
 }
 
@@ -76,9 +77,12 @@ export function pathCandidates(line: string): PathCandidate[] {
       continue
     }
 
-    const path = token.replace(LOCATION_SUFFIX_RE, '')
+    const printed = token.replace(LOCATION_SUFFIX_RE, '')
+    const escaped = printed.includes('\\ ')
+    const path = escaped ? printed.replaceAll('\\ ', ' ') : printed
 
-    if (!looksLikePath(path)) {
+    // An escaped space only joins a path that names a directory (`dir/my\ file`).
+    if (escaped ? !path.includes('/') : !looksLikePath(path)) {
       continue
     }
 

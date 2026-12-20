@@ -147,8 +147,8 @@ describe('session drop targeting across stacked tabs', () => {
   it('targets the destination stack when dropping a tab onto another Portal group strip', () => {
     document.body.innerHTML = `
       <div data-tree-group="left">
-        <div data-tab-strip="left">
-          <div data-pane-tab="workspace"></div>
+        <div data-zone-tabstrip="left">
+          <div data-tree-tab="workspace"></div>
         </div>
         <div data-session-anchor="workspace" data-composer-target="main">
           <div data-slot="composer-root"></div>
@@ -162,8 +162,8 @@ describe('session drop targeting across stacked tabs', () => {
       <div id="row"></div>
     `
     stubRect(document.querySelector('[data-tree-group="left"]')!, { bottom: 800, left: 0, right: 500, top: 0 })
-    stubRect(document.querySelector('[data-tab-strip="left"]')!, { bottom: 40, left: 0, right: 500, top: 0 })
-    stubRect(document.querySelector('[data-pane-tab="workspace"]')!, { bottom: 40, left: 0, right: 160, top: 0 })
+    stubRect(document.querySelector('[data-zone-tabstrip="left"]')!, { bottom: 40, left: 0, right: 500, top: 0 })
+    stubRect(document.querySelector('[data-tree-tab="workspace"]')!, { bottom: 40, left: 0, right: 160, top: 0 })
     stubRect(document.querySelector('[data-session-anchor="workspace"]')!, { bottom: 800, left: 0, right: 500, top: 40 })
     stubRect(document.querySelector('[data-tree-group="right"]')!, { bottom: 800, left: 500, right: 1000, top: 0 })
     stubRect(document.querySelector('[data-session-anchor="session-tile:stay"]')!, { bottom: 800, left: 500, right: 1000, top: 40 })
@@ -186,6 +186,7 @@ describe('session drop targeting across stacked tabs', () => {
 
     dragTo(document.getElementById('row')!, 220, 20)
 
+    expect(openSessionTile).toHaveBeenCalledWith('dragged', 'center', 'workspace', null)
     expect($activeTreeGroup.get()).toBe('left')
   })
 

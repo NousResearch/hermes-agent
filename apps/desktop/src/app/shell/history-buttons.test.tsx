@@ -209,9 +209,12 @@ it('keeps native Back inside Settings from hash-assigned entries when window.nav
   }
 
   window.history.replaceState({ idx: 0 }, '', '/#/chat')
+  window.history.pushState({ idx: 1 }, '', '/#/artifacts')
   const view = render(<HashRouter useTransitions={false}><History /></HashRouter>)
 
   try {
+    await waitFor(() => expect(routes.at(-1)).toBe('/artifacts'))
+    window.history.back()
     await waitFor(() => expect(routes.at(-1)).toBe('/chat'))
     // Simulate `openMachinesSettings()` assigning location.hash directly (history.state === null).
     window.history.pushState(null, '', '/#/settings?tab=gateway')

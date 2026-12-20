@@ -63,7 +63,8 @@ function ensureTraversalIndex(): number {
     return existing
   }
 
-  const next = $historyPosition.get().last + 1
+  // A new hash entry discards Forward history, so count from the current entry.
+  const next = $historyPosition.get().index + 1
   const current = window.history.state
   const stamped =
     typeof current === 'object' && current !== null ? { ...(current as Record<string, unknown>), idx: next } : { idx: next }

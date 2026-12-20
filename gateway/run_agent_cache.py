@@ -4,11 +4,13 @@ for GatewayRunner (MRO mixin). ``gateway.run`` internals are imported lazily ins
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import threading
 import time
 from contextlib import nullcontext, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -16,8 +18,8 @@ from agent.interrupt_compat import _accepts_keyword
 from gateway.config import Platform
 from gateway.run_shutdown import _log_suppressed
 from gateway.run_turn_setup_guard import (
-    DurableCleanupKey, cancel_preagent_setup, drop_turn_marker_attrs,
-    run_bounded_durable_cleanup, signal_turn_marker_cancel,
+    DurableCleanupKey, await_bounded_durable_cleanup, cancel_preagent_setup,
+    drop_turn_marker_attrs, schedule_durable_cleanup, signal_turn_marker_cancel,
 )
 from gateway.session import SessionSource, build_session_context_prompt
 from gateway.session_prompt_pin import PROMPT_PIN_VERSION, sanitize_prompt_pin
@@ -31,6 +33,10 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+_defer_stop_durable_cleanups: ContextVar[Optional[list[tuple[Any, list[bool]]]]] = ContextVar(
+    "_defer_stop_durable_cleanups", default=None,
+)
 
 # Override fields layered onto runtime kwargs when non-None (partial overrides don't clobber defaults).
 _OVERRIDE_APPLY_KEYS = (
@@ -560,11 +566,11 @@ class GatewayAgentCacheMixin:
             session_keys, marker_key=marker_key, marker_token=marker_token,
         )
 
-    async def _clear_stop_durable_targets(
+    def _schedule_stop_durable_targets(
         self, targets: list[Any], running_event: Any = None,
-    ) -> None:
-        """Best-effort atomic CAS clear of snapshotted stop targets inside a bounded, tracked,
-        3-attempt background task so a wedged writer never blocks /stop or /new slot release."""
+    ) -> list[tuple[Any, list[bool]]]:
+        """Synchronously register tracked 3-attempt CAS cleanup tasks for *targets*."""
+        scheduled: list[tuple[Any, list[bool]]] = []
         for target in targets:
             dedup_key = DurableCleanupKey(
                 kind="stop",
@@ -573,22 +579,40 @@ class GatewayAgentCacheMixin:
                 stop_target=target,
             )
 
-            async def _clear_one(t: Any = target) -> bool:
+            async def _clear_one(item: Any = target) -> bool:
                 cleared_token, _ = await self.async_session_store.clear_stopped_turn_state(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                    t.session_key,
-                    expected_session_id=t.session_id,
-                    expected_token=t.expected_token,
-                    clear_resume=t.clear_resume,
-                    expected_resume_marked_at=t.expected_resume_marked_at,
+                    item.session_key,
+                    expected_session_id=item.session_id,
+                    expected_token=item.expected_token,
+                    clear_resume=item.clear_resume,
+                    expected_resume_marked_at=item.expected_resume_marked_at,
                 )
                 if (
-                    cleared_token and t.expected_token and running_event is not None
-                    and getattr(running_event, "_gateway_active_turn_token", None) == t.expected_token
+                    cleared_token and item.expected_token and running_event is not None
+                    and getattr(running_event, "_gateway_active_turn_token", None) == item.expected_token
                 ):
                     drop_turn_marker_attrs(running_event)
                 return bool(cleared_token)
 
-            await run_bounded_durable_cleanup(self, dedup_key, _clear_one, label="stopped turn state")
+            scheduled.append(schedule_durable_cleanup(self, dedup_key, _clear_one, label="stopped turn state"))
+        return scheduled
+
+    async def _await_stop_durable_targets(
+        self, scheduled: list[tuple[Any, list[bool]]],
+    ) -> None:
+        """Bounded-await pre-scheduled stop durable cleanup tasks."""
+        for task, wedged in scheduled:
+            await await_bounded_durable_cleanup(task, wedged)
+
+    def _schedule_chat_process_stop(self, processes: Any) -> Optional[asyncio.Task[int]]:
+        """Start snapshotted chat process termination in a tracked background task so cancelling
+        /stop during an adapter or durable-cleanup await still kills those processes."""
+        if not processes:
+            return None
+        from gateway.stop_processes import stop_chat_processes
+        task = asyncio.create_task(stop_chat_processes(processes))
+        self._retain_background_task(task)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return task
 
     async def _interrupt_and_clear_session(
         self, session_key: str, source: SessionSource, *, interrupt_reason: str,
@@ -633,14 +657,15 @@ class GatewayAgentCacheMixin:
                 )
             except Exception:
                 logger.debug("agent_loop_stopped hook dispatch failed", exc_info=True)
-        # Snapshot durable recovery state synchronously after cancellation, before any await.
+        # Snapshot durable recovery state and schedule tracked CAS tasks synchronously BEFORE
+        # any await: adapter interruption runs immediately (no stall on a wedged writer) while
+        # durable cleanup still completes if /stop or /new is cancelled mid-await.
         durable_targets = self._snapshot_stop_durable_targets(session_key, running_event=running_event)
+        scheduled_cleanups = (
+            self._schedule_stop_durable_targets(durable_targets, running_event) if durable_targets else []
+        )
         adapter = self._delivery_adapter_for(source)
         try:
-            # Schedule/run durable CAS cleanup before awaiting adapter interruption so cancelling
-            # /stop or /new during adapter teardown can never skip marker cleanup.
-            if durable_targets:
-                await self._clear_stop_durable_targets(durable_targets, running_event)
             interrupt_session_activity = getattr(type(adapter), "interrupt_session_activity", None)
             if adapter and callable(interrupt_session_activity):
                 metadata = self._thread_metadata_for_source(source)
@@ -666,6 +691,14 @@ class GatewayAgentCacheMixin:
                         overflow.remove(wake)
                 if wake is not None:
                     adapter._pending_messages[session_key] = wake
+            # Bounded-await pre-scheduled durable cleanup AFTER stale pending-message discard so
+            # a new human follow-up queued while waiting on a stalled SQLite writer is preserved.
+            # Multi-run fallback /stop defers this wait until all live fallback keys are interrupted.
+            deferred = _defer_stop_durable_cleanups.get()
+            if deferred is not None:
+                deferred.extend(scheduled_cleanups)
+            else:
+                await self._await_stop_durable_targets(scheduled_cleanups)
         finally:
             if state is not None:
                 state.persistent.pending_command_text = None

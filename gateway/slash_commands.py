@@ -563,12 +563,14 @@ class GatewaySlashCommandsMixin(
                 invalidation_reason=invalidation_reason)
         agent = self._running_agents.get(run_key)
         if agent is _AGENT_PENDING_SENTINEL:  # force-clean the sentinel so the session is unlocked
+            process_kill = self._schedule_chat_process_stop(processes)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             await _stop(run_key, "stop_command_pending")
             logger.info("STOP (pending) for session %s — sentinel cleared", run_key)
-            return stopped_reply("gateway.stop.stopped_pending", await stop_chat_processes(processes))
+            return stopped_reply("gateway.stop.stopped_pending", await process_kill if process_kill else 0)
         if agent:  # force-clean the session lock so a truly hung agent doesn't keep it forever
+            process_kill = self._schedule_chat_process_stop(processes)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             await _stop(run_key, "stop_command_handler")
-            return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+            return stopped_reply("gateway.stop.stopped", await process_kill if process_kill else 0)
 
         # No run under the caller's own key: a live turn in THIS chat may still carry a differently
         # shaped key. One scan feeds both tiers; the chat tier is a superset of the thread-sibling
@@ -604,26 +606,41 @@ class GatewaySlashCommandsMixin(
             if deferred_fallback_ids:
                 self._revoke_slash_confirm_for_stop(event, *live_keys, expected_ids=deferred_fallback_ids)
             processes |= chat_process_ids(live_keys)  # their runs are live: no later turn holds them
+            process_kill = self._schedule_chat_process_stop(processes)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            # Re-verify _still_same_run right before each _stop (protecting replacements) while
+            # deferring bounded durable-cleanup waits until all fallback keys are interrupted.
+            from gateway.run_agent_cache import _defer_stop_durable_cleanups
+            deferred_cleanups: list = []
+            defer_token = _defer_stop_durable_cleanups.set(deferred_cleanups)
             stopped_keys: list[str] = []
-            for fallback_key in live_keys:
-                if not _still_same_run(fallback_key):
-                    continue
-                await _stop(fallback_key, reason)
-                stopped_keys.append(fallback_key)
+            try:
+                for fallback_key in live_keys:
+                    if not _still_same_run(fallback_key):
+                        continue
+                    await _stop(fallback_key, reason)
+                    stopped_keys.append(fallback_key)
+            finally:
+                _defer_stop_durable_cleanups.reset(defer_token)
+            if deferred_cleanups:
+                await self._await_stop_durable_targets(deferred_cleanups)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if stopped_keys:
                 logger.info("STOP (%s) by %s — interrupted %d run(s): %s",
                             reason, session_key, len(stopped_keys), ", ".join(stopped_keys))
-                return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+                return stopped_reply("gateway.stop.stopped", await process_kill if process_kill else 0)
 
-        # Idle /stop clears only pre-await armed resume_pending targets on this route (never an
-        # active_turn_token that may still protect an undelivered reply handed off to delivery).
-        idle_targets = [t for t in pre_idle_targets if t.session_key in {session_key, run_key}]
-        if idle_targets:
-            await self._clear_stop_durable_targets(idle_targets)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # Interrupt background delegations and schedule durable cleanup synchronously, then
+        # terminate snapshotted chat processes BEFORE awaiting durable cleanup so cancelling
+        # idle /stop while SQLite is stalled never leaves delegations or processes alive.
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
-        if (killed := await stop_chat_processes(processes)) or interrupted or revoked:
+        # Idle /stop clears only pre-await armed resume_pending targets on this route (never an
+        # active_turn_token that may still protect an undelivered reply handed off to delivery).
+        idle_targets = [t for t in pre_idle_targets if t.session_key in {session_key, run_key}]
+        scheduled_idle = self._schedule_stop_durable_targets(idle_targets)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        killed = await stop_chat_processes(processes)
+        await self._await_stop_durable_targets(scheduled_idle)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if killed or interrupted or revoked:
             return stopped_reply("gateway.stop.stopped", killed)
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn

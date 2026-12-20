@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone, UTC
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
-from gateway.session_persistence import _apply_to_held_row, _held_row_entry
+from gateway.session_persistence import RESUME_RESET, _apply_to_held_row, _held_row_entry
 from gateway.session_routing_state import SessionStoreHost
 from persistence.conversation.sessions import parse_model_config
 from session_rules.session_ids import new_session_id
@@ -100,15 +100,8 @@ def auto_continue_freshness_window() -> float:
         return float(_AUTO_CONTINUE_FRESHNESS_SECS_DEFAULT)
 
 
-_RESUME_CLEARED: dict[str, Any] = {
-    "resume_pending": False,
-    "resume_reason": None,
-    "last_resume_marked_at": None,
-}
-
-
 def _reset_resume(entry: SessionEntry) -> None:
-    for field, value in _RESUME_CLEARED.items():
+    for field, value in RESUME_RESET.items():
         setattr(entry, field, value)
 
 
@@ -461,7 +454,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             # that fails would let a retry see the flag as cleared and send, while the next boot
             # loads it as still set.
             candidate = entry.to_dict()
-            candidate.update(_RESUME_CLEARED)
+            candidate.update(RESUME_RESET)
             return ("write", candidate, None)
 
         def _publish(current: SessionEntry, _state: Any) -> bool:
@@ -540,7 +533,7 @@ class SessionLifecycleMixin(SessionStoreHost):
                 candidate["active_turn_token"] = None
                 candidate["active_turn_started_at"] = None
             if clear_rp:
-                candidate.update(_RESUME_CLEARED)
+                candidate.update(RESUME_RESET)
             return ("write", candidate, (clear_token, clear_rp))
 
         def _publish(current: SessionEntry, prepared: tuple[bool, bool]) -> bool:

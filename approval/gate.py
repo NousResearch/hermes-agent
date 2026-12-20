@@ -732,50 +732,65 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
 
     ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's
     rule): every key in *patterns* is written even if an earlier sync had it, none governs before
-    the write lands, and the result is True only when the re-read file holds every one of them.
+    the re-read file holds every one of them, and the result is True only then.
     The whole read-merge-write-reread runs under ``_allowlist_write_lock``, so a live **Always**
-    and such a save cannot drop each other's entry.
+    and such a save cannot drop each other's entry; ``_lock`` is never held across that disk I/O.
     """
     saved = False
     grants = set(patterns)
     try:
+        # Disk reads and writes run under ``_allowlist_write_lock`` alone; ``_lock`` is taken only around the
+        # in-memory sets, so a stalled config write never blocks an approval check or a pending-request lookup.
         with _allowlist_write_lock:
             config = _hermes_config.load_config()
+            # A frozen worker's load_config() is its creation snapshot; the list comes from the live file.
+            live = _worker_live_config()
+            on_disk = _allowlist_of(live if live is not None else config)
             with _lock:
                 governing, key = _governing_set()
                 if not require_written:
                     grants = set(patterns) - _permanent_baseline_by_home.get(key, set())
-                # A frozen worker's load_config() is its creation snapshot; the list comes from the live file.
-                live = _worker_live_config()
-                on_disk = _allowlist_of(live if live is not None else config)
                 _sync_permanent_from_disk(governing, key, on_disk)
                 if not require_written:
                     governing.update(grants)
-                if not grants - on_disk:
-                    return True
-                if _hermes_config.is_managed():  # save_config would refuse (print, return); keep the grants out of the baseline
-                    if not require_written:
+            if not grants - on_disk:
+                return True
+            if _hermes_config.is_managed():  # save_config would refuse (print, return); keep the grants out of the baseline
+                if not require_written:
+                    with _lock:
                         _unsaved_permanent_by_home.setdefault(key, set()).update(grants)
-                    logger.warning("Allowlist not saved: this install's configuration is managed%s.",
-                                   "" if require_written else "; the approval lasts until this process exits")
-                    return False
-                merged = on_disk | grants
-                config["command_allowlist"] = sorted(merged)
-                # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
-                # operator withdrew after the snapshot was taken can be granted (and written) again.
-                if live is None:
-                    _hermes_config.save_config(config)
-                else:
-                    _hermes_config.save_config(config, edit_base={
-                        "command_allowlist": live.get("command_allowlist", _ABSENT)})
-                saved = True
-                governing.update(grants)
-                if live is None and _current_policy() is not None:
-                    return True  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
-                _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
-                _permanent_baseline_by_home[key] = merged
-                after = _worker_live_config()
-                written = _allowlist_of(after if after is not None else _hermes_config.load_config())
+                logger.warning("Allowlist not saved: this install's configuration is managed%s.",
+                               "" if require_written else "; the approval lasts until this process exits")
+                return False
+            merged = on_disk | grants
+            config["command_allowlist"] = sorted(merged)
+            # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
+            # operator withdrew after the snapshot was taken can be granted (and written) again.
+            if live is None:
+                _hermes_config.save_config(config)
+            else:
+                _hermes_config.save_config(config, edit_base={
+                    "command_allowlist": live.get("command_allowlist", _ABSENT)})
+            saved = True
+            if live is None and _current_policy() is not None:
+                with _lock:
+                    governing.update(grants)
+                return True  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
+            if not require_written:
+                with _lock:
+                    _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
+                    _permanent_baseline_by_home[key] = merged
+            after = _worker_live_config()
+            written = _allowlist_of(after if after is not None else _hermes_config.load_config())
+            with _lock:
+                # A require_written grant governs only once the re-read holds every key; until then (and when
+                # the re-read raises) memory is left as it was.
+                if require_written:
+                    if not grants <= written:
+                        return False
+                    _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
+                    _permanent_baseline_by_home[key] = merged
+                    governing.update(grants)
                 # The re-read decides: a key save_config dropped (a managed-layer pin such as
                 # ``command_allowlist: []``) leaves the governing set here and is reported unsaved.
                 _sync_permanent_from_disk(governing, key, written)

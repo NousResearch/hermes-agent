@@ -370,6 +370,61 @@ def test_write_that_does_not_land_on_disk_activates_nothing(gateway_session, mon
     assert expired_rules._expired[SESSION_KEY]["pinned"]["state"] == "expired"  # retryable
 
 
+def test_write_whose_read_back_fails_activates_nothing(gateway_session, monkeypatch):
+    """save_config returns but the effective-config re-read raises: nothing is reported saved and
+    no grant governs from memory."""
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "unverified")
+    real_load, calls = config.load_config, []
+
+    def load_config(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:  # the read-back after the write
+            raise OSError("config unreadable")
+        return real_load(*args, **kwargs)
+    monkeypatch.setattr(config, "load_config", load_config)
+    assert expired_rules.save_rule(SESSION_KEY, "unverified") == {"status": "not_saved"}
+    assert len(calls) == 2
+    with gate._lock:
+        governing, key = gate._governing_set()
+        assert "recursive delete" not in governing
+        assert "recursive delete" not in gate._permanent_baseline_by_home.get(key, set())
+    assert expired_rules._expired[SESSION_KEY]["unverified"]["state"] == "expired"  # retryable
+
+
+def test_second_save_is_not_blocked_by_a_stalled_write(gateway_session, monkeypatch):
+    """A first save stuck inside save_config holds no approval-state lock: the second save of the
+    same request returns ``not_saved`` within its wait budget."""
+    from hermes_cli import config
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    monkeypatch.setattr(expired_rules, "_SAVE_WAIT_S", 0.2)
+    _record(SESSION_KEY, "stalled")
+    real_save, in_save, release = config.save_config, threading.Event(), threading.Event()
+
+    def save_config(*args, **kwargs):
+        if threading.current_thread().name == "first":
+            in_save.set()
+            release.wait(10)
+        return real_save(*args, **kwargs)
+    monkeypatch.setattr(config, "save_config", save_config)
+    results = {}
+    first = threading.Thread(name="first", target=lambda: results.update(a=expired_rules.save_rule(SESSION_KEY, "stalled")))
+    second = threading.Thread(target=lambda: results.update(b=expired_rules.save_rule(SESSION_KEY, "stalled")))
+    first.start()
+    try:
+        assert in_save.wait(5)
+        second.start()
+        second.join(3)
+        assert not second.is_alive()
+        assert results["b"] == {"status": "not_saved"}
+    finally:
+        release.set()
+        first.join(5)
+        second.join(5)
+    assert results["a"]["status"] == "saved"
+
+
 def test_live_always_and_expired_save_keep_both_rules(gateway_session, monkeypatch):
     from hermes_cli import config
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())

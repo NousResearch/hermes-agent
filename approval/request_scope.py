@@ -99,10 +99,13 @@ def is_consequential(tool_name: str) -> bool:
 
 def _strings(value: Any) -> Iterable[str]:
     if isinstance(value, str):
+        # "a@x.io; b@y.io" is two recipients just as "a@x.io, b@y.io" is (getaddresses parses a
+        # ";" list to nothing, so it is read as ","; inside a quoted name either stays quoted).
         if "<" in value:  # "Doe, Jane" <jd@x.io>, ...: split by address, never inside a quoted name
-            yield from (addr for _name, addr in getaddresses([value]) if addr)
+            addresses = [addr for _name, addr in getaddresses([value.replace(";", ",")]) if addr]
+            yield from addresses or [value.strip()]  # unparseable: the whole value, never nothing
         else:
-            yield from (part.strip() for part in value.split(",") if part.strip())
+            yield from (part.strip() for part in re.split(r"[,;]", value) if part.strip())
     elif isinstance(value, dict):
         for item in value.values():
             yield from _strings(item)

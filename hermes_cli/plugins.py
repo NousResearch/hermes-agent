@@ -1416,7 +1416,13 @@ def _with_request_scope(details: _PreToolCallDirective, tool_name: str, args: Op
     try:
         mismatch = outside_request(tool_name, details.modified_args if details.modified_args is not None else args)
     except Exception:
-        if not request_scope_enabled():
+        try:
+            enabled = request_scope_enabled()
+        except Exception:  # the setting itself is unreadable: fail closed rather than escape the dispatch
+            logger.warning("request-scope setting unreadable for %s; treating the check as on", tool_name,
+                           exc_info=True)
+            enabled = True
+        if not enabled:
             return details
         logger.warning("request-scope check failed for %s; asking for approval", tool_name, exc_info=True)
         mismatch = (f"The request-scope check could not evaluate this {tool_name} call, so it cannot confirm "

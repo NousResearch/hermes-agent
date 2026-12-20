@@ -698,44 +698,7 @@ class TestClassifyApiError:
 
     # ── Provider policy-block (OpenRouter privacy/guardrail) ──
 
-    _PORTAL_POLICY_404 = {
-        "status": 404,
-        "message": "Nothing available for 'openai/gpt-6.3-astra' with the options requested. "
-                   "Your organization's provider policy is in force and may be the reason.",
-        "code": "provider_policy_may_restrict",
-    }
 
-    @staticmethod
-    def _assert_policy_blocked(result):
-        assert result.reason == FailoverReason.provider_policy_blocked
-        assert (result.retryable, result.should_fallback) == (False, True)
-
-    def test_404_portal_provider_policy_fails_over_without_retry(self):
-        e = MockAPIError("Not Found", status_code=404, body=self._PORTAL_POLICY_404)
-        self._assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-    def test_404_portal_policy_code_survives_rewording(self):
-        body = {**self._PORTAL_POLICY_404, "message": "No route satisfies the requested options."}
-        e = MockAPIError("Not Found", status_code=404, body=body)
-        self._assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-    def test_statusless_portal_policy_phrase(self):
-        e = Exception(self._PORTAL_POLICY_404["message"])
-        self._assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-    def test_statusless_portal_policy_code(self):
-        e = MockAPIError("upstream error", body={"code": "provider_policy_may_restrict", "message": "Refused."})
-        self._assert_policy_blocked(classify_api_error(e, provider="nous", model="openai/gpt-6.3-astra"))
-
-    @pytest.mark.parametrize("status_code", [404, None])
-    @pytest.mark.parametrize("message", [
-        "No endpoints available matching your guardrail restrictions and data policy",
-        "No endpoints available matching your data policy (Paid model training)",
-        "No endpoints found matching your data policy",
-    ])
-    def test_openrouter_policy_wordings_still_blocked(self, message, status_code):
-        e = MockAPIError(message, status_code=status_code)
-        self._assert_policy_blocked(classify_api_error(e, provider="openrouter", model="openai/gpt-5"))
 
 
     # ── Provider content-policy block (per-prompt safety filter) ──

@@ -12,6 +12,7 @@ import { applyDesktopOverlay } from '@/store/profile-share'
 import * as session from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import * as states from '@/store/session-states'
+import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { $shellChoice } from '@/store/shell-variant'
 
 // These app-lifetime watchers have no unsubscribe API. Install them once in
@@ -152,6 +153,22 @@ describe('Portal sidebar session targeting', () => {
     openSession('fresh', navigate, 'sidebar')
     expect(navigate).toHaveBeenCalledWith(sessionRoute('fresh'))
     expect(groupOf('middle').panes).toContain('workspace')
+  })
+
+  it('breaks dock-anchor cycles when closing a split into a non-workspace group', () => {
+    // `right` is anchored to `middle`, and `middle` is anchored to `workspace`.
+    // Merging `middle` into `right`'s non-workspace group leaves `right` as the active anchor:
+    // it must inherit `middle`'s external anchor ('workspace') instead of pointing back at `middle`.
+    tree.moveTreePane(pane('middle'), { groupId: groupOf('right').id, pos: 'center' })
+    rememberSessionTileStack(pane('right'))
+
+    const saved = states.$sessionTiles.get()
+    const middleTile = saved.find(tile => tile.storedSessionId === 'middle')
+    const rightTile = saved.find(tile => tile.storedSessionId === 'right')
+    expect(middleTile?.anchor).toBe(pane('right'))
+    expect(middleTile?.dir).toBe('center')
+    expect(rightTile?.anchor).toBe('workspace')
+    expect(rightTile?.before).toBeUndefined()
   })
 })
 

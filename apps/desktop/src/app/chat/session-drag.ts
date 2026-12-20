@@ -365,7 +365,7 @@ export function startSessionDrag(
         // Pointerdown targeted the drag source. The new split is now the
         // user's chat target, even before a click inside its transcript.
         const tree = $layoutTree.get()
-        const dropped = tree && $portalShell.get() && split.pos !== 'center' && findGroupOfPane(tree, pane)
+        const dropped = tree && $portalShell.get() && findGroupOfPane(tree, pane)
 
         if (dropped) {
           noteActiveTreeGroup(dropped.id)

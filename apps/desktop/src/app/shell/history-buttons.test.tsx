@@ -193,6 +193,41 @@ it('keeps native Back inside Settings without showing the previous page or losin
   }
 })
 
+it('keeps native Back inside Settings from hash-assigned entries when window.navigation is unavailable', async () => {
+  $shellChoice.set(true)
+  const { href } = window.location
+  const routes: string[] = []
+  const prevNavigation = (window as Window & { navigation?: unknown }).navigation
+  Object.defineProperty(window, 'navigation', { configurable: true, value: undefined, writable: true })
+
+  function History() {
+    useTrackHistoryPosition()
+    const { pathname, search } = useLocation()
+    routes.push(pathname + search)
+
+    return null
+  }
+
+  window.history.replaceState({ idx: 0 }, '', '/#/chat')
+  const view = render(<HashRouter useTransitions={false}><History /></HashRouter>)
+
+  try {
+    await waitFor(() => expect(routes.at(-1)).toBe('/chat'))
+    // Simulate `openMachinesSettings()` assigning location.hash directly (history.state === null).
+    window.history.pushState(null, '', '/#/settings?tab=gateway')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await waitFor(() => expect(routes.at(-1)).toBe('/settings?tab=gateway'))
+
+    window.history.back()
+    await waitFor(() => expect(routes.at(-1)).toBe('/settings'))
+    expect(window.location.hash).toBe('#/settings')
+  } finally {
+    view.unmount()
+    Object.defineProperty(window, 'navigation', { configurable: true, value: prevNavigation, writable: true })
+    window.history.replaceState(null, '', href)
+  }
+})
+
 describe('Back/Forward shortcuts', () => {
   it('are rows of the shortcut map, in Navigation', () => {
     expect(keybindAction('nav.back')?.category).toBe('navigation')

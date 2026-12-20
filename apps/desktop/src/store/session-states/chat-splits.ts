@@ -29,10 +29,36 @@ export function rememberSessionTileStack(active: string) {
   }
 
   const anchor = group.panes.includes('workspace') ? 'workspace' : active
+  const inGroup = (paneId?: string) => Boolean(paneId && group.panes.includes(paneId))
+  const externalHint =
+    anchor === 'workspace'
+      ? undefined
+      : tiles.find(tile => {
+          const id = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
+
+          return group.panes.includes(id) && !inGroup(tile.anchor) && !inGroup(tile.before)
+        })
   const stacked = tiles.map<SessionTile>(tile => {
     const id = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
 
-    return id !== anchor && group.panes.includes(id) ? { ...tile, anchor, before: undefined, dir: 'center' } : tile
+    if (!group.panes.includes(id)) {
+      return tile
+    }
+
+    if (id === anchor) {
+      // When the surviving anchor tile itself pointed into the merged group, lift an external
+      // dock hint onto it (or 'workspace') so re-adoption never sees a dock-anchor cycle.
+      return inGroup(tile.anchor) || inGroup(tile.before)
+        ? {
+            ...tile,
+            anchor: externalHint?.anchor ?? 'workspace',
+            before: externalHint?.before,
+            dir: externalHint?.dir ?? 'right'
+          }
+        : tile
+    }
+
+    return { ...tile, anchor, before: undefined, dir: 'center' }
   })
 
   saveTiles(orderTilesByTree(tree, stacked) ?? stacked)

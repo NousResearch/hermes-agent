@@ -54,6 +54,26 @@ function traversalIndex() {
   return navigation?.currentEntry?.index ?? routerEntryIndex()
 }
 
+/** Hash-assigned entries (`location.hash = ...`) have `history.state === null`. Stamp a monotonic
+ *  `idx` in place when the Navigation API is unavailable so Back still knows traversal direction. */
+function ensureTraversalIndex(): number {
+  const existing = traversalIndex()
+
+  if (existing !== null) {
+    return existing
+  }
+
+  const next = $historyPosition.get().last + 1
+  const current = window.history.state
+  const stamped =
+    typeof current === 'object' && current !== null ? { ...(current as Record<string, unknown>), idx: next } : { idx: next }
+
+  window.history.replaceState(stamped, '')
+  $historyPosition.set({ index: next, last: next })
+
+  return next
+}
+
 /** Follows every navigation of the window's router. Mount once, inside it. */
 export function useTrackHistoryPosition() {
   const location = useLocation()
@@ -68,12 +88,12 @@ export function useTrackHistoryPosition() {
       return
     }
 
-    const index = traversalIndex()
+    const index = ensureTraversalIndex()
     let restoring = false
     const onPop = (event: PopStateEvent) => {
       const target = traversalIndex()
 
-      if (index === null || target === null || target > index) {
+      if (target === null || target > index) {
         return
       }
 

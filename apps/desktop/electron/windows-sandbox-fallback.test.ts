@@ -11,6 +11,7 @@ import {
   BOOT_ABORTS_BEFORE_FALLBACK,
   buildIcaclsGrantArgs,
   buildNoSandboxRelaunchArgs,
+  clearSandboxBootMarker,
   decideWindowsSandboxLaunch,
   fallbackMarker,
   GPU_CHILD_SANDBOX_SIGTERM_EXIT,
@@ -170,6 +171,26 @@ test('manual --no-sandbox is honored but never made sticky', () => {
 
   assert.equal(relaunched.enable, true)
   assert.equal(relaunched.nextMarker.state, 'fallback')
+})
+
+test('a clean restart mid-probe clears the boot witness but preserves sticky fallback', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-sandbox-restart-'))
+  try {
+    const fallback = fallbackMarker('boot-loop', '1')
+    writeSandboxMarker(dir, fallback)
+    clearSandboxBootMarker(dir, true)
+    assert.deepEqual(readSandboxMarker(dir), fallback)
+    const launch = () => decideWindowsSandboxLaunch({
+      platform: 'win32', argv: [], env: {}, marker: readSandboxMarker(dir), appVersion: '2'
+    })
+    const probe = launch()
+    assert.equal(probe.nextMarker.reprobe, true)
+    writeSandboxMarker(dir, probe.nextMarker)
+    clearSandboxBootMarker(dir, false)
+    assert.equal(launch().enable, false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('marker transitions after a successful boot', () => {

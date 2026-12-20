@@ -23,7 +23,7 @@ export interface DesktopLogBufferDeps {
   directory: string
   /** Trailing delay before a buffered chunk is written. */
   flushMs: number
-  /** Maximum characters per batch, with at most two batches retained. */
+  /** Batch threshold and backlog limit. An idle writer can take one larger entry. */
   maxChars: number
   appendFile(path: string, chunk: string): Promise<void>
   appendFileSync(path: string, chunk: string): void
@@ -120,14 +120,15 @@ export function createDesktopLogBuffer(deps: DesktopLogBufferDeps): DesktopLogBu
   }
 
   const push = (chunk: string): void => {
-    if (buffer && !pending && buffer.length + chunk.length > deps.maxChars) {
-      void flushAsync()
-    }
-    if (buffer.length + chunk.length > deps.maxChars) {
+    const overflow = buffer.length + chunk.length > deps.maxChars
+    if (pending && overflow) {
       dropped++
       schedule()
 
       return
+    }
+    if (buffer && overflow && chunk.length <= deps.maxChars) {
+      void flushAsync()
     }
     buffer += chunk
 

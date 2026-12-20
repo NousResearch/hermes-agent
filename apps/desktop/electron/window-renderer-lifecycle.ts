@@ -38,7 +38,7 @@
 // (OAuth/portal windows, which install this helper for process events) from
 // spilling their console output — potentially tokens/PII — into desktop.log.
 
-import { type LoadErrorWindowLike, loadRendererLoadErrorPage } from './renderer-load-error-page'
+import { type LoadErrorWindowLike, loadRendererLoadErrorPage, type RendererLoadErrorDetails } from './renderer-load-error-page'
 
 export interface RendererLifecycleDetails {
   reason?: string
@@ -136,8 +136,27 @@ const DEFAULT_RELOAD_MAX = 3
 
 const RECOVERABLE_REASONS = new Set(['crashed', 'oom', 'killed'])
 
+// A failure of the recovery document itself must not start another loop.
+export function createRendererRecovery(win: LifecycleWindowLike & LoadErrorWindowLike) {
+  let recovering = false
+  win.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument && !details.url.startsWith('data:')) {
+      recovering = false
+    }
+  })
+
+  return (details: RendererLoadErrorDetails) => {
+    if (recovering || win.isDestroyed()) {
+      return
+    }
+    recovering = true
+    void loadRendererLoadErrorPage(win, details)
+  }
+}
+
 interface PeerWindow extends LoadErrorWindowLike {
   destroy(): void
+  isDestroyed(): boolean
   isVisible(): boolean
   once(event: 'show', listener: () => void): unknown
   webContents: LifecycleWindowLike['webContents'] & { reload(): void }
@@ -153,22 +172,14 @@ export function peerRendererCallbacks(
     shown = true
   })
 
-  // A failure of the recovery document itself must not start another loop.
-  let recovering = false
-  win.webContents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument && !details.url.startsWith('data:')) {
-      recovering = false
-    }
-  })
-
+  const showRecovery = createRendererRecovery(win)
   const recover = (errorDescription: string, errorCode?: number | string) => {
-    if (!shown) {
+    if (shown) {
+      showRecovery({ errorDescription, errorCode, reloadUrl })
+    } else if (!win.isDestroyed()) {
       // No surface ever appeared. Let the usual closed handlers release the
       // registry entry so reopening the route starts a fresh window.
       win.destroy()
-    } else if (!recovering) {
-      recovering = true
-      void loadRendererLoadErrorPage(win, { errorDescription, errorCode, reloadUrl })
     }
   }
 

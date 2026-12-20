@@ -8,50 +8,77 @@
 
 interface LinkContents {
   isDestroyed(): boolean
+  isLoadingMainFrame?(): boolean
   mainFrame: object
   on(event: string, listener: (...args: any[]) => void): unknown
 }
 
-export function createDeepLinkReadiness() {
+export function createDeepLinkReadiness(onReady?: () => void) {
   let primary: LinkContents | null = null
-  let state: 'navigating' | 'waiting' | 'ready' = 'waiting'
+  let state: 'navigating' | 'active' | 'gone' = 'active'
+  let readyFrame: object | null = null
 
   return {
     bind(contents: LinkContents) {
       primary = contents
-      state = 'waiting'
-      const invalidate = () => {
+      state = 'active'
+      readyFrame = null
+      contents.on('render-process-gone', () => {
         if (primary === contents) {
-          state = 'navigating'
+          state = 'gone'
+          readyFrame = null
         }
-      }
-      contents.on('render-process-gone', invalidate)
+      })
       contents.on('did-start-navigation', details => {
-        if (details.isMainFrame && !details.isSameDocument) {
-          invalidate()
+        if (primary === contents && details.isMainFrame && !details.isSameDocument) {
+          state = 'navigating'
         }
       })
       contents.on('did-navigate', () => {
         if (primary === contents) {
-          state = 'waiting'
+          state = 'active'
+          readyFrame = null
         }
       })
+      // Downloads and 204 responses can stop without committing a new document.
+      // A superseded load must not reopen the gate during its replacement.
+      const resume = () => {
+        if (primary !== contents || state !== 'navigating' || contents.isDestroyed() || contents.isLoadingMainFrame?.()) {
+          return
+        }
+        state = 'active'
+        if (readyFrame && readyFrame === contents.mainFrame) {
+          onReady?.()
+        } else {
+          readyFrame = null
+        }
+      }
+      const onFailure = (_event: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean) => {
+        if (isMainFrame) {
+          resume()
+        }
+      }
+      contents.on('did-fail-load', onFailure)
+      contents.on('did-fail-provisional-load', onFailure)
+      contents.on('did-stop-loading', resume)
       contents.on('destroyed', () => {
         if (primary === contents) {
           primary = null
-          state = 'waiting'
+          readyFrame = null
+          state = 'gone'
         }
       })
     },
     accept(sender: LinkContents, frame: object | null) {
-      if (sender !== primary || state === 'navigating' || sender.isDestroyed() || !frame || frame !== sender.mainFrame) {
+      if (sender !== primary || state !== 'active' || sender.isDestroyed() || !frame || frame !== sender.mainFrame) {
         return false
       }
-      state = 'ready'
+      readyFrame = frame
+      onReady?.()
 
       return true
     },
-    ready: () => state === 'ready'
+    ready: () => state === 'active' && readyFrame !== null
   }
 }
 

@@ -60,6 +60,19 @@ describe('createDesktopLogBuffer', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each(['', 'abc'])('writes an oversized entry immediately with idle buffer "%s"', async prefix => {
+    vi.useFakeTimers()
+    const { deps, writes } = bufferDeps({ maxChars: 4 })
+    const log = createDesktopLogBuffer(deps)
+    if (prefix) {
+      log.push(prefix)
+    }
+    log.push('oversized\n')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(writes.join('')).toBe(prefix + 'oversized\n')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('writes in order and drops the pending timer on cancel', async () => {
     vi.useFakeTimers()
     const { deps, writes } = bufferDeps()

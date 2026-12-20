@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import {
+  createRendererRecovery,
   installWindowRendererLifecycle,
   peerRendererCallbacks,
   pruneReloadTimes,
@@ -359,6 +360,52 @@ test.each(['secondary', 'browser', 'instance'])('%s recovers its route or releas
       assert.equal(loads.length, 0)
     }
   }
+})
+
+test('a deferred reload that loses an unshown peer never destroys it twice', async () => {
+  let destroys = 0
+  const win = Object.assign(makeFakeWindow(), {
+    isVisible: () => false,
+    once: () => {},
+    destroy: () => { destroys++ },
+    loadURL: async () => {}
+  })
+  win.webContents.reload = () => {
+    win.setDestroyed(true)
+    throw new Error('Object has been destroyed')
+  }
+  installWindowRendererLifecycle(win, {
+    kind: 'secondary',
+    callbacks: peerRendererCallbacks(win, 'file:///index.html', () => {})
+  })
+  win.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+  await flushDeferred()
+  assert.equal(win.isDestroyed(), true)
+  assert.equal(destroys, 0)
+})
+
+test('main renderer recovery stays bounded until a real main-frame retry', () => {
+  const loads: string[] = []
+  const win = Object.assign(makeFakeWindow(), { loadURL: async (url: string) => loads.push(url) })
+  const recover = createRendererRecovery(win)
+  installWindowRendererLifecycle(win, {
+    kind: 'main',
+    reloadMax: 0,
+    reloadOnFailedLoad: true,
+    callbacks: {
+      log: () => {},
+      onRendererTerminated: () => recover({ title: 'Terminated' }),
+      onFailedLoadBudgetExhausted: () => recover({ title: 'Failed' })
+    }
+  })
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+  win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: loads[0] })
+  win.webContents.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', loads[0], true)
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+  assert.equal(loads.length, 1)
+  win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'file:///index.html' })
+  win.webContents.emit('render-process-gone', {}, { reason: 'launch-failed' })
+  assert.equal(loads.length, 2)
 })
 
 test('onCrashLoopSuppressed fires when the budget trips (main sandbox-relaunch hook)', async () => {

@@ -2,9 +2,11 @@ import type { ChildProcess } from 'node:child_process'
 
 import type { RelaunchOptions } from 'electron'
 
+import { BUNDLE_SWAP_RELAUNCH_FLAG } from './bundle-swap'
 import { LAUNCHER_READY_FD_ENV } from './linux-launcher-ready'
 import { restoreLaunchTmpdir } from './linux-sandbox-relaunch'
 import { canRelaunch, relaunchTarget, spawnRelaunch } from './relaunch-target'
+import { collectRelaunchArgs } from './updater-process'
 
 interface RelaunchHost {
   relaunch(options: RelaunchOptions): void
@@ -24,8 +26,25 @@ export function relaunchApp(host: RelaunchHost, options: RelaunchOptions, env: N
   host.relaunch(options)
 }
 
-export function relaunchForUpdate(host: RelaunchHost, argv: readonly string[], extraArgs: string[] = []): void {
-  relaunchApp(host, { args: [...argv.slice(1), ...extraArgs] })
+export function relaunchForUpdate(
+  host: RelaunchHost,
+  argv: readonly string[],
+  extraArgs: string[] = [],
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  // The new version must decide sandbox policy from its own boot marker.
+  const args = collectRelaunchArgs(argv.slice(1)).filter(
+    arg => arg !== '--no-sandbox' && arg !== BUNDLE_SWAP_RELAUNCH_FLAG
+  )
+  const disableSandbox = env.ELECTRON_DISABLE_SANDBOX
+  delete env.ELECTRON_DISABLE_SANDBOX
+  try {
+    relaunchApp(host, { args: [...args, ...extraArgs] }, env)
+  } finally {
+    if (disableSandbox !== undefined) {
+      env.ELECTRON_DISABLE_SANDBOX = disableSandbox
+    }
+  }
 }
 
 export interface AppRelauncher {

@@ -32,6 +32,53 @@ test('only the current primary document can accept queued links after a reload o
   assert.equal(gate.ready(), true)
 })
 
+test('an aborted navigation resumes the same document and drains queued requests once', () => {
+  const primary = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false })
+  let drains = 0
+  const gate = createDeepLinkReadiness(() => {
+    drains++
+  })
+  gate.bind(primary)
+  gate.accept(primary, primary.mainFrame)
+  primary.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  primary.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://download.test', false)
+  assert.equal(gate.ready(), false)
+  primary.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://download.test', true)
+  assert.equal(gate.ready(), true)
+  primary.emit('did-stop-loading')
+  assert.equal(drains, 2)
+
+  // A download or HTTP 204 can stop without a commit or failure event.
+  primary.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  primary.emit('did-stop-loading')
+  assert.equal(gate.ready(), true)
+  assert.equal(drains, 3)
+})
+
+test('a failed navigation cannot restore a replaced or crashed primary document', () => {
+  let loading = true
+  const primary = Object.assign(new EventEmitter(), {
+    mainFrame: {},
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => loading
+  })
+  const gate = createDeepLinkReadiness()
+  gate.bind(primary)
+  gate.accept(primary, primary.mainFrame)
+  primary.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  primary.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED', 'file:///superseded', true)
+  assert.equal(gate.ready(), false)
+  assert.equal(gate.accept(primary, primary.mainFrame), false)
+  loading = false
+  primary.mainFrame = {}
+  primary.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', 'file:///missing', true)
+  assert.equal(gate.ready(), false)
+  assert.equal(gate.accept(primary, primary.mainFrame), true)
+  primary.emit('render-process-gone')
+  primary.emit('did-stop-loading')
+  assert.equal(gate.accept(primary, primary.mainFrame), false)
+})
+
 function run(env: NodeJS.ProcessEnv, defaultApp = true) {
   const calls: unknown[][] = []
   const log: string[] = []

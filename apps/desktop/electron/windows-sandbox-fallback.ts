@@ -184,6 +184,13 @@ export function recordSandboxBoot(
   }
 }
 
+/** A deliberate exit mid-boot is neither a crash nor a failed post-update probe. */
+export function clearSandboxBootMarker(userDataDir: string, fallbackSticky: boolean): void {
+  if (!fallbackSticky) {
+    recordSandboxBoot(userDataDir, { state: 'ok' }, console.warn)
+  }
+}
+
 export interface SandboxLaunchDecision {
   enable: boolean
   reason: string | null

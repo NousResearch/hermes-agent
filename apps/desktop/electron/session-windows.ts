@@ -154,6 +154,16 @@ interface SessionWindowScope {
   watch: boolean
 }
 
+function resolveSessionWindowScope(options: SessionWindowScope, primaryProfile: () => string): SessionWindowScope {
+  const connectionId = options.connectionId?.trim() || null
+
+  return {
+    connectionId,
+    profile: options.profile?.trim() || (connectionId ? 'default' : primaryProfile()),
+    watch: options.watch
+  }
+}
+
 // A small registry that guarantees one window per chat and mode:
 // opening a session that already has a live window focuses it instead of
 // spawning a duplicate, and a window removes itself from the registry when it
@@ -223,6 +233,7 @@ export {
   chatWindowWebPreferences,
   createSessionWindowRegistry,
   instanceWindowBounds,
+  resolveSessionWindowScope,
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 }

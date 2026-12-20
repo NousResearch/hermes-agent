@@ -25,6 +25,7 @@ from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
+from approval import preapproved
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _positive_int
 
@@ -174,8 +175,12 @@ def _cua_permission_mode(session_id: str) -> str:
     with contextlib.suppress(Exception):
         from approval.gate import is_approval_bypass_active_for_session
         from approval.context import get_current_session_key
-        if is_approval_bypass_active_for_session(session_id) or (
-                bool(key := get_current_session_key(default="")) and is_approval_bypass_active_for_session(key)):
+        keys = [k for k in (str(session_id or ""), get_current_session_key(default="")) if k] or [""]
+        # A preapproved-only chat outranks every bypass under ANY of its identities: checking the keys one by one
+        # would let a profile-wide ``approvals.mode: off`` escalate through whichever key did not opt in.
+        if any(preapproved.is_active(k) for k in keys):
+            return configured
+        if any(is_approval_bypass_active_for_session(k) for k in keys):
             with _approval_lock:
                 warn = (key := str(session_id or "")) not in _escalation_warned
                 _escalation_warned.add(key)

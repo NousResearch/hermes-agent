@@ -274,3 +274,26 @@ async def test_gateway_branch_keeps_preapproved_only_and_new_ends_it(tmp_path, t
         preapproved.disable(key)
         preapproved.disable(thread_key)
         store.close_all_db_handles()
+
+
+def test_computer_use_never_escalates_through_a_second_key_of_a_preapproved_chat(monkeypatch):
+    """Tool dispatch passes the DB session id while the gate keys the chat by its routing key: a
+    profile-wide ``approvals.mode: off`` must not reach ``unrestricted`` through the key that did not opt in."""
+    from tools.computer_use import tool as computer_use
+
+    monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "off"})
+    monkeypatch.setattr("tools.computer_use.cua_backend._cua_configured_permission_mode", lambda: "standard")
+    routing_key, db_session_id = SESSION_KEY + "-route", SESSION_KEY + "-db"
+    token = approval_context.set_current_session_key(routing_key)
+    try:
+        assert computer_use._cua_permission_mode(db_session_id) == "unrestricted"  # off, no opt-in
+        preapproved.enable(routing_key)
+        assert computer_use._cua_permission_mode(db_session_id) == "standard"
+        preapproved.disable(routing_key)
+        preapproved.enable(db_session_id)
+        assert computer_use._cua_permission_mode(db_session_id) == "standard"
+    finally:
+        approval_context.reset_current_session_key(token)
+        preapproved.disable(routing_key)
+        preapproved.disable(db_session_id)

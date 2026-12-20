@@ -332,6 +332,13 @@ export function useTerminalSession({
         const initial = term.hasSelection() ? term.getSelection() : ''
         selectionRef.current = initial
         selectionLabelRef.current = initial ? terminalSelectionLabel(term, shellNameRef.current, initial) : ''
+
+        // A fresh shell starts in the cwd it was given, so its output links
+        // relative paths from the first prompt on. The empty write waits for
+        // restored history to land first: those rows came from an older shell.
+        if (!started.persistent && started.cwd) {
+          term.write('', () => fileLinks.noteCwd(started.cwd))
+        }
       },
       resolveCwd: () => lastObservedCwdRef.current || initialRestoreCwdRef.current || cwd,
       restoreHistory: () => history.restore(),

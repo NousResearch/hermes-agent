@@ -15,22 +15,24 @@ import { $focusedBotOwner, $openBotChat, $selectedBot, clearSelectedRosterBot, f
 import { ensureBotProfile } from './canonical-chat'
 import {
   $botMeta,
-  BOT_META_V1_KEY,
+  avatarValidated,
   botMetaKey,
   type BotMetaSnapshot,
   botMetaWriteAt,
   botRosterKey,
   botSelectionKey,
-  commitBotMetaV2,
+  canDropConfirmedAvatars,
+  clearServerAvatarConfirmed,
+  hasPersistedInlineAvatar,
   isDefaultBot,
   mirrorOrbAppearanceToPortal,
+  noteServerAvatarConfirmed,
   persistBotMetaSnapshot,
   ROSTER_KEY,
   saveBotMeta
 } from './data'
 import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
-import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
 
 /** The connection whose Redesign avatar record this row owns. */
@@ -47,11 +49,6 @@ const avatarPushInflight = new Set<string>()
 // Rows whose server avatar is only the plugin's own face raster: nothing to
 // paint, so the roster must not re-fetch it on every tick.
 const avatarFaceOnly = new Set<string>()
-// A cache entry is not proof the asset still matches it: the same profile can
-// be edited from another window (the Agents tab writes the asset directly), so
-// the first roster tick of a session re-reads the asset once and replaces a
-// stale data URL. Without this the roster reloads the pre-edit image forever.
-const avatarValidated = new Set<string>()
 
 /** Asset RPC for a row of the ACTIVE source's roster (#102978, #99336, #102913). These rows
  *  came back from the active gateway's own `profiles.list`, which reads every
@@ -222,9 +219,12 @@ export function pullServerAvatars(roster: RosterRow[]) {
           // same raster on every roster tick.
           if (isBackfilledFacePng(res.data) && mine.imageKind !== 'photo' && !mine.pet) {
             avatarFaceOnly.add(key)
+            clearServerAvatarConfirmed(key)
 
             return
           }
+
+          noteServerAvatarConfirmed(key, res.data)
 
           if (res.data !== mine.image) {
             $botMeta.set({
@@ -234,10 +234,18 @@ export function pullServerAvatars(roster: RosterRow[]) {
                 image: res.data
               }
             })
+          }
+
+          // Only reclaim an inline copy that was sitting on disk once the
+          // server has returned those exact bytes AND the install is proven
+          // single-machine (#159315). Fresh server pulls never write to disk.
+          if (hasPersistedInlineAvatar(key, res.data) && canDropConfirmedAvatars($botMeta.get())) {
             void persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
           }
 
           mirrorOrbAppearanceToPortal(bot.name, { image: res.data }, mirrorConnectionId(bot))
+        } else {
+          clearServerAvatarConfirmed(key)
         }
       })
       .catch(() => undefined)
@@ -293,11 +301,7 @@ function reconcileRowImage(
   }
 }
 
-function reconcileServerRow(
-  bot: RosterRow,
-  next: BotMetaSnapshot,
-  fetchedAt: number
-): null | ReconciledServerRow {
+function reconcileServerRow(bot: RosterRow, next: BotMetaSnapshot, fetchedAt: number): null | ReconciledServerRow {
   // A row retained from an earlier paint (its source did not answer this
   // fetch) is as old as that paint: it cannot correct anything.
   if (bot.retained || bot.sourceReachable === false) {
@@ -598,21 +602,14 @@ export async function deleteBot(bot: RosterRow) {
   delete meta[botMetaKey(bot)]
   $botMeta.set(meta)
 
-  try {
-    if (route) {
-      await commitBotMetaV2(getPluginCtx()?.storage, meta)
-    } else {
-      await Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, meta))
-    }
-  } catch {
-    /* profile is deleted; stale local appearance is harmless if storage fails */
-  }
+  await persistBotMetaSnapshot(meta, Boolean(route))
 
   forgetBotUnread(bot)
   rosterWatermarks.delete(botUnreadKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))
   avatarValidated.delete(botMetaKey(bot))
+  clearServerAvatarConfirmed(botMetaKey(bot))
   avatarPushInflight.delete(botMetaKey(bot))
 
   if ($selectedBot.get() === botSelectionKey(bot)) {

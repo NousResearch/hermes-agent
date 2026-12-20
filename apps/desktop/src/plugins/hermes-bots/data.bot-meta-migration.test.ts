@@ -39,15 +39,15 @@ type Operation = ['remove', string] | ['set', string, unknown]
 interface RecordingStorage {
   get: (key: string) => Promise<unknown>
   operations: Operation[]
-  remove: (key: string) => Promise<void>
-  set: (key: string, value: unknown) => Promise<void>
+  remove: (key: string) => Promise<boolean | void>
+  set: (key: string, value: unknown) => Promise<boolean | void>
 }
 
 /** A ctx.storage that records every operation and can be told to fail specific
  *  ones — the only way to reach the rollback and crash-window branches. */
 function recordingStorage(
   initial: Record<string, unknown>,
-  { failRemove = [], failSet = null, failSetTimes = Infinity }: FailureSpec = {}
+  { failRemove = [], failSet = null, failSetTimes = Infinity, returnFalseSet = [] }: FailureSpec = {}
 ): RecordingStorage {
   const values = new Map(Object.entries(initial))
   const operations: Operation[] = []
@@ -68,6 +68,10 @@ function recordingStorage(
     set: async (key, value) => {
       operations.push(['set', key, value])
 
+      if (returnFalseSet.includes(key)) {
+        return false
+      }
+
       if (key === failSet && failedSets < failSetTimes) {
         failedSets += 1
         throw new Error('disk full')
@@ -82,6 +86,7 @@ interface FailureSpec {
   failRemove?: string[]
   failSet?: null | string
   failSetTimes?: number
+  returnFalseSet?: string[]
 }
 
 /** A fresh module graph — the commit chain and the migrated-route map are
@@ -120,7 +125,8 @@ describe('v1 is re-keyed only where the new key is provable', () => {
     expect(storage.operations.map(([op, key]) => `${op} ${key}`)).toEqual([
       'remove bot-meta-v2-migrated',
       'set bot-meta-v2',
-      'set bot-meta-v2-migrated'
+      'set bot-meta-v2-migrated',
+      'remove bot-meta'
     ])
   })
 
@@ -272,5 +278,256 @@ describe('a failed commit falls back to the last committed generation', () => {
 
     await expect(reloaded.migrateBotMeta(storage)).resolves.toBe(false)
     expect(reloaded.$botMeta.get()).toEqual({ first: { title: 'Rollback' } })
+  })
+})
+
+describe('avatar data URLs and retired v1 copies are reclaimed safely (#159315)', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+
+  it('preserves unconfirmed inline photos across v1 -> v2 migration and removes v1 last', async () => {
+    soleLocalTopology('default')
+
+    const storage = recordingStorage({
+      'bot-meta': { default: { image: png, imageKind: 'photo', title: 'Local' } }
+    })
+
+    const { $botMeta, migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(true)
+
+    // Unconfirmed photo stays on disk at boot so offline/never-uploaded photos survive restarts.
+    expect($botMeta.get()['local::default']).toEqual({ image: png, imageKind: 'photo', title: 'Local' })
+    expect(await storage.get('bot-meta')).toBeNull()
+    expect(await storage.get('bot-meta-v2')).toEqual({
+      'local::default': { image: png, imageKind: 'photo', title: 'Local' }
+    })
+    expect(storage.operations.map(([op, key]) => `${op} ${key}`)).toEqual([
+      'remove bot-meta-v2-migrated',
+      'set bot-meta-v2',
+      'set bot-meta-v2-migrated',
+      'remove bot-meta'
+    ])
+  })
+
+  it('skips rewriting committed v2 on boot (preserving unconfirmed photos) and only drops lingering v1', async () => {
+    const storage = recordingStorage({
+      'bot-meta': { default: { image: png, title: 'Old v1' } },
+      'bot-meta-v2': { 'local::default': { image: png, imageKind: 'photo', title: 'Committed' } },
+      'bot-meta-v2-migrated': true
+    })
+
+    const { $botMeta, migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(true)
+
+    // Committed v2 is NOT rewritten on startup — no crash window and no loss of unconfirmed photos.
+    expect(storage.operations.map(([op, key]) => `${op} ${key}`)).toEqual(['remove bot-meta'])
+    expect(await storage.get('bot-meta')).toBeNull()
+    expect(await storage.get('bot-meta-v2')).toEqual({
+      'local::default': { image: png, imageKind: 'photo', title: 'Committed' }
+    })
+    expect($botMeta.get()['local::default']?.image).toBe(png)
+
+    // Restart without contacting any server: photo is still intact.
+    const reloaded = await loadData()
+
+    await expect(reloaded.migrateBotMeta(storage)).resolves.toBe(true)
+    expect(reloaded.$botMeta.get()['local::default']?.image).toBe(png)
+  })
+
+  it('keeps inline images on disk when multi-source topology stays on v1', async () => {
+    hostMock.agents.mockResolvedValue({
+      agents: [
+        { connectionId: 'local', connectionKind: 'local', profile: 'default' },
+        { connectionId: 'remote-a', connectionKind: 'remote', profile: 'default' }
+      ],
+      sources: [
+        { connectionId: 'local', kind: 'local' },
+        { connectionId: 'remote-a', kind: 'remote' }
+      ]
+    })
+
+    const storage = recordingStorage({
+      'bot-meta': { default: { image: png, title: 'Multi' } }
+    })
+
+    const { $botMeta, migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(false)
+
+    expect($botMeta.get().default).toEqual({ image: png, title: 'Multi' })
+    expect(await storage.get('bot-meta')).toEqual({ default: { image: png, title: 'Multi' } })
+    expect(storage.operations).toEqual([])
+  })
+
+  it('preserves v1 when full plugin storage returns false (without throwing) on v2 write', async () => {
+    soleLocalTopology('default')
+
+    const storage = recordingStorage(
+      { 'bot-meta': { default: { color: '#22c55e', image: png, title: 'Saved Name' } } },
+      { returnFalseSet: ['bot-meta-v2'] }
+    )
+
+    const { $botMeta, migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(false)
+
+    // v1 was NOT deleted: names, colors, and photos survive a restart on a full origin.
+    expect(await storage.get('bot-meta')).toEqual({
+      default: { color: '#22c55e', image: png, title: 'Saved Name' }
+    })
+    expect(await storage.get('bot-meta-v2-migrated')).toBeNull()
+    expect($botMeta.get()).toEqual({ default: { color: '#22c55e', image: png, title: 'Saved Name' } })
+
+    const reloaded = await loadData()
+
+    await expect(reloaded.migrateBotMeta(storage)).resolves.toBe(false)
+    expect(reloaded.$botMeta.get()).toEqual({ default: { color: '#22c55e', image: png, title: 'Saved Name' } })
+  })
+
+  it('preserves v1 when full plugin storage returns false on the migration marker write', async () => {
+    soleLocalTopology('default')
+
+    const storage = recordingStorage(
+      { 'bot-meta': { default: { color: '#38bdf8', title: 'Marker Fail' } } },
+      { returnFalseSet: ['bot-meta-v2-migrated'] }
+    )
+
+    const { migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(false)
+    expect(await storage.get('bot-meta')).toEqual({ default: { color: '#38bdf8', title: 'Marker Fail' } })
+    expect(await storage.get('bot-meta-v2')).toBeNull()
+  })
+
+  it('drops confirmed photos only on proven single-machine installs, never when a second machine was seen or missing', async () => {
+    const photoA = 'data:image/png;base64,PHOTO_A'
+    const photoB = 'data:image/png;base64,PHOTO_B'
+
+    // 1. Committed v2 already has a second machine's bot; second machine is MISSING from live roster.
+    soleLocalTopology('alpha')
+    const storageWithRemoteKey = recordingStorage({
+      'bot-meta-v2': {
+        'local::alpha': { image: photoA, title: 'Alpha' },
+        'remote-b::beta': { image: photoB, title: 'Beta' }
+      },
+      'bot-meta-v2-migrated': true
+    })
+
+    const mod1 = await loadData()
+
+    await expect(mod1.migrateBotMeta(storageWithRemoteKey)).resolves.toBe(true)
+    mod1.observeAgentTopology(
+      {
+        agents: [{ connectionId: 'local', connectionKind: 'local', profile: 'alpha' }],
+        sources: [{ connectionId: 'local', kind: 'local' }]
+      },
+      [],
+      storageWithRemoteKey
+    )
+    mod1.noteServerAvatarConfirmed('local::alpha', photoA)
+    await mod1.commitBotMetaV2(storageWithRemoteKey, mod1.$botMeta.get())
+
+    // Both machines keep their disk copies even though remote-b was absent from the roster.
+    expect(await storageWithRemoteKey.get('bot-meta-v2')).toEqual({
+      'local::alpha': { image: photoA, title: 'Alpha' },
+      'remote-b::beta': { image: photoB, title: 'Beta' }
+    })
+
+    // 2. Prior launch saw a second machine (sticky marker persisted); next launch only sees local.
+    const storageWithStickyMulti = recordingStorage({
+      'bot-meta-multi-machine': true,
+      'bot-meta-v2': { 'local::alpha': { image: photoA, title: 'Alpha' } },
+      'bot-meta-v2-migrated': true
+    })
+
+    const mod2 = await loadData()
+
+    await expect(mod2.migrateBotMeta(storageWithStickyMulti)).resolves.toBe(true)
+    mod2.observeAgentTopology(
+      {
+        agents: [{ connectionId: 'local', connectionKind: 'local', profile: 'alpha' }],
+        sources: [{ connectionId: 'local', kind: 'local' }]
+      },
+      [],
+      storageWithStickyMulti
+    )
+    mod2.noteServerAvatarConfirmed('local::alpha', photoA)
+    await mod2.commitBotMetaV2(storageWithStickyMulti, mod2.$botMeta.get())
+
+    expect(await storageWithStickyMulti.get('bot-meta-v2')).toEqual({
+      'local::alpha': { image: photoA, title: 'Alpha' }
+    })
+
+    // 3. Desktop with host.agents still pending / failed: single-machine is NOT proven yet.
+    const storageUnproven = recordingStorage({
+      'bot-meta-v2': { 'local::alpha': { image: photoA, title: 'Alpha' } },
+      'bot-meta-v2-migrated': true
+    })
+
+    const mod3 = await loadData()
+
+    await expect(mod3.migrateBotMeta(storageUnproven)).resolves.toBe(true)
+    mod3.noteServerAvatarConfirmed('local::alpha', photoA)
+    await mod3.commitBotMetaV2(storageUnproven, mod3.$botMeta.get())
+
+    expect(await storageUnproven.get('bot-meta-v2')).toEqual({
+      'local::alpha': { image: photoA, title: 'Alpha' }
+    })
+
+    // 4. Proven single-machine install: once confirmed by profiles.get_asset, photo IS dropped from disk.
+    mod3.observeAgentTopology(
+      {
+        agents: [{ connectionId: 'local', connectionKind: 'local', profile: 'alpha' }],
+        sources: [{ connectionId: 'local', kind: 'local' }]
+      },
+      [],
+      storageUnproven
+    )
+    await mod3.commitBotMetaV2(storageUnproven, mod3.$botMeta.get())
+
+    expect(await storageUnproven.get('bot-meta-v2')).toEqual({
+      'local::alpha': { title: 'Alpha' }
+    })
+
+    // 5. Launch 1 sees a second machine in roster topology (persisting sticky marker),
+    //    then Launch 2 has ONLY local in both v2 and the roster: photo is still kept.
+    const crossLaunchStorage = recordingStorage({
+      'bot-meta-v2': { 'local::alpha': { image: photoA, title: 'Alpha' } },
+      'bot-meta-v2-migrated': true
+    })
+
+    const launch1 = await loadData()
+
+    await expect(launch1.migrateBotMeta(crossLaunchStorage)).resolves.toBe(true)
+    launch1.observeRosterTopology(
+      [{ connectionId: 'local', name: 'alpha' } as never],
+      [
+        { connectionId: 'local', kind: 'local', reachable: true },
+        { connectionId: 'remote-b', kind: 'remote', reachable: false }
+      ],
+      false,
+      crossLaunchStorage
+    )
+    expect(await crossLaunchStorage.get('bot-meta-multi-machine')).toBe(true)
+
+    // Launch 2: remote-b is missing from both roster and v2 keys.
+    const launch2 = await loadData()
+
+    await expect(launch2.migrateBotMeta(crossLaunchStorage)).resolves.toBe(true)
+    launch2.observeAgentTopology(
+      {
+        agents: [{ connectionId: 'local', connectionKind: 'local', profile: 'alpha' }],
+        sources: [{ connectionId: 'local', kind: 'local' }]
+      },
+      [],
+      crossLaunchStorage
+    )
+    launch2.noteServerAvatarConfirmed('local::alpha', photoA)
+    await launch2.commitBotMetaV2(crossLaunchStorage, launch2.$botMeta.get())
+
+    expect(await crossLaunchStorage.get('bot-meta-v2')).toEqual({
+      'local::alpha': { image: photoA, title: 'Alpha' }
+    })
   })
 })

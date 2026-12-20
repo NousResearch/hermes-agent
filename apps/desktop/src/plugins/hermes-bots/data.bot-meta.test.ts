@@ -218,6 +218,75 @@ describe('avatar asset sync fires only on a real change', () => {
 
     expect(uiMeta).toEqual({ title: 'Ops' })
   })
+
+  it('keeps an uploaded photo on disk if profiles.set_asset fails, and drops it only after profiles.get_asset confirms those bytes (#159315)', async () => {
+    const png = 'data:image/png;base64,DDDD'
+    const png2 = 'data:image/png;base64,EEEE'
+
+    // Upload fails (offline or gateway without profiles.set_asset): photo must stay on disk.
+    hostMock.request.mockImplementation(async (method: string) => {
+      if (method === 'profiles.list') {
+        return SERVED_PROFILES
+      }
+
+      if (method === 'profiles.set_asset') {
+        throw new Error('offline')
+      }
+
+      return {}
+    })
+
+    await saveBotMeta('ops', { image: png, imageKind: 'photo', title: 'Ops' })
+
+    expect($botMeta.get().ops).toMatchObject({ image: png, imageKind: 'photo', title: 'Ops' })
+    const [, offlinePersisted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(offlinePersisted.ops).toEqual({ image: png, imageKind: 'photo', title: 'Ops' })
+
+    // A later metadata save still keeps the unconfirmed photo on disk.
+    await saveBotMeta('ops', { title: 'Ops Renamed' })
+    const [, stillPersisted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(stillPersisted.ops).toEqual({ image: png, imageKind: 'photo', title: 'Ops Renamed' })
+
+    // Once profiles.get_asset returns those exact bytes in this session, disk copy is reclaimed.
+    hostMock.request.mockImplementation(async (method: string) => {
+      if (method === 'profiles.list') {
+        return SERVED_PROFILES
+      }
+
+      if (method === 'profiles.get_asset') {
+        return { data: png, found: true }
+      }
+
+      return {}
+    })
+
+    botMetaWriteAt.clear()
+    storageMock.set.mockClear()
+    pullServerAvatars([{ has_avatar: true, name: 'ops' } as RosterRow])
+
+    await vi.waitFor(() => expect(storageMock.set).toHaveBeenCalled())
+    const [, compacted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(compacted.ops).toEqual({ imageKind: 'photo', title: 'Ops Renamed' })
+    expect(Object.hasOwn(compacted.ops, 'image')).toBe(false)
+    expect($botMeta.get().ops?.image).toBe(png)
+
+    // Subsequent metadata saves also stay image-free while confirmed bytes match.
+    storageMock.set.mockClear()
+    await saveBotMeta('ops', { title: 'Ops Final' })
+    const [, afterSave] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(afterSave.ops).toEqual({ imageKind: 'photo', title: 'Ops Final' })
+
+    // Replacing the photo with a new unconfirmed image keeps the new bytes on disk until confirmed.
+    storageMock.set.mockClear()
+    await saveBotMeta('ops', { image: png2 })
+    const [, newPhotoPersisted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(newPhotoPersisted.ops?.image).toBe(png2)
+  })
 })
 
 describe('the disk load never clobbers a write from this session', () => {
@@ -302,6 +371,35 @@ describe('server metadata reconciliation', () => {
 
     expect(key).toBe('bot-meta')
     expect(Object.hasOwn(value.default, 'chat')).toBe(false)
+    // Unconfirmed inline data URLs stay on disk until profiles.get_asset proves the server holds them.
+    expect(value.default.image).toBe('data:image/png;base64,avatar')
+  })
+
+  it('never writes back to legacy v1 bot-meta after v2 is active (#159315)', async () => {
+    vi.resetModules()
+    const data = await import('./data')
+    const ops = await import('./profile-ops')
+
+    storageMock.get.mockImplementation(async (key: string) => {
+      if (key === 'bot-meta-v2') {
+        return { 'local::default': { title: 'Before' } }
+      }
+
+      if (key === 'bot-meta-v2-migrated') {
+        return true
+      }
+
+      return null
+    })
+
+    await expect(data.migrateBotMeta(storageMock)).resolves.toBe(true)
+    storageMock.set.mockClear()
+
+    ops.mergeServerMeta([serverRow('default', { color: '#8b5cf6', title: 'After' })])
+    await vi.waitFor(() =>
+      expect(storageMock.set.mock.calls.some(([key]: unknown[]) => key === 'bot-meta-v2')).toBe(true)
+    )
+    expect(storageMock.set.mock.calls.some(([key]: unknown[]) => key === 'bot-meta')).toBe(false)
   })
 
   it('mirrors the server orb and a preserved custom photo into Redesign', () => {
@@ -351,9 +449,7 @@ describe('server metadata reconciliation', () => {
       } as RosterRow
     ])
 
-    await vi.waitFor(() =>
-      expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local')
-    )
+    await vi.waitFor(() => expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local'))
   })
 
   it('drops the legacy scalar when authoritative groups say the membership is gone', () => {

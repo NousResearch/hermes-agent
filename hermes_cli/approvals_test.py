@@ -148,7 +148,7 @@ def _tool_test_command(args) -> int:
     if getattr(args, "json", False):
         print(json.dumps(verdict, indent=2))
     else:
-        print(f"tool    : {verdict['tool']} {json.dumps(call_args, sort_keys=True)}")
+        print(f"tool    : {verdict['invocation']}")
         print(f"verdict : {verdict['verdict']}  (exit {_TOOL_VERDICT_EXIT[verdict['verdict']]})")
         if verdict["deciding_rules"]:
             print(f"rule    : {', '.join(verdict['deciding_rules'])}")
@@ -161,12 +161,18 @@ def _tool_test_command(args) -> int:
 
 def approvals_test_command(args) -> int:
     """Handle ``hermes approvals test <command...>``. Returns the exit code."""
-    if getattr(args, "tool", None):
-        return _tool_test_command(args)
     words = list(getattr(args, "command_words", None) or [])
     # argparse REMAINDER keeps a leading "--" separator; it is not part of the command.
     if words and words[0] == "--":
         words = words[1:]
+    if getattr(args, "tool", None):
+        if words:
+            print("usage: pass either --tool NAME [--args JSON] or a command, not both")
+            return EXIT_USAGE
+        return _tool_test_command(args)
+    if getattr(args, "tool_args", None) is not None:
+        print("usage: --args needs --tool NAME (hermes approvals test --tool NAME --args JSON)")
+        return EXIT_USAGE
     if not words:
         print("usage: hermes approvals test [--env-type TYPE] [--json] -- <command...>")
         return EXIT_USAGE

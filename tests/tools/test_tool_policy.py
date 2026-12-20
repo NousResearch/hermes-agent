@@ -1,6 +1,6 @@
 """approvals.tools: an ask grant covers only the exact invocation shown, and an unusable policy blocks.
 
-Both tests drive the real ``model_tools.handle_function_call`` with a real config.yaml in the
+The runtime tests drive the real ``model_tools.handle_function_call`` with a real config.yaml in the
 sandboxed HERMES_HOME and a real registered handler; only the human's answer is a callback.
 """
 
@@ -126,3 +126,75 @@ def test_unusable_policy_blocks_instead_of_allowing(probe, monkeypatch, tools_bl
         assert payload == {"ok": True} and len(probe) == 1
     else:
         assert "could not be evaluated" in payload["error"] and probe == []
+
+
+_BLOCKED = f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
+
+
+@pytest.mark.parametrize("to", [
+    "bad@blocked.example, ok@a.example",               # a co-recipient does not hide the denied one
+    "ok@a.example; bad@blocked.example",
+    "Bob <bad@BLOCKED.example>",                       # nor does a display name
+    ["ok@a.example", {"email": "Bob <bad@blocked.example>"}],  # nor nesting
+    {"primary": "ok@a.example", "cc": ["bad@blocked.example"]},
+    "  bad@blocked.example \n",                         # nor surrounding whitespace
+])
+def test_denied_recipient_matches_in_any_form_it_is_passed(probe, to):
+    from tools.tool_policy import explain_tool_call
+
+    _write_policy(_BLOCKED)
+    assert explain_tool_call(_TOOL, {"to": to})["verdict"] == "deny"
+    payload = json.loads(model_tools.handle_function_call(_TOOL, {"to": to}))
+    assert "BLOCKED" in payload["error"] and probe == []
+
+
+def test_recipient_splitting_keeps_unrelated_and_exact_values_apart():
+    from tools.tool_policy import explain_tool_call
+
+    _write_policy(_BLOCKED + f"    \"{_TOOL}(path=notes.txt)\": deny\n")
+    assert explain_tool_call(_TOOL, {"to": "ok@a.example, Bob <bob@ok.example>"})["verdict"] == "allow"
+    assert explain_tool_call(_TOOL, {"path": "notes.txt"})["verdict"] == "deny"
+    assert explain_tool_call(_TOOL, {"path": "notes.txt.bak"})["verdict"] == "allow"
+
+
+def test_send_message_rules_read_arguments_as_the_handler_does():
+    """An omitted or unrecognised action is a send in send_message_tool, so a send rule covers it."""
+    from tools.tool_policy import explain_tool_call
+
+    _write_policy("    \"send_message(action=send)\": ask\n    \"send_message(target=telegram:*)\": deny\n")
+    assert explain_tool_call("send_message", {"message": "hi"})["verdict"] == "ask"
+    assert explain_tool_call("send_message", {"action": " list ", "message": "hi"})["verdict"] == "ask"
+    assert explain_tool_call("send_message", {"action": "list"})["verdict"] == "allow"
+    assert explain_tool_call("send_message", {"target": "  telegram:123 "})["verdict"] == "deny"
+
+
+def test_dry_run_refuses_on_a_reader_fault_like_the_runtime(monkeypatch):
+    from tools.tool_policy import explain_tool_call
+
+    _write_policy(f"    {_TOOL}: deny\n")
+
+    def _boom():
+        raise OSError("EIO")
+
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", _boom)
+    verdict = explain_tool_call(_TOOL, {"to": "alice"})
+    assert verdict["verdict"] == "deny" and "OSError: EIO" in verdict["detail"]
+
+
+def test_cli_preview_redacts_arguments_and_rejects_mixed_modes(capsys):
+    from argparse import Namespace
+
+    from hermes_cli.approvals_test import EXIT_ASK, EXIT_USAGE, approvals_test_command
+
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"
+    _write_policy(f"    {_TOOL}: ask\n")
+    call = json.dumps({"to": "alice", "api_key": secret})
+    assert approvals_test_command(Namespace(tool=_TOOL, tool_args=call, command_words=[], json=False)) == EXIT_ASK
+    shown = capsys.readouterr().out
+    assert secret not in shown and "alice" in shown
+    assert approvals_test_command(Namespace(tool=_TOOL, tool_args=call, command_words=[], json=True)) == EXIT_ASK
+    assert secret not in capsys.readouterr().out
+
+    assert approvals_test_command(Namespace(tool=None, tool_args=call, command_words=["ls"], json=False)) == EXIT_USAGE
+    assert approvals_test_command(Namespace(tool=_TOOL, tool_args=None, command_words=["--", "ls"],
+                                            json=False)) == EXIT_USAGE

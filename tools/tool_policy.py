@@ -2,7 +2,11 @@
 
 A rule is a tool name or fnmatch glob (``send_message``, ``mcp_gmail_*``), optionally narrowed to one
 argument value: ``send_message(target=telegram:*)`` matches only calls whose ``target`` argument
-matches the value glob (a list argument matches when any element does; a missing one reads as empty).
+matches the value glob. The argument matches when any value it carries does: the whole (stripped)
+text, each element of a list or value of a nested mapping, and for a recipient list such as
+``"ok@a.example, Bob <bad@blocked.example>"`` each item and its bare address, so a recipient cannot
+hide behind a co-recipient or a display name. A missing argument reads as its handler default
+(``send_message`` action ``send``) or as empty.
 
 Enforced at both tool dispatch funnels (``agent.tool_executor._dispatch_authorized_once`` for the agent
 loop, ``model_tools._pre_dispatch_guards`` for direct callers: execute_code RPC, connector batches, Tool
@@ -30,6 +34,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from email.utils import parseaddr
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -38,6 +43,7 @@ _VERBS = ("allow", "ask", "deny")
 _STRICTNESS = {"allow": 0, "ask": 1, "deny": 2}
 _DISPLAY_ARGS_CHARS = 600
 _TARGETED = re.compile(r"(?P<tool>[^()=]+)\((?P<arg>[A-Za-z_]\w*)=(?P<value>[^()]*)\)")
+_RECIPIENT_SEPARATORS = re.compile(r"[,;]")
 
 
 class ToolPolicyUnavailable(Exception):
@@ -60,14 +66,44 @@ class ToolRule:
         if self.arg is None or self.value is None:
             return True
         raw = args.get(self.arg) if isinstance(args, dict) else None
-        values = raw if isinstance(raw, list) else [raw]
-        return any(fnmatch.fnmatchcase(_arg_text(v).lower(), self.value) for v in values)
+        normalize = _HANDLER_ARG_NORMALIZERS.get((tool_name.lower(), self.arg))
+        texts = [normalize(raw)] if normalize else _arg_texts(raw)
+        return any(fnmatch.fnmatchcase(text.lower(), self.value) for text in texts)
 
 
-def _arg_text(value: Any) -> str:
+def _send_message_action(raw: Any) -> str:
+    # Mirrors send_message_tool: only these exact values branch; anything else, absent included, sends.
+    return raw if raw in ("list", "react", "unreact") else "send"
+
+
+# How a handler reads an argument, where that differs from its literal value.
+_HANDLER_ARG_NORMALIZERS = {("send_message", "action"): _send_message_action}
+
+
+def _arg_texts(value: Any) -> list[str]:
+    """Every text a rule value glob is tried against for one argument value."""
     if value is None:
-        return ""
-    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+        return [""]
+    if isinstance(value, str):
+        return _string_texts(value)
+    texts = [json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)]
+    nested = value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else ()
+    for item in nested:
+        texts.extend(_arg_texts(item))
+    return texts
+
+
+def _string_texts(text: str) -> list[str]:
+    texts = [text, text.strip()]
+    for item in _RECIPIENT_SEPARATORS.split(text):
+        item = item.strip()
+        if not item:
+            continue
+        texts.append(item)
+        address = parseaddr(item)[1].strip()
+        if address:
+            texts.append(address)
+    return texts
 
 
 def _parse_rule(key: Any, value: Any) -> ToolRule:
@@ -110,20 +146,37 @@ def evaluate_tool_policy(tool_name: str, args: Any) -> tuple[str | None, list[To
     return verb, [rule for rule in matched if rule.verb == verb], matched
 
 
+def _evaluate_or_unavailable(tool_name: str, args: Any) -> tuple[str | None, list[ToolRule], list[ToolRule]]:
+    """:func:`evaluate_tool_policy`, with any reader or evaluator fault raised as
+    :class:`ToolPolicyUnavailable` so the runtime and the dry run refuse the same calls."""
+    try:
+        return evaluate_tool_policy(tool_name, args)
+    except ToolPolicyUnavailable as exc:
+        logger.warning("approvals.tools unusable: %s", exc)
+        raise
+    except Exception as exc:  # reader fault: a configured deny/ask must not vanish with it
+        logger.warning("approvals.tools could not be read: %s", exc, exc_info=True)
+        raise ToolPolicyUnavailable(f"{type(exc).__name__}: {exc}") from exc
+
+
 def explain_tool_call(tool_name: str, args: Any) -> dict:
     """Dry-run preview of the decision for one call: never prompts, persists or runs anything.
-    An unusable policy previews as ``deny`` with the reason, exactly as the runtime would block."""
+    An unusable policy previews as ``deny`` with the reason, exactly as the runtime would block.
+    ``invocation`` is the call as an approval prompt would show it (redacted, truncated)."""
+    invocation = _display_invocation(tool_name, args)
     try:
-        verb, deciding, matched = evaluate_tool_policy(tool_name, args)
+        verb, deciding, matched = _evaluate_or_unavailable(tool_name, args)
     except ToolPolicyUnavailable as exc:
-        return {"tool": tool_name, "verdict": "deny", "deciding_rules": [], "matched": [], "detail": str(exc)}
+        return {"tool": tool_name, "invocation": invocation, "verdict": "deny", "deciding_rules": [],
+                "matched": [], "detail": str(exc)}
     verdict = verb or "allow"
     detail = {
         "allow": "runs without an approvals.tools prompt (other guards still apply)",
         "ask": "asks a person every time; a session/always answer covers only these exact arguments",
         "deny": "blocked, even under --yolo or approvals.mode: off",
     }[verdict]
-    return {"tool": tool_name, "verdict": verdict, "deciding_rules": [rule.key for rule in deciding],
+    return {"tool": tool_name, "invocation": invocation, "verdict": verdict,
+            "deciding_rules": [rule.key for rule in deciding],
             "matched": [{"rule": rule.key, "verb": rule.verb} for rule in matched], "detail": detail}
 
 
@@ -153,13 +206,9 @@ def _unavailable_message(tool_name: str, reason: str) -> str:
 def tool_policy_block(tool_name: str, args: Any, approval_callback=None) -> str | None:
     """Block message for this call under ``approvals.tools``, or None when it may run."""
     try:
-        verb, deciding, _ = evaluate_tool_policy(tool_name, args)
+        verb, deciding, _ = _evaluate_or_unavailable(tool_name, args)
     except ToolPolicyUnavailable as exc:
-        logger.warning("approvals.tools unusable: %s", exc)
         return _unavailable_message(tool_name, str(exc))
-    except Exception as exc:  # reader fault: a configured deny/ask must not vanish with it
-        logger.warning("approvals.tools could not be read: %s", exc, exc_info=True)
-        return _unavailable_message(tool_name, f"{type(exc).__name__}: {exc}")
     if verb is None or verb == "allow":
         return None
     rules = _rule_names(deciding)

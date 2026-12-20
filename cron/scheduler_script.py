@@ -260,7 +260,7 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
         os.killpg(process_group, 0)  # windows-footgun: ok — POSIX-only branch
     except (ProcessLookupError, OSError):
         return
-    with contextlib.suppress((ProcessLookupError, PermissionError, OSError)):
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
         os.killpg(process_group, getattr(signal, "SIGKILL", signal.SIGTERM))
 
 

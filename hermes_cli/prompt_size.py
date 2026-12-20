@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 _SKILLS_BLOCK_RE = re.compile(r"<available_skills>.*?</available_skills>", re.DOTALL)
 
@@ -115,7 +115,7 @@ def _extract_skills_index(*sections: str) -> str:
     return ""
 
 
-def _compact_entry_name(token: str, known: Dict[str, Any]) -> str:
+def _compact_entry_name(token: str, known: dict[str, Any]) -> str:
     """A compact-table entry is ``name`` or ``name:tag1,tag2``; namespaced names
     keep their ``namespace:name`` form by preferring a known skill name."""
     if token in known:

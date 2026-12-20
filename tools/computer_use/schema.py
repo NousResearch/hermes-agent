@@ -197,7 +197,7 @@ def program_schema() -> dict[str, Any]:
             "Queue up to 16 inputs in order: press(index) first only, click(x,y), double(x,y), key(chord), "
             "type(text), drag(x,y,x2,y2), scroll(direction,n), wait(ms) <=1500, step({action,...}). "
             "Held drag([[x,y],...]) and virtual move(x,y) require delivery_mode='foreground' and separate permission. "
-            "Example: var rows=find(/^Search$/i); if(rows.length===1 && rows[0].center) click(...rows[0].center);"
+            "Example: var rows=find(/Search/i); if(rows.length===1 && rows[0].center) click(...rows[0].center);"
         )},
         "delivery_mode": props["delivery_mode"],
         "capture_after": {"type": "boolean", "description": "Defaults true for program; opt in for single actions."},

@@ -760,7 +760,16 @@ def _initial_observation(args):
         args.get(k) is not None for k in ("app", "pid", "window_id", "steps"))
 
 
-def _observe(backend, args, target, fence, session_id, report, verify_pattern=None):
+def _observation_failure(backend, report, reason):
+    backend._clear_active_target()
+    backend.notebook.reset_worker()
+    error = "Window observation failed. Capture again; do not repeat delivered input."
+    if not report.get("completed"):
+        return json.dumps({**report, "ok": False, "error": report.get("error", error), "observation_error": reason})
+    return json.dumps({**report, "observation_error": reason, "hint": error})
+
+
+def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None):
     """Take one fresh frame, preserving the input receipt if the window has closed."""
     book = backend.notebook
     if target and args.get("capture_after") is False and not verify_pattern:
@@ -775,14 +784,19 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
             options["app"] = window.get("app")
         response = _do_capture(backend, "capture", options, fence, session_id)
         fence()
+        if not book.target or (target and target != book.target):
+            return _observation_failure(backend, report, "No matching window capture")
         book.windows = windows
-        return observation.format_response(response, windows=windows, target=binding(backend), report=report,
-                                           elements=book.elements, verify_pattern=verify_pattern)
+        receipt = report if bind_state is None else {**report, "completed": 1, "bound": target}
+        result = observation.format_response(response, windows=windows, target=binding(backend), report=receipt,
+                                             elements=book.elements, verify_pattern=verify_pattern)
+        fence()
+        if bind_state is not None:
+            book.state = bind_state
+        return result
     except Exception as exc:  # health: allow BLE001 -- never mask already dispatched input on a lost follow-up
         fence()  # a takeover must discard both the observation and receipt
-        book.invalidate()
-        return json.dumps({**report, "observation_error": type(exc).__name__,
-                           "hint": "Capture the window again. Do not repeat delivered input."})
+        return _observation_failure(backend, report, type(exc).__name__)
 
 
 def _bind_window(backend, args, step, fence, session_id, state, output):
@@ -811,9 +825,10 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
         fence()
         if not res.ok:
             return _text_response(res)
-    book.state = state
-    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id,
-                    {"action": "program", "completed": 1, "output": output, "bound": target})
+    report = {"action": "program", "completed": 0, "output": output, "raised": raise_window}
+    if not raise_window:
+        report["hint"] = "Bound only, not raised. To leave visible use bind with foreground permission."
+    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state)
 
 
 def _execute_plan(backend, args, target, steps, state, output, fence, session_id):

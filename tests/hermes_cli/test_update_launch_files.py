@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.gateway as gateway_cli
-from hermes_cli import gateway_windows, source_build, update_cmd, update_completion
+from hermes_cli import gateway_windows, source_build, update_cmd, update_cmd_windows, update_completion
 
 STALE_UNIT = "[Service]\nEnvironment=\"PATH=/usr/bin:/bin\"\nRestartSec=30\n"
 
@@ -160,6 +160,7 @@ def test_windows_launcher_scripts_are_rewritten_when_their_contents_drift(tmp_pa
     assert {path.name: path.read_bytes() for path in script.parent.iterdir()} == generated
 
 
+@pytest.mark.parametrize("resume", [False, True])
 @pytest.mark.parametrize("foreign_task_msg,foreign_startup_msg,task_state_val,expected_events", [
     (None, None, "enabled", ["task:Hermes_Gateway_work", "autostart"]),
     ("runs HERMES_HOME=C:\\other", None, "enabled", []),
@@ -168,7 +169,7 @@ def test_windows_launcher_scripts_are_rewritten_when_their_contents_drift(tmp_pa
     (None, None, None, ["autostart"]),
 ])
 def test_refresh_windows_launcher_scripts_reconciles_owned_enabled_entries_only(
-    tmp_path, monkeypatch, capsys, foreign_task_msg, foreign_startup_msg, task_state_val, expected_events
+    tmp_path, monkeypatch, capsys, resume, foreign_task_msg, foreign_startup_msg, task_state_val, expected_events
 ):
     """Per-profile update refresh reconciles owned enabled Scheduled Tasks and owned Startup entries,
     leaving foreign/unverifiable registrations alone and never re-enabling a disabled task."""
@@ -190,7 +191,14 @@ def test_refresh_windows_launcher_scripts_reconciles_owned_enabled_entries_only(
     )
     monkeypatch.setattr(migrate_win, "task_state", lambda _n: task_state_val)
 
-    update_launch_files._refresh_windows_launcher_scripts()
+    if resume:
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(update_cmd, "_m", lambda: SimpleNamespace(_is_windows=lambda: True))
+        monkeypatch.setattr(gateway_windows, "_write_task_script", lambda: tmp_path / "gateway.cmd")
+        update_cmd_windows._refresh_windows_gateway_launchers()
+    else:
+        update_launch_files._refresh_windows_launcher_scripts()
 
     assert events == ["check-startup", *expected_events]
     if task_state_val == "disabled":

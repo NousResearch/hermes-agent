@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agent.deadline import poll_until
+from hermes_cli import update_launch_files
 from hermes_cli.update_cmd_common import _best_effort
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
@@ -1395,34 +1396,12 @@ def _cold_start_windows_gateway_after_update(token: dict | None = None) -> bool:
 
 
 def _refresh_windows_gateway_launchers() -> None:
-    """Regenerate installed Windows gateway launcher scripts after update; best-effort, never fails the update.
-
-    Launchers are written once at install, so old installs kept launching via ``pythonw.exe`` (``sys.stderr is
-    None`` death). The task's /TR points at a stable path, so rewriting in place retargets it without UAC.
-
-    The Scheduled Task / Startup-folder launchers (``gateway.cmd`` + ``gateway.vbs``) are persistence
-    artifacts written once at install time — ``hermes update`` never touched them, so installs created
-    before the hidden-console rework (aa2ae36c3f) kept launching the gateway through ``pythonw.exe``
-    forever: every descendant spawn flashed a conhost (#54220/#56747) and, since #70344, the console-less
-    gateway died at startup with ``RuntimeError: sys.stderr is None`` (#71671).
-    """
+    """Refresh sign-in launchers on resume with the same ownership and enablement rules as the fleet."""
     from hermes_cli.update_cmd import _m
     if not _m()._is_windows():
         return
     with _best_effort('Could not refresh Windows gateway launchers after update: %s'):
-        from hermes_cli import gateway_windows
-        if gateway_windows.is_installed():
-            gateway_windows._write_task_script()
-            print("  ✓ Refreshed Windows gateway launcher scripts")
-            # Installs from before #80569 can carry a Startup entry beside the task: both fire at logon.
-            done, warnings = gateway_windows.reconcile_autostart_launchers()
-            for message in done:
-                print(f"  ✓ {message}")
-            for message in warnings:
-                print(f"  ⚠ {message}")
-            if gateway_windows.is_task_registered():
-                # A task registered by an older build never picks up template hardening otherwise (#113670).
-                gateway_windows.reconcile_scheduled_task(gateway_windows.get_task_name())
+        update_launch_files._refresh_windows_launcher_scripts()
 
 
 def _refresh_bootstrap_cache_scripts(branch: str = "main") -> None:

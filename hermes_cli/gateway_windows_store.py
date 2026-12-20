@@ -280,7 +280,7 @@ def autostart_problem() -> str | None:
                 "Windows build. Repair: hermes gateway install")
     if task_cmd and ntpath.basename(task_cmd).lower() == "pythonw.exe" and _needs_repair(task_cmd):
         return ("the installed login item still runs an outdated pythonw.exe launcher. "
-                "Repair: hermes gateway install  (or: hermes gateway start)")
+                "Repair: hermes gateway install")
     python = _python()
     if not is_packaged_program(python):
         return None

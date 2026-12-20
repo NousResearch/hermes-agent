@@ -591,6 +591,8 @@ gateway:
     no_data: "Geen gebruiksdata beskikbaar vir hierdie sessie nie."
     unknown_subcommand: "Onbekende /usage subopdrag: `{args}`. Probeer `/usage` of `/usage reset [--force]`."
     reset_wrong_provider: "Gebankte gebruikslimiet-terugstellings is slegs beskikbaar op die openai-codex verskaffer. Skakel eers oor met `/model`."
+    private_only: "🔒 Rekeninggebruik (plan, besteding en terugstellings) word slegs aan die eienaar in 'n privaat klets gewys. Stuur {command} aan my in 'n direkte boodskap om dit te sien."
+    account_unknown: "📈 Rekeninggebruik: onbekend ({provider} het nie plan, besteding of terugsteltye gerapporteer nie)."
   credits:
     not_logged_in: "Nie by Nous Portal aangemeld nie. Meld aan om jou kredietsaldo te sien en op te laai."
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "As jy nie binne {window} antwoord nie, sal dit NIE uitgevoer word nie."
     not_requester: "Slegs {requester} kan hierdie goedkeuring beantwoord."
     not_requester_admins_only: "Slegs 'n admin of 'n gelyste goedkeurder kan hierdie goedkeuring beantwoord."
+    audience_requester: "Wie kan antwoord: {requester}, 'n gelyste goedkeurder of 'n admin."
+    audience_listed: "Wie kan antwoord: 'n gelyste goedkeurder of 'n admin."
+    audience_reviewer: "Wie kan goedkeur: 'n gelyste goedkeurder of 'n admin. Enigiemand hier kan weier."
     text_choice_once: "Antwoord `{prefix}approve` om dit eenmalig uit te voer"
     text_choice_session: "`{prefix}approve session` om hierdie patroon vir die res van hierdie sessie toe te laat"
     text_choice_always: "`{prefix}approve always` om dit permanent toe te laat"

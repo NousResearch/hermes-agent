@@ -2792,7 +2792,10 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 ```yaml
 privacy:
   redact_pii: false  # Strip PII from LLM context (gateway only)
+  private_account_usage: false  # /usage and /billing account detail only in the owner's private chat (gateway only)
 ```
+
+When `private_account_usage` is `true`, the gateway's `/usage` shows account detail (provider plan and limits, Nous credits and plan, reset times) only in a one-to-one chat with the bot's owner. The owner is any allowed user, or an admin when [slash-command access](./messaging/index.md) is restricted. In a group, channel, thread or broadcast chat, or a DM from a non-admin, `/usage` still shows this session's token stats but fetches no account data and invites the user to send `/usage` in a direct message; `/usage reset` is refused there. `/billing` (bare, `topup`, `upgrade`) and `/topup` follow the same rule: outside the owner's private chat they fetch no balance or plan and point to a direct message instead. In the owner's private chat, a provider that reports no account data is shown as `unknown` rather than left out. The default (`false`) keeps the previous behaviour: account detail in every chat. The CLI and TUI `/usage` are unaffected, and Desktop chats count as private.
 
 When `redact_pii` is `true`, the gateway redacts personally identifiable information from the system prompt before sending it to the LLM on supported platforms:
 

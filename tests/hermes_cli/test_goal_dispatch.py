@@ -143,6 +143,27 @@ def test_control_verb_with_trailing_words_never_replaces_the_goal(command, pause
 
 
 
+@pytest.mark.parametrize('command', ['resume', 'unpause', 'continue'])
+def test_manual_resume_keeps_progress_and_reports_remaining_turns(command):
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='manual-' + command)
+    mgr.set('ship the feature', max_turns=10)
+    mgr.state.turns_used = 4
+    _dispatch(mgr, 'pause')
+    paused = goals.load_goal(mgr.session_id)
+    result = _dispatch(goals.GoalManager(mgr.session_id), command)
+    resumed = goals.load_goal(mgr.session_id)
+    assert (resumed.status, resumed.turns_used, resumed.max_turns) == ('active', 4, 10)
+    assert result.prompt and '6 more turns' in result.output
+    assert resumed.round > paused.round  # invalidate stale work even without a budget reset
+
+    _dispatch(goals.GoalManager(mgr.session_id), 'pause')
+    result = _dispatch(goals.GoalManager(mgr.session_id), command + ' 3')
+    renewed = goals.load_goal(mgr.session_id)
+    assert (renewed.turns_used, renewed.max_turns) == (0, 3)
+    assert result.prompt and '3 more turns' in result.output
+
+
 def test_continue_gives_a_budget_spent_goal_another_round(monkeypatch):
     """A goal that used its whole budget pauses; /goal continue [N] runs it N more turns (default: its budget)."""
     monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('continue', 'not yet', False, None, False))

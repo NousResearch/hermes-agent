@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MESSAGE_UID,
-    RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
-    _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid, withheld_prompt_text,
+    ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
+    RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
+    _display_metadata_str, index_tool_call_uids, resolve_tool_call_uid, stamp_message_uid, withheld_prompt_text,
 )
 
 
@@ -29,12 +32,15 @@ TOOL_WRITE_RETRY = "_tool_write_retry"
 REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
 
 TOOL_CALL_UID = "_tool_call_uid"
+# The producing turn's token on a row the agent appends during that turn (in memory only): a flush collects the uid
+# of a row into ``_current_turn_uids`` only when it carries the current turn's token, never by position or text.
+_CURRENT_TURN_TOKEN: ContextVar[Optional[str]] = ContextVar("hermes_current_turn_token", default=None)
 PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
     # Membership is the real contract, NOT the leading underscore: the chat-completions transport happens
     # to sweep underscore keys, but turn_context.py pops this set from every outgoing copy and a strict
     # backend 400s on any key it does not know.
     {"timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id",
-     MERGED_TURN_PREFIX, MESSAGE_UID, ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, TOOL_CALL_UID,
+     MERGED_TURN_PREFIX, MERGED_TURN_SPANS, TURN_TOKEN, MESSAGE_UID, ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, TOOL_CALL_UID,
      # The alternation repair's row counts: an in-place compaction reads them off the live dict.
      MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS}
 ) | REPAIR_BOOKKEEPING_FIELDS
@@ -167,20 +173,6 @@ def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
     if PERSISTENCE_ONLY_MESSAGE_FIELDS.isdisjoint(msg):
         return msg
     return {k: v for k, v in msg.items() if k not in PERSISTENCE_ONLY_MESSAGE_FIELDS}
-
-
-def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
-    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
-
-    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
-    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
-    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
-    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
-    """
-    uid = message_uid_or_none(msg)
-    if uid is None:
-        uid = msg[MESSAGE_UID] = mint_uid()
-    return uid
 
 
 # Producer-owned provenance for the compressor's standalone in-flight-task restatement
@@ -319,5 +311,35 @@ def append_message(
     timestamp: Optional[float] = None,
 ) -> _Message:
     """Stamp and append one live transcript message."""
-    messages.append(stamp_message_timestamp(message, timestamp=timestamp))
+    messages.append(tag_turn_row(stamp_message_timestamp(message, timestamp=timestamp)))
+    return message
+
+
+def begin_turn_token(agent: Any) -> None:
+    """A fresh token for the turn ``agent`` starts; rows it appends on this thread carry it (``append_message``)."""
+    from session_rules.turns import mint_uid
+
+    agent._current_turn_token = token = mint_uid()
+    _CURRENT_TURN_TOKEN.set(token)
+
+
+@contextmanager
+def turn_token_scope() -> Generator[None, None, None]:
+    """Scope the running turn's token (``begin_turn_token``) to one turn: the enclosing value is restored after."""
+    outer = _CURRENT_TURN_TOKEN.set(_CURRENT_TURN_TOKEN.get())
+    try:
+        yield
+    finally:
+        _CURRENT_TURN_TOKEN.reset(outer)
+
+
+def current_turn_token() -> Optional[str]:
+    """The token of the turn running on this thread (captured by code that appends from worker threads)."""
+    return _CURRENT_TURN_TOKEN.get()
+
+
+def tag_turn_row(message: Any, token: Optional[str] = None) -> Any:
+    """``message`` marked as produced by the running turn (``token`` or this thread's); a row keeps the first mark."""
+    if (token := token or _CURRENT_TURN_TOKEN.get()) and isinstance(message, MutableMapping):
+        message.setdefault(TURN_TOKEN, token)
     return message

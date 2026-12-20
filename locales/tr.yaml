@@ -591,6 +591,8 @@ gateway:
     no_data: "Bu oturum için kullanım verisi yok."
     unknown_subcommand: "Bilinmeyen /usage alt komutu: `{args}`. `/usage` veya `/usage reset [--force]` deneyin."
     reset_wrong_provider: "Biriktirilen limit sıfırlamaları yalnızca openai-codex sağlayıcısında kullanılabilir. Önce `/model` ile geçiş yapın."
+    private_only: "🔒 Hesap kullanımı (plan, harcama ve sıfırlamalar) yalnızca özel sohbette sahibine gösterilir. Görmek için bana doğrudan mesajla {command} gönder."
+    account_unknown: "📈 Hesap kullanımı: bilinmiyor ({provider} plan, harcama veya sıfırlama zamanlarını bildirmedi)."
   credits:
     not_logged_in: "Nous Portal'a giriş yapılmadı. Bakiyenizi görmek ve yükleme yapmak için giriş yapın."
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "{window} içinde yanıt vermezseniz komut çalıştırılMAYACAK."
     not_requester: "Bu onayı yalnızca {requester} yanıtlayabilir."
     not_requester_admins_only: "Bu onayı yalnızca bir yönetici veya listelenmiş bir onaylayıcı yanıtlayabilir."
+    audience_requester: "Yanıtlayabilecekler: {requester}, listelenmiş bir onaylayıcı veya bir yönetici."
+    audience_listed: "Yanıtlayabilecekler: listelenmiş bir onaylayıcı veya bir yönetici."
+    audience_reviewer: "Onaylayabilecekler: listelenmiş bir onaylayıcı veya bir yönetici. Buradaki herkes reddedebilir."
     text_choice_once: "Bir kez çalıştırmak için `{prefix}approve` yazın"
     text_choice_session: "bu deseni oturumun geri kalanında izin vermek için `{prefix}approve session`"
     text_choice_always: "kalıcı olarak izin vermek için `{prefix}approve always`"

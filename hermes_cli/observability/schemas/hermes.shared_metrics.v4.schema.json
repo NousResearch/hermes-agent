@@ -268,6 +268,9 @@
             "$ref": "#/$defs/desktop_long_frames_sum"
           },
           {
+            "$ref": "#/$defs/desktop_layout_counter"
+          },
+          {
             "$ref": "#/$defs/desktop_connections_counter"
           },
           {
@@ -4915,6 +4918,67 @@
             }
           },
           "description": "value is the day's count of long animation frames in frame_bucket while the window was visible (1 for a visible day with none)."
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "desktop_layout_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.desktop.layout"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "portal_density",
+            "session_list_density",
+            "shell",
+            "sidebar_style"
+          ],
+          "properties": {
+            "portal_density": {
+              "enum": [
+                "comfortable",
+                "compact"
+              ]
+            },
+            "session_list_density": {
+              "enum": [
+                "comfortable",
+                "compact",
+                "detailed"
+              ]
+            },
+            "shell": {
+              "enum": [
+                "classic",
+                "redesign"
+              ]
+            },
+            "sidebar_style": {
+              "enum": [
+                "cards",
+                "rows",
+                "slim"
+              ]
+            }
+          },
+          "description": "Desktop layout preferences at report time, once per finished app day."
         },
         "value": {
           "type": "integer",

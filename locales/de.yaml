@@ -591,6 +591,8 @@ gateway:
     no_data: "Keine Nutzungsdaten für diese Sitzung verfügbar."
     unknown_subcommand: "Unbekannter /usage-Unterbefehl: `{args}`. Versuche `/usage` oder `/usage reset [--force]`."
     reset_wrong_provider: "Gespeicherte Limit-Resets sind nur mit dem openai-codex-Anbieter verfügbar. Wechsle zuerst mit `/model`."
+    private_only: "🔒 Kontonutzung (Tarif, Ausgaben und Zurücksetzungen) wird nur dem Eigentümer in einem privaten Chat angezeigt. Sende mir {command} als Direktnachricht, um sie zu sehen."
+    account_unknown: "📈 Kontonutzung: unbekannt ({provider} hat Tarif, Ausgaben oder Rücksetzzeiten nicht gemeldet)."
   credits:
     not_logged_in: "Nicht bei Nous Portal angemeldet. Melde dich an, um dein Guthaben zu sehen und aufzuladen."
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "Wenn Sie nicht innerhalb von {window} antworten, wird er NICHT ausgeführt."
     not_requester: "Nur {requester} kann diese Freigabe beantworten."
     not_requester_admins_only: "Nur ein Admin oder eine gelistete freigebende Person kann diese Freigabe beantworten."
+    audience_requester: "Antworten können: {requester}, eine gelistete freigebende Person oder ein Admin."
+    audience_listed: "Antworten können: eine gelistete freigebende Person oder ein Admin."
+    audience_reviewer: "Freigeben können: eine gelistete freigebende Person oder ein Admin. Ablehnen kann hier jede Person."
     text_choice_once: "Antworten Sie mit `{prefix}approve`, um ihn einmalig auszuführen"
     text_choice_session: "`{prefix}approve session`, um dieses Muster für den Rest dieser Sitzung zu erlauben"
     text_choice_always: "`{prefix}approve always`, um ihn dauerhaft zu erlauben"

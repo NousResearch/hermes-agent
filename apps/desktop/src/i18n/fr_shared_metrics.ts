@@ -5,7 +5,7 @@ export const frSharedMetrics = {
     'Hermes peut compter la façon dont vous l’utilisez : durée des sessions, modèles et outils utilisés, et moments où quelque chose échoue. Il n’enregistre jamais vos messages, fichiers, chemins ni textes d’erreur.',
   whatIsCollected: 'Ce qui est compté',
   collectedActivity: 'Sessions : durée, résultat, type d’erreur, temps actif par jour',
-  collectedModels: 'Modèles : lesquels, totaux de tokens',
+  collectedModels: 'Modèles, totaux de tokens, routage Welcome ou Portal, nouvelles tentatives et bascules. Aussi : origine des installations, tâches interrompues et état de transmission des métriques',
   collectedNames: 'Fonctionnalités : outils intégrés, commandes et zones de l’app utilisés, réglages modifiés ou désactivés',
   collectedMilestones:
     'Configuration : étapes terminées, connexions aux fournisseurs, nombre de skills, plugins et tâches',

@@ -125,9 +125,24 @@ function proxyToApi(req, res) {
   req.pipe(proxy, { end: true });
 }
 
+// Decoded before the containment check; null for a malformed escape or a NUL byte.
+function requestPath(url) {
+  try {
+    const decoded = decodeURIComponent(url.split('?')[0]);
+    return decoded.includes('\0') ? null : decoded;
+  } catch { return null; }
+}
+
 function serveStatic(req, res) {
-  let filePath = path.join(DIST_DIR, req.url === '/' ? 'index.html' : req.url.split('?')[0]);
-  if (!fs.existsSync(filePath)) filePath = path.join(DIST_DIR, 'index.html');
+  const urlPath = requestPath(req.url);
+  if (urlPath === null) { res.writeHead(400); res.end('Bad request'); return; }
+  const base = path.resolve(DIST_DIR);
+  let filePath = path.resolve(base, urlPath === '/' ? 'index.html' : '.' + urlPath);
+  // Serve only paths that resolve inside the dist dir.
+  if (filePath !== base && !filePath.startsWith(path.join(base, path.sep))) {
+    res.writeHead(403); res.end('Forbidden'); return;
+  }
+  if (!fs.existsSync(filePath)) filePath = path.join(base, 'index.html');
   const ext = path.extname(filePath);
   const mime = MIME[ext] || 'application/octet-stream';
   try {

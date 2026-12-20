@@ -243,14 +243,22 @@ and skip flags.
 ## Failure and recovery
 
 When a stable run fails, its completion event starts `Stable Release
-Publication`, which at once reruns only the failed jobs in the same GitHub
-Actions run. There is no backoff and no schedule. The pass applies only the
-oldest unresolved retry, because GitHub keeps only one pending run in the shared
-stable-release concurrency group. The rerun waits in that group until the pass
-ends. At most two retries are admitted (run attempts 2 and 3). After attempt 3
-fails, the claim is burned and the sequencer may resolve later claims. A lost
-retry request, or a crash between publication mutations, is recovered by the
-next failure event or by dispatching `Stable Release Publication` by hand.
+Publication`. A run that is red only because test legs failed is not a failure
+to retry: it is green with auto-waived tests (below) and waits for a person.
+Any other red reruns at most once, and only when it reads as an infrastructure
+failure (`scripts/releases/failure_report.py` `infra`): every red that blocks
+the run (not a summary gate, not an auto-waived leg or its aggregator) either
+failed no step (the runner was lost), failed a setup step (`Set up job`,
+checkout, `setup-pm`), or has a network error in its log (`Failed to connect`,
+`Operation timed out`, `content-length mismatch`, ...). That rerun is run attempt
+2, via `rerun-failed-jobs` in the same GitHub Actions run, applied at once with
+no backoff. A real build, signing, staging or smoke red, or a second infra red,
+burns the claim at once: a whole-job rerun costs 15-100 minutes and repeats a
+deterministic red. A burned claim with no abandon marker is still derived from
+its run, so a manual `gh run rerun <run> --failed` after a fix to CI that the
+claim does not need brings it back. A lost retry request, or a crash between
+publication mutations, is recovered by the next failure event or by
+dispatching `Stable Release Publication` by hand.
 
 Every source install/update E2E leg also retries itself once inside its own job
 (`tests/install/e2e-assets/leg_retry.py`) when a network or service fault failed
@@ -262,14 +270,118 @@ summary. Any other failure fails at once, its log saying why it was not retried:
 a retry of a deterministic red only doubles the time to it. A known failure
 (`tests/install/KNOWN_FAILURES.md`) is never retried.
 
-### Waive a flaky test
+To rerun install/update legs against the same candidate after fixing only a test,
+outside a release retry, make the same test overlay `release.py retry --test-ref`
+uses and pass it as `tested-commit`:
 
-A red test job blocks `publish` even after every build passed, and nothing after
-`All release acceptance checks pass` runs on a red attempt (staging, the Store
-submission, the final gate). When a maintainer has read the log and judges a
-test red a flake, they can record a waiver once the run has finished. First
-list the exact names of the jobs that failed in the run's latest attempt
-(a waiver must quote them byte for byte; GitHub writes `->` in matrix names):
+```bash
+python scripts/release.py test-overlay --commit <candidate sha> --test-ref <branch with the fix> --remote origin
+gh workflow run install-e2e.yml --ref main -f commit=<candidate sha> \
+  -f tested-commit=<overlay sha it printed> -f route=<leg name fragment>
+```
+
+The overlay is the candidate's tree with `tests/` (or each `--test-path`) taken
+from the fix, pushed as the tag `retest-<sha12>-<k>`. `Pick release tags` refuses a
+`tested-commit` whose only parent is not `commit` or that changes anything outside
+`tests/`. The legs check out the overlay's test code; the product and
+`HERMES_TESTED_COMMIT` stay the candidate's. A fix outside `tests/` (the matrix
+generator in `scripts/sandbox/`, say) changes the product commit and needs a new
+candidate.
+
+### Auto-waived tests and the failure report
+
+A red test leg never blocks or slows a stable release. The acceptance and final
+gates list the run's jobs; a red test caller (`Full CI pipeline`, `nix`,
+`pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
+`Bootstrap installer release identity`, `Windows signed-package acceptance`,
+`macOS arm64 signed-package acceptance`) reads as passed when every red under it
+is an executed test leg or an aggregator of them (`waiver.auto_waive`). Staging,
+publication and the final gate then run, and the run is **green with N
+auto-waived**. Builds, signing, candidate staging, Docker build and tests, the
+desktop install-and-chat smokes and the summary gates stay hard gates. A red
+planner or setup job a leg needs (`Install and update E2E / Expand
+combinations`, `Full CI pipeline / Python tests / e2e-upgrade-plan`,
+`termux-checks / Detect R2 credentials`) keeps its caller blocking: the tests
+never ran. A job with job-level `continue-on-error: true` (install-e2e's
+`Prepare <os> leg inputs`, which every step of keeps green anyway) is best
+effort: the jobs that need it still run, so its red neither blocks nor needs a
+waiver. Auto-waiving never empties a platform's update coverage
+(`waiver.emptied`): when every leg of one platform's update path failed (both
+`Windows signed-package acceptance` legs, or every Windows leg of `Install and
+update E2E`), the caller is BLOCKING however green the rest is. A person's
+`release.py waive --job ... --reason ...` passes the signed-package caller; it
+refuses install-e2e, whose source gate needs a passed leg on every OS, so rerun
+that platform's failed legs instead. One passing leg of
+that platform frees the others to auto-waive. When no leg of an OS ran at all,
+the report says `COVERAGE LOST` instead.
+
+`All release acceptance checks pass` writes the failure report to its job
+summary and as the run artifact `release-failure-report` (`failure-report.md`,
+`failure-report.json`): each red job's name, URL, conclusion, first failed
+step, verdict (auto-waived test leg, aggregator, manually waived, or
+BLOCKING with why), whether it reads as infra, and an excerpt of its log from
+the first failing assertion. Log reads are bounded (3 tries of 60 s each) and
+never fail the gate.
+
+Publishing is the human decision. `python scripts/release.py publish --version
+X.Y.Z --remote origin` reads the attempt's run live, prints the same report and
+refuses while any auto-waived leg is not covered by a manual waiver; read it,
+then publish with `--accept-waived`. That flag reaches the sequencer as the
+`accept-waived` input of `Stable Release Publication`; the sequencer never
+autopublishes an attempt with auto-waived legs and never flushes one ahead of a
+later green claim. The published notes END with one line per accepted test:
+`Published with auto-waived test: <job> (failed in the release run; accepted at
+publish)`. The report is computed from the run's latest attempt, so rerunning a
+fixed test inside the same run (`gh run rerun --job <job id>`, or a
+tests-only retry) updates both the report and what `--accept-waived` covers.
+
+### Publish before the tests finish
+
+The slowest test legs (Windows arm64 signed-package acceptance ran 38.6 minutes
+after everything shipped was ready in run 48022218121) no longer hold a stable
+release. `Stable release is publishable` (`publishable`, stable only) passes once
+every job whose output ships passed: the builds, signing and staging, the native
+smokes (`candidate-manifest`), Docker with its tests (`publish-docker`) and the
+versioned bundle publish. `publish-bundles` now waits for `candidate-manifest`
+instead of `acceptance`; it stages versioned files and an uncommitted Store draft,
+and nothing a customer reads moves until the ordered publication pass flips the
+draft. The test callers keep running and reporting, and `complete` still waits
+for all of them, so autopublish only ever ships a green (or accepted auto-waived)
+run. Canary and commit publication still wait for `acceptance`, so their
+`--require-green` is unchanged.
+
+While the run is still testing, `python scripts/release.py publish --version
+X.Y.Z --remote origin` prints the report with every still-running test job and
+every test job already red, and refuses; `--accept-pending` ships it (it also
+covers `--accept-waived`). The sequencer reads a run in progress whose
+publishable gate passed as green with pending tests and holds it for that
+request alone. The published notes end with `Published before N test jobs
+finished in the release run: ...` and any failed job's auto-waive line.
+A run that has not concluded is pending even after its last test job ends:
+until acceptance and the final gate decide whether a red test job is a
+waivable leg, the report lists them as still running and only `--accept-pending`
+ships it; `--accept-waived` alone needs a run that has finished.
+
+The `--accept-pending` pass cannot wait in the `stable-release` concurrency
+group, because the run it publishes still holds it. Every such pass shares
+`stable-release-accept-pending` instead, and its reconcile job shares
+`stable-heads` with every other publication pass and with the run's `complete`
+job, so two passes never move heads at once. GitHub cancels an older pending job
+in a group when a newer one queues; because only one `--accept-pending` pass at
+a time reaches `stable-heads`, a waiting `complete` is never the one cancelled.
+`release.py publish --accept-pending` also refuses while a publication pass is
+queued or running.
+
+The Store draft is uploaded before the tests finish, so `stable-store` keeps a
+pending draft another outstanding claim (not published, not abandoned) owns,
+and fails with the manual-upload notice instead of replacing it.
+
+### Waive a flaky test by hand
+
+A manual waiver is the admin record that a red is a flake; a leg it names needs
+no `--accept-waived`. Record one once the run has finished. First list the
+exact names of the jobs that failed in the run's latest attempt (a waiver must
+quote them byte for byte; GitHub writes `->` in matrix names):
 
 ```bash
 gh run view <run-id> --repo NousResearch/hermes-agent --json jobs \
@@ -286,57 +398,131 @@ python scripts/release.py waive --version 0.23.6 --remote origin \
 
 `waive` refuses unless the version's outstanding attempt has a finished, red run,
 and unless every `--job` is the exact name of a job that failed in that run's
-latest attempt and is an executed test leg of a test caller: `Full CI pipeline`,
-`nix`, `pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
-`Bootstrap installer release identity`, `Windows signed-package acceptance` or
-`macOS arm64 signed-package acceptance`. Which jobs under a caller are legs comes
-from the workflow graph of the checkout (`scripts/releases/workflow_jobs.py`), not
-from their names: a leg is a real job (not a `uses:` call) that no job in its own
-workflow file lists in `needs`, except aggregators, the jobs whose `if:` holds
-`always()`. A job anything else waits on (`Install and update E2E / Pick release
-tags`, `/ Expand combinations`, `Full CI pipeline / Python tests /
-e2e-upgrade-plan`, `termux-checks / Detect R2 credentials`) is never waivable, and
-a red one keeps its caller blocking: a matrix that never expanded tested nothing.
-A job name the graph cannot place on exactly one workflow job blocks too. An
-aggregator (`Install and update E2E / Source matrix gate`, `/ Result chart`,
-`Full CI pipeline / All required checks pass (v2)`) is never named, and its
-red is excused only while every other red under the caller is a waived leg, at
-least one waived leg is red, and, for `Install and update E2E`, Linux, macOS
-and Windows each still have a source leg that passed (the source gate's
-executed-coverage rule: waiving the only leg an OS ran leaves that OS untested,
-so it stays blocked). `waive` also refuses until the waiver names every failed
-leg of each caller it touches. Builds, signing, candidate staging, Docker (its
-tests run inside the build caller that `publish-docker` needs) and the desktop
-smokes (inside the candidate builds that staging needs) are never waivable, nor
-are the summary gates. It then writes the annotated tag
+latest attempt and is an executed test leg of a test caller listed above. Which
+jobs under a caller are legs comes from the workflow graph of the checkout
+(`scripts/releases/workflow_jobs.py`), not from their names: a leg is a real job
+(not a `uses:` call) that no job in its own workflow file lists in `needs`,
+except aggregators, the jobs whose `if:` holds `always()`. A job anything else
+waits on is never waivable, and a job name the graph cannot place on exactly one
+workflow job blocks too. An aggregator (`Install and update E2E / Source matrix
+gate`, `/ Result chart`, `Full CI pipeline / All required checks pass (v2)`) is
+never named, and a manual waiver excuses its red only while every other red
+under the caller is a waived leg, at least one waived leg is red, and, for
+`Install and update E2E`, Linux, macOS and Windows each still have a source leg
+that passed. `waive` also refuses until the waiver names every failed leg of
+each caller it touches. It then writes the annotated tag
 `waived-rc.<N>-vX.Y.Z-<k>` on the attempt's commit, a permanent public record
 naming the run, its attempt, the jobs, the reason and the GitHub login that
 waived them, and runs `gh run rerun <run> --failed`.
 
-In that rerun, the acceptance and final gates read the attempt's waivers for
-their own run ID and list the run's jobs. A red test caller reads as passed
-only on that positive evidence: a failed job is listed under it and every one
-is a waived leg (or its gate, red because of them), whether the waived leg's
-rerun fails again or passes. A red caller with no failed job listed under it,
-a job with an unknown conclusion, or a listing the API cannot serve blocks.
-Every other job is judged as before, and a run with no red test job reads no
-waiver at all. The rest of the graph (staging, publication, the final gate)
-runs, and `publish` proceeds as usual. A waived leg that fails its rerun still
-leaves the workflow run's conclusion `failure`; the sequencer then reads that
-run's latest-attempt jobs and treats it as green only when `Stable release is
-green` passed, the listing shows at least one red, and every red belongs to a
-test caller the same rule clears (any other red, a summary gate included,
-keeps it red). A rerun after attempt 3 is attempt 4, which the sequencer
-accepts the same way. `publish` opens the release notes with one line per
-waived job: `Published with waived test: <job> (<reason>, waived by @<login>)`.
-A waiver cannot help a build, staging or Docker red, and a code fix still needs
-a new attempt, because a rerun executes the claim's code.
+The gates read the attempt's waivers for their own run ID. A run whose only reds
+are waived or auto-waived legs concludes `failure`; the sequencer reads its
+latest-attempt jobs and treats it as green when `Stable release is green`
+passed, the listing shows at least one red, and every red belongs to a test
+caller a manual waiver or auto-waiving clears (any other red, a summary gate
+included, keeps it red). The notes end with one line per waived job:
+`Published with waived test: <job> (<reason>, waived by @<login>)`. Neither
+helps a build, staging or Docker red, and a code fix still needs a new attempt,
+because a rerun executes the claim's code.
 
 Two limits of the record itself. `waivedBy` is the `gh` login of whoever ran
 `waive`, as that machine recorded it; the gate trusts the tag, so it is not
 independent proof of who authorized the waiver. And anyone with tag push access
 can push a `waived-rc.*` tag: do not rely on waivers for release approval until
 the tag ruleset below covers `refs/tags/waived-rc.*`.
+
+### Retry from a stage at current CI code
+
+A run attempt (`gh run rerun`, the sequencer's automatic retries) reruns whole
+jobs with the workflow code the run was dispatched at. To get a CI fix into a
+release without cutting a new attempt, merge the fix to `main` and retry:
+
+```bash
+# Rerun only what failed (and whatever consumes a rebuilt artifact)
+python scripts/release.py retry --version 1.0.2 --from failed --remote origin
+
+# Reuse the builds and bundle, run the smokes and everything after them again
+python scripts/release.py retry --version 1.0.2 --from smoke --remote origin
+
+# A flaky test fixed on main: rerun install-e2e even though it passed
+python scripts/release.py retry --version 1.0.2 --from failed --rerun install-e2e
+
+# Fixed test code against the same release commit (see below)
+python scripts/release.py retry --version 1.0.2 --from failed --test-ref main \
+  --test-path tests/tools/test_flaky.py
+```
+
+`retry` (alias `resume`; `--tag canary.<stamp>-vX.Y.Z` for a canary) dispatches
+a new `stable-release.yml` run on `main` for the same claim tag. It refuses
+while a run of the claim is still in progress. Stages, in order: `build` (the
+per-platform candidate calls and `archive-inputs`), `bundle` (Windows universal
+bundle), `smoke`, `acceptance` (every test caller and the signed-package arms),
+`gates`. `--from <stage>` reuses every earlier stage, which must have passed;
+`--from failed` reuses every job that passed. `--reuse-run <id>` picks which
+earlier run is the newest one read (default: the newest completed run). The
+command prints the plan before dispatching. `scripts/releases/resume.py` holds
+it.
+
+Admission works the same way as on a first run. It resolves the claim tag to its
+commit, checks the claim object, and requires the draft. Then it reads the
+claim's earlier runs (newest first: a job a retry reused takes its result from
+the run that really ran it, so you can chain retries) and builds the plan:
+
+- A reused build has to have its staged handoffs
+  (`releases/tag/<claim>/handoff-<name>.json`), and each one must name the claim
+  and the admitted commit. Its group receipt (`darwin-arm64-receipt.json`,
+  `win32-bundle-receipt.json`) is validated by `stable.validate_receipt` and
+  pinned by digest for the transitions job. A build whose handoff is already
+  staged can't run again: staging is immutable, so rebuilt bytes would be
+  refused. Cut a new attempt to rebuild it. The handoff receipt is written
+  last, so it alone marks a complete staging. A build that died partway through
+  staging has no receipt and is planned to run again; its earlier part-uploads
+  still collide until staging no longer leaves immutable partial files.
+- A rerun build also reruns everything that consumes it (bundle, smoke,
+  signed-package arm), so no smoke vouches for bytes it did not install.
+- Transitions, `candidate-manifest`, Docker, the gates and publication always
+  run. They are cheap and idempotent against the immutable archive.
+
+Admission turns reused jobs off in its `jobs` output and lists them in
+`reused`. The acceptance and final gates, and `candidate-manifest`, read a
+reused job that skipped as passed. The new run has the same run-name
+(`Stable release <claim>`) and archive, and the sequencer judges a claim by its
+newest run, so publication waits for the retry. That one rule covers every
+decision: the claim's state, its one infrastructure rerun, its auto-waived test
+legs and the failure report `publish` prints all come from the newest run's
+latest attempt (`sequencer.newest_run`), never from an older run. Only runs the
+default-branch controller made count (`stable.is_claim_run`: a `workflow_dispatch`
+of `stable-release.yml` on `main`, or, before the controller moved on
+2026-10-14, a run on the claim tag at the claim commit), so only reviewed code
+can feed a release run: a lookalike dispatched from another branch never
+decides a claim and is never reused by a retry. Manual waivers
+name their run, so a retry starts with none. A reused job skipped in the retry,
+so it is never red there and never auto-waived; the report lists it as reused.
+A job auto-waived in an earlier run is not "passed", so `--from failed` runs it
+again.
+
+**Fixed test code, same release commit.** `--test-ref REF` builds an overlay
+commit: the release commit's tree with `tests/` (or each `--test-path` under
+it) taken from REF. Its only parent is the release commit, and it is pushed as
+`retest-<claim>-<k>`. REF must be on the default branch (merged, reviewed
+test code); a maintainer who reviewed an unmerged fix can pass
+`--allow-unmerged-test-ref` (`retry` and `test-overlay` both take it). A hand
+dispatch of `install-e2e.yml` with `commit` is refused in `Pick release tags`,
+before any job runs code from that checkout or saves a cache from it, unless the
+commit is on the default branch or a release or claim tag names it: only
+reviewed code can feed a release run.
+Admission accepts it only when it has that one parent and changes nothing
+outside `tests/`. The source test callers (`ci`, `nix`,
+`pm-bundle`, `termux-checks`, `windows-live`) then check out the overlay.
+install-e2e and the signed-package arms get it as their separate `tested-commit`
+input: every checkout in `install-e2e*.yml` takes the overlay's test code (so a
+fixed `tests/install/e2e-assets` file reaches them), while their `commit`, and
+`HERMES_TESTED_COMMIT` that the packaged legs compare with the packages' commit,
+stay the release commit. Builds and smokes keep the release commit. The workflow YAML of
+every caller always comes from `main`. The controller must be `main`
+(`stable.check_controller`), because the release-signing secrets trust only the
+default-branch workflow, so a CI fix has to merge before it can retry a
+release.
 
 A newly pushed claim with no observed workflow run remains unresolved for one
 hour. This grace window covers the non-atomic draft and dispatch steps. After the
@@ -513,8 +699,26 @@ Publication still waits for the selected suites to finish. The candidate must
 build and pass its smoke tests, but unrelated suite failures do not block it.
 A manual dispatch starts one at any time and requires every selected suite to
 pass unless its `require_green` input is off. Runs queue with
-`cancel-in-progress: false`. If `main` has no new commits, the run resumes an
-unpublished canary or does nothing. The retired `v<stable>+canary.<stamp>` and
+`cancel-in-progress: false`. If `main` still points at the last Canary commit,
+the nightly rebuilds it when Stable has a newer version. Otherwise it resumes
+an unpublished claim or skips an already published build.
+
+After the sequencer verifies a stable advance, either publication workflow
+requests one Canary catch-up with the nightly build and smoke policy.
+If verification failed after the channels moved, a successful recovery requests
+the same check even when there's nothing left to publish. The check waits
+for any running Canary build, then compares the published stable version with
+the stable core of the live Canary. If Stable is ahead, the catch-up run
+tags whichever published commit contains the other. That can mean
+rebuilding the same Canary commit with a new version. It never takes extra
+commits from `main`, and refuses divergent histories or a target outside `main`.
+The result uses the Canary package identity and feeds, so existing installs
+keep receiving nightlies. The stable release does not wait for the rebuild.
+To preview the decision without creating a tag, run
+`python scripts/release.py --canary --catch-up --remote origin` in a full checkout
+with current tags and `origin/main`.
+
+The retired `v<stable>+canary.<stamp>` and
 `-canary.` identities are no longer produced; old ones age out through
 `--prune-canaries`.
 If a process stops after pushing the canary tag, rerunning the command verifies

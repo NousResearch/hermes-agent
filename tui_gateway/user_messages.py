@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from persistence import StoreContention
+
 # Provider-layer failure codes → (title, hint). Codes are ``agent.error_classifier.FailoverReason``
 # values carried in ``error_surface.code``; anything unlisted falls back on the layer table.
 _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
@@ -126,6 +128,12 @@ _AUTH_LOCK_TIMEOUT_PREFIXES = (
 
 
 def agent_init_failed_message(exc: Any) -> str:
+    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES, AuthError
+
+    if isinstance(exc, AuthError) and exc.code in CLI_LOGIN_REFUSAL_CODES:
+        # A CLI provider's own refusal (not installed, every pooled login signed out) names its fix; "/model or
+        # `hermes setup`" after it would point away from the install or sign-in step.
+        return str(exc)
     detail = str(exc).rstrip(". ")  # resolver messages end in a sentence; no ".." before the hint
     if any(prefix in detail for prefix in _AUTH_LOCK_TIMEOUT_PREFIXES):
         return (f"Hermes could not start the assistant for this session. Details: {detail}. "
@@ -149,5 +157,8 @@ AGENT_MISSING_FOR_TURN = (
 
 
 def resume_failed_message(exc: Any) -> str:
+    if isinstance(exc, StoreContention):
+        return (f"Could not reopen that session because its storage is busy. Details: {exc}. "
+                "Wait a moment, then retry reopening the same session.")
     return (f"Could not reopen that session (its transcript could not be read). Details: {exc}. "
             "Start a new session (/new), or pick another from /sessions.")

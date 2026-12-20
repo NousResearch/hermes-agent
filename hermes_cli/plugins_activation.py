@@ -146,7 +146,11 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     in another process (``hermes plugins install``) passes ``in_process=False``; the running Desktop /
     dashboard backend is then asked to do the in-process half (:func:`notify_serve_backend`). Never raises.
 
-    Returns ``{"gateway_reloaded": bool, "activation": summary | None, "restart_required": bool}``.
+    Returns ``{"gateway_reloaded": bool, "activation": summary | None, "restart_required": bool}``,
+    plus ``platforms_restarted`` (platform names) when the gateway rebuilt adapters of an updated
+    platform plugin from its new code. ``activation.live_now.dashboard_apis`` names the plugins whose
+    dashboard API routes were remounted from updated code; ``activation.dashboard_api_failed`` those
+    whose updated API did not load (the previous version keeps serving).
     ``activation.live_now`` lists what is usable in open chats now; ``activation.deferred`` what waits
     for the next session. ``restart_required`` is True when no gateway answered (old gateway, not
     running), or when this process or the gateway cannot import the plugin's Python dependencies
@@ -178,6 +182,9 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
         activation = {**(activation or gateway_activation), "activated_now": now, "load_error": gateway_error}
     result = {"gateway_reloaded": reloaded, "activation": activation,
               "restart_required": not reloaded or bool(missing)}
+    if reloaded and (answer or {}).get("platforms_restarted"):
+        # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
+        result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
     if backend and backend.get("error"):
         result["backend_error"] = backend["error"]
     return result
@@ -258,10 +265,16 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     except Exception:
         logger.debug("in-process plugin reload after change to %r failed", name, exc_info=True)
         return None, True
+    remount = _remount_dashboard_apis()
     if activation is None:
         return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
-    activation["live_now"] = {"mcp_servers": servers, "skills": skills}
+    live_now: dict[str, Any] = {"mcp_servers": servers, "skills": skills}
+    if remount["remounted"]:
+        live_now["dashboard_apis"] = remount["remounted"]
+    activation["live_now"] = live_now
+    if remount["failed"]:
+        activation["dashboard_api_failed"] = remount["failed"]
     activation["deferred"] = {k: v for k, v in (activation.get("deferred") or {}).items() if k != "mcp_servers"}
     import sys
     server = sys.modules.get("tui_gateway.server")  # loaded == this process hosts chats
@@ -273,6 +286,17 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
         except Exception:
             logger.warning("open chats were not refreshed after activating %r", name, exc_info=True)
     return activation, False
+
+
+def _remount_dashboard_apis() -> dict[str, list[str]]:
+    """In the process hosting the dashboard app: remount the ``/api/plugins/<name>/`` routes of every
+    plugin whose dashboard code changed (the plugin just updated), so they serve the new version now.
+    ``{"remounted": [names], "failed": [names]}``; empty lists anywhere else. Never raises."""
+    import sys
+    if "hermes_cli.web_server" not in sys.modules:
+        return {"remounted": [], "failed": []}
+    from hermes_cli.web_server_plugin_remount import remount_updated_plugin_apis
+    return remount_updated_plugin_apis()
 
 
 def _serve_backend_record():
@@ -371,6 +395,9 @@ def activation_hint(result: dict[str, Any]) -> str:
                      "Restart that backend to load the plugin.")
     if missing := act.get("missing_dependencies"):
         return "\n".join([*lines, dependency_restart_hint(missing, act.get("missing_in") or [])])
+    if failed := act.get("dashboard_api_failed"):
+        lines.append(f"The updated dashboard API of {', '.join(failed)} failed to load; "
+                     "the previous version keeps serving.")
     if error := act.get("load_error"):
         return "\n".join([*lines, f"The updated provider plugin failed to load ({error}); "
                                   "the previous version keeps serving."])
@@ -389,6 +416,8 @@ def activation_hint(result: dict[str, Any]) -> str:
         labels: dict[str, str] = {"tools": "tools (next session)", "prompt": "system prompt (next session)",
                                   "mcp_servers": "MCP servers (next session)"}
         parts.append("deferred: " + ", ".join(labels.get(k, k) for k in sorted(deferred)))
+    if restarted := result.get("platforms_restarted"):
+        parts.append("platform adapters restarted on the new version: " + ", ".join(restarted))
     if not parts:
         if result.get("backend_error"):
             return "\n".join([*lines, "Gateway reloaded plugins."])

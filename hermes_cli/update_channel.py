@@ -48,6 +48,19 @@ CHANNEL_MAIN = "main"
 CHANNEL_STABLE = "stable"
 CHANNEL_CANARY = "canary"
 
+_DESKTOP_CANARY_DOWNLOADS_URL = "https://hermes-assets.nousresearch.com/releases/canary/index.html"
+_DESKTOP_STORE_CANARY_DOCS_URL = "https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds"
+_DESKTOP_STABLE_DOWNLOADS_URL = "https://hermesagent.com/"
+# Tuple (not set) so malformed non-hashable JSON stamp fields return False instead of TypeError.
+_DESKTOP_PACKAGE_MECHANISMS = ("electron-updater", "app-installer", "microsoft-store")
+_STEWARD_DESKTOP = "desktop-app"
+# Native identity fields that collide with regular Stable (apps/desktop/product-identity.cjs).
+_STABLE_DESKTOP_IDENTITY_MARKERS = (
+    ("appId", "com.nousresearch.hermes-bundled"),
+    ("msixAppIdWithOrg", "NousResearch.HermesBundled"),
+    ("cliName", "hermes"),
+)
+
 
 # A canary tag: the build kind as a prefix, then a full UTC build timestamp, then the exact stable
 # version it builds on -- ``canary.<YYYYMMDDTHHMMSSZ>-v<stable>``, the same claim shape as a stable
@@ -247,8 +260,116 @@ def channel_record(config: Optional[dict], project_root: Optional[Path] = None) 
 
 
 def _package_channel(stamp: dict) -> bool:
-    return stamp.get("payload") in ("bundled", "light", "runtime") or stamp.get("updateMechanism") in (
-        "electron-updater", "app-installer", "microsoft-store"
+    return (
+        stamp.get("payload") in ("bundled", "light", "runtime")
+        or stamp.get("updateMechanism") in _DESKTOP_PACKAGE_MECHANISMS
+    )
+
+
+def _is_packaged_desktop(stamp: dict) -> bool:
+    """True when *stamp* identifies a bundled Desktop install rather than Light or an unrelated/malformed steward."""
+    distribution = stamp.get("distribution")
+    if distribution is not None and distribution != "" and distribution != _STEWARD_DESKTOP:
+        return False
+    payload = stamp.get("payload")
+    mechanism = stamp.get("updateMechanism")
+    if mechanism in _DESKTOP_PACKAGE_MECHANISMS:
+        return payload is None or payload == "bundled"
+    return mechanism == "external" and payload == "bundled"
+
+
+def _packaged_channel_from_stamp(stamp: dict) -> str | None:
+    source = stamp.get("source")
+    if source is not None and not isinstance(source, str):
+        return None
+    tag = stamp.get("tag")
+    if tag is not None and not isinstance(tag, str):
+        return None
+    if source == "channel-build":
+        request = stamp.get("channelBuild")
+        raw = request.get("channel") if isinstance(request, dict) else None
+        if not isinstance(raw, str):
+            return None
+        try:
+            return validate_name(raw)
+        except ValueError:
+            return None
+    if tag is None:
+        return CHANNEL_STABLE
+    if is_canary_tag(tag):
+        return CHANNEL_CANARY
+    if STABLE_TAG_RE.fullmatch(tag.strip()):
+        return CHANNEL_STABLE
+    return None
+
+
+def _channel_build_branding(stamp: dict) -> str:
+    """Classify a custom channel-build stamp's app identity as 'stable', 'separate', or 'unknown'."""
+    request = stamp.get("channelBuild")
+    identity = request.get("identity") if isinstance(request, dict) else None
+    if not isinstance(identity, dict):
+        return "unknown"
+    if any(identity.get(key) == value for key, value in _STABLE_DESKTOP_IDENTITY_MARKERS):
+        return "stable"
+    if all(
+        isinstance(identity.get(key), str) and identity.get(key)
+        for key, _ in _STABLE_DESKTOP_IDENTITY_MARKERS
+    ):
+        return "separate"
+    return "unknown"
+
+
+def _packaged_channel_refusal_hint(stamp: dict) -> str | None:
+    """Return side-by-side Desktop channel guidance for recognized packaged Desktop installs."""
+    if not _is_packaged_desktop(stamp):
+        return None
+    packaged_channel = _packaged_channel_from_stamp(stamp)
+    if packaged_channel is None:
+        return None
+    if packaged_channel == CHANNEL_STABLE:
+        if stamp.get("updateMechanism") == "microsoft-store":
+            return (
+                "Microsoft Store manages updates for this Stable build. "
+                "Canary (nightly preview builds) is a separate app "
+                "(Hermes Agent Canary / hermes-canary) you can install side by side.\n"
+                "Learn more:\n"
+                f"  {_DESKTOP_STORE_CANARY_DOCS_URL}"
+            )
+        return (
+            "Packaged channels are separate side-by-side apps "
+            "(Hermes Agent vs Hermes Agent Canary / hermes-canary).\n"
+            "To try Canary (nightly preview builds), install it side by side from:\n"
+            f"  {_DESKTOP_CANARY_DOWNLOADS_URL}"
+        )
+    if packaged_channel == CHANNEL_CANARY:
+        return (
+            "This package follows Canary (nightly preview builds) as a separate side-by-side app "
+            "(Hermes Agent Canary / hermes-canary).\n"
+            "To also use Stable releases, install Hermes Agent side by side on macOS/Windows "
+            "(or see Linux install options; Stable Linux AppImages are not always published):\n"
+            f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
+        )
+    branding = _channel_build_branding(stamp)
+    if branding == "separate":
+        return (
+            f"This package is built for the {packaged_channel} channel as a separate side-by-side app.\n"
+            "To also use Stable releases, install Hermes Agent side by side on macOS/Windows "
+            "(or see Linux install options; Stable Linux AppImages are not always published):\n"
+            f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
+        )
+    if branding == "stable":
+        return (
+            f"This package is built for the {packaged_channel} channel and shares the Stable "
+            "Hermes Agent app identity.\n"
+            "To switch to regular Stable releases, install Hermes Agent on macOS/Windows "
+            "(or see Linux install options):\n"
+            f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
+        )
+    return (
+        f"This package is built for the {packaged_channel} channel.\n"
+        "To use regular Stable releases, install Hermes Agent on macOS/Windows "
+        "(or see Linux install options):\n"
+        f"  {_DESKTOP_STABLE_DOWNLOADS_URL}"
     )
 
 
@@ -349,9 +470,9 @@ def set_install_channel(
     stamp = _read_stamp(root)
     if _package_channel(stamp) or stamp.get("updateMechanism") == "external":
         distribution = stamp.get("distribution") or "an external steward"
-        raise ValueError(
-            f"channels don't apply here; updates are owned by {distribution}"
-        )
+        message = f"channels don't apply here; updates are owned by {distribution}"
+        hint = _packaged_channel_refusal_hint(stamp)
+        raise ValueError(f"{message}\n{hint}" if hint else message)
 
     sha16 = install_id(root)
     _write_channel_record(sha16, str(root), channel)

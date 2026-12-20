@@ -21,15 +21,70 @@ interface SessionStateCacheCallbacks {
   isAuthoritativelyActive?: (runtimeId: string, state: ClientSessionState) => boolean
 }
 
-function transcriptBytes(state: ClientSessionState): number {
-  if (state.messages.length === 0) {
+type TranscriptMessage = ClientSessionState['messages'][number]
+
+// Deeper than any transcript payload nests; only bounds a pathological value.
+const MAX_WEIGH_DEPTH = 24
+
+// JS strings occupy two bytes per UTF-16 code unit. Walking the value reads
+// each string's length instead of copying its characters, so ids, part tags,
+// tool payloads, attachment metadata, and error text are all counted without
+// building a serialized copy of the transcript on the main thread.
+// Every array element and object key also costs a slot, and every string a
+// header, whatever its length: a result of 100k empty strings is not free.
+const SLOT_BYTES = 8
+const STRING_HEADER_BYTES = 2
+
+function valueBytes(value: unknown, depth: number): number {
+  if (typeof value === 'string') {
+    return STRING_HEADER_BYTES + value.length * 2
+  }
+
+  if (typeof value !== 'object' || value === null) {
+    return 8
+  }
+
+  if (depth >= MAX_WEIGH_DEPTH) {
     return 0
   }
 
-  // JS strings occupy two bytes per UTF-16 code unit. JSON also accounts for
-  // ids, part tags, tool payloads, attachment metadata, and error text without
-  // retaining a second serialized copy in the cache.
-  return JSON.stringify(state.messages).length * 2
+  let bytes = 0
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      bytes += SLOT_BYTES + valueBytes(item, depth + 1)
+    }
+
+    return bytes
+  }
+
+  for (const key in value) {
+    bytes += SLOT_BYTES + key.length * 2 + valueBytes((value as Record<string, unknown>)[key], depth + 1)
+  }
+
+  return bytes
+}
+
+// Messages are immutable once settled and keep their identity across the new
+// arrays that backfill, peer sync, and appended turns publish, so a grown
+// transcript only pays for the rows it has not weighed before.
+const messageBytes = new WeakMap<TranscriptMessage, number>()
+
+function transcriptBytes(state: ClientSessionState): number {
+  let bytes = 0
+
+  for (const message of state.messages) {
+    let weight = messageBytes.get(message)
+
+    if (weight === undefined) {
+      weight = valueBytes(message, 0)
+      messageBytes.set(message, weight)
+    }
+
+    bytes += weight
+  }
+
+  return bytes
 }
 
 const pendingMessageByTranscript = new WeakMap<ClientSessionState['messages'], boolean>()

@@ -7,7 +7,9 @@ path that turns that text into a response body must pass it through forced redac
 from __future__ import annotations
 
 import base64
+import io
 import json
+import urllib.error
 from urllib.parse import urlencode
 
 import pytest
@@ -74,6 +76,28 @@ def test_voice_live_session_vendor_error_is_redacted(client, monkeypatch):
     resp = client.post("/api/audio/voice-live/session", json={"sdp": "v=0\r\n"})
     assert resp.status_code == 502
     _assert_redacted(resp.json()["detail"])
+
+
+def test_voice_live_rejected_key_is_structured_and_redacted(client, monkeypatch):
+    """A refused key reaches Desktop as ``kind``/``key``/``message`` so the toast keeps the sentence
+    and opens the key that was used; OpenAI's echo of that key stays redacted."""
+    body = json.dumps({"error": {"message": f"Incorrect API key provided: {_KEY}. You can find your API key at "
+                                            "https://platform.openai.com/account/api-keys.",
+                                 "code": "invalid_api_key"}}).encode()
+
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(body))
+
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", _KEY)
+    monkeypatch.setattr("speech.voice.live._chatgpt_sign_in", lambda _read_only: None)
+    monkeypatch.setattr("speech.voice.live.open_credentialed_url", refuse)
+    resp = client.post("/api/audio/voice-live/session", json={"engine": "gpt-live", "sdp": "v=0\r\n"})
+
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert (detail["kind"], detail["key"]) == ("api_key_rejected", "VOICE_TOOLS_OPENAI_KEY")
+    assert detail["message"].startswith("GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: ")
+    _assert_redacted(json.dumps(detail))
 
 
 @pytest.mark.parametrize("route, target", [

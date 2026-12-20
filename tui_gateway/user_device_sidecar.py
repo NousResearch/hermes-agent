@@ -27,6 +27,7 @@ class _SidecarOwner:
 
     profile_id = "tui-gateway-sidecar"
     sessions: Mapping[str, Any] = MappingProxyType({})
+    allows_unregistered_local_device = True
 
 
 _OWNER = _SidecarOwner()
@@ -37,6 +38,8 @@ logger = logging.getLogger(__name__)
 class SidecarDeviceRoute(SessionDeviceRoute):
     """``SessionDeviceRoute`` whose requests ride the sidecar's server-request registry."""
 
+    names_owner = False  # its owner is synthetic: the app judges the machine's strictest setting
+
     def request(self, method: str, params: dict, *, timeout: float,
                 cancelled: Callable[[], bool] = lambda: False) -> dict:
         if self.withdrawn:
@@ -44,7 +47,10 @@ class SidecarDeviceRoute(SessionDeviceRoute):
         if not self.connected():
             raise DeviceRequestError(0, "the Hermes Desktop app is not connected")
         # An interrupt settles it through ``server_requests.cancel(sid)``; an error answer is a refusal.
-        result = server_requests.send(method, self.session_id, dict(params), timeout=timeout, transport=self.transport)
+        # A forgotten grant (4403) lets DeviceEnvironment ask again, unlike a timeout or cancellation.
+        result = server_requests.send(
+            method, self.session_id, dict(params), timeout=timeout, transport=self.transport, error_type=DeviceRequestError
+        )
         if not isinstance(result, dict):
             raise DeviceRequestError(0, "the Hermes Desktop app refused or did not answer")
         return result

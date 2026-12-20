@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useStore } from '@nanostores/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -35,8 +35,10 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
+import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
+import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -55,6 +57,18 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
 }))
 
+// The menu's write door: the backend answers with the new active id, as `projects.set_active` does.
+vi.mock('@/store/projects', async importOriginal => {
+  const actual = await importOriginal<typeof ProjectsStore>()
+
+  return {
+    ...actual,
+    setActiveProject: vi.fn(async (id: null | string) => {
+      actual.$activeProjectId.set(id)
+    })
+  }
+})
+
 const remoteOwner = { connectionId: 'ham', profile: 'default' }
 const remoteAgent = {
   connectionId: 'ham',
@@ -68,12 +82,15 @@ const remoteAgent = {
 function renderProjectList(opts: {
   owner?: { connectionId: null | string; profile: string }
   agent?: SimplifiedAgent
+  agentRoster?: readonly SimplifiedAgent[]
   onResume?: (id: string, row?: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
   onNewSessionSplit?: NewSessionSplitHandler
   /** Render the project chats through the real row list, tag pills included. */
   sessionRows?: boolean
+  /** A text search or status filter: projects open on their matches (HADESK-792). */
+  searching?: boolean
   wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
@@ -114,6 +131,7 @@ function renderProjectList(opts: {
     <TooltipProvider>
       <PortalAgentProjects
         agent={opts.agent ?? remoteAgent}
+        agentRoster={opts.agentRoster}
         allAgentSessionIds={[]}
         gatewayOpen={opts.gatewayOpen ?? true}
         onNewSessionSplit={opts.onNewSessionSplit}
@@ -147,7 +165,7 @@ function renderProjectList(opts: {
             </div>
           )
         }
-        searching={false}
+        searching={opts.searching ?? false}
         sessionsByProject={sessionsByProject}
       />
     </TooltipProvider>
@@ -192,6 +210,7 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
   $confirmRequest.set(null)
+  _resetUserSessionOpenForTests()
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -338,6 +357,22 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     expect(agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner).projects.map(p => p.id)).toContain('p_old')
   })
 
+  it('draws the default folder for a stored icon it cannot render (HADESK-811)', () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' },
+      { created_at: 2, folders: [{ path: '/srv/u' }], icon: 'not-a-codicon', id: 'p_unknown', name: 'Unknown', primary_path: '/srv/u' },
+      { created_at: 3, folders: [{ path: '/srv/s' }], icon: 'squirrel', id: 'p_cli', name: 'Squirrel', primary_path: '/srv/s' }
+    ])
+
+    renderProjectList({})
+
+    const glyph = (name: RegExp) => screen.getByRole('button', { name }).querySelector('.portal-project-icon')
+    expect(glyph(/^Target/)?.classList.contains('codicon-folder')).toBe(true)
+    expect(glyph(/^Unknown/)?.classList.contains('codicon-folder')).toBe(true)
+    // A real codicon outside the picker's grid (set from the CLI) still draws as itself.
+    expect(glyph(/^Squirrel/)?.classList.contains('codicon-squirrel')).toBe(true)
+  })
+
   it('does not issue RPCs for local-only projects when expanded', () => {
     const localOwner = { connectionId: null, profile: 'default' }
     const created = createPortalProject(localOwner, 'Local scratch')!
@@ -350,6 +385,32 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
+  })
+
+  it('lets a click collapse and reopen a project a search or filter opened, leaving its saved state alone (HADESK-792)', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local results')!
+    const match = makeSessionInfo({ id: 'hit-1', profile: 'default', title: 'Matching chat' })
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner,
+      searching: true,
+      sessionsByProject: new Map([[created.project.id, [match]]])
+    })
+
+    const row = screen.getByRole('button', { name: /^Local results/ })
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('Matching chat')).toBeTruthy()
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('Matching chat')).toBeNull()
+    expect($portalProjectExpanded.get()[created.project.id]).toBeUndefined()
+
+    fireEvent.click(row)
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('Matching chat')).toBeTruthy()
   })
 
   it('shows persisted older-chat count on a collapsed local-only project after reload with zero fetches', () => {
@@ -443,13 +504,15 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
       }
     ])
 
-  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+  it('takes the main chat and marks it user-opened for a folder-backed project when main is empty', () => {
     projectWithPath()
     renderProjectList({})
+    const previousRevision = $userSessionOpenRevision.get()
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
 
     expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+    expect($userSessionOpenRevision.get()).toBeGreaterThan(previousRevision)
   })
 
   it('opens the project New chat as a tab once main already holds a chat', () => {
@@ -572,6 +635,29 @@ describe('PortalAgentProjects reordering', () => {
     renderProjectList({ agent: localAgent, owner: localOwner })
 
     expect(projectNames()).toEqual(['Beta', 'Gamma', 'Alpha'])
+  })
+
+  it('offers Reveal for a project folder only where this computer has a file manager', async () => {
+    createPortalProject(localOwner, 'Atlas', undefined, '/srv/atlas')
+    const reveal = () => screen.queryByRole('menuitem', { name: /reveal/i })
+
+    const view = renderProjectList({ agent: localAgent, owner: localOwner })
+    openMenu('Atlas')
+    expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+    expect(reveal()).toBeTruthy()
+    view.unmount()
+
+    // A Webapp tab: the folder is on the gateway serving it, and the tab cannot reveal it.
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      renderProjectList({ agent: localAgent, owner: localOwner })
+      openMenu('Atlas')
+      expect(await screen.findByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+      expect(reveal()).toBeNull()
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    }
   })
 
   it('moves projects from the ⋯ menu and disables the edge moves', async () => {
@@ -735,6 +821,72 @@ describe('PortalAgentProjects reordering', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
 
     expect(await screen.findByText('Delete “Alpha Renamed”?')).toBeTruthy()
+  })
+
+  it('ignores IME composition Enter while renaming but commits on a plain Enter (HADESK-570)', async () => {
+    const [alphaId] = seedProjects('Alpha')
+
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    fireEvent.contextMenu(item('Alpha'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    fireEvent.change(input, { target: { value: 'Alpha Composed' } })
+
+    // Composition commits carry isComposing or the legacy VK_PROCESSKEY keyCode;
+    // neither may double as the rename shortcut.
+    fireEvent.keyDown(input, { isComposing: true, key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+
+    const projectName = () =>
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+
+    expect(projectName()).toBe('Alpha')
+    expect(input.isConnected).toBe(true)
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(projectName()).toBe('Alpha Composed'))
+  })
+})
+
+describe('PortalAgentProjects active project (#168436)', () => {
+  function openMenu(name: string) {
+    const trigger = screen.getByRole('button', { name: `Project actions: ${name}` })
+
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+  }
+
+  afterEach(() => {
+    $activeProjectId.set(null)
+  })
+
+  it('clears the active project from its own menu, then offers Set active again', async () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/live' }], id: 'p_live', name: 'Alpha Live', primary_path: '/srv/live' }
+    ])
+    $activeProjectId.set('p_live')
+
+    renderProjectList({})
+    openMenu('Alpha Live')
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear active' }))
+
+    expect(setActiveProject).toHaveBeenLastCalledWith(null)
+    expect($activeProjectId.get()).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Clear active' })).toBeNull())
+
+    openMenu('Alpha Live')
+
+    const setActive = await screen.findByRole('menuitem', { name: 'Set active' })
+
+    expect(setActive.getAttribute('aria-disabled')).toBeNull()
   })
 })
 
@@ -1049,5 +1201,139 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
     fireEvent.click(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' }))
 
     expect(onResume).toHaveBeenCalledWith('feature-chat', expect.objectContaining({ id: 'feature-chat' }))
+  })
+})
+
+describe('PortalAgentProjects sharing (HADESK-1097)', () => {
+  const opsAgent = { ...remoteAgent, id: '["ham","ops"]', label: 'Ops', profile: 'ops' }
+  const roster = [remoteAgent, opsAgent]
+
+  function seedShared(agents: string[] | undefined) {
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        agents,
+        created_at: 1,
+        folders: [{ is_primary: true, path: '/srv/shared' }],
+        id: 'p_shared',
+        name: 'Shared',
+        primary_path: '/srv/shared'
+      }
+    ])
+  }
+
+  function openMenu(name: string) {
+    const trigger = screen.getByRole('button', { name: `Project actions: ${name}` })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+  }
+
+  it('shows a shared badge and shares with the checked agents, never none', async () => {
+    seedShared(['default', 'ops'])
+    requestGatewayForAgent.mockResolvedValue({
+      project: {
+        agents: ['default'],
+        created_at: 1,
+        folders: [{ is_primary: true, path: '/srv/shared' }],
+        id: 'p_shared',
+        name: 'Shared',
+        primary_path: '/srv/shared'
+      }
+    })
+
+    const { container } = renderProjectList({ agentRoster: roster })
+
+    const badge = container.querySelector('[data-slot="portal-project-shared"]')
+    expect(badge?.textContent).toBe('2')
+
+    openMenu('Shared')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Share with agents…' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const current = within(dialog).getByRole('checkbox', { name: 'Hermes' })
+    const ops = within(dialog).getByRole('checkbox', { name: 'Ops' })
+    expect(current.getAttribute('data-state')).toBe('checked')
+    expect(ops.getAttribute('data-state')).toBe('checked')
+
+    fireEvent.click(ops)
+    expect(ops.getAttribute('data-state')).toBe('unchecked')
+    expect(current.hasAttribute('disabled')).toBe(true)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() =>
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.set_agents',
+        { agents: ['default'], id: 'p_shared', profile: 'default' },
+        expect.anything(),
+        undefined,
+        { spawnPriority: 'foreground' }
+      )
+    )
+  })
+
+  it('offers Remove from this agent before Delete for all agents', async () => {
+    seedShared(['default', 'ops'])
+    requestGatewayForAgent.mockResolvedValue({
+      project: {
+        agents: ['ops'],
+        created_at: 1,
+        folders: [{ is_primary: true, path: '/srv/shared' }],
+        id: 'p_shared',
+        name: 'Shared',
+        primary_path: '/srv/shared'
+      }
+    })
+
+    renderProjectList({ agentRoster: roster })
+
+    openMenu('Shared')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Delete “Shared”?')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Delete for all agents' })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove from Hermes' }))
+
+    await waitFor(() =>
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.set_agents',
+        { agents: ['ops'], id: 'p_shared', profile: 'default' },
+        expect.anything(),
+        undefined,
+        { spawnPriority: 'foreground' }
+      )
+    )
+    expect(requestGatewayForAgent).not.toHaveBeenCalledWith(
+      'ham',
+      'default',
+      'projects.delete',
+      expect.anything(),
+      expect.anything(),
+      undefined,
+      expect.anything()
+    )
+  })
+
+  it('hides sharing on a legacy project and on a single-agent machine', async () => {
+    seedShared(undefined)
+    const legacy = renderProjectList({ agentRoster: roster })
+
+    expect(legacy.container.querySelector('[data-slot="portal-project-shared"]')).toBeNull()
+    openMenu('Shared')
+    expect(await screen.findByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Share with agents…' })).toBeNull()
+    legacy.unmount()
+
+    seedShared(['default', 'ops'])
+    renderProjectList({})
+
+    openMenu('Shared')
+    expect(await screen.findByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Share with agents…' })).toBeNull()
   })
 })

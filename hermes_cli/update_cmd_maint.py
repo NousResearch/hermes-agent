@@ -9,7 +9,6 @@ import logging
 from contextlib import suppress
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import time as _time
@@ -443,7 +442,7 @@ _COPY_ASIDE_TIMEOUT_S = 1800
 
 
 def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
-    """Copy the database an auto-restore is about to overwrite to *kept*, sidecars included.
+    """Copy the database an auto-restore is about to overwrite to *kept*, including data sidecars.
 
     Called by the restore right before it publishes, while it holds state.db's write lock, so the
     copy holds every commit another process was told succeeded. SQLite keeps a symlinked
@@ -454,8 +453,9 @@ def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
     from hermes_cli.backup_atomic import _fsync_file, _fsync_staged_dir
 
     source = Path(os.path.realpath(state_path))
+    # Windows denies reads across the write lock in -shm. SQLite rebuilds this index from -wal.
     pairs = [(source.with_name(source.name + suffix), kept.with_name(kept.name + suffix))
-             for suffix in _SQLITE_FILE_SUFFIXES]
+             for suffix in _SQLITE_FILE_SUFFIXES if suffix != "-shm"]
     argv = [sys.executable, "-c", _COPY_ASIDE_CHILD, *(os.fspath(path) for pair in pairs for path in pair)]
     # A backup that failed after its first step reaches the fallback, which copies again: a -wal
     # kept by the first copy must not sit beside a main file the second copy replaced.
@@ -517,19 +517,19 @@ def _print_restore_refused() -> None:
 def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[str] | None:
     """The snapshot's tables SQLite cannot find in the restored state.db; None when either cannot be read
     right now (another process holding a lock proves nothing about the restore)."""
-    from hermes_cli.sqlite_safe_read import connect_tracked
-    from sqlite_support import read_only_db_uri
-
-    def tables(path: Path) -> set[str]:
-        conn = connect_tracked(read_only_db_uri(path), uri=True, tracking_path=path, connect_fn=sqlite3.connect)
-        try:
-            return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        finally:
-            conn.close()
+    from persistence import PersistenceError
+    from persistence.core.admin import AdminUnsupported
+    from persistence_assembly import open_store_admin
 
     try:
-        return sorted(tables(snap_state) - tables(state_path))
-    except sqlite3.Error:
+        # A file check: naming the provider keeps the door from loading (and seeding) the current home.
+        admin = open_store_admin(state_path, provider="sqlite")
+        if isinstance(admin, AdminUnsupported):
+            return None
+        # SQLite's default lock wait.
+        snapshot_tables = admin.table_names_of(snap_state, timeout_s=5.0)
+        return sorted(snapshot_tables - admin.table_names_of(state_path, timeout_s=5.0))
+    except (PersistenceError, RuntimeError):  # RuntimeError: a symlink loop on Python 3.11 and 3.12
         return None
 
 
@@ -1286,7 +1286,7 @@ def _run_post_update_maintenance(
     with _best_effort('Live plugin catalog cache invalidation failed: %s'):
         _invalidate_live_plugin_catalog_caches()
     # New catalog pins are not applied by this update: name them per profile and re-arm each
-    # profile's plugin check so an opted-in (plugins.auto_apply) gateway applies them next tick.
+    # profile's plugin check so its gateway applies them next tick (unless plugins.auto_apply is off).
     with _best_effort('Plugin catalog update notice failed: %s'):
         _report_catalog_plugin_updates()
 

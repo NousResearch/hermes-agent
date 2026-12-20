@@ -25,22 +25,36 @@ import { shouldDisableComposerInput } from '../composer-utils'
  *   stays usable with the connection down and the message waits in the chat's
  *   local queue (use-composer-submit, use-composer-queue).
  */
-export function useComposerConnection(gatewayDisabled: boolean, profile: null | string | undefined) {
+export function useComposerConnection(
+  gatewayDisabled: boolean,
+  profile: null | string | undefined,
+  /** This chat's own machine cannot take a send (offline or still dialing).
+   *  Send and its controls are held, but the draft stays editable. */
+  connectionUnusable = false
+) {
   const gatewayState = useStore($gatewayState)
   const activeProfile = useStore($activeGatewayProfile)
   const backendTransition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)]?.kind ?? null
 
   return {
     backendTransition,
-    disabled: gatewayDisabled && backendTransition !== 'restarting',
-    inputDisabled: shouldDisableComposerInput(gatewayDisabled, gatewayState),
-    reconnecting: gatewayState !== 'open'
+    disabled: (connectionUnusable || gatewayDisabled) && backendTransition !== 'restarting',
+    // A dead or dialing machine must not blur the editor: the draft is the one
+    // thing a retry cannot restore. Only an `open`-vs-disabled disagreement
+    // (the connection atoms still converging) fails closed.
+    inputDisabled: connectionUnusable ? false : shouldDisableComposerInput(gatewayDisabled, gatewayState),
+    reconnecting: gatewayState !== 'open' || connectionUnusable
   }
 }
 
 /**
- * Send and the controls beside it are off while the gateway is away, and while
- * the profile moves to another backend. The input stays usable either way.
+ * Send and the controls beside it are off while the gateway is away, while the
+ * profile moves to another backend, and while a chat switch is still loading its
+ * runtime (the attached model/session state is still the outgoing chat's). The
+ * input stays usable in every case.
  */
-export const controlsDisabled = (disabled: boolean, backendTransition: BackendTransitionKind | null) =>
-  disabled || changesBackend(backendTransition)
+export const controlsDisabled = (
+  disabled: boolean,
+  backendTransition: BackendTransitionKind | null,
+  sessionLoading = false
+) => disabled || sessionLoading || changesBackend(backendTransition)

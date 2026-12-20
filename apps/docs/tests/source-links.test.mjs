@@ -49,6 +49,14 @@ test('extensionless page links resolve; assets, fragments and routes stay out of
   assert.ok(result.links >= 4, `expected the fixture links, got ${result.links}`);
 });
 
+test('rejects unresolved Docusaurus file links without rejecting app links', async (t) => {
+  const appDir = buildApp(t);
+  writeFileSync(path.join(appDir, 'content/en/index.mdx'), '[Index](pathname:///docs/llms.txt) [Open](hermes://open)');
+  const { errors } = await checkSourceLinks(appDir);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /pathname:.*llms\.txt/);
+});
+
 test('a missing extensionless page link fails the source check', async (t) => {
   const appDir = buildApp(t, { plant: { missingPage: true } });
   const result = await checkSourceLinks(appDir);

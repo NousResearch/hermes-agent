@@ -11,7 +11,7 @@ import {
 } from './live-work-roster'
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions, lineageAliases } from './session'
-import { $sessionStates } from './session-states'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
 import { $subagentsBySession, activeSubagentCount, type SubagentProgress, type SubagentStatus } from './subagents'
 
 export interface SubagentPopoverTask {
@@ -141,8 +141,8 @@ function mergeRosterSummary(
 let cachedSummaries: Readonly<Record<string, SessionSubagentSummary>> = {}
 
 export const $sessionSubagentSummaryById = computed(
-  [$subagentsBySession, $sessionStates, $sessions, $portalProjectSessions, $liveWorkRoster, $liveWorkRosterRoutes],
-  (bySession, states, sessions, projectSessions, roster, routes) => {
+  [$subagentsBySession, $storedIdByRuntime, $sessions, $portalProjectSessions, $liveWorkRoster, $liveWorkRosterRoutes],
+  (bySession, bindings, sessions, projectSessions, roster, routes) => {
     const next: Record<string, SessionSubagentSummary> = {}
     const eventFedAt = new Map<string, number>()
     const eventFedAliases = new Set<string>()
@@ -153,7 +153,7 @@ export const $sessionSubagentSummaryById = computed(
         continue
       }
 
-      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, lineageRows)
+      const aliases = lineageAliases(bindings[runtimeId] ?? runtimeId, lineageRows)
 
       // Withhold ID-only summaries whenever current routes claim the same ID for
       // multiple owners, so an idle twin never displays the other row's tasks.

@@ -16,6 +16,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
   const innerRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
+  const [verticalAtEnd, setVerticalAtEnd] = useState(false)
   const [horizontalOverflowing, setHorizontalOverflowing] = useState(false)
   const [horizontalAtEnd, setHorizontalAtEnd] = useState(false)
 
@@ -27,6 +28,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
 
     if (el) {
       setOverflowing(el.scrollHeight > 121)
+      setVerticalAtEnd(el.scrollTop + el.clientHeight >= el.scrollHeight - 1)
       // The sideways cue belongs to the browser host, whose code fences are
       // sized to their longest line (shiki-highlighter.tsx) and whose touch
       // screens show no scrollbar. Native Desktop keeps main's block.
@@ -40,7 +42,13 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
   const handleScroll = useCallback(() => {
     const el = innerRef.current
 
-    if (!el || !horizontalOverflowing) {
+    if (!el) {
+      return
+    }
+
+    setVerticalAtEnd(el.scrollTop + el.clientHeight >= el.scrollHeight - 1)
+
+    if (!horizontalOverflowing) {
       return
     }
 
@@ -84,8 +92,17 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
           // both sideways scrolling and text selection. Keep the fade
           // `pointer-events-none` and pin the only clickable target — a compact
           // toggle — to the right edge, clear of the draggable scrollbar track.
+          //
+          // The gradient itself only belongs there while content is clipped below
+          // it: scrolled to the last line of the 7.5rem preview, there is nothing
+          // left to dissolve into, so the final line draws at full opacity and the
+          // expand toggle stays. An expanded block renders no fade at all.
           <div
-            className="pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-end bg-linear-to-t from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent"
+            className={cn(
+              'pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-end',
+              !verticalAtEnd &&
+                'bg-linear-to-t from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent'
+            )}
             data-slot="expandable-bottom-fade"
           >
             <button

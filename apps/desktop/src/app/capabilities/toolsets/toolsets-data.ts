@@ -19,11 +19,15 @@ export const TOOLSETS_QUERY_KEY = ['toolsets-list'] as const
  *  still match). */
 export const toolsetsQueryKey = (profile: ProfileScope) => [...TOOLSETS_QUERY_KEY, profileScopeKey(profile)]
 
+/** The rows a Desktop list may show: an older backend still sends the toolsets `desktop-toolsets.ts` hides. */
+const desktopVisibleToolsets = (toolsets: ToolsetInfo[]) => toolsets.filter(ts => isDesktopToolsetVisible(ts.name))
+
 export function useToolsetsQuery(profile: ProfileScope, enabled = true) {
   return useQuery({
     enabled,
     queryKey: toolsetsQueryKey(profile),
     queryFn: () => getToolsets(profile),
+    select: desktopVisibleToolsets,
     staleTime: 0
   })
 }

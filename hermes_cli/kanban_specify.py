@@ -4,7 +4,7 @@
 tightened title + concrete body for a Triage task, then flips it
 ``triage -> todo`` via ``kanban_db.specify_triage_task``.
 
-Mirrors ``hermes_cli/goals.py``: same aux-client pattern, same "empty config
+Mirrors ``hermes_cli/goals/``: same aux-client pattern, same "empty config
 => skip, don't crash" tolerance. One shot, no retry loop. JSON mode is not
 requested (works on providers without it); the parse is lenient and falls
 back to "whole reply is the body" so a malformed reply never strands a task.

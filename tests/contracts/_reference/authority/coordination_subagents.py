@@ -11,7 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Optional
 
-from persistence import DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED,
     AUTO_RESUME_MAX_ATTEMPTS,
@@ -251,9 +251,11 @@ class SubagentRecords:
 
     # ── continue ─────────────────────────────────────────────────────────
 
-    def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int, owner_started_at: Optional[int], now: Optional[float] = None) -> bool:
+    def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int, owner_started_at: Optional[int], expected_promised: Optional[bool] = None, now: Optional[float] = None) -> bool:
         row = self._row(subagent_id)
         if row is None or row["state"] != expected_state:
+            return False
+        if expected_promised is not None and bool(row["document"].get("auto_promised")) != expected_promised:
             return False
         row.update(state=S.CLAIMED.value, owner_pid=owner_pid, owner_started_at=owner_started_at, updated_at=time.time() if now is None else now)
         row["document"]["auto_promised"] = False
@@ -340,11 +342,16 @@ class SubagentRecords:
             return f"{AUTO_RESUME_CANCELLED}: {reason}"
         return None
 
-    def settle_auto_refusal(self, *, subagent_id: str, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
+    def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
         row = self._row(subagent_id)
-        if row is None:
+        if (row is None or row["owner_pid"] != owner_pid or row["document"].get("auto_last_at") != claimed_at
+                or row["document"].get("auto_attempts") != attempts + 1):
             return
         document = row["document"]
+        if not _unstarted_auto_claim(row):
+            if kind in (AutoRefusal.CANCELLED, AutoRefusal.TRANSIENT) and row["state"] in (S.STOPPED, S.SUPERSEDED):
+                document["auto_attempts"] = attempts
+            return
         if kind == AutoRefusal.CANCELLED:
             document["auto_attempts"] = attempts
         elif kind == AutoRefusal.TRANSIENT:
@@ -352,35 +359,34 @@ class SubagentRecords:
         else:
             document.update(auto_off=note, auto_note=note)
         document.pop("auto_claim", None)
-        if row["state"] == S.CLAIMED and row["owner_pid"] == owner_pid:
-            row["state"] = S.RESUMABLE.value
+        row["state"] = S.RESUMABLE.value
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = time.time() if now is None else now
         row = self._row(subagent_id)
         if row is None or row["state"] not in (S.RESUMABLE, S.EXPIRED) or not _owed(row):
             return GiveUpOutcome.NOT_OWED
-        ledger = self._table("async_delegations")
-        unit = ledger.get(str(completion.unit_id)) if completion is not None else None
-        if unit is not None and completion is not None and unit["updated_at"] != completion.unit_updated_at:
+        if row["document"].get("unit_id") != unit_id:
+            return GiveUpOutcome.NOT_OWED
+        unit = self._table("async_delegations").get(unit_id) if unit_id is not None else None
+        if completion is None and unit is not None:
             return GiveUpOutcome.ROUTE_MOVED
-        event = _stored(completion.event) if completion is not None else None
-        result = _stored(completion.result) if completion is not None else None
+        if completion is not None:
+            if unit is None or unit["updated_at"] != completion.unit_updated_at:
+                return GiveUpOutcome.ROUTE_MOVED
+            self._insert_gave_up(completion, _stored(completion.event), _stored(completion.result), at)
         row["document"].update(auto_gave_up=reason, auto_off=reason, auto_note=reason)
         row["updated_at"] = at
-        if unit is None or completion is None or event is None:
-            return GiveUpOutcome.NO_ROUTE
-        self._insert_gave_up(completion, event, result, at)
-        return GiveUpOutcome.RECORDED
+        return GiveUpOutcome.NO_ROUTE if completion is None else GiveUpOutcome.RECORDED
 
     def _insert_gave_up(self, completion: GaveUpCompletion, event: dict[str, Any], result: Any, now: float) -> None:
-        """Insert-or-ignore the failed completion on its own ledger row, in the shape the dispatch writes."""
         from ..workers.delegations import _dispatch_row
 
         ledger = self._table("async_delegations")
         delegation_id = str(event["delegation_id"])
         if delegation_id in ledger:
-            return
+            raise AuthorityRefusal("admission_conflict", field="delegation_id")
         row = _dispatch_row(delegation_id, event.get("session_key") or "", event.get("origin_session_id") or "", event.get("dispatched_at") or now)
         row.update(origin_ui_session_id=event.get("origin_ui_session_id") or "", parent_session_id=event.get("parent_session_id"),
                    state="failed", completed_at=event.get("completed_at") or now, updated_at=now, event=event, result=result,

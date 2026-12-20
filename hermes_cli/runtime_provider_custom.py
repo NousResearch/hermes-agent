@@ -118,7 +118,7 @@ def main_endpoint_probe_selection(model_cfg: Any, base_url: str) -> Optional[str
     try:
         return _main_endpoint_probe_key(_rp(), model_cfg, base_url)
     except ConfigBackendUnavailable:  # a SystemExit on purpose; an optional probe goes keyless instead
-        logger.debug("Config backend unavailable; probing %s without a key", base_url)
+        logger.debug("Config backend unavailable; probing the main endpoint without a key")
         return None
 
 
@@ -351,6 +351,29 @@ def _get_named_custom_provider(
     and skips credential reads; ordinary runtime callers keep their existing scoped resolution."""
     found = _select_named_custom_provider(requested_provider, config=config, resolve_credentials=resolve_credentials)
     return found[0] if found else None
+
+
+def unique_custom_pick(config: dict, slug: str, url: str | None, model: str) -> bool:
+    """A picker label is not an identity. Require one config path, even before display grouping."""
+    from hermes_cli.config_providers import _normalize_custom_provider_entry, is_provider_enabled
+
+    found = _select_named_custom_provider(slug, config=config, resolve_credentials=False)
+    if not found or not url or _route_key(found[0]["base_url"]) != _route_key(url):
+        return False
+    providers = config.get("providers")
+    legacy = config.get("custom_providers")
+    entries = [(('providers', k), _normalize_custom_provider_entry(v, provider_key=k))
+               for k, v in (providers.items() if isinstance(providers, dict) else ())
+               if isinstance(v, dict) and is_provider_enabled(v)]
+    entries.extend((('custom_providers', i), _normalize_custom_provider_entry(v))
+                   for i, v in enumerate(legacy if isinstance(legacy, list) else ()))
+    # A suffix invented for display may actually name a different server. Neither
+    # a second spelling of the same route nor another seller of this model is unique.
+    key = _normalize_custom_provider_name(slug)
+    candidates = [path for path, entry in entries if entry and (
+        key in custom_provider_aliases(entry["name"], entry.get("provider_key", ""))
+        or _entry_serves_model(entry, model.lower()))]
+    return candidates == [found[1]]
 
 
 def named_custom_provider_config_path(requested_provider: str, config: dict[str, Any]) -> Optional[tuple]:
@@ -807,8 +830,8 @@ def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = Fa
         scope = {} if frozen is None else {"config": frozen}
         raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
         owner = _owning_entry(rp, base_url, provider_name)
-    except Exception:  # an unreadable config or auth store leaves the route to its config credential
-        logger.debug("Custom pool lookup for %s failed", base_url, exc_info=True)
+    except Exception:  # health: allow BLE001 -- preserve config fallback; tracebacks can repeat endpoint secrets
+        logger.debug("Custom pool lookup failed")
         raw_keys, owner = [], None
     # Order-preserving dedupe of normalized keys.
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))

@@ -7,9 +7,11 @@ from unittest.mock import patch
 
 import pytest
 
+from hermes_cli.goal_command import dispatch_goal_command
 from hermes_cli.goals.manager import (
     DEFAULT_GATE_MAX_RETRIES,
     DEFAULT_GATE_TIMEOUT_SECONDS,
+    NEEDS_USER_PAUSE_PREFIX,
     GoalGate,
     GoalManager,
     GoalState,
@@ -199,50 +201,59 @@ def test_gate_retry_exhaustion_pauses_goal():
     assert "gate" in (mgr.state.paused_reason or "")
 
 
-def test_goal_resume_renews_exhausted_gate_retries():
-    from hermes_cli.goal_command import dispatch_goal_command
-
-    session_id = "gate-resume-sid"
-    mgr = _mgr_with_goal(session_id)
+@pytest.fixture
+def gate_paused_goal(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    goal = GoalManager(session_id="gate-resume-sid", default_max_turns=6)
+    goal.set("test goal")
     command = f'"{sys.executable}" -c "print(123); raise SystemExit(1)"'
-    mgr.add_gate(command, max_retries=1)
-    assert mgr.evaluate_after_turn("first failure")["should_continue"]
-    assert mgr.evaluate_after_turn("retries exhausted")["status"] == "paused"
+    goal.add_gate(command, max_retries=1)
+    assert goal.evaluate_after_turn("first failure")["should_continue"]
+    assert goal.evaluate_after_turn("retries exhausted")["status"] == "paused"
+    return GoalManager(session_id=goal.session_id), command
 
-    dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
-    mgr = GoalManager(session_id=session_id)
-    state = mgr.state
-    assert state is not None
-    assert state.status == "active"
-    assert state.turns_used == 0
+
+@pytest.mark.parametrize(
+    ("resume_command", "budget"), [("resume", (2, 6)), ("resume 3", (0, 3))]
+)
+def test_operator_resume_renews_exhausted_gate_retries(gate_paused_goal, resume_command, budget):
+    goal, command = gate_paused_goal
+    round_before = goal.state.round
+
+    result = dispatch_goal_command(goal, resume_command, authorize_gate=lambda: None)
+    assert not result.error and result.prompt
+    goal = GoalManager(session_id=goal.session_id)
+    state = goal.state
+    assert state is not None and state.status == "active"
+    assert (state.turns_used, state.max_turns) == budget
+    assert state.round == round_before + 1
     gate = state.gates[0]
-    assert gate.command == command
-    assert gate.max_retries == 1
-    assert gate.last_exit_code == 1
+    assert (gate.command, gate.max_retries, gate.last_exit_code) == (command, 1, 1)
     assert "123" in gate.last_output_tail
 
-    retry = mgr.evaluate_after_turn("first failure after resume")
+    retry = goal.evaluate_after_turn("first failure after resume")
     assert retry["verdict"] == "gate_failed"
     assert retry["should_continue"]
     assert gate.attempts == 1
-    assert mgr.evaluate_after_turn("retries exhausted again")["status"] == "paused"
+    assert goal.evaluate_after_turn("retries exhausted again")["status"] == "paused"
 
 
-def test_resume_without_budget_reset_keeps_gate_retries_spent():
-    session_id = "gate-resume-preserve-budget-sid"
-    mgr = _mgr_with_goal(session_id)
-    mgr.add_gate(f'"{sys.executable}" -c "raise SystemExit(1)"', max_retries=1)
-    assert mgr.evaluate_after_turn("first failure")["should_continue"]
-    assert mgr.evaluate_after_turn("retries exhausted")["status"] == "paused"
+def test_automatic_blocker_resume_preserves_spent_gate_retries(gate_paused_goal):
+    goal, _ = gate_paused_goal
+    round_before = goal.state.round
+    goal.pause(NEEDS_USER_PAUSE_PREFIX + "confirm prerequisite")
+    goal = GoalManager(session_id=goal.session_id)
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "confirmed", False, None, False)):
+        cleared = goal.check_blocker(user_message="prerequisite confirmed")
+    assert cleared["verdict"] == "cleared"
+    assert cleared["should_continue"]
 
-    mgr.resume(reset_budget=False)
-    mgr = GoalManager(session_id=session_id)
-    state = mgr.state
-    assert state is not None
-    assert state.status == "active"
-    assert state.turns_used == 2
+    goal = GoalManager(session_id=goal.session_id)
+    state = goal.state
+    assert state is not None and state.status == "active"
+    assert (state.turns_used, state.max_turns, state.round) == (2, 6, round_before)
     assert state.gates[0].attempts == 2
-    failure = mgr.evaluate_after_turn("failure after resume")
+    failure = goal.evaluate_after_turn("failure after automatic resume")
     assert failure["verdict"] == "gate_failed"
     assert failure["status"] == "paused"
     assert not failure["should_continue"]

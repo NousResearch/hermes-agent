@@ -682,6 +682,7 @@ export interface FreeTierStatusResult {
   challenge?: FreeTierChallengePayload | null
   nudge_due_in?: number | null
   connector_nudge_due_in?: number | null
+  notices?: FreeTierNotice[] | null
 }
 /** ``hermes_cli/anon_challenge.py::BrowserChallenge.as_payload``: the ``free_tier.challenge`` event, and ``free_tier.status``'s ``challenge`` field for a client that connected after it. */
 export interface FreeTierChallengePayload {
@@ -693,6 +694,28 @@ export interface FreeTierChallengePayload {
   attempt?: number
   [key: string]: unknown
 }
+/** One backend-authored free-tier announcement (trial heads-up, trial ended, payment confirmed). Desktop drops a malformed entry and any link off the Portal origin. */
+export interface FreeTierNotice {
+  id: string
+  placement: FreeTierNoticePlacement
+  title: string
+  body?: string | null
+  compact_title?: string | null
+  compact_body?: string | null
+  badge?: string | null
+  tone?: FreeTierNoticeTone | null
+  cta_label?: string | null
+  cta_url?: string | null
+  secondary_cta_label?: string | null
+  secondary_cta_url?: string | null
+  dismissible?: boolean | null
+  expires_at?: number | null
+  experiment?: string | null
+  experiment_variant?: string | null
+}
+/** Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the composer's place on a chat owned by the connection that sent it. */
+export type FreeTierNoticePlacement = 'limit_card' | 'tray'
+export type FreeTierNoticeTone = 'neutral' | 'warning' | 'danger' | 'success'
 export interface FreeTierChallengeResultParams {
   profile?: string | null
   url: string
@@ -839,7 +862,7 @@ export interface SharedMetricsDesktopConnectionsParams {
   used_count?: number
   switches?: SharedMetricsDesktopConnectionSwitch[]
 }
-/** Counts read from the saved-connection registry when the day is reported; no label, host, URL or id. */
+/** Saved connection counts and optional layout at report time; no label, host, URL or id. */
 export interface SharedMetricsDesktopConnectionInventory {
   saved_ssh?: number
   saved_remote?: number
@@ -852,6 +875,10 @@ export interface SharedMetricsDesktopConnectionInventory {
   cloud_synced?: number
   cloud_manual?: number
   access_headers?: number
+  sidebar_style?: 'cards' | 'slim' | 'rows' | null
+  portal_density?: 'comfortable' | 'compact' | null
+  session_list_density?: 'compact' | 'comfortable' | 'detailed' | null
+  shell?: 'redesign' | 'classic' | null
 }
 export interface SharedMetricsDesktopConnectionSwitch {
   kind: 'cloud' | 'local' | 'remote' | 'ssh'
@@ -912,6 +939,7 @@ export interface ModelCapabilities {
   context_window?: number | null
   reasoning: boolean
   can_disable_reasoning?: boolean | null
+  persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
@@ -1094,14 +1122,16 @@ export interface SessionControlParams {
   action: string
   args?: SessionControlArgs | null
 }
-/** ``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``. */
+/** Goal edits compare the original title before applying text; subgoal indices are 1-based. */
 export interface SessionControlArgs {
+  expected_title?: string | null
   text?: string | null
   index?: number | null
 }
 export interface SessionControlResult {
   control: SessionControlSnapshot
   dispatch: SessionControlDispatch
+  goal_resume?: string | null
 }
 /** ``_dispatch_envelope`` — the command result's user-visible envelope, every key always present. */
 export interface SessionControlDispatch {
@@ -2010,6 +2040,7 @@ export interface GroupsPeerRegisterResult {
 export interface BotRelayRosterSyncParams {
   profile?: string | null
   agents?: RelayAgentRow[] | null
+  desktop?: string | null
 }
 /** A roster row the Desktop pushes (``bots/relay.py::_normalize_roster_row``); invalid rows are dropped server-side, so the shape stays open. */
 export interface RelayAgentRow {
@@ -2020,6 +2051,7 @@ export interface RelayAgentRow {
   title?: string | null
   description?: string | null
   online?: boolean | null
+  install?: string | null
   [key: string]: unknown
 }
 export interface BotRelayRosterSyncResult {
@@ -2027,6 +2059,7 @@ export interface BotRelayRosterSyncResult {
 }
 export interface BotRelayOutboxDrainParams {
   profile?: string | null
+  desktop?: string | null
 }
 export interface BotRelayOutboxDrainResult {
   envelopes: RelayEnvelope[]
@@ -2177,7 +2210,7 @@ export interface ClientActivityParams {
   sessions: string[]
   idle_seconds: number
   basis: 'system' | 'page'
-  can_alert?: boolean
+  can_alert?: boolean | null
   away?: boolean
 }
 export type EmptyResult = Record<string, never>
@@ -2275,6 +2308,7 @@ export interface ProfileRow {
   provider?: string | null
   description?: string
   display_name?: string
+  display_name_from_machine?: boolean
   skill_count?: number
   previous_names?: string[]
   last_session?: ProfileSessionPreview | null
@@ -2739,6 +2773,7 @@ export interface ProjectInfo {
   archived?: boolean
   created_at: number
   folders?: ProjectFolder[]
+  agents?: string[] | null
 }
 /** ``hermes_cli/projects_db.py::ProjectFolder.to_dict``. */
 export interface ProjectFolder {
@@ -2767,6 +2802,7 @@ export interface ProjectsCreateParams {
   color?: string | null
   board_slug?: string | null
   use?: boolean
+  agents?: string[] | null
 }
 export interface OptionalProjectResult {
   project?: ProjectInfo | null
@@ -2797,6 +2833,12 @@ export interface ProjectsArchiveParams {
   profile?: string | null
   id: string
   restore?: boolean
+}
+/** The full set of agents (profiles) the project should be shared with; never empty. */
+export interface ProjectsSetAgentsParams {
+  profile?: string | null
+  id: string
+  agents: string[]
 }
 /** No ``id`` (or null) clears the active project. */
 export interface ProjectsSetActiveParams {
@@ -2883,6 +2925,7 @@ export interface ProjectTreeNode {
   icon?: string | null
   isAuto?: boolean
   isNoProject?: boolean
+  folders?: string[] | null
   sessionCount?: number
   lastActive?: number
   totalTokens?: number
@@ -3071,6 +3114,7 @@ export interface PromptSubmitParams {
   session_id: string
   profile?: string | null
   text?: unknown
+  goal_resume?: string | null
   display_kind?: string | null
   interrupted?: boolean | null
   queued?: boolean | null
@@ -3079,6 +3123,7 @@ export interface PromptSubmitParams {
   voice_turn?: boolean | null
   voice_aside?: VoiceAside | null
   title_preview?: string | null
+  reply_to?: Record<string, unknown> | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
   truncate_before_message_id?: string | null
@@ -3103,7 +3148,7 @@ export interface PromptSubmitResult {
   admission_id?: string | null
   forwarded?: boolean | null
 }
-export type PromptSubmitStatus = 'streaming' | 'queued' | 'steered' | 'redirected'
+export type PromptSubmitStatus = 'streaming' | 'queued' | 'steered' | 'redirected' | 'cancelled'
 export interface ClipboardPasteParams {
   session_id: string
   profile?: string | null
@@ -3239,10 +3284,17 @@ export interface InputDetectDropResult {
   count?: number | null
   text?: string | null
 }
+/** ``attachments`` names exactly the files this side agent sees (never the staged queue implicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather than dropping the files. */
 export interface SideAgentParams {
   session_id: string
   profile?: string | null
   text: string
+  attachments?: SideAttachment[] | null
+}
+/** One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image (png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as ``@file:`` refs. */
+export interface SideAttachment {
+  path: string
+  mime: string
 }
 /** The side agent runs detached; its answer lands on the parent session as an event carrying this ``task_id``. */
 export interface TaskIdResult {
@@ -3784,6 +3836,7 @@ export interface SessionCwdSetResult {
 export interface SessionCloseParams {
   session_id: string
   profile?: string | null
+  reset_to_session_id?: string | null
 }
 export interface SessionCloseResult {
   closed: boolean
@@ -3992,6 +4045,7 @@ export interface SessionCorrectionParams {
   profile?: string | null
   text: string
   voice_aside?: VoiceAside | null
+  attachments?: Record<string, string>[] | null
 }
 export interface SessionCorrectionResult {
   status: CorrectionStatus
@@ -4245,6 +4299,7 @@ export interface CommandDispatchResult {
   target?: string | null
   message?: string | null
   notice?: string | null
+  goal_resume?: string | null
   display?: string | null
   name?: string | null
   status?: string | null
@@ -4256,6 +4311,7 @@ export interface SlashExecParams {
   command: string
   profile?: string | null
   ask_owner?: string | null
+  attachments?: SideAttachment[] | null
 }
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
@@ -4265,9 +4321,11 @@ export interface SlashExecResult {
   target?: string | null
   message?: string | null
   notice?: string | null
+  goal_resume?: string | null
   display?: string | null
   name?: string | null
   status?: string | null
+  attachments_used?: boolean | null
 }
 export interface InsightsGetParams {
   days?: number | null
@@ -4903,6 +4961,7 @@ export interface AgentPluginRow {
   servers: PluginServerRow[]
   catalog_name?: string | null
   catalog_tier?: string | null
+  catalog_default?: boolean | null
   installed_sha?: string | null
   catalog_sha?: string | null
   catalog_version?: string | null
@@ -5155,6 +5214,9 @@ export interface PromptResolveUnknownParams {
   admission_id: string
   execution_generation: number
 }
+export interface PromptRecheckDetachedHoldResult {
+  status: 'alive' | 'dead' | 'unverified'
+}
 /** ``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace. ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy`` (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes). */
 export interface SessionMutateParams {
   session_id: string
@@ -5364,6 +5426,7 @@ export interface SessionDetachParams {
   session_id: string
   subscription_id: string
   end_reason?: string | null
+  reset_to_session_id?: string | null
 }
 export interface SessionDetachResult {
   session_id: string
@@ -5423,6 +5486,7 @@ export interface CronStatusResult {
   result: unknown[] | null
   job_flags?: Record<string, unknown> | null
   job?: Record<string, unknown> | null
+  consumes_prepared?: string | null
   [key: string]: unknown
 }
 export interface CronAdmissionParams {
@@ -5520,6 +5584,18 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``). */
+export interface WorkerAdoption {
+  execution_id: string
+  session_id: string
+  kind: string
+  owner_epoch: number
+  generation: number
+  status: string
+  last_sequence: number
+  dispatch_receipts: boolean
+  [key: string]: unknown
+}
 export interface WorkerPersistParams {
   profile_id: string
   session_id: string
@@ -5590,6 +5666,7 @@ export interface CanonicalCreateParams {
   verbose?: boolean
   client_env?: Record<string, string> | null
   client?: CanonicalClientIdentity | null
+  cols?: number | null
 }
 export interface CanonicalSnapshot {
   session_id: string
@@ -5621,6 +5698,7 @@ export interface CanonicalPendingAdmission {
   outcome: string | null
   authority_epoch: number
   execution_generation: number | null
+  detached_hold?: CanonicalDetachedHold | null
   input_id: string
   text: string
   controls?: ('steer' | 'replace')[] | null
@@ -5628,6 +5706,12 @@ export interface CanonicalPendingAdmission {
   client?: CanonicalClientLabel | null
   automation?: boolean | null
   display_kind?: 'hidden' | null
+}
+/** Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold. */
+export interface CanonicalDetachedHold {
+  first_detected_at: number
+  check_deadline_at: number
+  remaining_s: number
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
@@ -5640,6 +5724,10 @@ export interface CanonicalPendingPrompt {
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
+  created_at?: number | null
+  deadline_at?: number | null
+  remaining_s?: number | null
+  restored?: boolean | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -5740,13 +5828,15 @@ export interface CanonicalInterruptParams {
   execution_generation: number
   hold_queue?: boolean | null
 }
-export interface CanonicalSessionHandle {
+/** ``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue`` held queued input but the owner could not store that hold: the turn is stopped and this owner keeps the queue paused, but an owner restart releases it. Absent otherwise. */
+export interface CanonicalInterruptResult {
   ref: CanonicalSessionRef
   instance_id: string
   authority_epoch: number
   revision: number
   execution_generation: number
   execution_state: 'idle' | 'running' | 'waiting' | 'unknown' | 'terminal'
+  hold_stored?: boolean | null
 }
 export interface CanonicalCorrectionParams {
   profile?: string | null
@@ -5754,6 +5844,11 @@ export interface CanonicalCorrectionParams {
   execution_generation: number
   text: string
   voice_aside?: VoiceAside | null
+  attachments?: CanonicalAttachment[] | null
+}
+export interface CanonicalAttachment {
+  path: string
+  mime: string
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -5803,6 +5898,7 @@ export interface CanonicalSubmitParams {
   submission_id?: string | null
   input_id?: string | null
   queued?: boolean
+  interrupt_admission_id?: string | null
   attachments?: CanonicalAttachment[] | null
   finite?: boolean
   unattended?: boolean
@@ -5814,14 +5910,12 @@ export interface CanonicalSubmitParams {
   voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  reply_to?: Record<string, unknown> | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
+  goal_resume?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
-}
-export interface CanonicalAttachment {
-  path: string
-  mime: string
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -5852,6 +5946,14 @@ export interface CanonicalSessionParams {
   profile?: string | null
   session_id: string
 }
+export interface CanonicalSessionHandle {
+  ref: CanonicalSessionRef
+  instance_id: string
+  authority_epoch: number
+  revision: number
+  execution_generation: number
+  execution_state: 'idle' | 'running' | 'waiting' | 'unknown' | 'terminal'
+}
 /** The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail. */
 export interface CanonicalReplaceQueuedParams {
   profile?: string | null
@@ -5863,6 +5965,7 @@ export interface CanonicalReplaceQueuedParams {
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  reply_to?: Record<string, unknown> | null
 }
 export interface SessionWorktreesResult {
   worktrees?: SessionWorktree[]
@@ -5948,6 +6051,7 @@ export interface CanonicalProfileRow {
   provider?: string | null
   description?: string
   display_name?: string
+  display_name_from_machine?: boolean
   skill_count?: number
   previous_names?: string[]
   last_session?: ProfileCanonicalSession | null
@@ -6719,6 +6823,11 @@ export interface SideAgentCompletePayload {
   text: string
   question?: string | null
 }
+/** ``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it. */
+export interface PromptSuggestionPayload {
+  text: string
+  turn_id: string
+}
 /** ``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``. */
 export interface PreviewRestartProgressPayload {
   task_id: string
@@ -6920,11 +7029,11 @@ export interface RpcMethods {
   'bot_delivery.list': { params: BotDeliveryListParams; result: BotDeliveryListResult }
   /** Forward an identified DM to the target profile's authority and return its delivery receipt. */
   'bot_relay.deliver': { params: BotRelayDeliverParams; result: BotRelayDeliverResult }
-  /** Atomically claim every pending cross-connection envelope queued on this gateway. */
+  /** Atomically claim the pending cross-connection envelopes the calling Desktop may carry: unstamped ones and its own. */
   'bot_relay.outbox.drain': { params: BotRelayOutboxDrainParams; result: BotRelayOutboxDrainResult }
   /** Write a relayed reply and/or typed error for an envelope so the sender-side waiter resolves. */
   'bot_relay.reply': { params: BotRelayReplyParams; result: OkResult }
-  /** Replace this gateway's view of agents on other connections; answers the accepted row count. */
+  /** Replace the calling Desktop's rows in this gateway's view of agents on other connections; answers the accepted row count. */
   'bot_relay.roster.sync': { params: BotRelayRosterSyncParams; result: BotRelayRosterSyncResult }
   /** Inspect, attach to, or drop the CDP browser the tools use; ``messages`` narrate a connect. */
   'browser.manage': { params: BrowserManageParams; result: BrowserManageResult }
@@ -7234,6 +7343,8 @@ export interface RpcMethods {
   'projects.remove_folder': { params: ProjectFolderParams; result: ProjectResult }
   /** Switch (or clear) the active project for the profile. */
   'projects.set_active': { params: ProjectsSetActiveParams; result: ActiveIdResult }
+  /** Share a project with exactly these agents, or unshare it from the omitted ones. */
+  'projects.set_agents': { params: ProjectsSetAgentsParams; result: ProjectResult }
   /** Make one attached folder the project's primary path. */
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
@@ -7610,6 +7721,7 @@ export const RPC_METHODS = [
   'projects.record_repos',
   'projects.remove_folder',
   'projects.set_active',
+  'projects.set_agents',
   'projects.set_primary',
   'projects.tree',
   'projects.update',
@@ -7773,6 +7885,8 @@ export interface CanonicalRpcMethods {
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
+  /** Check a held execution after automatic checks end. Never discard or retry its input. */
+  'prompt.recheck_detached_hold': { params: PromptResolveUnknownParams; result: PromptRecheckDetachedHoldResult }
   /** Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found. */
   'prompt.replace_queued': { params: CanonicalReplaceQueuedParams; result: AdmissionStatus }
   /** Acknowledge a turn lost across an owner restart; the FIFO behind it resumes. Never requeues the lost input. */
@@ -7798,7 +7912,7 @@ export interface CanonicalRpcMethods {
   'session.export': { params: SessionExportParams; result: SessionExportResult }
   /** Frozen launch policy projection of one local session. */
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
-  'session.interrupt': { params: CanonicalInterruptParams; result: CanonicalSessionHandle }
+  'session.interrupt': { params: CanonicalInterruptParams; result: CanonicalInterruptResult }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -7816,7 +7930,7 @@ export interface CanonicalRpcMethods {
   /** Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``). */
   'shell.exec': { params: CanonicalShellExecParams; result: ShellExecResult }
   /** Adopt a registered execution after verifying the live producer claim. */
-  'worker.adopt': { params: WorkerScopeParams; result: WorkerExecution }
+  'worker.adopt': { params: WorkerScopeParams; result: WorkerAdoption }
   /** Sequence-fenced typed persistence write from an adopted worker. */
   'worker.persist': { params: WorkerPersistParams; result: WorkerPersistResult }
   /** Register a compute worker execution on an idle session. */
@@ -7858,6 +7972,7 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.history.add',
   'prompt.history.list',
   'prompt.receipt',
+  'prompt.recheck_detached_hold',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
   'prompt.resume_queue',
@@ -8057,6 +8172,8 @@ export interface BackendGatewayEventMap {
   'preview.restart.progress': PreviewRestartProgressPayload
   /** projects.db moved; names affected profile(s) (empty {} = legacy full refresh). */
   'projects.changed': ProjectsChangedPayload
+  /** Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends. */
+  'prompt.suggestion': PromptSuggestionPayload
   /** Affection reaction detected in the user's message (hearts etc.). */
   reaction: ReactionPayload
   /** A completed reasoning block (non-streaming providers). */
@@ -8177,6 +8294,7 @@ export const GATEWAY_EVENT_TYPES = [
   'preview.restart.complete',
   'preview.restart.progress',
   'projects.changed',
+  'prompt.suggestion',
   'reaction',
   'reasoning.available',
   'reasoning.delta',

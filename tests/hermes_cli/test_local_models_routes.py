@@ -130,7 +130,7 @@ def test_status_tracks_preset_spill_and_restored_window(client, tmp_path, monkey
     monkeypatch.setattr(local_models, "_router_request", router_response)
     floor_need = profile.weights_bytes + ctx_bytes(replace(profile, kv_scale=1.2), FLOOR)
     lean = RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(profile.n_vocab, mtp_capable=True)
-    stacked = RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(profile.n_vocab, mtp_capable=True, mtp_prefill=True)
+    stacked = RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(profile.n_vocab, mtp_capable=True, prefill=True)
     ini = runtimes_root() / "presets.ini"
     grown = 73728
     for device, override, spilled in ((floor_need + lean - 1, FLOOR, True),

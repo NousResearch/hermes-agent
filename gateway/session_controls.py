@@ -7,6 +7,7 @@ from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 import sqlite3
+import time
 import uuid
 
 from gateway.config import Platform
@@ -130,10 +131,20 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 # Verbs whose param sets are closed and never carried a ``profile`` key.
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
+                               'prompt.recheck_detached_hold',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
+# Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
+_CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
+
+
+def _dispatch_scope(authority, method):
+    if method in _CONNECTION_LOCAL_METHODS:
+        return contextlib.nullcontext()
+    from gateway.session_authorities import async_owner_scope
+    return async_owner_scope(authority)
 
 
 def display_projection(history, profile_home, image_urls=True):
@@ -148,7 +159,7 @@ def display_projection(history, profile_home, image_urls=True):
 
 def model_only(row):
     """A live row the model reads but nobody typed as one message (a micro-compaction merge): never rendered."""
-    from agent.context_compressor import MODEL_ONLY_DISPLAY_METADATA_KEY
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
     metadata = row.get('display_metadata')
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
@@ -176,6 +187,26 @@ _TEARDOWNS: set = set()  # running connection teardowns; one whose caller was ca
 def _log_abandoned_teardown(task):
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
+
+
+def _retire_sibling(old):
+    """Release a replaced sibling connection so stale entries do not linger in its authority's events."""
+    from gateway.session_llm_oneshot import forget
+    forget(old)
+    retired = getattr(getattr(old, 'authority', None), 'retired', False) is True
+    if retired or not (getattr(old, '_siblings', None) or getattr(old, 'subscriptions', None)
+                       or getattr(old, 'handed_back', None)):
+        old._release()
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        old._release()
+        return
+    task = loop.create_task(old.close())
+    _TEARDOWNS.add(task)
+    task.add_done_callback(_TEARDOWNS.discard)
+    task.add_done_callback(_log_abandoned_teardown)
 
 
 class AuthorityConnection:
@@ -258,9 +289,12 @@ class AuthorityConnection:
                 # A re-served profile is a new authority under the same id: never keep routing to
                 # the retired one (it refuses every admission for the rest of this socket's life).
                 if connection is None or connection.authority is not sibling:
+                    previous = connection
                     identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
                     connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
                     self._siblings[sibling.profile_id] = connection
+                    if previous is not None:
+                        _retire_sibling(previous)
                 return connection
         if registry is not None and registry.starting(profile) is not None:
             # Hot-serve is still building it: retryable, not the final verdict for an unserved profile.
@@ -393,6 +427,12 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
+        from tui_gateway.connection_capabilities import owner_draining
+        with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
+            return await self._dispatch_checked(request, rid, method, params)
+
+    async def _dispatch_checked(self, request, rid, method, params):
+        from gateway.drain_control import ws_method_refused_while_draining
         if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
             # An interactive socket reaches a draining owner only in a restart's after-turn wait:
             # it may answer the parked turn and queue input, never change this owner's state.
@@ -431,6 +471,9 @@ class AuthorityConnection:
             unknown_method_message,
         )
         contract = CANONICAL_METHODS.get(method)
+        if method == 'session.create' and isinstance(params.get('source'), str):
+            from gateway.session_policy import CREATE_SOURCE_ALIASES
+            params = {**params, 'source': CREATE_SOURCE_ALIASES.get(params['source'], params['source'])}
         if contract is not None and (problems := canonical_param_problems(contract, params)):
             # The declared wire contract (``tui_gateway/contracts/canonical.py``) is the closed
             # key set: an unknown or missing key never reaches the handler.
@@ -453,10 +496,9 @@ class AuthorityConnection:
             # ``_load_gateway_config`` / ``build_policy(get_hermes_home())`` never snapshot the
             # launch profile's config into a served secondary's session. Under a single profile
             # the scope is that profile's own home, so behaviour is unchanged.
-            from gateway.session_authorities import async_owner_scope
             from gateway.session_connections import METHODS as CONNECTION_METHODS, session_owned
             from gateway.session_plugin_rpc import call_plugin_rpc, resolve_plugin_rpc
-            async with async_owner_scope(self.authority):
+            async with _dispatch_scope(self.authority, method):
                 if getattr(self.authority, 'retired', False):
                     raise AuthorityRefusal('runtime_retired')
                 if method in GROUP_METHODS or method == 'profiles.list':
@@ -585,6 +627,9 @@ class AuthorityConnection:
     async def create(self, ref, params):
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
+        # The client's terminal width (typed by the contract) is ignored as session.resume ignores it: it is
+        # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
+        params.pop('cols', None)
         if title is None:
             return await self._create(params, None)
         # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
@@ -679,7 +724,8 @@ class AuthorityConnection:
                 'authority_epoch': self.authority.epoch,
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
-                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1'],
+                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1',
+                                 'slash-exec-attachments-v1'],
                 'session_create': {'sources': sorted(SURFACES),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -731,10 +777,19 @@ class AuthorityConnection:
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
             # Count the segment a resume serves: after a /new reset, the receipt's fresh child, not the ended row.
             sid = found.session_id
-            served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
+            if params['title'] == 'Bot Chat':
+                from bots.live_delivery import bot_chat_target
+                head = bot_chat_target(store, sid)
+                session_id, resolved = head.owner, head.tip
+                served = store.sessions.get(head.tip) or row
+            else:
+                session_id = root.session_id if root else sid
+                resolved = sid
+                served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
-                                  'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
+                                  'id': session_id,
+                                  'resolved_id': resolved,
+                                  'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
@@ -903,7 +958,7 @@ class AuthorityConnection:
         task.add_done_callback(tasks.discard)
 
     async def detach(self, ref, params):
-        if set(params) - {'end_reason'} != {'session_id', 'subscription_id'}:
+        if set(params) - {'end_reason', 'reset_to_session_id'} != {'session_id', 'subscription_id'}:
             raise AuthorityRefusal('invalid_params')
         session_id = params['session_id']
         subscription_id = params['subscription_id']
@@ -916,11 +971,17 @@ class AuthorityConnection:
                 or (end_reason is not None
                     and not (isinstance(end_reason, str) and _END_REASON.fullmatch(end_reason)))):
             raise AuthorityRefusal('invalid_params')
+        # ``reset_to_session_id``: an explicit /new names the replacement it opened first. Only a
+        # closing detach may carry one, and only toward a different session this connection holds.
+        reset_to = params.get('reset_to_session_id')
+        if reset_to is not None and (not end_reason or not isinstance(reset_to, str) or not reset_to
+                                     or reset_to == session_id or reset_to not in self.subscriptions):
+            raise AuthorityRefusal('invalid_params')
         result = {'session_id': session_id, 'subscription_id': subscription_id,
                   'detached': False}
         if self.subscriptions.get(session_id) != subscription_id:
             return result
-        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason)
+        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason, reset_to=reset_to)
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
         self.staged_images.pop(session_id, None)
@@ -954,7 +1015,13 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
-        submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        from dataclasses import replace
+        target = params.get('interrupt_admission_id')
+        submission = self.submission(ref, {k: v for k, v in params.items() if k != 'interrupt_admission_id'})
+        if target is not None:
+            if not isinstance(target, str) or not target or params.get('queued'):
+                raise AuthorityRefusal('invalid_params')
+            submission = replace(submission, interrupt_admission_id=target)
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
         # A plain send's first success records its attachment choice (even none), so its retry
@@ -1039,8 +1106,8 @@ class AuthorityConnection:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
-                                   'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch'}
+                                   'display_kind', 'title_preview', 'reply_to',
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch'}
         if forbidden:
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
@@ -1140,17 +1207,30 @@ class AuthorityConnection:
             self.actor, ref, params['admission_id'], params['execution_generation']))
 
     async def interrupt(self, ref, params):
+        interrupted_at = time.time()
         from gateway.session_managed_worker import interrupt_managed
-        from gateway.session_queue_hold import hold
-        if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
+        from gateway.session_queue_hold import hold, store_hold
+        generation = params.get('execution_generation')
+        if interrupt_managed(self.authority, self.actor, ref, generation):
             handle = self.authority._handle(ref)
         else:
-            handle = await self.authority.interrupt(self.actor, ref, params.get('execution_generation'))
+            handle = await self.authority.interrupt(self.actor, ref, generation)
         # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
         # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
+        # Then stored, so the queue stays paused across an owner restart. A failed store keeps the Stop and
+        # this owner's hold, but says so (``hold_stored``): a restart would release that hold.
+        result = asdict(handle)
         if params.get('hold_queue') is True:
-            hold(self.authority, ref, params.get('execution_generation'))
-        return asdict(handle)
+            queued = hold(self.authority, ref, generation)
+            if queued and not await store_hold(self.authority, ref, queued):
+                result['hold_stored'] = False
+        # A person can also stop without parking anything (explicit false). Send now, rewind and
+        # other internal interrupts omit the flag. Idle replays can still match the last generation.
+        if (isinstance(params.get('hold_queue'), bool) and handle.execution_state == 'running'
+                and handle.execution_generation == generation):
+            from gateway.session_control_actions import pause_interrupted_goal
+            await pause_interrupted_goal(self.authority, ref, interrupted_at)
+        return result
 
     def _resolve_response(self, frame):
         from gateway.session_presence import seen

@@ -116,9 +116,11 @@ def _emit_post_tool_call_hook(
     turn_id: Optional[str] = None, api_request_id: Optional[str] = None, duration_ms: int = 0,
     status: Optional[str] = None, error_type: Optional[str] = None, error_message: Optional[str] = None,
     middleware_trace: Optional[list[dict[str, Any]]] = None, conversation_id: Optional[str] = None,
+    cancellation: Optional[dict[str, str]] = None,
 ) -> None:
     """Emit the ``post_tool_call`` observer hook; gated on has_hook, and ok/error
-    fields are derived from the result only past that gate when status is None."""
+    fields are derived from the result only past that gate when status is None.
+    ``cancellation`` (``{issuer, phase}``) records a stop, deadline, or skip after a failed save."""
     if _post_tool_call_hook_suppressed.get():
         return
     try:
@@ -132,6 +134,7 @@ def _emit_post_tool_call_hook(
             **CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id).hook_kwargs(),
             duration_ms=duration_ms, status=status, error_type=error_type, error_message=error_message,
             middleware_trace=list(middleware_trace or []),
+            **({"cancellation": dict(cancellation)} if cancellation else {}),
         )
     except Exception as _hook_err:
         logger.debug("post_tool_call hook error: %s", _hook_err)
@@ -307,6 +310,17 @@ def _approval_observability(ids: CallIds):
             pass
 
 
+def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict) -> Any:
+    record = tool_context.before_tool_handler.get()
+    if record is None:
+        return registry.dispatch(function_name, args, **kwargs)
+    token = tool_context.before_tool_handler.set(None)
+    try:
+        return registry.dispatch(function_name, args, _before_handler=lambda: record(ids), **kwargs)
+    finally:
+        tool_context.before_tool_handler.reset(token)
+
+
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
@@ -349,9 +363,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
                 return probe_err
             next_args = coerce_tool_args(function_name, next_args)
-        # ``device="user"`` runs the same handler on the user's computer (tools/user_device).
         return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
-                               lambda args, kwargs: registry.dispatch(function_name, args, **kwargs))
+                               lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:

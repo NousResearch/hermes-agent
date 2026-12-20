@@ -905,13 +905,13 @@ mod tests {
             }]}
         });
         let script = format!(
-            "read request; [ -n \"$RS_WORCH_TOKEN\" ] && printf '%s\\n' '{}'",
+            "read request; [ -n \"$MCP_SERVER_TOKEN\" ] && printf '%s\\n' '{}'",
             serde_json::to_string(&response).unwrap()
         );
         let client = McpStdioClient::new("/bin/sh", vec!["-c".to_owned(), script])
             .with_environment(BTreeMap::from([(
-                "RS_WORCH_TOKEN".to_owned(),
-                zeroize::Zeroizing::new("synthetic-rs-worch-token".to_owned()),
+                "MCP_SERVER_TOKEN".to_owned(),
+                zeroize::Zeroizing::new("synthetic-mcp-token".to_owned()),
             )]));
         let tools = client.tools_list().await.unwrap();
         assert_eq!(tools.len(), 1);
@@ -928,9 +928,9 @@ mod tests {
                 safe=true
                 [ -z "${TELEGRAM_BOT_TOKEN+x}" ] || safe=false
                 [ -z "${OPENAI_API_KEY+x}" ] || safe=false
-                [ -z "${MAD_ROUTER_KEY+x}" ] || safe=false
-                [ -z "${MAD_ROUTER_API_KEY+x}" ] || safe=false
-                [ -z "${RS_WORCH_TOKEN+x}" ] || safe=false
+                [ -z "${LOCAL_API_KEY+x}" ] || safe=false
+                [ -z "${COMPATIBLE_API_KEY+x}" ] || safe=false
+                [ -z "${HERMES_MCP_TOKEN+x}" ] || safe=false
                 [ -n "$PATH" ] && [ "$HOME" = "/safe-home" ] || safe=false
                 [ "$LANG" = "C.UTF-8" ] || safe=false
                 [ "$MCP_CONFIGURED_VALUE" = "explicit" ] || safe=false
@@ -956,9 +956,9 @@ mod tests {
             .env("LANG", "C.UTF-8")
             .env("TELEGRAM_BOT_TOKEN", "synthetic-ambient-telegram")
             .env("OPENAI_API_KEY", "synthetic-ambient-openai")
-            .env("MAD_ROUTER_KEY", "synthetic-ambient-router")
-            .env("MAD_ROUTER_API_KEY", "synthetic-ambient-router-api")
-            .env("RS_WORCH_TOKEN", "synthetic-ambient-worch")
+            .env("LOCAL_API_KEY", "synthetic-ambient-local")
+            .env("COMPATIBLE_API_KEY", "synthetic-ambient-compatible")
+            .env("HERMES_MCP_TOKEN", "synthetic-ambient-mcp")
             .output()
             .unwrap();
         assert!(

@@ -788,7 +788,7 @@ fn validate_api_mode(provider: &str, api_mode: &str) -> HermesResult<()> {
 }
 
 pub(crate) fn resolve_file_credential_reload<F>(
-    provider: &str,
+    _provider: &str,
     credential_name: &str,
     secrets: &SecretScope,
     lookup: F,
@@ -803,12 +803,6 @@ where
         crate::credential_reload::FileCredentialReload::from_env_lookup(credential_name, &lookup)?
     {
         return Ok(Some(reload));
-    }
-    if provider == "local" {
-        return crate::credential_reload::FileCredentialReload::from_env_lookup(
-            "MAD_ROUTER_API_KEY",
-            &lookup,
-        );
     }
     Ok(None)
 }

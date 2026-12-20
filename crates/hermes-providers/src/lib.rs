@@ -1641,15 +1641,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn isolated_profile_never_attaches_ambient_file_reload_and_local_falls_back_to_mad_router()
-     {
+    async fn isolated_profile_never_attaches_ambient_file_reload_and_local_reads_its_own_key_file()
+    {
         use crate::router::resolve_file_credential_reload;
 
         let directory = tempfile::tempdir().unwrap();
         let openai_file = directory.path().join("openai-key");
-        let mad_router_file = directory.path().join("mad-router-key");
+        let local_file = directory.path().join("local-key");
         std::fs::write(&openai_file, "ambient-openai-key\n").unwrap();
-        std::fs::write(&mad_router_file, "rotated-mad-router-key\n").unwrap();
+        std::fs::write(&local_file, "rotated-local-key\n").unwrap();
 
         let isolated = SecretScope::load(&directory.path().join("isolated.env"), false).unwrap();
         let attached = resolve_file_credential_reload("openai", "OPENAI_API_KEY", &isolated, |k| {
@@ -1661,12 +1661,12 @@ mod tests {
         let default_scope = SecretScope::load(&directory.path().join("default.env"), true).unwrap();
         let local_reload =
             resolve_file_credential_reload("local", "LOCAL_API_KEY", &default_scope, |k| {
-                (k == "MAD_ROUTER_API_KEY_FILE").then(|| mad_router_file.as_os_str().to_os_string())
+                (k == "LOCAL_API_KEY_FILE").then(|| local_file.as_os_str().to_os_string())
             })
             .unwrap()
-            .expect("local provider should fall back to MAD_ROUTER_API_KEY_FILE");
+            .expect("local provider should read LOCAL_API_KEY_FILE");
         let loaded = local_reload.reload().await.unwrap().unwrap();
-        assert_eq!(loaded.as_str(), "rotated-mad-router-key");
+        assert_eq!(loaded.as_str(), "rotated-local-key");
     }
 
     #[tokio::test]
@@ -2371,7 +2371,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_and_compatible_never_fall_back_to_openai_api_key_and_mad_router_works() {
+    async fn local_and_compatible_never_fall_back_to_openai_api_key() {
         let server =
             spawn_server("/v1/chat/completions", vec![json_reply(openai_json("ok"))]).await;
         let mut secrets = SecretScope::in_memory();
@@ -2399,21 +2399,22 @@ mod tests {
             );
         }
 
-        // MAD_ROUTER_URL style cluster-local HTTPS endpoint with LOCAL_API_KEY succeeds with allow_private=false.
-        let mut mad_secrets = SecretScope::in_memory();
-        mad_secrets
-            .set("LOCAL_API_KEY", "mad-router-scoped-token")
+        // A configured local HTTPS endpoint with LOCAL_API_KEY succeeds with allow_private=false.
+        let mut local_secrets = SecretScope::in_memory();
+        local_secrets
+            .set("LOCAL_API_KEY", "local-scoped-token")
             .unwrap();
-        let mut mad_cfg = HermesConfig::default();
-        mad_cfg.provider = "local".to_owned();
-        mad_cfg.api_mode = "chat_completions".to_owned();
-        mad_cfg.base_url = Some("https://llm-router.inference.svc.cluster.local:443/v1".to_owned());
-        assert!(ProviderRouter::from_config(&mad_cfg, &mad_secrets, false).is_ok());
+        let mut local_cfg = HermesConfig::default();
+        local_cfg.provider = "local".to_owned();
+        local_cfg.api_mode = "chat_completions".to_owned();
+        local_cfg.base_url =
+            Some("https://llm-router.inference.svc.cluster.local:443/v1".to_owned());
+        assert!(ProviderRouter::from_config(&local_cfg, &local_secrets, false).is_ok());
 
         // local still rejects cloud metadata even though it sets effective_allow_private = true.
-        mad_cfg.base_url = Some("https://169.254.169.254/v1".to_owned());
+        local_cfg.base_url = Some("https://169.254.169.254/v1".to_owned());
         assert!(matches!(
-            ProviderRouter::from_config(&mad_cfg, &mad_secrets, false),
+            ProviderRouter::from_config(&local_cfg, &local_secrets, false),
             Err(HermesError::Security(_))
         ));
     }

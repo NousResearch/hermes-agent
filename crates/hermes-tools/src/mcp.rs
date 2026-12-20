@@ -1687,8 +1687,8 @@ mod tests {
         assert_eq!(sanitize_mcp_name_segment("a..b", "server").unwrap(), "a_b");
         assert_eq!(sanitize_mcp_name_segment("b__c", "tool").unwrap(), "b_c");
         assert_eq!(
-            sanitize_mcp_name_segment("rs-worch", "server").unwrap(),
-            "rs-worch"
+            sanitize_mcp_name_segment("my-server", "server").unwrap(),
+            "my-server"
         );
         assert_ne!(
             format!(

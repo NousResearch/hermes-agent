@@ -68,7 +68,7 @@ pub struct HermesConfig {
     pub context_file_max_chars: usize,
     /// Save conversation trajectories for evaluation / replay.
     pub save_trajectories: bool,
-    /// Display & `mad-core-ux` TUI settings.
+    /// Display & terminal UI settings.
     pub display: DisplayConfig,
     /// Approval & security settings.
     pub approval: ApprovalConfig,
@@ -144,7 +144,7 @@ impl Default for SecurityConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplayConfig {
-    /// Active `mad-core-ux` TUI theme.
+    /// Active terminal UI theme.
     pub theme: ThemeName,
     /// BCP-47 language code (`en`, `fr`, `es`, `zh-CN`, ...).
     pub language: String,
@@ -994,7 +994,7 @@ mod tests {
             );
         }
 
-        for allowed in ["HERMES_MCP_TOKEN", "HERMES_API_KEY", "RS_WORCH_TOKEN"] {
+        for allowed in ["HERMES_MCP_TOKEN", "HERMES_API_KEY"] {
             assert!(
                 config_with_bearer_env(allowed).validate().is_ok(),
                 "expected {allowed} to be accepted"

@@ -549,7 +549,6 @@ pub(crate) async fn register_mcp_tools(
         return;
     }
     let env_require_pins = mcp_require_pins_setting(secrets);
-    let rs_worch_server_name = secrets.get("HERMES_RS_WORCH_SERVER_NAME");
     let mut prefix_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     for (name, server) in &config.mcp_servers {
@@ -570,11 +569,7 @@ pub(crate) async fn register_mcp_tools(
         else {
             continue;
         };
-        let token_env = mcp_token_env(
-            name,
-            server,
-            rs_worch_server_name.as_ref().map(|value| value.as_str()),
-        );
+        let token_env = mcp_token_env(name, server);
         let credential = if let Some(key) = token_env {
             let token = secrets.get(&key);
             if token.is_none() && server.bearer_token_env.is_some() {
@@ -745,19 +740,11 @@ fn register_mcp_descriptor(
     }
 }
 
-pub(crate) fn mcp_token_env(
-    name: &str,
-    server: &hermes_core::McpServerConfig,
-    configured_rs_worch_name: Option<&str>,
-) -> Option<String> {
-    if let Some(key) = server.bearer_token_env.as_deref() {
-        return Some(key.trim().to_owned());
-    }
-    let matches_rs_worch = name == "rs-worch"
-        || configured_rs_worch_name
-            .map(str::trim)
-            .is_some_and(|expected| !expected.is_empty() && expected == name);
-    matches_rs_worch.then(|| "RS_WORCH_TOKEN".to_owned())
+pub(crate) fn mcp_token_env(_name: &str, server: &hermes_core::McpServerConfig) -> Option<String> {
+    server
+        .bearer_token_env
+        .as_deref()
+        .map(|key| key.trim().to_owned())
 }
 
 /// Resolve only the active home, without opening or creating profile state.
@@ -930,29 +917,6 @@ pub(crate) fn apply_runtime_overrides(
     config: &mut HermesConfig,
     secrets: &mut SecretScope,
 ) -> HermesResult<()> {
-    if let Some(url) = secrets
-        .get("MAD_ROUTER_URL")
-        .map(|url| url.trim().to_owned())
-        .filter(|url| !url.is_empty())
-    {
-        if url.chars().any(char::is_control) {
-            return Err(HermesError::Validation(
-                "MAD_ROUTER_URL must not contain control characters".to_owned(),
-            ));
-        }
-        let url = url.trim_end_matches('/');
-        let url = if url.ends_with("/v1") {
-            url.to_owned()
-        } else {
-            format!("{url}/v1")
-        };
-        "local".clone_into(&mut config.provider);
-        config.base_url = Some(url);
-        "chat_completions".clone_into(&mut config.api_mode);
-        if let Some(api_key) = secrets.get("MAD_ROUTER_API_KEY") {
-            secrets.set("LOCAL_API_KEY", api_key.as_str())?;
-        }
-    }
     if let Some(raw) = secrets
         .get("HERMES_MCP_SERVERS_JSON")
         .map(|raw| raw.trim().to_owned())

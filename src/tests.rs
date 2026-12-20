@@ -1838,14 +1838,14 @@ mod driver_tests {
     }
 
     #[test]
-    fn declarative_mcp_json_supports_rs_worch_and_rejects_invalid_entries() {
+    fn declarative_mcp_json_parses_stdio_server_and_rejects_invalid_entries() {
         let mut config = HermesConfig::default();
         crate::app::merge_mcp_servers_json(
             &mut config,
-            r#"{"rs-worch":{"command":"rs-worch","args":["mcp"]}}"#,
+            r#"{"example":{"command":"example","args":["mcp"]}}"#,
         )
         .unwrap();
-        let server = config.mcp_servers.get("rs-worch").unwrap();
+        let server = config.mcp_servers.get("example").unwrap();
         assert_eq!(server.transport, "stdio");
         assert!(!server.allow_private);
 
@@ -1871,7 +1871,7 @@ mod driver_tests {
         assert!(
             crate::app::merge_mcp_servers_json(
                 &mut config,
-                r#"{"bad":{"command":"rs-worch","unexpected":true}}"#,
+                r#"{"bad":{"command":"example","unexpected":true}}"#,
             )
             .is_err()
         );
@@ -2349,30 +2349,6 @@ mod driver_tests {
                 .as_ref()
                 .is_some_and(std::collections::BTreeSet::is_empty)
         );
-    }
-
-    #[test]
-    fn mad_router_maps_to_openai_compatible_provider_and_scoped_key() {
-        let mut config = HermesConfig::default();
-        let mut secrets = SecretScope::in_memory();
-        secrets
-            .set("MAD_ROUTER_URL", "https://router.example.invalid/v1")
-            .unwrap();
-        secrets
-            .set("MAD_ROUTER_API_KEY", "synthetic-router-key")
-            .unwrap();
-        crate::app::apply_runtime_overrides(&mut config, &mut secrets).unwrap();
-        assert_eq!(config.provider, "local");
-        assert_eq!(
-            config.base_url.as_deref(),
-            Some("https://router.example.invalid/v1")
-        );
-        assert_eq!(config.api_mode, "chat_completions");
-        assert_eq!(
-            secrets.get("LOCAL_API_KEY").unwrap().as_str(),
-            "synthetic-router-key"
-        );
-        assert!(!format!("{secrets:?}").contains("synthetic-router-key"));
     }
 
     #[tokio::test]
@@ -3144,40 +3120,15 @@ mod deployment_contract_tests {
         );
     }
 
-    #[test]
-    fn mad_router_url_normalizes_to_one_v1_suffix() {
-        for (raw, expected) in [
-            (
-                "https://llm-router.inference.svc.cluster.local:443",
-                "https://llm-router.inference.svc.cluster.local:443/v1",
-            ),
-            (
-                "https://llm-router.inference.svc.cluster.local:443/",
-                "https://llm-router.inference.svc.cluster.local:443/v1",
-            ),
-            (
-                "https://llm-router.inference.svc.cluster.local:443/v1",
-                "https://llm-router.inference.svc.cluster.local:443/v1",
-            ),
-            (
-                "https://llm-router.inference.svc.cluster.local:443/v1///",
-                "https://llm-router.inference.svc.cluster.local:443/v1",
-            ),
-        ] {
-            let mut config = HermesConfig::default();
-            let mut secrets = hermes_core::SecretScope::in_memory();
-            secrets.set("MAD_ROUTER_URL", raw).unwrap();
-            crate::app::apply_runtime_overrides(&mut config, &mut secrets).unwrap();
-            assert_eq!(config.base_url.as_deref(), Some(expected));
-        }
-    }
-
     #[tokio::test]
-    async fn rs_worch_bearer_attaches_to_default_and_custom_server_names() {
-        for (server_name, bearer_env, scoped_rs_worch_name) in [
-            ("rs-worch", None, None),
-            ("custom-worch", Some("RS_WORCH_TOKEN"), None),
-            ("scoped-custom-worch", None, Some("scoped-custom-worch")),
+    async fn mcp_bearer_attaches_only_for_configured_bearer_env() {
+        for (server_name, bearer_env, expected_authorization) in [
+            (
+                "configured-server",
+                Some("HERMES_MCP_TOKEN"),
+                Some("Bearer synthetic-mcp-token"),
+            ),
+            ("unconfigured-server", None, None),
         ] {
             let (endpoint, authorization) = bearer_probe().await;
             let mut config = HermesConfig::default();
@@ -3194,13 +3145,8 @@ mod deployment_contract_tests {
             config.validate().unwrap();
             let mut secrets = hermes_core::SecretScope::in_memory();
             secrets
-                .set("RS_WORCH_TOKEN", "synthetic-rs-worch-token")
+                .set("HERMES_MCP_TOKEN", "synthetic-mcp-token")
                 .unwrap();
-            if let Some(custom_name) = scoped_rs_worch_name {
-                secrets
-                    .set("HERMES_RS_WORCH_SERVER_NAME", custom_name)
-                    .unwrap();
-            }
             let mut registry = hermes_tools::ToolRegistry::new();
             crate::app::register_mcp_tools(&config, &secrets, &mut registry).await;
             assert_eq!(
@@ -3209,10 +3155,10 @@ mod deployment_contract_tests {
             );
             assert_eq!(
                 authorization.lock().unwrap().as_deref(),
-                Some("Bearer synthetic-rs-worch-token")
+                expected_authorization
             );
-            assert!(!format!("{config:?}").contains("synthetic-rs-worch-token"));
-            assert!(!format!("{secrets:?}").contains("synthetic-rs-worch-token"));
+            assert!(!format!("{config:?}").contains("synthetic-mcp-token"));
+            assert!(!format!("{secrets:?}").contains("synthetic-mcp-token"));
         }
     }
 
@@ -3291,31 +3237,20 @@ mod deployment_contract_tests {
     }
 
     #[test]
-    fn mcp_token_env_honors_alias_override_and_declarative_field() {
+    fn mcp_token_env_uses_only_configured_bearer_env() {
         let default_server = hermes_core::McpServerConfig::default();
-        assert_eq!(
-            crate::app::mcp_token_env("rs-worch", &default_server, None).as_deref(),
-            Some("RS_WORCH_TOKEN")
-        );
-        assert_eq!(
-            crate::app::mcp_token_env("custom-worch", &default_server, Some(" custom-worch "))
-                .as_deref(),
-            Some("RS_WORCH_TOKEN")
-        );
-        assert!(
-            crate::app::mcp_token_env("unrelated", &default_server, Some("custom-worch")).is_none()
-        );
+        assert!(crate::app::mcp_token_env("example", &default_server).is_none());
 
         let mut config = HermesConfig::default();
         crate::app::merge_mcp_servers_json(
             &mut config,
-            r#"{"custom-worch":{"transport":"http","url":"https://mcp.example.invalid/mcp","bearer_token_env":"RS_WORCH_TOKEN"}}"#,
+            r#"{"example":{"transport":"http","url":"https://mcp.example.invalid/mcp","bearer_token_env":"  HERMES_MCP_TOKEN  "}}"#,
         )
         .unwrap();
-        let custom = config.mcp_servers.get("custom-worch").unwrap();
+        let custom = config.mcp_servers.get("example").unwrap();
         assert_eq!(
-            crate::app::mcp_token_env("custom-worch", custom, None).as_deref(),
-            Some("RS_WORCH_TOKEN")
+            crate::app::mcp_token_env("example", custom).as_deref(),
+            Some("HERMES_MCP_TOKEN")
         );
     }
 

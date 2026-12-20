@@ -223,12 +223,11 @@ fn check_env_permissions(home: &hermes_core::HermesHome, checks: &mut Vec<Doctor
     }
 }
 
-/// Resolve the effective runtime provider for the key check: the process
-/// integration overrides applied by `Environment::load` (`MAD_ROUTER_URL`
-/// forces the `local` provider and maps `MAD_ROUTER_API_KEY` onto
-/// `LOCAL_API_KEY`), followed by the CLI `--provider` override applied by
-/// `effective_config`. Checking anything else would report the raw
-/// `config.yaml` provider, which is not the provider that serves requests.
+/// Resolve the effective runtime provider for the key check: the config-driven
+/// `provider: local` endpoint uses its scoped `LOCAL_API_KEY`, followed by the
+/// CLI `--provider` override applied by `effective_config`. Checking anything
+/// else would report the raw `config.yaml` provider, which is not the provider
+/// that serves requests.
 fn apply_effective_overrides(
     cli: &Cli,
     config: &mut HermesConfig,
@@ -320,40 +319,33 @@ mod tests {
     }
 
     #[test]
-    fn doctor_checks_the_effective_runtime_provider_and_mapped_secrets() {
-        // `MAD_ROUTER_URL` forces the `local` provider, so an ambient OpenAI
-        // key must not confirm readiness when no router key is mapped.
+    fn doctor_checks_the_configured_local_provider_and_scoped_key() {
+        // A config-driven `local` provider requires its scoped key, so an
+        // ambient OpenAI key must not confirm readiness.
         let cli = Cli::try_parse_from(["hermes", "doctor"]).unwrap();
         let mut secrets = SecretScope::in_memory();
-        secrets
-            .set("MAD_ROUTER_URL", "http://router.example.invalid")
-            .unwrap();
         secrets.set("OPENAI_API_KEY", "sk-openai-only").unwrap();
         let mut config = HermesConfig {
-            provider: "openai".to_owned(),
+            provider: "local".to_owned(),
+            base_url: Some("http://127.0.0.1:8080/v1".to_owned()),
             ..HermesConfig::default()
         };
         apply_effective_overrides(&cli, &mut config, &mut secrets).unwrap();
         assert_eq!(config.provider, "local");
-        assert_eq!(
-            config.base_url.as_deref(),
-            Some("http://router.example.invalid/v1")
-        );
+        assert_eq!(config.base_url.as_deref(), Some("http://127.0.0.1:8080/v1"));
         let mut checks = Vec::new();
         check_provider_key(&config, &secrets, &mut checks);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].status, "WARN");
         assert!(checks[0].detail.contains("LOCAL_API_KEY"));
 
-        // `MAD_ROUTER_API_KEY` maps onto `LOCAL_API_KEY`, confirming the
-        // effective credential without any ambient OpenAI key.
+        // `LOCAL_API_KEY` confirms the effective credential without any
+        // ambient OpenAI key.
         let mut secrets = SecretScope::in_memory();
-        secrets
-            .set("MAD_ROUTER_URL", "http://router.example.invalid")
-            .unwrap();
-        secrets.set("MAD_ROUTER_API_KEY", "sk-router").unwrap();
+        secrets.set("LOCAL_API_KEY", "sk-local").unwrap();
         let mut config = HermesConfig {
-            provider: "openai".to_owned(),
+            provider: "local".to_owned(),
+            base_url: Some("http://127.0.0.1:8080/v1".to_owned()),
             ..HermesConfig::default()
         };
         apply_effective_overrides(&cli, &mut config, &mut secrets).unwrap();
@@ -365,7 +357,7 @@ mod tests {
         assert!(checks[0].detail.contains("local"));
 
         // The CLI `--provider` override redirects the check away from the
-        // configured provider even without router overrides.
+        // configured provider.
         let cli = Cli::try_parse_from(["hermes", "--provider", "local", "doctor"]).unwrap();
         let mut secrets = SecretScope::in_memory();
         secrets.set("OPENAI_API_KEY", "sk-openai-only").unwrap();

@@ -392,6 +392,11 @@ Managed workers (`gateway.managed_workers`) follow edits to this list even while
 other settings stay fixed for the turn. Safe mode and `--ignore-user-config`
 do not read the profile file for these checks.
 
+If the "always" answer cannot be saved (the file cannot be read or written, or
+the install's configuration is managed by a package manager), the approval
+still applies in the running Hermes process until it exits, and is not written
+to `config.yaml`.
+
 Entries can be exact command text, a shell-style glob (`podman *`), or a
 dangerous-pattern rule key such as `script execution via heredoc` (the key shown
 in the approval prompt). Rule keys are honored on every surface, including
@@ -412,7 +417,8 @@ Use `hermes config edit` to review or remove patterns from your permanent allowl
 :::caution
 Hermes re-reads `command_allowlist` before each approval check, so an entry you
 add or remove by hand applies to the next matching command in every open chat,
-with no restart. That includes the chat where you answered `always`: the answer
+with no restart. While the file cannot be read (for example, a YAML error),
+Hermes keeps the list it last read until you fix the file. That includes the chat where you answered `always`: the answer
 is stored only in the allowlist, so removing the entry withdraws it there too.
 A separate `session` answer you gave in a chat is its own approval and still
 covers that chat until the chat ends (`/new`, or close it).

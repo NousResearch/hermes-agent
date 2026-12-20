@@ -22,8 +22,12 @@ from typing import Any, Iterable, Optional
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
 from agent.safe_worker_policy import _current_policy
-from hermes_cli.config import get_config_path
+import hermes_yaml as yaml
+from hermes_constants import get_hermes_home_override, hermes_home_key
+from hermes_cli import config as _hermes_config
+from hermes_cli.config import _load_config_cache_sig, get_config_path
 from hermes_cli.config_effective import _effective
+from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.context import (
@@ -437,26 +441,35 @@ def _permanent_set() -> set:
     launch profile's "always" approvals must not pre-approve commands for a secondary, nor may a
     secondary's "always" choice be written back into the launch profile's config. Callers hold ``_lock``.
     """
-    from hermes_constants import get_hermes_home_override, hermes_home_key
-    if get_hermes_home_override() is None:
-        approved, key = _permanent_approved, ""
-    else:
-        key = hermes_home_key()
-        approved = _permanent_approved_by_home.setdefault(key, set())
+    approved, key = _governing_set()
     _sync_permanent_from_disk(approved, key)
     return approved
 
 
-def _sync_permanent_from_disk(approved: set, key: str) -> None:
+def _governing_set() -> tuple[set, str]:
+    """``(set, baseline key)`` behind :func:`_permanent_set`, without the disk sync."""
+    if get_hermes_home_override() is None:
+        return _permanent_approved, ""
+    key = hermes_home_key()
+    return _permanent_approved_by_home.setdefault(key, set()), key
+
+
+def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = None) -> None:
     """Apply hand edits to ``command_allowlist`` made since the last sync. The gateway daemon
     outlives any one session, so an entry the operator removed must stop being honoured now, not
     at restart. Only the on-disk delta is applied: approvals this process made but could not save
-    survive. The config read is cached on the file signature. Callers hold ``_lock``."""
+    survive. The config read is cached on the file signature; *on_disk* is a list the caller
+    already read. Callers hold ``_lock``."""
     try:
-        on_disk = _read_permanent_allowlist()
+        if on_disk is None:
+            on_disk = _read_permanent_allowlist()
     except Exception as e:
-        logger.warning("Failed to load permanent allowlist: %s", e, exc_info=True)
+        # Every approval check lands here while the file stays broken: log each distinct failure once.
+        if _permanent_read_failure.get(key) != repr(e):
+            _permanent_read_failure[key] = repr(e)
+            logger.warning("Failed to load permanent allowlist: %s", e, exc_info=True)
         return
+    _permanent_read_failure.pop(key, None)
     baseline = _permanent_baseline_by_home.get(key, set())
     if on_disk == baseline:
         return
@@ -532,8 +545,10 @@ def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
 
     ``always`` writes only the profile's permanent allowlist, never a session grant as well: a
     shadow session grant would keep the pattern approved in this chat after the operator removes
-    the ``command_allowlist`` entry. The in-memory permanent set still covers a save that failed.
-    A separate, earlier ``session`` answer is its own grant and is left alone."""
+    the ``command_allowlist`` entry. The in-memory permanent set still covers a save that failed
+    or was refused (managed install): such a grant stays out of the baseline, so the next check
+    does not mistake it for an operator removal. A separate, earlier ``session`` answer is its
+    own grant and is left alone."""
     for key in keys:
         if choice == "session":
             approve_session(session_key, key)
@@ -557,24 +572,52 @@ def _worker_live_config() -> dict | None:
     (``gateway.session_managed_worker._worker_config``), and removing an entry there must withdraw
     the grant mid-turn too. So that one key is read from the live file (effective pipeline, as the
     bootstrap does); every other key stays frozen. A bypass worker (safe mode,
-    ``--ignore-user-config``) never follows the profile file, at bootstrap or here."""
+    ``--ignore-user-config``) never follows the profile file, at bootstrap or here.
+
+    Runs on every approval check, so the result (only ``command_allowlist``, when present) and a
+    read failure are cached on the profile + managed file signatures. Never mutate the result."""
     policy = _current_policy()
     if policy is None or policy.ignore_user_config:
         return None
-    return _effective(require_readable_strict_config(get_config_path()))
+    path = get_config_path()
+    sig = _load_config_cache_sig(path)[1]
+    cached = _worker_live_cache.get(str(path))
+    if sig is not None and cached is not None and cached[0] == sig:
+        if cached[2] is not None:
+            raise cached[2].with_traceback(None)
+        return cached[1]
+    try:
+        effective = _effective(require_readable_strict_config(path))
+    except Exception as exc:
+        _worker_live_cache[str(path)] = (sig, None, exc)
+        raise
+    live = {"command_allowlist": effective["command_allowlist"]} if "command_allowlist" in effective else {}
+    _worker_live_cache[str(path)] = (sig, live, None)
+    return live
+
+
+# config path -> (profile + managed file signature, live ``command_allowlist`` view, read error).
+_worker_live_cache: dict[str, tuple[Any, Optional[dict], Optional[Exception]]] = {}
+# baseline key -> repr of the last allowlist read failure already logged.
+_permanent_read_failure: dict[str, str] = {}
 
 
 def _read_permanent_allowlist() -> set:
-    """``command_allowlist`` of the active profile's config as a set (empty on malformed input)."""
+    """``command_allowlist`` of the active profile's config as a set (empty on a malformed value).
+    In an ordinary managed worker an unreadable live file raises; callers keep their state."""
     config = _worker_live_config()
     if config is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly()
+    return _allowlist_of(config)
+
+
+def _allowlist_of(config: dict) -> set:
+    """*config*'s ``command_allowlist`` as a set: a legacy string recovered, any other malformed value empty."""
     raw = config.get("command_allowlist")
     legacy = isinstance(raw, str)
     if legacy:
         # Old config-set versions serialized list values as scalar strings.
-        import hermes_yaml as yaml
         try:
             raw = yaml.safe_load(raw)
         except yaml.YAMLError:
@@ -632,24 +675,39 @@ def save_permanent_allowlist(patterns: set):
     ``patterns`` may only ADD: an entry left out of it is not removed, because the
     on-disk list wins for anything this process did not approve itself. Remove
     entries by editing ``command_allowlist`` in config.yaml.
+
+    After a write, the file is re-read and is authoritative: an entry removed between the write
+    and that read stops being honoured. A grant whose write failed or was refused (a managed
+    install's ``save_config`` prints an error and returns) stays in memory only, outside the
+    baseline, so the next check keeps honouring it instead of reading it as a removal.
     """
     try:
-        from hermes_cli.config import load_config, save_config
-        config = load_config()
-        # A frozen worker's load_config() is its creation snapshot; merging grants over that
-        # snapshot's list would restore entries revoked since (in memory, and as the baseline).
-        live = _worker_live_config()
-        on_disk = set((live if live is not None else config).get("command_allowlist", []) or [])
+        config = _hermes_config.load_config()
         with _lock:
-            key = _baseline_key()
-            baseline = _permanent_baseline_by_home.get(key, set())
-            merged = on_disk | (set(patterns) - baseline)
+            governing, key = _governing_set()
+            grants = set(patterns) - _permanent_baseline_by_home.get(key, set())
+            # A frozen worker's load_config() is its creation snapshot; the list comes from the live file.
+            live = _worker_live_config()
+            on_disk = _allowlist_of(live if live is not None else config)
+            _sync_permanent_from_disk(governing, key, on_disk)
+            governing.update(grants)
+            if not grants - on_disk:
+                return
+            if _hermes_config.is_managed():  # save_config would refuse (print, return); keep the grants out of the baseline
+                logger.warning("Allowlist not saved: this install's configuration is managed; "
+                               "the approval lasts until this process exits.")
+                return
+            merged = on_disk | grants
             config["command_allowlist"] = sorted(merged)
-            save_config(config)
-            _permanent_baseline_by_home[key] = set(merged)
-            governing = _permanent_set()
-            governing.clear()
-            governing.update(merged)
+            # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
+            # operator withdrew after the snapshot was taken can be granted (and written) again.
+            _hermes_config.save_config(config, **({} if live is None else {
+                "edit_base": {"command_allowlist": live.get("command_allowlist", _ABSENT)}}))
+            if live is None and _current_policy() is not None:
+                return  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
+            _permanent_baseline_by_home[key] = merged
+            after = _worker_live_config()
+            _sync_permanent_from_disk(governing, key, _allowlist_of(after if after is not None else _hermes_config.load_config()))
     except Exception as e:
         logger.warning("Could not save allowlist: %s", e)
 

@@ -3292,6 +3292,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueSteer: string
     queueDelete: string
     queueLostNote: string
+    workerChecking: string
+    workerPaused: string
+    workerStillPaused: string
+    workerCheckAgain: string
+    workerInspect: string
+    workerLeavePaused: string
+    workerCheckFailed: string
+    workerNoProgress: string
+    workerReadFailed: string
     restoreImageDraft: string
     queueCancelFailed: string
     queueLostDiscard: string
@@ -3360,6 +3369,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       goalDoneTurns: (turns: number) => string
       goalTurn: (turn: number) => string
       goalActions: string
+      copyGoal: string
+      editGoal: string
+      stopGoal: string
       viewDetails: string
       addCriterion: string
       addCriterionDialogTitle: string
@@ -4352,6 +4364,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       moreActions: string
       branchNewChat: string
       react: string
+      /** Reply / quote-reply to an earlier message (HADESK-838). */
+      reply: string
+      replyingTo: (author: string) => string
+      replyTargetUser: string
+      replyTargetAgent: string
+      cancelReply: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string
@@ -4667,6 +4685,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sttCheckFailed: string
     stopFailed: string
     stopRetry: string
+    stopHoldNotStored: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string
@@ -4674,6 +4693,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
+    machineUnreachable: (machine: string) => string
+    chatUpdatesPaused: string
+    sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string
     poolSlotTimeoutBody: string

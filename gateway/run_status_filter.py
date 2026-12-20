@@ -11,6 +11,7 @@ so similar or user-quoted text is never swallowed.
 import re
 from typing import Any
 
+from agent.context_compressor_refill import RAPID_REFILL_WARNING_TEMPLATE
 from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
 
 # "" = an unclassified source: keep the warning (the pre-#101003 behaviour) rather than guess it is shared.
@@ -28,9 +29,12 @@ def _status_template_to_regex(template: str) -> str:
 
 def _template_regex(template: str) -> re.Pattern[str]:
     """Full-match regex for one emit-site template: literal text escaped, counts canonical, reason free-form."""
-    fields = {"{tokens:,}": _CANONICAL_COUNT, "{threshold:,}": _CANONICAL_COUNT, "{reason}": r"[\s\S]+?"}
-    parts = re.split(r"(\{tokens:,\}|\{threshold:,\}|\{reason\})", template)
-    return re.compile("".join(fields.get(part) or re.escape(part) for part in parts))
+    fields = {
+        "{tokens:,}": _CANONICAL_COUNT, "{threshold:,}": _CANONICAL_COUNT, "{reason}": r"[\s\S]+?",
+        "{strikes}": _CANONICAL_COUNT, "{floor:,}": _CANONICAL_COUNT, "{calls}": _CANONICAL_COUNT,
+    }
+    pattern = "(" + "|".join(re.escape(k) for k in fields) + ")"
+    return re.compile("".join(fields.get(part) or re.escape(part) for part in re.split(pattern, template)))
 
 
 # The empty-response ladder's buffered lines (agent/turn_empty_response.py), flushed when the turn ends
@@ -41,7 +45,10 @@ EMPTY_LADDER_STATUS_PATTERN = (
     r"|repeatedly\s+returning\s+empty\s+content\s+[—-]+\s+skipping\s+further\s+retries"
 )
 
-_DM_ONLY_STATUS_RES = (_template_regex(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE),)
+_DM_ONLY_STATUS_RES = (
+    _template_regex(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE),
+    _template_regex(RAPID_REFILL_WARNING_TEMPLATE),
+)
 
 
 def status_chat_type(source: Any) -> Any:

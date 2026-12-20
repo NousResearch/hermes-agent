@@ -149,6 +149,7 @@ OPERATION_HANDLERS: dict[str, receipt.Handler] = {
     "session.tail_role": sessions._tail_role,
     "session.row_role": sessions._row_role,
     "transcript.append": sessions._append,
+    "tool.dispatch": sessions._tool_dispatch,
     "turn.cleanup": _turn_cleanup,
     "compression.append": compaction._append,
     "compression.reopen": compression._reopen,

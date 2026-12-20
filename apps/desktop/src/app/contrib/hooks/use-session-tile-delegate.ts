@@ -78,6 +78,25 @@ import type { GatewayRequester } from '../types'
 
 type SessionStateCache = ReturnType<typeof useSessionStateCache>
 
+function missingTileHistory(required?: boolean, refreshed?: number, resumed?: number) {
+  return required && !refreshed && !resumed
+}
+
+// Concurrent panes can share the resume RPC but finish separate history reads.
+// A late timeout must not fail a pane another reader already populated.
+function populatedTileOrThrow(
+  binding: string | undefined,
+  runtimeId: string,
+  storedSessionId: string,
+  state: ClientSessionState | undefined
+): string {
+  if (binding === runtimeId && state?.storedSessionId === storedSessionId && state.messages.length > 0) {
+    return runtimeId
+  }
+
+  throw new Error(translateNow('desktop.sessionReconnectFailed'))
+}
+
 /** Runtime a stored session is bound to: the primary reverse lookup, else a retained tile. */
 function boundTileRuntimeId(
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef'],
@@ -697,6 +716,13 @@ export function useSessionTileDelegate({
         // publish the older response into the runtime the tile now owns.
         if (currentBinding && currentBinding !== existing && currentBinding !== runtimeId) {
           return currentBinding
+        }
+
+        // A reconnect clears the binding, not the old pane. Never trade that
+        // pane for an empty new runtime if REST timed out and the resume omitted
+        // history. The pane keeps its prior slice and offers its normal Retry.
+        if (missingTileHistory(options?.requireTranscript, refreshedTranscript?.length, resumed.messages?.length)) {
+          return populatedTileOrThrow(currentBinding, runtimeId, storedSessionId, sessionStateByRuntimeIdRef.current.get(runtimeId))
         }
 
         const info = resumed?.info

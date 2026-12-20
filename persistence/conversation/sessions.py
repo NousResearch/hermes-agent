@@ -48,6 +48,7 @@ __all__ = [
     "SKILL_SCAFFOLD_PREFIX",
     "YOLO_KEY",
     "ArchiveChange",
+    "BotChatHead",
     "CanonicalTitleLocked",
     "CronRunEntry",
     "CronRunIdentity",
@@ -693,8 +694,34 @@ class SessionEdge:
 
 
 @dataclass(frozen=True, slots=True)
+class BotChatHead:
+    """The FIFO that owns the turn and the physical transcript producers pin.
+
+    The title selects a member, not necessarily the owner. Only the receipt
+    proves membership. Readers inside a transaction supply its own lookups.
+    """
+
+    owner: SessionId
+    tip: SessionId
+
+    @classmethod
+    def resolve(cls, session_id, lineage_owner, current_segments) -> BotChatHead:
+        owner = lineage_owner(session_id)
+        return cls(owner, current_segments([owner]).get(owner, session_id))
+
+    def matches(self, other: BotChatHead) -> bool:
+        # Unbound legacy compression segments only share the tip.
+        return self.owner == other.owner or self.tip == other.tip
+
+    @staticmethod
+    def display_title(root_title, end_reason, tip_title) -> str:
+        # Legacy compression summaries expose the continuation's title.
+        return (tip_title if end_reason == END_REASON_COMPRESSION else root_title) or ""
+
+
+@dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (``resolved_id``), the tip's title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
 
     id: SessionId
     resolved_id: SessionId

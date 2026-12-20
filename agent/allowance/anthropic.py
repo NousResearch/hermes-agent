@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from agent.allowance.errors import UsageCredentialUnavailable
 from hermes_cli.config_store import without_config_backups
 
 if TYPE_CHECKING:
@@ -52,6 +53,8 @@ def anthropic_usage_token(rows: list[PooledCredential] | None = None, *, refresh
 
     entries = anthropic_usage_rows() if rows is None else rows
     if any(model_cooldown_until(row, model) for row in entries for model in (row.model_cooldowns or {})):
+        if refresh:
+            raise UsageCredentialUnavailable(model_cooldown=True)
         return None
     available = eligible_pool_entries(entries)
     strategy = get_pool_strategy("anthropic")

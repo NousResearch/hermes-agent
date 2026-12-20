@@ -11,6 +11,7 @@ import httpx
 
 from agent.anthropic_credentials import _is_oauth_token
 from agent.allowance.anthropic import resolve_anthropic_usage_token as resolve_anthropic_token
+from agent.allowance.errors import UsageCredentialUnavailable
 from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
@@ -350,14 +351,6 @@ def _codex_backend_urls(base_url: str) -> tuple[str, str, str]:
 
 class NoCodexUsageCredential(RuntimeError):
     """No Codex credential anywhere: the usage fetcher's "nothing to report", not a failed fetch."""
-
-
-class UsageCredentialUnavailable(RuntimeError):
-    """Credentials are configured but none can be used now (quota cooldown, disabled): a failed fetch
-    whose cause is this fixed text, never "no credential"."""
-
-    def __init__(self) -> None:
-        super().__init__("every configured credential is cooling down or disabled")
 
 
 def _resolve_codex_usage_credentials(

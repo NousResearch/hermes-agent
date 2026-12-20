@@ -9,7 +9,7 @@ import sys
 from datetime import datetime, timezone, UTC
 from unittest.mock import patch
 
-from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
+from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow, fetch_account_usage
 from hermes_cli import main as hermes_main
 
 _SNAPSHOT = AccountUsageSnapshot(
@@ -118,4 +118,23 @@ def test_hermes_usage_names_an_exhausted_codex_pool_not_a_missing_credential(tmp
     assert code == 1 and out == ""
     assert "no credential is configured" not in err
     assert "every configured credential is cooling down or disabled" in err
+    assert not [r for r in caplog.records if r.levelno >= 30 and "Account usage fetch failed" in r.getMessage()]
+
+
+def test_hermes_usage_explains_anthropic_model_cooldown(tmp_path, capsys, caplog, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rows = [
+        {"source": "manual:hermes_pkce", "id": "first", "priority": 0, "auth_type": "oauth",
+         "access_token": "sk-ant-oat01-first"},
+        {"source": "manual:hermes_pkce", "id": "second", "priority": 1, "auth_type": "oauth",
+         "access_token": "sk-ant-oat01-second", "model_cooldowns": {"private-model": datetime.now(UTC).timestamp() + 600}},
+    ]
+    (tmp_path / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": rows}}), encoding="utf-8")
+
+    assert _run(["usage", "--provider", "anthropic", "--json"], fetch_account_usage) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err.count("\n") == 1
+    assert "model-specific cooldown" in err and "no credential is configured" not in err
+    assert "private-model" not in err and "sk-ant-" not in err
     assert not [r for r in caplog.records if r.levelno >= 30 and "Account usage fetch failed" in r.getMessage()]

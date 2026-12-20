@@ -258,8 +258,11 @@ def _empty_discovery_reason() -> str:
 
 
 def _x11_probe(*args: str) -> str:
+    # Xlib falls back to $HOME/.Xauthority when XAUTHORITY is unset.
+    env = {key: os.environ[key] for key in ("PATH", "DISPLAY", "XAUTHORITY", "HOME") if key in os.environ}
+    env["LC_ALL"] = "C"
     return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, check=True,
-                          text=True, encoding="utf-8", timeout=0.5, env={**os.environ, "LC_ALL": "C"}).stdout
+                          text=True, encoding="utf-8", timeout=0.5, env=env).stdout
 
 
 class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):

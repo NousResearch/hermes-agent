@@ -523,7 +523,8 @@ class MemoryStore:
         """``{"success": True, "matched_entry": <full entry>}`` for the entry *old_text* selects
         now, read under the lock, or the error the direct edit would return."""
         def _resolve(entries, limit):
-            idx = self._locate(entries, old_text.strip(), verb)
+            # Patch replay splices the literal span, including boundary whitespace.
+            idx = self._locate(entries, old_text if verb == "patch" else old_text.strip(), verb)
             return idx if isinstance(idx, dict) else {"success": True, "matched_entry": entries[idx]}
         return self._mutate(target, _resolve, skip_drift=True)
 

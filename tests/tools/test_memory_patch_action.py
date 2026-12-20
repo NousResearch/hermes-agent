@@ -23,6 +23,27 @@ def packed_store(tmp_path, monkeypatch):
     return s
 
 
+@pytest.mark.parametrize("sibling", ["Atlas", "AtlasX reviews Monday"])
+def test_staged_patch_pins_the_literal_span(packed_store, sibling):
+    from approval import write_approval
+    from tools import skill_provenance
+    from tools.memory_tool import apply_memory_pending
+
+    original = "Atlas reviews Monday"
+    packed_store.add("memory", original)
+    packed_store.add("memory", sibling)
+    token = skill_provenance.set_current_write_origin(skill_provenance.BACKGROUND_REVIEW)
+    try:
+        staged = json.loads(memory_tool(action="patch", old_text="Atlas ", content="Orion ", store=packed_store))
+    finally:
+        skill_provenance.reset_current_write_origin(token)
+    assert staged.get("staged"), staged
+    pending = write_approval.get_pending(write_approval.MEMORY, staged["pending_id"])
+    assert pending["payload"]["matched_entry"] == original
+    assert apply_memory_pending(pending["payload"], packed_store)["success"]
+    assert packed_store._entries_for("memory") == [PACKED, "Orion reviews Monday", sibling]
+
+
 class TestPatchSingleOp:
     def test_single_patch_previous_entry_is_reported(self):
         assert _changed_entries({

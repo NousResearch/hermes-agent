@@ -914,6 +914,9 @@ class GatewayAgent:
                 if notice:
                     return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
+                if not history and getattr(self, "_observe_computer", False) and not params.get("finite"):
+                    params["observe_computer"] = True
+                    self._observe_computer = False
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
                 self._state().mark_own(params["submission_id"])
@@ -1170,7 +1173,8 @@ class GatewayAgent:
             self._refresh_stats()
         if self.tool_progress_callback is not None:
             from agent.display import build_tool_preview
-            self.tool_progress_callback("tool.started", name, build_tool_preview(name, args), args)
+            self.tool_progress_callback("tool.started", name, build_tool_preview(name, args), args,
+                                        tool_call_id=call_id or None)
         # No tool_start_callback: main's snapshots the local FS for inline diffs; the gateway
         # snapshots before its tool writes and ships ``tool.complete.inline_diff`` instead.
 
@@ -1185,7 +1189,8 @@ class GatewayAgent:
             duration = (time.monotonic() - started) if started is not None else 0.0
         if self.tool_progress_callback is not None:
             self.tool_progress_callback("tool.completed", name, None, None, duration=duration,
-                                        is_error=bool(payload.get("is_error")), result=result)
+                                        is_error=bool(payload.get("is_error")), result=result,
+                                        tool_call_id=call_id or None)
         self._usage_stale = True
         from hermes_cli.gateway_tools import mark_dirty
         mark_dirty()  # a terminal/process call may have started or stopped a background process
@@ -1270,6 +1275,7 @@ class GatewayAgent:
         (self._print_fn or print)(text)
 
     def _on_approval(self, payload, stream_callback, starts):
+        from approval.prompt import callback_accepts
         from tools.terminal_tool import _get_approval_callback
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
@@ -1278,7 +1284,9 @@ class GatewayAgent:
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
-                                  smart_denied=False)
+                                  smart_denied=False,
+                                  **({"why": payload["why"]}
+                                     if payload.get("why") and callback_accepts(callback, "why") else {}))
             except TypeError:
                 choice = callback(payload.get("command") or "", payload.get("description") or "")
         if choice not in choices:

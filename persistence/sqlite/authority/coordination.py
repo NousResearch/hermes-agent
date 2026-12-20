@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Literal, Optional
 
 from persistence import (
@@ -21,9 +21,10 @@ from persistence import (
 )
 from persistence.core.errors import HandoffUnsettled
 from persistence.sqlite._state.write import write_site, writer_mutex_until
+from persistence.authority import coordination as coordination_spec
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_FAILURE_WINDOW_SECONDS,
-    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_MAX_DURABLE_PENDING, DELEGATION_MAX_RETAINED_TERMINAL,
+    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_MAX_RETAINED_TERMINAL,
     DELEGATION_ORPHAN_STALE_SECONDS, DELEGATION_REPLAY_MAX_AGE_SECONDS, DELEGATION_RETENTION_SECONDS,
     TURN_LEASE_SWEEP_GRACE_SECONDS, DelegationRecord, DelegationRecovery, DeliveryState, FinishedDelegationRow,
     HandoffState, HandoffStatus, InflightDelegation, OrphanCompletion, OwnerStamp, PendingCompletion, PendingHandoff,
@@ -36,9 +37,10 @@ from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
+from ..gateway._hosted_rooms_common import table_exists
 from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, recover_subagents
 
-__all__ = ["SQLiteCoordinationRepository"]
+__all__ = ["SQLiteCoordinationRepository", "reserve_report_slot"]
 
 # The log records keep main's logger names: the store's and the delegation tool's.
 logger = logging.getLogger("hermes_state")
@@ -87,6 +89,21 @@ def _claim_lease_row(conn, table: str, key_col: str, key: str, holder: str, now:
         (key, holder, now, expires_at))
     owner = conn.execute(f"SELECT holder FROM {table} WHERE {key_col} = ?", (key,)).fetchone()
     return owner is not None and owner["holder"] == holder, reclaimed_holder
+
+
+def reserve_report_slot(conn, delegation_ids: Collection[str]) -> None:
+    """Refuse ``delegation_capacity`` unless the outstanding report promises (``pending`` rows: running reservations
+    and finished, undelivered completions, claimed or not) other than ``delegation_ids``' own leave a slot for each
+    of them under ``DELEGATION_MAX_DURABLE_PENDING``; runs on the dispatch's own write so two dispatches cannot share
+    the last slot, and a split call reserves all its units or none."""
+    ids = list(delegation_ids)
+    outstanding = conn.execute("SELECT COUNT(*) FROM async_delegations WHERE delivery_state='pending' "
+                               f"AND delegation_id NOT IN ({','.join('?' * len(ids))})", ids).fetchone()[0]
+    # Looked up on the spec module, not imported by name: the reference backends read the same attribute, so a
+    # test shrinks the cap for every backend in one place.
+    if outstanding + len(ids) > coordination_spec.DELEGATION_MAX_DURABLE_PENDING:
+        raise AuthorityRefusal("delegation_capacity", field="outstanding_reports",
+                               detail=f"{outstanding} child reports are still owed")
 
 
 def _completion_payload(conn, delegation_id, event, result, delivery, cancelled_error=None):
@@ -373,6 +390,15 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             logger.warning("list_active_turn_lease_ids failed; returning empty set", exc_info=True)
             return ()
 
+    def list_unexpired_turn_lease_holders(self, *, now: float) -> Optional[tuple[str, ...]]:
+        def _read(conn):
+            if not table_exists(conn, "session_turn_leases"):
+                return None
+            return conn.execute("SELECT holder FROM session_turn_leases WHERE expires_at > ?", (now,)).fetchall()
+        with translated():
+            rows = self._ledger_probe_read(_read)
+        return None if rows is None else tuple(holder for (holder,) in rows)
+
     # ── hygiene streak ──────────────────────────────────────────────────────
 
     def increment_hygiene_failure_streak(self, *, session_key: str) -> int:
@@ -503,6 +529,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 for did, payload in ((delegation_id, task), *siblings)]
 
         def _do(conn):
+            reserve_report_slot(conn, [row[0] for row in rows])
             inserted = conn.executemany("""INSERT INTO async_delegations
                    (delegation_id, origin_session, origin_ui_session_id,
                     parent_session_id, state, dispatched_at, updated_at,
@@ -516,32 +543,23 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             self._ledger_write(_do)
 
     def prune_delegation_ledger(self) -> None:
-        """Bound terminal history, preferring delivered records for deletion. A unit a claimed child, or a resumable
-        or expired child owed a report, routes through is kept out of the retention and the terminal cap
-        (``KEEP_PROTECTED_ROUTES_SQL``), not the pending cap."""
+        """Bound settled history (delivered or dropped), preferring delivered records for deletion. A pending row is
+        an outstanding report promise, bounded at dispatch, never here. A unit a claimed child, or a resumable or
+        expired child owed a report, routes through is kept out of the retention and the cap
+        (``KEEP_PROTECTED_ROUTES_SQL``)."""
         cutoff = time.time() - DELEGATION_RETENTION_SECONDS
         keep = KEEP_PROTECTED_ROUTES_SQL
+        settled = "state!='running' AND delivery_state!='pending'" + keep
         def _do(conn):
             conn.execute(
                 "DELETE FROM async_delegations WHERE delivery_state='delivered' AND updated_at < ?" + keep, (cutoff,))
-            terminal_count = conn.execute(
-                "SELECT COUNT(*) FROM async_delegations WHERE state!='running'" + keep
-            ).fetchone()[0]
-            if terminal_count > DELEGATION_MAX_RETAINED_TERMINAL:
+            settled_count = conn.execute("SELECT COUNT(*) FROM async_delegations WHERE " + settled).fetchone()[0]
+            if settled_count > DELEGATION_MAX_RETAINED_TERMINAL:
                 conn.execute(f"""DELETE FROM async_delegations WHERE delegation_id IN (
-                         SELECT delegation_id FROM async_delegations
-                         WHERE state!='running'{keep}
+                         SELECT delegation_id FROM async_delegations WHERE {settled}
                          ORDER BY CASE delivery_state WHEN 'delivered' THEN 0 ELSE 1 END,
                                   updated_at ASC LIMIT ?
-                       )""", (terminal_count - DELEGATION_MAX_RETAINED_TERMINAL,))
-            pending_count = conn.execute("""SELECT COUNT(*) FROM async_delegations
-                   WHERE state!='running' AND delivery_state='pending'""").fetchone()[0]
-            if pending_count > DELEGATION_MAX_DURABLE_PENDING:
-                conn.execute("""DELETE FROM async_delegations WHERE delegation_id IN (
-                         SELECT delegation_id FROM async_delegations
-                         WHERE state!='running' AND delivery_state='pending'
-                         ORDER BY updated_at ASC LIMIT ?
-                       )""", (pending_count - DELEGATION_MAX_DURABLE_PENDING,))
+                       )""", (settled_count - DELEGATION_MAX_RETAINED_TERMINAL,))
         with translated():
             self._ledger_write(_do)
 
@@ -799,6 +817,16 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             result=json.loads(result_json) if result_json else None, state=last_state, updated_at=updated_at)
             for (delegation_id, session_key, origin_ui, parent_id, dispatched_at, pid, started, task_json, origin_sid,
                  result_json, last_state, updated_at) in rows)
+
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        def _read(conn):
+            if not table_exists(conn, "async_delegations"):
+                return None
+            return conn.execute("""SELECT owner_pid, owner_started_at FROM async_delegations
+                   WHERE state IN ('running', 'stalling', 'finalizing')""").fetchall()
+        with translated():
+            rows = self._ledger_probe_read(_read)
+        return None if rows is None else tuple(RecordedOwner(pid=pid, started_at=started) for pid, started in rows)
 
     def has_replayable_completions(self) -> bool:
         def _read(conn):

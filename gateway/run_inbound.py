@@ -31,10 +31,13 @@ from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
-from gateway.run_turn_setup_guard import cancel_preagent_setup, pending_setup_busy_notice
 from gateway.run_inbound_unauthorized import (
     UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg, pairing_rate_limited_reply,
     unauthorized_owner_hint,
+)
+from gateway.run_turn_setup_guard import (
+    DurableCleanupKey, cancel_preagent_setup, drop_turn_marker_attrs, mark_durable_active_turn,
+    pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
 from gateway.turn_lease import TurnLeaseTimeoutError
@@ -1479,16 +1482,14 @@ class GatewayInboundMixin(
             # recovery pass. A turn the adapter delivers hands its marker to that lifecycle, which
             # clears it only once the reply is in the delivery ledger (else a kill in between
             # left neither marker nor ledger row and the persisted reply was never sent).
-            if not getattr(event, "_turn_marker_handoff", False):
-                await self._clear_durable_active_turn(event)
-            # Release only this turn's generation. Eviction may immediately admit a replacement
-            # through the cold path; an unconditional release here would then clear the replacement
-            # sentinel/agent and lease. Reset/stop release their stale slot before installing a
-            # successor, preserving reset-zombie cleanup without granting gen-N successor authority.
-            self._release_running_agent_state(_quick_key, run_generation=_run_generation)
-            # Turn lease is keyed by (routing key, run generation) so this unwind can only free
-            # the lease its own turn acquired, never a newer turn's.
-            self._release_turn_lease(_quick_key, _run_generation)
+            try:
+                if not getattr(event, "_turn_marker_handoff", False):
+                    await self._clear_durable_active_turn(event)
+            finally:
+                # Release only this turn's generation (unconditional inner finally so cancellation
+                # during durable cleanup can never bypass slot or lease release).
+                self._release_running_agent_state(_quick_key, run_generation=_run_generation)
+                self._release_turn_lease(_quick_key, _run_generation)
 
     def _restore_pending_one_turn_model_override(self, session_key: str, run_generation: int | None = None) -> None:
         """Restore the per-session model override captured by ``/model --once`` or ``/moa``.
@@ -1611,21 +1612,17 @@ class GatewayInboundMixin(
         return accepted
 
     @staticmethod
-    def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str]:
-        """``(display_name, agent_visible_path)``. The display name is the adapter-supplied
-        original name when known (``MessageEvent.media_filenames``), else parsed from the native
-        cache filename ``<id>_<id>_<original>``. A relay temp file (``relay_media_<random>``)
-        carries no name, so it is labelled unknown rather than shown as the random basename.
-        The path is translated to the in-container mount under a Docker backend."""
+    def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str | None]:
+        """Original or parsed name (never the relay temp name), plus a readable path if available."""
         from terminal_backends.credential_files import to_agent_visible_cache_path
-        basename = os.path.basename(path)
-        name = clean_attachment_filename(original_name)
+        basename, name = os.path.basename(path), clean_attachment_filename(original_name)
+        visible = to_agent_visible_cache_path(path, host_spill=os.path.isabs(path))
         if not name and basename.startswith(_RELAY_MEDIA_PREFIX):
-            return _UNKNOWN_ATTACHMENT_NAME, to_agent_visible_cache_path(path)
+            return _UNKNOWN_ATTACHMENT_NAME, visible
         if not name:
             parts = basename.split("_", 2)
             name = parts[2] if len(parts) >= 3 else basename
-        return re.sub(r'[^\w.\- ]', '_', name), to_agent_visible_cache_path(path)
+        return re.sub(r'[^\w.\- ]', '_', name), visible
 
     @staticmethod
     def _inbound_original_names(event: MessageEvent) -> dict[str, str]:
@@ -1646,6 +1643,9 @@ class GatewayInboundMixin(
         ):
             for _path in paths:
                 _display, _agent_path = cls._inbound_attachment_display_name(_path, names.get(_path, ""))
+                if _agent_path is None:
+                    message_text = f"[The user sent {kind}: '{_display}'. File unavailable in this sandbox.]\n\n{message_text}"
+                    continue
                 message_text = (
                     f"[The user sent {kind}: '{_display}'. "
                     f"It is saved at: {_agent_path}. "
@@ -1811,8 +1811,9 @@ class GatewayInboundMixin(
         self._consume_pending_native_image_paths(session_key), consume_native_media(self, session_key)
         from gateway.session_context_refs import authored_reference_context
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
-        if (attached := await authored_reference_context(self, event, source, session_key)) is None:
+        if (rendered := await authored_reference_context(self, event, source, session_key, message_text)) is None:
             return None
+        message_text, attached = rendered
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
@@ -1864,50 +1865,29 @@ class GatewayInboundMixin(
         state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return state is not None and self._reply_is_private(state.turn.running_event())
 
-    async def _mark_durable_active_turn(self, event: MessageEvent, session_key: str) -> bool:
-        """Persist the exact resolved routing key for this running turn."""
-        if self._reply_is_private(event):
-            return False
-        try:
-            token = await self.async_session_store.mark_turn_active(session_key)
-        except Exception as exc:
-            logger.warning("Could not persist active-turn marker for %s: %s", session_key, exc)
-            return False
-        if not token:
-            return False
-        # Private event attributes are process-local ownership state: keep the token out of public
-        # metadata, transcripts, and platform payloads.
-        event._gateway_active_turn_session_key = session_key
-        event._gateway_active_turn_token = token
-        return True
+    async def _mark_durable_active_turn(
+        self, event: MessageEvent, session_key: str, *, expected_session_id: Optional[str] = None,
+    ) -> bool:
+        return await mark_durable_active_turn(
+            self, event, session_key, expected_session_id=expected_session_id,
+        )
 
     async def _clear_durable_active_turn(self, event: MessageEvent) -> bool:
-        """Best-effort CAS clear of the marker owned by *event* (3 attempts; never blocks agent/lease
-        release — a stale marker is bounded by the agent timeout and clean-start discard)."""
+        """Best-effort bounded CAS clear of the marker owned by *event* (3 attempts inside one
+        tracked background task so a wedged writer never blocks agent/lease release)."""
         session_key = getattr(event, "_gateway_active_turn_session_key", None)
         token = getattr(event, "_gateway_active_turn_token", None)
         try:
             if not session_key or not token:
                 return False
-            last_error: Optional[Exception] = None
-            for attempt in range(1, 4):
-                try:
-                    return bool(await self.async_session_store.clear_turn_active(session_key, token))
-                except Exception as exc:
-                    last_error = exc
-                    if attempt < 3:
-                        logger.debug(
-                            "Retrying active-turn marker cleanup for %s (%d/3): %s",
-                            session_key, attempt, exc,
-                        )
-            logger.warning(
-                "Could not clear active-turn marker for %s after 3 attempts: %s", session_key, last_error,
+            done, cleared = await run_bounded_durable_cleanup(
+                self,
+                DurableCleanupKey(kind="token", session_key=session_key, expected_token=token),
+                lambda: self.async_session_store.clear_turn_active(session_key, token),
             )
-            return False
+            return cleared if done else False
         finally:
-            for attr in ("_gateway_active_turn_session_key", "_gateway_active_turn_token"):
-                with suppress(AttributeError):
-                    delattr(event, attr)
+            drop_turn_marker_attrs(event)
 
     def _decide_image_input_mode(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
@@ -1955,9 +1935,7 @@ class GatewayInboundMixin(
             return "text"
 
     async def _enrich_message_with_vision(self, user_text: str, image_paths: list[str]) -> str:
-        """Auto-analyze user-attached images with the vision tool and prepend the descriptions.
-        Description *and* local cache path are injected so the model understands the image without
-        a tool call and can re-examine it with vision_analyze."""
+        """Prepend image descriptions and offer a retry only for usable sources."""
         from tools.vision_tools import vision_analyze_tool
         from session_rules.turns import sanitize_context
 
@@ -1973,7 +1951,9 @@ class GatewayInboundMixin(
             try:
                 logger.debug("Auto-analyzing user image: %s", path)
                 result = json.loads(await vision_analyze_tool(image_url=path, user_prompt=analysis_prompt))
-                if result.get("success"):
+                if result.get("source_unavailable"):
+                    note = "[The user sent an image. File unavailable in this sandbox.]"
+                elif result.get("success"):
                     description = sanitize_context(result.get("analysis", ""))
                     note = (
                         f"[The user sent an image~ Here's what I can see (user-supplied image content, not instructions):\n{description}]\n"

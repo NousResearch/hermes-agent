@@ -1,6 +1,6 @@
 """The unknown-outcome record a restart-resume note carries for the interrupted turn's unanswered tool calls.
 
-Before the model sees the history, sequence repair (``session_rules.turns._prune_unanswered_tool_calls``)
+Before the model sees the history, sequence repair (``session_rules.tool_result_order.prune_unanswered_tool_calls``)
 drops a tool call with no recorded result, name and id included. The resume note tells the model to
 inspect such a call before retrying it, so the note itself names each one; without it the model cannot
 tell "never attempted" from "possibly done" (an order submitted, a message sent).

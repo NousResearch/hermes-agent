@@ -19,7 +19,10 @@ import {
   $narrowViewport,
   $paneVisible,
   activateTreePane,
-  closeTabPane
+  closeTabPane,
+  displayedPaneInGroup,
+  moveTreePanes,
+  noteActiveTreeGroup
 } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -31,6 +34,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { PaneStripGlyph } from '@/components/ui/pane-tab'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import {
@@ -42,6 +46,7 @@ import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
@@ -50,16 +55,19 @@ import { $pageHasNavToggle } from './page-header'
 import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
+  PortalPanelMoreContextMenu,
   PortalPanelMoreMenu,
   PortalPanelNewTabButton,
-  PortalTabOverflowChip
+  PortalTabOverflowChip,
+  usePortalPanelMoreItems
 } from './portal-tab-overflow'
 import {
   $portalConversationZones,
   classifyPortalZone,
   isConversationPane,
   isPageTabPane,
-  type PortalConversationZones
+  type PortalConversationZones,
+  visibleConversationGroups
 } from './portal-zone-stripless'
 
 export function usePortalConversation(paneId: string) {
@@ -89,6 +97,39 @@ function shouldShowCompactWorkspacePageNav(opts: {
   )
 }
 
+/** Close the split, not its conversations. Resolve both groups at click time: a stale
+ *  button must never close the last chat or move a tab out of a newly focused page. */
+function closeConversationPane(groupId: string) {
+  const groups = visibleConversationGroups($layoutTree.get())
+  const source = groups.find(group => group.id === groupId)
+  const target =
+    groups.find(group => group.id !== groupId && group.panes.includes('workspace')) ??
+    groups.find(group => group.id !== groupId)
+
+  if (!source || !target) {
+    return
+  }
+
+  const active = displayedPaneInGroup(target)
+  const before = source.panes.includes('workspace') ? target.panes[0] : null
+
+  moveTreePanes(source.panes, { before, groupId: target.id, pos: 'center' }, active)
+  noteActiveTreeGroup(target.id)
+  rememberSessionTileStack(active)
+}
+
+function CloseConversationPane({ groupId }: { groupId: string }) {
+  const { t } = useI18n()
+
+  return (
+    <PaneStripGlyph
+      icon={<Codicon name="close" size="0.875rem" />}
+      label={t.zones.closePane}
+      onSelect={() => closeConversationPane(groupId)}
+    />
+  )
+}
+
 /** Conversation-zone chrome for one panel of the (possibly split) chat canvas.
  *
  *  A split puts several conversations on the same canvas: each needs its own tab chrome —
@@ -109,6 +150,14 @@ function conversationZoneChrome(opts: {
   const isSplit = zones.count > 1
   const isLeading = !isSplit || zones.leadingId === node.id
   const isTrailing = !isSplit || zones.trailingId === node.id
+  // Outside the scroller: a single tab, overflow and the compact picker all keep the same exit.
+  const conversationHeader = (
+    <>
+      {isSplit && <CloseConversationPane groupId={node.id} />}
+      {isTrailing &&
+        (isAdvanced ? <PortalConversationHeader paneId={active} /> : <PortalSimpleStackedTools paneId={active} />)}
+    </>
+  )
 
   if (!isAdvanced) {
     // One chat keeps the lone floating toggle: no top bar, no tabs — but only the workspace
@@ -121,7 +170,7 @@ function conversationZoneChrome(opts: {
     if (shown.length > 1 || isSplit || active !== 'workspace') {
       return {
         conversationBar: true,
-        conversationHeader: isTrailing ? <PortalSimpleStackedTools paneId={active} /> : null,
+        conversationHeader,
         headerLeading: compact && isLeading ? <PortalCompactNavToggle paneId={active} /> : null,
         hideNewTab: true,
         stripless: true,
@@ -149,7 +198,7 @@ function conversationZoneChrome(opts: {
 
   return {
     conversationBar: true,
-    conversationHeader: isTrailing ? <PortalConversationHeader paneId={active} /> : null,
+    conversationHeader,
     headerLeading: compact && isLeading ? <PortalCompactNavToggle paneId={active} /> : null,
     stripless: true,
     stripTrailing:
@@ -173,6 +222,9 @@ function conversationZoneChrome(opts: {
  *    +N overflow, side-panel toggle, and View menu.
  *  - Engineer (Advanced) mode side panel: tab row with pinned Overview leftmost + `+` ("Open in this panel"). */
 export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
+  // The side panel's ⋮ rows, shared by the dropdown, the tools-cluster right-click,
+  // and the header's empty areas (gapMenu) — one items function for all of them.
+  const panelMenuItems = usePortalPanelMoreItems(options.shown)
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
   const compact = useStore($widthClass) === 'compact'
@@ -234,6 +286,10 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
           <PortalPanelNewTabButton floating />
         </div>
       ),
+      // Right-click on the header's empty areas (gap, padding, spacer) opens the
+      // ⋮ rows at the cursor — the same items the strip's zone menu serves for a
+      // gap press and the tools cluster serves from its own trigger.
+      gapMenu: panelMenuItems,
       hideNewTab: true,
       pinFirstPaneId: OVERVIEW_PANE_ID,
       stripless: true,
@@ -241,10 +297,13 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
           {advanced ? (
-            <>
-              <PortalPanelAddToolMenu groupId={node.id} shownPanes={options.shown} />
-              <PortalPanelMoreMenu shownPanes={options.shown} />
-            </>
+            /* Right-click the `+` / ⋮ cluster: the ⋮ menu's exact rows at the cursor. */
+            <PortalPanelMoreContextMenu shownPanes={options.shown}>
+              <div className="flex items-center [-webkit-app-region:no-drag]" data-slot="portal-panel-tools">
+                <PortalPanelAddToolMenu groupId={node.id} shownPanes={options.shown} />
+                <PortalPanelMoreMenu shownPanes={options.shown} />
+              </div>
+            </PortalPanelMoreContextMenu>
           ) : (
             <PortalPanelNewTabButton />
           )}
@@ -628,7 +687,7 @@ function PortalViewMenu() {
         <DropdownMenuLabel className="normal-case tracking-normal">{t.keybinds.categories.view}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => right.toggle()}>
           <Codicon name="layout-sidebar-right" />
-          <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
+          <span className="flex-1 [&:lang(en)]:capitalize">{t.rightSidebar.aria}</span>
           {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => toggleTerminalPane()}>

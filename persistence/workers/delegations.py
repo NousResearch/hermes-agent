@@ -37,11 +37,12 @@ __all__ = [
 
 
 SHARED_DISPATCH_KEYS = frozenset({"goals", "context"})
+_OPTIONAL_DISPATCH_KEYS = frozenset({"siblings", "refusal_receipt"})
 
 
 @dataclass(frozen=True, slots=True)
 class WorkerDelegationDispatch:
-    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats, plus optional siblings sharing that route and timestamp. Split units use nonempty, disjoint indexes into the first task's ``goals``. Siblings inherit ``goals`` and ``context``; the extra copies together must fit one receipt payload. A call names at most ``DELEGATION_MAX_DURABLE_PENDING`` units."""
+    """A ``delegation.dispatch`` payload: the delegation's id, task document, dispatch time and the four route keys a completion repeats, plus optional siblings sharing that route and timestamp. Split units use nonempty, disjoint indexes into the first task's ``goals``. Siblings inherit ``goals`` and ``context``; the extra copies together must fit one receipt payload. A call names at most ``DELEGATION_MAX_DURABLE_PENDING`` units. ``refusal_receipt`` (``True`` only) asks the owner to return an occupied-ID ``admission_conflict`` as this sequence's recorded receipt instead of raising it, when the worker's probe passed."""
 
     delegation_id: str
     task: Mapping[str, JsonValue]
@@ -51,6 +52,7 @@ class WorkerDelegationDispatch:
     origin_ui_session_id: str
     origin_session_id: str
     siblings: list[Mapping[str, JsonValue]] | None = None
+    refusal_receipt: Literal[True] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,15 +88,18 @@ class WorkerDelegationPayload:
 
 
 def delegation_payload(value: Any) -> Any:
-    """The operation payload a verb argument stands for: a :class:`WorkerDelegationPayload`'s payload as sent, a record's fields key for key (absent dispatch siblings and a completion's ``pending`` delivery left out, as the worker sends it), a bare ``delegation_id`` as ``{"delegation_id": value}``."""
+    """The operation payload a verb argument stands for: a :class:`WorkerDelegationPayload`'s payload as sent, a record's fields key for key (absent optional dispatch fields and a completion's ``pending`` delivery left out, as the worker sends it), a bare ``delegation_id`` as ``{"delegation_id": value}``."""
     if isinstance(value, WorkerDelegationPayload):
         return value.payload
     if isinstance(value, WorkerDelegationCompletion) and value.delivery == "pending":
         return {"event": value.event, "result": value.result}
-    if isinstance(value, WorkerDelegationDispatch) and value.siblings is None:
-        return {field.name: getattr(value, field.name) for field in fields(value) if field.name != "siblings"}
     if is_dataclass(value):
-        return {field.name: getattr(value, field.name) for field in fields(value)}
+        payload = {field.name: getattr(value, field.name) for field in fields(value)}
+        if isinstance(value, WorkerDelegationDispatch):
+            for key in _OPTIONAL_DISPATCH_KEYS:
+                if payload[key] is None:
+                    del payload[key]
+        return payload
     return {"delegation_id": value}
 
 
@@ -117,7 +122,9 @@ def _validate_split(units: dict[str, dict[str, Any]], shared: dict[str, Any]) ->
 
 def dispatch_units(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     required = {"delegation_id", "task", "dispatched_at", *DELEGATION_ROUTE_KEYS}
-    if not isinstance(payload, dict) or set(payload) - {"siblings"} != required:
+    if not isinstance(payload, dict) or set(payload) - _OPTIONAL_DISPATCH_KEYS != required:
+        raise AuthorityRefusal("invalid_params")
+    if payload.get("refusal_receipt", True) is not True:
         raise AuthorityRefusal("invalid_params")
     siblings = payload.get("siblings", [])
     if not isinstance(siblings, list) or len(siblings) >= DELEGATION_MAX_DURABLE_PENDING:
@@ -161,8 +168,8 @@ class WorkerDelegationView:
 class WorkerDelegationLedger(Protocol):
     """The worker delegation operations; the receipted ones run on the worker's session ``session_id``."""
 
-    def dispatch_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, dispatch: WorkerDelegationDispatch | WorkerDelegationPayload, worker_pid: int, worker_birth: float, owner_started_at: int | None, probe_refused: Literal['permission_denied', 'worker_not_live'] | None = None) -> None:
-        """``delegation.dispatch``. The seven required keys and optional ``siblings`` (a list of id/task pairs) admit the entire call atomically. Every id must be distinct and every task restricted to ``DELEGATION_TASK_KEYS``; ``dispatched_at`` must be finite and non-negative; a session that is missing or whose source is not in ``DELEGATION_ORIGIN_SOURCES`` is ``unsupported_producer``; route keys other than the session's own are ``permission_denied``; an existing id is checked for ownership then refused ``admission_conflict``; then ``probe_refused`` (the caller's probe of process ``worker_pid`` against ``worker_birth``, run before the call) is raised; then all rows are inserted ``running`` with ``owner_pid`` ``worker_pid`` and ``owner_started_at``. An exact replay returns the stored receipt and ignores both probe values."""
+    def dispatch_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, dispatch: WorkerDelegationDispatch | WorkerDelegationPayload, worker_pid: int, worker_birth: float, owner_started_at: int | None, probe_refused: Literal['permission_denied', 'worker_not_live'] | None = None) -> Literal['admission_conflict', 'delegation_capacity'] | None:
+        """``delegation.dispatch``. The seven required keys, optional ``siblings`` (a list of id/task pairs) and optional ``refusal_receipt`` (``True`` only; any other value is ``invalid_params``) admit the entire call atomically. Every id must be distinct and every task restricted to ``DELEGATION_TASK_KEYS``; ``dispatched_at`` must be finite and non-negative; a session that is missing or whose source is not in ``DELEGATION_ORIGIN_SOURCES`` is ``unsupported_producer``; route keys other than the session's own are ``permission_denied``; a worker whose probe passed (``probe_refused`` is None) sending ``refusal_receipt=True`` gets ``admission_conflict`` returned, not raised, for any occupied id without reading its owner, and that refusal is the sequence's stored receipt (``{'refused': 'admission_conflict'}``), so a replay answers it again; otherwise an existing id is checked for ownership then refused ``admission_conflict``; then ``probe_refused`` (the caller's probe of process ``worker_pid`` against ``worker_birth``, run before the call) is raised; then the call's report slots are reserved as :meth:`persistence.authority.coordination.CoordinationRepository.record_delegation_dispatch` reserves them, over the same table; then all rows are inserted ``running`` with ``owner_pid`` ``worker_pid`` and ``owner_started_at`` and None is returned. A full report budget is a committed receipt, not an error (as a ``child.reserve`` refusal is): nothing is inserted, the sequence is spent and ``delegation_capacity`` is returned. An exact replay returns the stored receipt and ignores both probe values."""
         ...
 
     def complete_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, completion: WorkerDelegationCompletion | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> None:

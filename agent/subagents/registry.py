@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from agent.subagents.live_log import show_transcript_paths
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -148,13 +149,18 @@ def interrupt_subagent(subagent_id: str) -> bool:
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id)
     agent = record.get("agent") if record else None
+    return interrupt_child(agent, subagent_id)
+
+
+def interrupt_child(agent: Any, subagent_id: str, *, source: str = "TUI") -> bool:
+    """Stop the authorized child object even if its public id is reassigned."""
     if agent is None:
         return False
     agent._delegate_stop_requested = True  # read where a run that never started settles its record
     try:
-        return bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
-    except Exception as exc:
-        logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc)
+        return bool(request_hard_interrupt(agent, f"Interrupted via {source} ({subagent_id})"))
+    except Exception:
+        logger.debug("interrupt_child(%s) failed", subagent_id, exc_info=True)
         return False
 
 def _subagent_transport_matches(record, transport) -> bool:
@@ -284,6 +290,7 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
 def _list_payload(parent_agent: Any) -> dict[str, Any]:
     with _active_subagents_lock:
         records = list(_active_subagents.values())
+    show_paths = show_transcript_paths()
     entries = []
     for r in records:
         if not _owns_subagent_record(r, parent_agent):
@@ -297,7 +304,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
-            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
+            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None) if show_paths else None,
         })
     from agent.subagents.auto_resume import waiting_entries
     live = {e["subagent_id"] for e in entries}
@@ -331,8 +338,12 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                                "note": "It will not resume automatically; its worktree is no longer kept."})
         if dismissed == "recorded":  # this conversation's own continue holds it and has not started it yet
             return json.dumps({"action": "stop", "subagent_id": sid, "status": "stop_recorded",
-                               "note": "Your continue of it is starting: if that continue is refused it ends "
-                                       "stopped and never resumes automatically; if it starts, stop it again."})
+                               "note": "Your continue of it had not started: it will not run and "
+                                       "never resumes automatically. That continue reports that it did not run."})
+        with _active_subagents_lock:  # it attached while its row was read: stop the running child itself
+            record = _active_subagents.get(sid)
+        if record is None and dismissed == "unavailable":
+            return tool_error("Could not confirm Stop in the session store. The child may still run.")
     if record is None or not _owns_subagent_record(record, parent_agent):
         return tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "
@@ -345,7 +356,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     if outcome is None:
         return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
     status, note, failure = outcome
-    ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
+    ok = interrupt_child(record.get("agent"), sid) if action == "stop" else steer_subagent(sid, message.strip())
     if ok:
         return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
     return tool_error(failure.format(sid=sid))

@@ -13,6 +13,8 @@ from persistence.workers.delegations import SHARED_DISPATCH_KEYS, dispatch_units
 
 _store = None
 _lock = threading.Lock()
+# The ``field`` the owner's own raise of a receipted dispatch refusal names, so both paths report the same check.
+_RECEIPT_REFUSAL_FIELDS = {'delegation_capacity': 'outstanding_reports'}
 
 
 def bind_worker_delegation_store(store):
@@ -67,7 +69,10 @@ class WorkerDelegationLedger:
                         raise AuthorityRefusal('invalid_params')
                     sibling['task'].pop(key, None)
             dispatch_units(payload)
-        return call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)['value']
+        receipt = call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)
+        if 'refused' in receipt:
+            # The owner committed the refusal as this sequence's receipt; the store stays healthy.
+            raise AuthorityRefusal(receipt['refused'], field=_RECEIPT_REFUSAL_FIELDS.get(receipt['refused']))
 
     def complete(self, event, result, delivery='pending'):
         return self.store._apply('delegation.complete', {'event': event, 'result': result}

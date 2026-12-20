@@ -59,7 +59,7 @@ After difficult/iterative tasks, offer to save as a skill. If a skill you loaded
   autonomous-ai-agents:
     - claude-code: Delegate coding to Claude Code CLI (features, PRs).
     - codex: Delegate coding to OpenAI Codex CLI (features, PRs).
-    - computer-use: Drive the desktop background-first; escalate on signal.
+    - computer-use: Drive desktop apps using screenshots and UI controls.
     - hermes-agent: Use, configure, theme, extend, and orchestrate Hermes Agent.
   creative:
     - architecture-diagram: Dark-themed SVG architecture/cloud/infra diagrams as HTML.

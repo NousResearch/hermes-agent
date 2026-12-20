@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from persistence.authority import coordination as coordination_spec
 from persistence.authority.coordination import DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ROUTE_KEYS, DelegationState, DeliveryState
 from persistence.conversation.sessions import NewSession
 from persistence.workers.delegations import WorkerDelegationChild, WorkerDelegationClaim, WorkerDelegationCompletion, WorkerDelegationDispatch, WorkerDelegationView
@@ -129,6 +130,21 @@ def test_exact_duplicates_replay_and_a_changed_record_conflicts(backend, scope_a
     assert worker.read(sequence=4).state == "completed"
 
 
+def test_refused_split_replays_after_the_occupied_id_is_freed(backend, scope_a):
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    worker.dispatch()
+    split = split_record({"delegation_id": DELEGATION, "task": {"task_indexes": [1]}}, first="new", refusal_receipt=True)
+    with refused("admission_conflict"):
+        worker.dispatch(split, probe="worker_not_live")
+    assert worker.dispatch(split, sequence=2) == "admission_conflict"
+    assert worker.row("new") is None
+    worker.call("withdraw_delegation", delegation_id=DELEGATION)
+    assert worker.dispatch(split, sequence=2, probe="worker_not_live") == "admission_conflict"
+    assert worker.row("new") is None and worker.row() is None
+    assert worker.dispatch(split, sequence=4) is None
+    assert worker.owner("new") == worker.owner() == (PID, BIRTH)
+
+
 def test_fences_and_receipts_answer_before_the_record_is_judged(backend, scope_a):
     epoch = seed_delegations(backend, scope_a)
     worker = LedgerWorker(backend, scope_a, epoch)
@@ -178,7 +194,7 @@ def test_dispatch_refuses_foreign_routes_and_existing_ids(backend, scope_a):
     for bad in ({"session_key": ""}, {"parent_session_id": "other"}, {"origin_ui_session_id": "other"}, {"origin_session_id": "other"}):
         with refused("permission_denied"):
             worker.dispatch(dispatch_record(**{"session_key": "key-1"} | bad), sequence=1)
-    for bad in ({"delegation_id": ""}, {"delegation_id": "x" * 513}, {"dispatched_at": -1}, {"dispatched_at": True}, {"task": ["goal"]}, {"task": {"unknown": 1}}):
+    for bad in ({"refusal_receipt": 1}, {"refusal_receipt": False}, {"delegation_id": ""}, {"delegation_id": "x" * 513}, {"dispatched_at": -1}, {"dispatched_at": True}, {"task": ["goal"]}, {"task": {"unknown": 1}}):
         with refused("invalid_params"):
             worker.dispatch(dispatch_record(**{"session_key": "key-1"} | bad), sequence=1)
     worker.dispatch(dispatch_record(session_key="key-1", origin_session_id=str(SESSION)), sequence=1)
@@ -434,6 +450,25 @@ def test_drop_ends_delivery(backend, scope_a):
     assert worker.deliver("drop", "t") is True
     assert worker.pending_event() is None
     assert (worker.read().delivery_state, worker.row().delivery_state) == ("dropped", DeliveryState.DROPPED)
+
+
+def test_dispatch_reserves_a_report_slot_on_the_shared_ledger(backend, scope_a, monkeypatch):
+    # The cap is read at call time from the spec module, so shrinking it there reaches both backends.
+    monkeypatch.setattr(coordination_spec, "DELEGATION_MAX_DURABLE_PENDING", 1)
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    worker.dispatch(sequence=1)
+    # CONTRACT: past the cap a dispatch inserts nothing and its refusal is the committed receipt of its sequence, as a
+    # ``child.reserve`` refusal is: the worker's journal moves on instead of failing on a raised error.
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=2) == "delegation_capacity"
+    assert worker.row("deleg-2") is None
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=2) == "delegation_capacity"  # exact replay
+    worker.complete(sequence=3)
+    assert worker.deliver("claim", "t", sequence=4) is True
+    # CONTRACT: a claim frees no slot; the acknowledged delivery does.
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=5) == "delegation_capacity"
+    assert worker.deliver("ack", "t", sequence=6) is True
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=7) is None
+    assert worker.row("deleg-2").state == DelegationState.RUNNING
 
 
 # ── crash window and isolation ────────────────────────────────────────────────

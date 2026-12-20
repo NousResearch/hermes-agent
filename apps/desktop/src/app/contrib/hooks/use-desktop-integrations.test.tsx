@@ -31,6 +31,7 @@ import {
   setSessionOwnerHint
 } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import type * as WindowsStore from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -194,6 +195,37 @@ describe('useDesktopIntegrations', () => {
       }
     )
   }
+
+  it('claims a native Back swipe in global Settings only, including on the home', () => {
+    const { href } = window.location
+    let swipe!: (command: 'back' | 'forward') => boolean | void
+    desktopWindow.hermesDesktop!.onPreviewNav = callback => {
+      swipe = callback
+
+      return vi.fn()
+    }
+    $shellChoice.set(true)
+    const { unmount } = render()
+
+    try {
+      window.history.replaceState(null, '', '/#/settings?tab=billing')
+      expect(swipe('back')).toBe(true)
+      expect(swipe('forward')).toBe(false)
+      window.history.replaceState(null, '', '/#/settings')
+      expect(swipe('back')).toBe(true)
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings', { replace: true })
+
+      window.history.replaceState(null, '', '/#/settings?agentProfile=work')
+      expect(swipe('back')).toBe(false)
+      $shellChoice.set(false)
+      window.history.replaceState(null, '', '/#/settings?tab=about')
+      expect(swipe('back')).toBe(false)
+    } finally {
+      unmount()
+      $shellChoice.set(null)
+      window.history.replaceState(null, '', href)
+    }
+  })
 
   describe('profile-ready gate', () => {
     it('does NOT restore before profileReady is true', () => {

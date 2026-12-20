@@ -15,7 +15,7 @@ from persistence import AuthorityRefusal, RetiredSessionError, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
-    END_REASON_SESSION_RESET, ArchiveChange, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
+    END_REASON_SESSION_RESET, ArchiveChange, BotChatHead, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
     ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
@@ -35,7 +35,7 @@ from ._store import stored_reads
 from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
-from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
+from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_lineage_owner, local_policy_target_expr
 from ._store.local_migration import LEGACY_PREFIX
 from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
@@ -293,8 +293,8 @@ def _read_bot_sessions(holder, subject, operator, rule):
     # One read connection for the whole row. A store closed meanwhile (its profile unserved
     # mid-poll) refuses rather than reopening a writer into a home that is being deleted.
     with holder._read_ctx(reopen=False) as conn:
-        def summary(root):
-            tip = _compression_tip_on(holder, conn, root['id'])
+        def summary(root, tip=None):
+            tip = tip or _compression_tip_on(holder, conn, root['id'])
             target = conn.execute('SELECT * FROM sessions WHERE id=?', (tip,)).fetchone() or root
             message = conn.execute(
                 "SELECT content FROM messages WHERE session_id=? AND active=1 "
@@ -313,7 +313,12 @@ def _read_bot_sessions(holder, subject, operator, rule):
         canonical = conn.execute(f'SELECT * FROM sessions WHERE title=? AND {_LOCAL_CHAT}',
                                  ('Bot Chat', LEGACY_PREFIX)).fetchone()
         if canonical and (same_owner(canonical['user_id'], subject, rule) or operator) and not canonical['archived']:
-            fields['canonical_session'] = summary(canonical)
+            head = BotChatHead.resolve(canonical['id'], lambda sid: local_lineage_owner(conn, sid),
+                                       lambda ids: stored_reads.current_segments_on(holder, conn, ids))
+            root = conn.execute('SELECT * FROM sessions WHERE id=?', (head.owner,)).fetchone() or canonical
+            chat = summary(root, head.tip)
+            chat['title'] = head.display_title(root['title'], root['end_reason'], chat['title'])
+            fields['canonical_session'] = chat
         # The newest conversation a picker shows: a hidden row (a Bot Chat, group member plumbing)
         # never wins.
         latest = conn.execute(
@@ -1035,7 +1040,7 @@ class SQLiteSessionRepository:
                 rows = list_recent_sessions_bounded(holder,
                     limit=query.limit, exclude_sources=_listed(query.exclude_sources),
                     timeout_seconds=query.timeout_seconds, candidate_limit=query.candidate_limit,
-                    lineage_limit=query.lineage_limit,
+                    lineage_limit=query.lineage_limit, sender_scope=query.sender_scope,
                 )
             except TimeoutError as exc:
                 raise RecentBrowseTimeout(str(exc)) from exc

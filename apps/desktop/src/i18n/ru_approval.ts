@@ -45,5 +45,30 @@ export const ruApproval: Partial<ApprovalCopy> = {
     allow: 'Разрешить',
     deny: 'Не разрешать',
     askFailed: 'Не удалось сохранить ответ'
+  },
+  runsOn: {
+    device: 'Выполнится на вашем компьютере',
+    deviceHint: 'Через это приложение, вне машины или песочницы агента. Разрешайте только то, что хотите сделать на этом компьютере.',
+    ssh: 'Выполнится на SSH-хосте агента',
+    docker: 'Выполнится в Docker-контейнере агента',
+    sandbox: 'Выполнится в облачной песочнице агента',
+    other: name => `Выполнится в среде ${name} агента`,
+    agentHint: 'Команда может затронуть подключённые файлы.'
+  },
+  boundary: {
+    hostLabel: 'Где',
+    toolHost: 'Хост инструментов агента',
+    device: 'Ваш компьютер',
+    availabilityLabel: 'Доступность',
+    availability: { verified: 'Проверено сейчас', configured: 'Настроено, ещё не проверено', unavailable: 'Недоступно', unknown: 'Неизвестно' },
+    unavailableNotice: 'Сейчас недоступно. Команда не будет выполнена, и Hermes не выполнит её где-то ещё вместо этого.',
+    filesLabel: 'Файлы',
+    files: { host: 'Вся эта машина', device: 'Весь ваш компьютер', unknown: 'Не сообщается' },
+    filesNone: 'Папки не подключены',
+    filesMore: count => `ещё ${count}`,
+    hostAccess: 'доступ к хосту включён',
+    networkLabel: 'Сеть',
+    network: { unrestricted: 'Без ограничений песочницы', on: 'Вкл.', off: 'Выкл.', unknown: 'Не сообщается' },
+    source: { verified: 'проверено', configured: 'настроено', unknown: 'неизвестно' }
   }
 }

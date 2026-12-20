@@ -15,9 +15,10 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
-from agent.subagents.background import ADMISSION_FAILED, RETIRING, _new_delegation_id, record_unit_child
+from agent.subagents.background import ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child
 from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
 from agent.subagents.config import _get_max_async_children
+from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
 )
@@ -132,20 +133,20 @@ def _waiting_on_resume(entry: dict[str, Any]) -> bool:
     return waiting_on_resume(entry)
 
 
-def _release_unstarted_child(batch: _Batch, child: Any) -> None:
+def _release_unstarted_child(batch: _Batch, child: Any, *, admission_failed: bool = False) -> None:
     """Teardown for a child whose run never started (``_run_single_child``'s finally never runs for it)."""
     from agent.subagents.resumable import release_unstarted
-    release_unstarted(child)
+    release_unstarted(child, admission_failed=admission_failed)
     _detach_child(batch.parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
 
 
-def _release_refused_child(batch: _Batch, child: Any) -> None:
+def _release_refused_child(batch: _Batch, child: Any, *, admission_failed: bool = False) -> None:
     """Release a child whose dispatch was refused. The scheduler refunds an automatic continue's refusal against
     its still-claimed row, so a hand-back must not clear that claim first; a recorded stop still ends it."""
     if batch.detached_only and getattr(child, "_delegate_stop_requested", False) is not True:
         child._delegate_claim = None
-    _release_unstarted_child(batch, child)
+    _release_unstarted_child(batch, child, admission_failed=admission_failed)
 
 def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
                child: Any) -> dict[str, Any]:
@@ -235,6 +236,9 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     children) so each group JOINS only on itself. Live transcripts are finalized but retained as the full-fidelity
     record (retention pruning happens on future dispatches)."""
     from agent.subagents.live_log import update_manifest_statuses
+    if batch.live_paths and not show_transcript_paths():
+        # Suppress paths for early notices and final results, retaining the host writers.
+        batch = replace(batch, live_paths=[])
     results: list = []
     if len(batch.children) == 1:
         results.append(batch.run_child(*batch.children[0]))
@@ -294,6 +298,11 @@ _SYNC_FALLBACK_NOTES = {
         "The background delegation pool was at capacity (delegation.max_concurrent_children), so the subagent(s) ran "
         "SYNCHRONOUSLY and the result is included above. Raise "
         "delegation.max_concurrent_children in config.yaml to allow more concurrent background delegations."
+    ),
+    REPORTS_FULL: (
+        "This profile has reached its limit for outstanding background reports, including work still running "
+        "in other chats. The subagent(s) ran SYNCHRONOUSLY and the result is included above. Delivering those "
+        "reports frees slots; delegation.max_concurrent_children does not change this limit."
     ),
 }
 
@@ -434,7 +443,7 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
     if batch.refused:
         payload["refused"] = batch.refused
-    if batch.live_paths:
+    if batch.live_paths and show_transcript_paths():
         payload["live_transcripts"] = list(batch.live_paths)
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]
     return payload
@@ -604,15 +613,18 @@ def _refused_call(batch: _Batch, units: list[_Batch], refusal: dict) -> str:
         _refuse_unlaunched(batch, units, error, completed=True)
         return tool_error(error, status="rejected", reason=ADMISSION_FAILED,
                           **({} if batch.detached_only else {"refused": batch.refused}))
-    retiring = refusal.get("reason") == RETIRING
+    reason = refusal.get("reason")
     error = refusal.get("error", "rejected")
     if batch.detached_only:
-        return _refuse_detached_only(batch, error if retiring else f"the background pool is at capacity ({error})")
-    if retiring:
+        # Only a full pool is "at capacity": a retiring backend and a full report ledger say why themselves.
+        return _refuse_detached_only(batch, error if reason in (RETIRING, REPORTS_FULL) else f"the background pool is at capacity ({error})")
+    if reason == RETIRING:
         logger.info("delegate_task: backend is retiring; running the whole batch synchronously instead.")
         return _run_sync_with_note(batch, RETIRING)
-    logger.info("delegate_task: async pool at capacity (%s); running the whole batch synchronously instead.", error)
-    return _run_sync_with_note(batch, "at_capacity")
+    # A full report ledger (``reports_full``) is not the pool: its note must not advise a bigger pool.
+    note = REPORTS_FULL if reason == REPORTS_FULL else "at_capacity"
+    logger.info("delegate_task: async dispatch refused (%s: %s); running the whole batch synchronously instead.", note, error)
+    return _run_sync_with_note(batch, note)
 
 def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Optional[str], live_writers: list,
                                 live_home: Any, *, completed: bool = False) -> None:
@@ -634,7 +646,7 @@ def _refuse_unlaunched(batch: _Batch, units: list[_Batch], error: str, *, comple
             entry.pop("_child_role", None)
             entry["reason"] = ADMISSION_FAILED
             entries.append(entry)
-            _release_refused_child(batch, child)
+            _release_refused_child(batch, child, admission_failed=True)
     _settle_refused_transcripts(entries, batch.live_deleg_id, batch.live_writers, batch.live_home, completed=completed)
     finish_delegation_unit(batch.task_list, entries, background=True)
     batch.refused = sorted([*batch.refused, *entries], key=lambda r: r["task_index"])

@@ -205,7 +205,7 @@ describe("SessionsPage lists internal runs (#172287)", () => {
     // (exclude_sources=cli,telegram) — the query that inherits the server-side
     // hiding of one-shot, kanban and tool runs unless include_internal=1 rides along.
     apiMocks.getSessionStats.mockResolvedValue({
-      by_source: { cli: 1, telegram: 1, cron: 1, tool: 1, oneshot: 1 },
+      by_source: { cli: 1, telegram: 1, cron: 1, tool: 1, oneshot: 1, kanban: 1 },
     });
     await renderSessionsPage([
       sessionRow("sid-chat", "cli", "Chat turn"),
@@ -220,6 +220,9 @@ describe("SessionsPage lists internal runs (#172287)", () => {
     const calls = () => apiMocks.getSessions.mock.calls as Call[];
     expect(calls().length).toBeGreaterThan(0);
     for (const call of calls()) expect(call[2]?.includeInternal).toBe(true);
+    // The default Chats tab excludes automation sources, kanban runs included.
+    expect(calls()[0][2]?.excludeSources).toEqual(expect.arrayContaining(["kanban", "oneshot", "cron"]));
+    expect(calls()[0][2]?.excludeSources).not.toContain("cli");
 
     const automationTab = Array.from(document.querySelectorAll('[role="radio"]')).find(
       (el) => el.textContent?.trim() === "Automation",

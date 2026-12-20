@@ -14,7 +14,6 @@ class _ToolCallAccumulator:
     def __init__(self):
         self.acc: dict = {}
         self._notified: set = set()
-        self._last_id_at_idx: dict = {}      # raw_index -> last seen non-empty id
         self._active_slot_by_idx: dict = {}  # raw_index -> current slot in acc
         # Argument deltas are collected per slot and joined once in ``materialize`` —
         # ``+=`` per chunk rebuilds the whole string every delta (quadratic on big args).
@@ -64,25 +63,37 @@ class _ToolCallAccumulator:
         self._arg_scan[slot] = (len(parts), depth, in_string, escaped, started)
         return started and depth == 0 and not in_string
 
-    def feed(self, tc_delta) -> Optional[str]:
-        """Merge one delta; return the tool name the first time it is complete."""
+    def _slot_for_delta(self, tc_delta, tc_id) -> int:
         raw_idx = getattr(tc_delta, "index", None)
         if raw_idx is None:
+            # Match the logical slot, not its raw index: a provider may have
+            # reused that index since, and indexed tails still belong to the
+            # newer call. Duplicate IDs alone cannot disambiguate slots.
+            if tc_id:
+                matches = [i for i, entry in self.acc.items() if entry["id"] == tc_id]
+                if len(matches) == 1:
+                    return matches[0]
+            # Keep the existing fresh-ID and reused-index rules. Only infer
+            # a nonzero index when there is a single stream to continue.
             raw_idx = 0
+            if len(self._active_slot_by_idx) == 1:
+                only_index, slot = next(iter(self._active_slot_by_idx.items()))
+                if only_index != 0 and (not tc_id or not self._starts_new_call(tc_delta, slot)):
+                    return slot
+
+        slot = self._active_slot_by_idx.setdefault(raw_idx, raw_idx)
+        previous_id = self.acc.get(slot, {}).get("id")
+        if tc_id and previous_id and tc_id != previous_id and self._starts_new_call(tc_delta, slot):
+            slot = max(self.acc) + 1
+            self._active_slot_by_idx[raw_idx] = slot
+        return slot
+
+    def feed(self, tc_delta) -> Optional[str]:
+        """Merge one delta; return the tool name the first time it is complete."""
         tc_id = getattr(tc_delta, "id", None)
-        delta_id = tc_id or ""
         if isinstance(tc_id, int):  # Poolside sends integer ids
             tc_id = str(tc_id)
-
-        self._active_slot_by_idx.setdefault(raw_idx, raw_idx)
-        if (
-            delta_id and raw_idx in self._last_id_at_idx and delta_id != self._last_id_at_idx[raw_idx]
-            and self._starts_new_call(tc_delta, self._active_slot_by_idx[raw_idx])
-        ):
-            self._active_slot_by_idx[raw_idx] = max(self.acc, default=-1) + 1
-        if delta_id:
-            self._last_id_at_idx[raw_idx] = delta_id
-        idx = self._active_slot_by_idx[raw_idx]
+        idx = self._slot_for_delta(tc_delta, tc_id)
 
         entry = self.acc.setdefault(
             idx, {"id": tc_id or "", "type": "function", "function": {"name": "", "arguments": ""}, "extra_content": None},

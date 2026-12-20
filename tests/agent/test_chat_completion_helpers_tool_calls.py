@@ -1,4 +1,4 @@
-"""Slot assignment of streamed tool-call deltas whose id changes at a reused index."""
+"""Slot assignment of streamed tool calls with reused or missing indices."""
 
 from types import SimpleNamespace
 
@@ -38,3 +38,33 @@ def test_same_name_fresh_id_splits_only_after_complete_arguments():
         ("terminal", '{"command": "ls"}'),
         ("read_file", "{}"),
     ]
+
+
+def test_indexless_fragments_continue_a_lone_nonzero_call():
+    acc = _ToolCallAccumulator()
+    acc.feed(SimpleNamespace(index=4, id="a", function=SimpleNamespace(name="read_file", arguments='{"pa')))
+    acc.feed(SimpleNamespace(function=SimpleNamespace(arguments='th":"')))
+    acc.feed(SimpleNamespace(index=None, id="fresh", function=SimpleNamespace(arguments='notes"}')))
+    assert [(e["id"], e["function"]["arguments"]) for e in acc.materialize().values()] == [
+        ("fresh", '{"path":"notes"}'),
+    ]
+
+
+def test_indexless_repeated_ids_resume_their_own_slots_without_redirecting_indexed_tails():
+    # A and B can share a raw index, but an ID-only continuation of A must not
+    # steal the next explicitly indexed fragment of B.
+    for first_index, second_index in ((0, 0), (0, 4), (0, None), (4, None)):
+        acc = _ToolCallAccumulator()
+        for index, call_id, name, args in (
+            (first_index, "a", "read_file", '{"path":"'),
+            (second_index, "b", "terminal", '{"command":"'),
+            (None, "a", None, 'notes'),
+            (None, "b", None, "ls"),
+            (None, "a", None, '"}') if first_index == 0 else (first_index, None, None, '"}'),
+            (second_index, None, None, '"}'),
+        ):
+            acc.feed(SimpleNamespace(index=index, id=call_id, function=SimpleNamespace(name=name, arguments=args)))
+        assert [(e["id"], e["function"]["arguments"]) for e in acc.materialize().values()] == [
+            ("a", '{"path":"notes"}'),
+            ("b", '{"command":"ls"}'),
+        ]

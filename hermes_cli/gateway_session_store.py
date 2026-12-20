@@ -77,6 +77,7 @@ class GatewaySessionStore:
         self.persistence = None  # the storage interface reader ``_reader`` reads through
         self._handles = None
         self._create_contract = None
+        self._capabilities = ()
 
     def __bool__(self):
         return not self.connection.final
@@ -226,6 +227,7 @@ class GatewaySessionStore:
         if self._create_contract is None:
             described = self.call("runtime.describe")
             contract = described.get("session_create") if isinstance(described, dict) else None
+            self._capabilities = (described.get("capabilities") or ()) if isinstance(described, dict) else ()
             self._create_contract = contract if isinstance(contract, dict) else {}
         return self._create_contract
 
@@ -250,7 +252,8 @@ class GatewaySessionStore:
     def client_env(self):
         """This shell's ``client_env`` when the gateway takes it."""
         from hermes_cli.gateway_chat import client_env_policy
-        return client_env_policy(list(self._session_create_contract().get("parameters") or []))
+        return client_env_policy(self._session_create_contract().get("parameters") or (),
+                                 capabilities=self._capabilities, initial=self.current is None)
 
     def branch(self, session_id, title=None):
         """``session.mutate branch``: the gateway forks the whole active transcript into a child it

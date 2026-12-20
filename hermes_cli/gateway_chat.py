@@ -83,10 +83,20 @@ def program_resume_enabled(args) -> bool:
     return display.get("program_resume", True) is not False
 
 
-def client_env_policy(parameters) -> dict:
+def client_env_policy(parameters, *, capabilities=(), initial=True) -> dict:
     """``client_env`` for a new session (main's process read these from its shell; the shared gateway
     applies them to this session only), or nothing for a gateway that predates the field."""
-    return {"client_env": shell_client_env()} if "client_env" in parameters else {}
+    from hermes_cli.main_launch_env import APPEND_PROMPT_ENV
+    # Older owners can accept client_env but silently filter unknown behaviour keys.
+    if initial and os.getenv(APPEND_PROMPT_ENV) and (
+            "client_env" not in parameters or "append-system-prompt-v1" not in capabilities):
+        raise GatewayClientError("Gateway does not support --append-system-prompt; update the gateway")
+    if "client_env" not in parameters:
+        return {}
+    env = shell_client_env()
+    if not initial:
+        env.pop(APPEND_PROMPT_ENV, None)
+    return {"client_env": env}
 
 
 def bypass_launch(args) -> bool:
@@ -233,7 +243,7 @@ async def run_gateway_chat(args, emitter=None):
             if create_if_missing:
                 policy["title"] = title
             policy.update(env_launch_flags())
-            policy.update(client_env_policy(parameters))
+            policy.update(client_env_policy(parameters, capabilities=description.get("capabilities") or ()))
             cwd = await asyncio.to_thread(_caller_cwd, args)
             if "cwd" in parameters:
                 policy["cwd"] = cwd

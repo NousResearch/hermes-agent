@@ -429,6 +429,7 @@ async def test_runtime_describe_lists_client_env(tmp_path, monkeypatch):
     try:
         described = await connection.describe(None, {})
         assert 'client_env' in described['session_create']['parameters']
+        assert 'append-system-prompt-v1' in described['capabilities']
     finally:
         await connection.close()
         close_stores_under(owner.persistence.scope.profile_dir)

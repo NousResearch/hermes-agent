@@ -33,6 +33,20 @@ it('carries -s/--checkpoints/--pass-session-id/--accept-hooks (and exported HERM
   expect(canonicalRequest('session.create', { request_id: 'owned', ...options }, contract).params).toMatchObject(options)
 })
 
+it('requires prompt support on launch, but keeps only ordinary shell context on /new', () => {
+  const client = { PATH: '/client/bin', HERMES_APPEND_SYSTEM_PROMPT: 'launch only' }
+  const env = { HERMES_TUI_CLIENT_ENV: JSON.stringify(client) } as NodeJS.ProcessEnv
+  const options = localCreationOptions(env)
+  const old = { sources: ['tui'], parameters: ['request_id', 'source'] }
+  const filtered = { ...old, parameters: [...old.parameters, 'client_env'] }
+  for (const contract of [old, filtered]) {
+    expect(() => canonicalRequest('session.create', options, contract)).toThrow('--append-system-prompt')
+  }
+  const current = { ...filtered, capabilities: ['append-system-prompt-v1'] }
+  expect(canonicalRequest('session.create', options, current).params.client_env).toEqual(client)
+  expect(localCreationOptions(env, false).client_env).toEqual({ PATH: client.PATH })
+})
+
 it('rebuilds --max-turns from the launcher environment as the integer the session policy requires', () => {
   const options = localCreationOptions({ HERMES_TUI_MAX_TURNS: '5', HERMES_MODEL: 'local-model' } as NodeJS.ProcessEnv)
   expect(options.max_turns).toBe(5)

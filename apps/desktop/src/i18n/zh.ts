@@ -4775,6 +4775,7 @@ export const zhOverrides = {
       moreActions: '更多操作',
       branchNewChat: '在新对话中分支',
       react: '回应',
+      quote: '引用',
       dismissError: '关闭错误',
       errorGenericProvider: 'AI 服务',
       ...zhErrorCard,
@@ -5288,6 +5289,11 @@ export const zhOverrides = {
       description: '显示移动端侧边栏。',
       toggle: open => `${open ? '显示' : '隐藏'}侧边栏`
     }
+  },
+
+  quote: {
+    commentPlaceholder: '添加注释…',
+    remove: '删除引用'
   }
 } satisfies TranslationOverrides
 

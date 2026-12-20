@@ -282,6 +282,11 @@ export const zhHantOverrides = {
       signIn: '登入',
       notNow: '暫不'
     }
+  },
+
+  quote: {
+    commentPlaceholder: '新增註解…',
+    remove: '刪除引用'
   }
 } satisfies TranslationOverrides
 

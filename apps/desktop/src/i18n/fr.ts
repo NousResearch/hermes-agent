@@ -6116,6 +6116,11 @@ export const frOverrides = {
       description: 'Affiche la barre latérale mobile.',
       toggle: open => `${open ? 'Afficher' : 'Masquer'} la barre latérale`
     }
+  },
+
+  quote: {
+    commentPlaceholder: 'Ajouter un commentaire…',
+    remove: 'Supprimer la citation'
   }
 } satisfies TranslationOverrides
 

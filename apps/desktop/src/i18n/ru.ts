@@ -4442,6 +4442,11 @@ export const ruOverrides = {
       signIn: 'Войти',
       notNow: 'Не сейчас'
     }
+  },
+
+  quote: {
+    commentPlaceholder: 'Добавьте комментарий…',
+    remove: 'Удалить цитату'
   }
 } satisfies TranslationOverrides
 

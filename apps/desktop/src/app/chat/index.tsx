@@ -5,6 +5,7 @@ import type * as React from 'react'
 import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
+import { SelectionQuoteAction } from '@/app/chat/quote/selection-quote-action'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
@@ -657,6 +658,10 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const showChatBar = useShowChatBar({ resumeExhausted })
 
+  // Scope for the floating selection-Quote action: only selections owned by
+  // THIS surface's thread show the button (tiled surfaces each mount one).
+  const threadBoundsRef = useRef<HTMLDivElement>(null)
+
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
 
   const chatBarState = useChatBarState({
@@ -742,6 +747,7 @@ const ChatViewContent = memo(function ChatViewContent({
           className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[layout_paint]"
           data-intro-holding={introHoldsThread ? '' : undefined}
           data-slot="composer-bounds"
+          ref={threadBoundsRef}
           {...dropHandlers}
         >
           <Thread
@@ -764,6 +770,7 @@ const ChatViewContent = memo(function ChatViewContent({
             <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
+          <SelectionQuoteAction scopeRef={threadBoundsRef} />
           <ClassicComposerHeartField />
           {/* A session drag hovering an EDGE hands the visual to the zone
               target; the link overlay shows only for the center region. */}

@@ -3876,6 +3876,7 @@ export const jaOverrides = {
       moreActions: 'その他のアクション',
       branchNewChat: '新しいチャットでブランチ',
       react: 'リアクション',
+      quote: '引用',
       dismissError: 'エラーを閉じる',
       errorGenericProvider: 'AI サービス',
       ...jaErrorCard,
@@ -4392,6 +4393,11 @@ export const jaOverrides = {
       signIn: 'サインイン',
       notNow: '今はしない'
     }
+  },
+
+  quote: {
+    commentPlaceholder: 'コメントを追加…',
+    remove: '引用を削除'
   }
 } satisfies TranslationOverrides
 

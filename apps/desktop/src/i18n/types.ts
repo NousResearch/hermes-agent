@@ -4798,4 +4798,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toggle: (open: boolean) => string
     }
   }
+
+  /** Quote annotations: stack selected fragments of assistant replies above
+   *  the composer, comment each one, and fold them into the outgoing message. */
+  quote: {
+    /** Placeholder for the per-quote comment field in the composer tray. */
+    commentPlaceholder: string
+    /** Aria-label of the button that drops one quote from the tray. */
+    remove: string
+  }
 }

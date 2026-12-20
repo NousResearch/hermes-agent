@@ -204,6 +204,11 @@ export const arOverrides = {
       signIn: 'تسجيل الدخول',
       notNow: 'ليس الآن'
     }
+  },
+
+  quote: {
+    commentPlaceholder: 'أضف تعليقًا…',
+    remove: 'إزالة الاقتباس'
   }
 } satisfies TranslationOverrides
 

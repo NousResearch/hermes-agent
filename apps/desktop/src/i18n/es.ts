@@ -6091,6 +6091,11 @@ export const esOverrides = {
       description: 'Muestra la barra lateral móvil.',
       toggle: open => `${open ? 'Mostrar' : 'Ocultar'} barra lateral`
     }
+  },
+
+  quote: {
+    commentPlaceholder: 'Añadir un comentario…',
+    remove: 'Eliminar cita'
   }
 } satisfies TranslationOverrides
 

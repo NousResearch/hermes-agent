@@ -6110,6 +6110,11 @@ export const deOverrides = {
       description: 'Zeigt die mobile Sidebar an.',
       toggle: open => `${open ? 'Anzeigen' : 'Ausblenden'}: Sidebar`
     }
+  },
+
+  quote: {
+    commentPlaceholder: 'Kommentar hinzufügen…',
+    remove: 'Zitat entfernen'
   }
 } satisfies TranslationOverrides
 

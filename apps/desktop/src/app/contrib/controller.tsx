@@ -4,6 +4,8 @@ import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
 import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } from 'react'
 
+import { registerQuoteMiddleware } from '@/app/chat/quote/quote-middleware'
+import { registerQuoteTray } from '@/app/chat/quote/quote-tray'
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PortalChatTabMark, PortalChatTabStatus } from '@/app/chat/sidebar/portal/portal-live-mark'
@@ -343,6 +345,12 @@ const toolPanes = (portal: boolean) => [
 registry.registerMany(toolPanes($portalShell.get()))
 $portalShell.listen(portal => registry.registerMany(toolPanes(portal)))
 installDeveloperToolPanelWidth()
+
+// Quote annotations: the middleware folds the pending quoted fragments + the
+// typed request into ONE outgoing message, and the tray stacks them above the
+// composer input. Both are inert until the user quotes something.
+registerQuoteMiddleware()
+registerQuoteTray()
 
 // ---------------------------------------------------------------------------
 // Chrome contributions. The title bar and status bar are fixed chrome outside

@@ -272,6 +272,16 @@ def build_update_products(project_root: Path, *, desktop: bool, after_dependenci
             # additionally needs the packaged app to name HEAD (its baked stamp carries the
             # commit), so it is reused only when HEAD did not move: "Already up to date",
             # a retried tail, a takeover re-entry.
+            # A release checkout can take the dashboard and TUI that publication already
+            # built. That is what lets a 1 GB host finish an install without compiling.
+            from hermes_cli.prebuilt_frontend import install_prebuilt_frontend, refuse_web_compile_reason
+
+            products_current = (
+                ("ui-tui" not in frontends or source_product_current(project_root, "tui", project_root / "ui-tui/dist"))
+                and ("web" not in frontends or source_product_current(project_root, "web", project_root / "hermes_cli/web_dist"))
+            )
+            if not products_current:
+                install_prebuilt_frontend(project_root)
             if "ui-tui" in frontends:
                 if source_product_current(project_root, "tui", project_root / "ui-tui/dist"):
                     print("  ✓ TUI is up to date")
@@ -282,8 +292,15 @@ def build_update_products(project_root: Path, *, desktop: bool, after_dependenci
                 if source_product_current(project_root, "web", project_root / "hermes_cli/web_dist"):
                     print("  ✓ Web UI is up to date")
                 else:
-                    publish_stage("Building the web UI")
-                    attempt("web UI build", lambda: build_source_web(project_root, env=env))
+                    reason = refuse_web_compile_reason()
+                    if reason:
+                        def _refuse_web_compile(message: str = reason) -> None:
+                            raise RuntimeError(message)
+                        publish_stage("Building the web UI")
+                        attempt("web UI build", _refuse_web_compile)
+                    else:
+                        publish_stage("Building the web UI")
+                        attempt("web UI build", lambda: build_source_web(project_root, env=env))
             if desktop and not desktop_skipped:
                 desktop_built = attempt("desktop app build", lambda: _build_desktop_product(project_root, env, publish_stage))
                 desktop_reason = failures[-1][0] if not desktop_built else ""

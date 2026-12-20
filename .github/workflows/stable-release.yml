@@ -922,9 +922,10 @@ jobs:
     # (every suite green), like a stable release; without it, only the accepted candidate
     # (built and smoked) gates it and a red suite reports without holding the canary back. The
     # Store bundle is staged in the archive and never submitted.
-    needs: [admit, candidate-manifest, acceptance]
+    needs: [admit, candidate-manifest, acceptance, frontend-assets]
     if: >-
       !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-canary']
+      && needs.frontend-assets.result == 'success'
       && needs.candidate-manifest.result == 'success'
       && (needs.admit.outputs.require-green != 'true' || needs.acceptance.result == 'success')
     runs-on: blacksmith-32vcpu-ubuntu-2404
@@ -1118,6 +1119,32 @@ jobs:
             --candidate-manifest-sha256 "$CANDIDATE_MANIFEST_SHA256" --candidate-commit "$RELEASE_COMMIT" \
             --bundle-env-json "$CLAIM_BUNDLE_ENV" --summary-out "$GITHUB_STEP_SUMMARY"
 
+  frontend-assets:
+    name: Publish the prebuilt dashboard and TUI
+    # Built once on the release machine and attached while the GitHub release is
+    # still a draft. A 1 GB host then downloads these files and skips the compile.
+    needs: [admit]
+    if: needs.admit.result == 'success' && needs.admit.outputs.policy != 'commit'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ needs.admit.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          toolchain: node
+          cache-python: false
+      - name: Build and upload the dashboard and TUI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.admit.outputs.claim-tag }}
+          ASSET_TAG: ${{ needs.admit.outputs.tag }}
+        run: python -m scripts.releases.frontend_assets --release-tag "$RELEASE_TAG" --asset-tag "$ASSET_TAG"
+
   publication:
     name: All artifact publication succeeded
     if: always()
@@ -1142,7 +1169,7 @@ jobs:
     outputs:
       check-canary: ${{ steps.sequencer.outputs.check-canary }}
     needs: [admit, ci, docker, acceptance, candidate-manifest, publication, publish-docker,
-            publish-canary, windows-packaged, macos-packaged-arm64, publishable]
+            publish-canary, windows-packaged, macos-packaged-arm64, publishable, frontend-assets]
     # Its ordered publication pass moves the stable heads; so does a `release.py publish
     # --accept-pending` pass dispatched while this run's tests still ran. Both take this group.
     concurrency:
@@ -1200,6 +1227,9 @@ jobs:
         env:
           DOCKER_TAG: ${{ needs.admit.outputs.claim-tag }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+      - name: Require the prebuilt dashboard and TUI
+        if: needs.admit.outputs.policy != 'commit'
+        run: test "${{ needs.frontend-assets.result }}" = "success"
       # Reads the same listing as acceptance: an auto-waived Full CI pipeline red passes here too.
       - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker publishable
         env:

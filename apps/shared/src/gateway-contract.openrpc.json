@@ -5713,6 +5713,67 @@
         "title": "ApprovalChoice",
         "type": "string"
       },
+      "ApprovalEffect": {
+        "additionalProperties": false,
+        "description": "What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):\nwho receives it, the signed-in account that acts (null until a call on that connector has\nreported one), whether it can be undone (null when unknown), and what the card did not read.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ApprovalEffectAction"
+          },
+          "recipients": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipients",
+            "type": "array"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          },
+          "reversible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reversible"
+          },
+          "unreadable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unreadable",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ApprovalEffect",
+        "type": "object"
+      },
+      "ApprovalEffectAction": {
+        "enum": [
+          "send",
+          "draft",
+          "delete"
+        ],
+        "title": "ApprovalEffectAction",
+        "type": "string"
+      },
       "ApprovalKind": {
         "enum": [
           "command",
@@ -6008,6 +6069,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/RuleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalEffect"
               },
               {
                 "type": "null"
@@ -10671,6 +10743,19 @@
             ],
             "default": null,
             "title": "Why"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effect"
           }
         },
         "required": [

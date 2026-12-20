@@ -9,6 +9,7 @@ import time
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
 from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from tools.connectors.effects import redact_effect
 
 
 def _stamps(created_at, deadline_at):
@@ -66,6 +67,8 @@ class PendingControls:
                     prompt['boundary'] = deepcopy(data['boundary'])
             if data.get('why'):
                 prompt['why'] = _redact_approval_command(data['why'])
+            if (effect := redact_effect(data.get('effect'))) is not None:
+                prompt['effect'] = effect
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']

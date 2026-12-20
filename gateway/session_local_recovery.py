@@ -308,12 +308,10 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
         # Only a validated live route can get here. A refresh or workspace move must finish
         # dropping the old terminal before the new policy becomes executable. Startup's
         # off-loop preparation may itself be stale; never project it back over a live edit.
-        from gateway.session_policy_refresh import pending_refresh
+        from gateway.session_policy_refresh import pending_refresh, publish_committed_policy
         if route_proof is not None or live.mutation_lock.locked() or pending_refresh(authority, sid):
             raise LocalPolicyPending(sid)
-        from gateway.session_local import publish_local_policy
-        publish_local_policy(authority, sid)
-        authority._schedule(ref)  # a drain may have paused on the unpublished receipt
+        publish_committed_policy(authority, ref)
     return ref
 
 

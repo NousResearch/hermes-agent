@@ -101,16 +101,23 @@ def test_every_spelling_of_the_entry_document_gets_the_policy(page, tmp_path, pa
     assert "__HERMES_BASE_PATH__" in response.text
 
 
-@pytest.mark.parametrize("prefix", ["", "/hermes"])
-def test_nested_webapp_entry_loads_the_bundle_from_the_listener_mount(page, tmp_path, prefix):
+@pytest.mark.parametrize("surface,path,prefix,base", [
+    ("webapp", "/webapp/?shell=classic", "", ""),
+    ("webapp", "/webapp/", "/hermes", "/hermes"),
+    ("webapp", "/webapp/chat/session", "/hermes", "/hermes"),
+    ("webapp", "/", "/hermes", "."),
+    ("dashboard", "/webapp/", "/hermes", "."),
+])
+def test_nested_webapp_entry_loads_the_bundle_from_the_listener_mount(page, tmp_path, surface, path, prefix, base):
+    page.state.ui_surface = surface
     # Vite emits relative URLs for the Desktop renderer shared with the Webapp.
     (tmp_path / "index.html").write_text(
         '<html><head><link rel="modulepreload" href="./assets/lazy.js">'
         '<script type="module" src="./assets/app.js"></script></head><body></body></html>', encoding="utf-8")
     client = TestClient(page)
-    response = client.get("/webapp/?shell=classic", headers={"X-Forwarded-Prefix": prefix})
-    assert Scripts(response.text).external == [f"{prefix}/assets/app.js"]
-    assert f'href="{prefix}/assets/lazy.js"' in response.text
+    response = client.get(path, headers={"X-Forwarded-Prefix": prefix})
+    assert Scripts(response.text).external == [f"{base}/assets/app.js"]
+    assert f'href="{base}/assets/lazy.js"' in response.text
     assert f'window.__HERMES_BASE_PATH__="{prefix}"' in response.text
 
 

@@ -254,6 +254,7 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
     from agent.media_input import split_media_paths
     images, audio, video = split_media_paths(attachments)
     modes = {"image": "text", "audio": "text", "video": "text"}
+    _provider = ""
     try:
         from agent.image_routing import decide_image_input_mode
         from agent.media_input import decide_media_input_mode
@@ -282,7 +283,8 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
             parts, skipped = build_native_media_parts(
                 _media_ref_text(prompt, text_audio, text_video) if (text_audio or text_video) else prompt,
                 native_images, audio_paths=native_audio, video_paths=native_video,
-                video_audio=modes["audio"] == "native")
+                video_audio=modes["audio"] == "native",
+                provider=_provider, base_url=str(getattr(agent, "base_url", "") or ""))
             for path, reason in skipped:
                 print(f"[tui_gateway] native attachment skipped ({reason}): {path}", file=sys.stderr)
             if (notes := _media_ref_notes([p for p, _ in skipped if p in native_audio],

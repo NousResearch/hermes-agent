@@ -1192,7 +1192,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 shown=agent_history)
         return persist_override, ctx.persist_user_timestamp
 
-    def _native_image_run_message(self):
+    def _native_image_run_message(self, agent=None):
         """Wrap the user turn as an OpenAI-style multimodal content list when
         _prepare_inbound_message_text buffered image paths; consume-and-clear so later turns on the
         same runner never re-attach stale images. Falls back to plain text when nothing is readable."""
@@ -1204,7 +1204,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
         from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
         if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
-            return native_media_run_content(self, ctx.message, native_imgs, media)
+            return native_media_run_content(
+                self, ctx.message, native_imgs, media,
+                provider=str(getattr(agent, "provider", "") or ""),
+                base_url=str(getattr(agent, "base_url", "") or ""),
+            )
         if not native_imgs:
             return ctx.message
         try:
@@ -1231,7 +1235,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run_turn_runner_approval_transport import approval_transport
         register_gateway_notify(session_key, approval_transport(self))
         try:
-            run_message = self._native_image_run_message()
+            run_message = self._native_image_run_message(agent)
             if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
                     and isinstance(ctx.message, str) and run_message != ctx.message and run_message.endswith(ctx.message)):
                 # A clip that could not be attached natively left a path note: keep it in the saved row.

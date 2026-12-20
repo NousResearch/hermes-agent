@@ -93,7 +93,10 @@ def consume_native_media(runner, session_key: str) -> dict[str, Any]:
     return media
 
 
-def native_media_run_content(turn, message: Any, image_paths: list[str], media: dict[str, Any]):
+def native_media_run_content(
+    turn, message: Any, image_paths: list[str], media: dict[str, Any], *,
+    provider: str = "", base_url: str = "",
+):
     """The user turn's ``content`` with native images/audio/video, or the text (with a path note per
     clip that could not be prepared) when no media part survived. Runs on the agent worker thread."""
     from agent.media_input import build_native_media_parts
@@ -101,7 +104,8 @@ def native_media_run_content(turn, message: Any, image_paths: list[str], media: 
     audio, video = list(media.get("audio") or ()), list(media.get("video") or ())
     try:
         parts, skipped = build_native_media_parts(
-            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get("video_audio", True)))
+            message, image_paths, audio_paths=audio, video_paths=video, video_audio=bool(media.get("video_audio", True)),
+            provider=provider, base_url=base_url)
     except Exception as exc:  # never drop the attachments: fall back to the path notes
         # Exception text can carry the user's file paths: only the type at WARNING (gateway logs are shared).
         logger.warning("Native media attachment failed (%s), falling back to path notes", type(exc).__name__)

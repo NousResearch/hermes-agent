@@ -363,6 +363,26 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const titleScope = `${channel}\0${reconnectNonce}`;
   const sessionTitle =
     sessionTitleState.scope === titleScope ? sessionTitleState.title : null;
+  // Drive a slash command into the live PTY chat with the same
+  // burst-then-Return timing as the image-attach path: the TUI executes
+  // it against its own session, so a sidebar pick (e.g. reasoning
+  // effort) reaches the running chat instead of only landing in config
+  // for the next /new. Returns false when the chat cannot accept input
+  // yet, so the caller can fall back to a "next /new" notice.
+  const sendPtySlashCommand = useCallback((command: string): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || shouldBlockPtyInput(ptyStateRef.current)) {
+      return false;
+    }
+    ws.send(command);
+    window.setTimeout(() => {
+      const socket = wsRef.current;
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send("\r");
+      }
+    }, 100);
+    return true;
+  }, []);
   const handleSessionTitleChange = useCallback(
     (title: string | null) => setSessionTitleState({ scope: titleScope, title }),
     [titleScope],
@@ -1834,6 +1854,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 profile={scopedProfile}
                 onDashboardNewSessionRequest={startFreshDashboardChat}
                 onSessionTitleChange={handleSessionTitleChange}
+                onSendPtyCommand={sendPtySlashCommand}
               />
             </div>
             <ChatSessionList
@@ -2027,6 +2048,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
                 profile={scopedProfile}
                 onDashboardNewSessionRequest={startFreshDashboardChat}
                 onSessionTitleChange={handleSessionTitleChange}
+                onSendPtyCommand={sendPtySlashCommand}
               />
             </div>
 

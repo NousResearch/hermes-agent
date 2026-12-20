@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { isMain } from './utils.mjs'
 import { readPackagingInputs, preparationRequired } from './prepared-packaging.mjs'
 import { readNativeInputs } from './prepared-native-deps.mjs'
-import { pinnedPackageRoot } from './prepare-packaging-tools.mjs'
+import { isUnpackedOnly, pinnedPackageRoot } from './prepare-packaging-tools.mjs'
 
 const source = path.resolve(import.meta.dirname, '../../..')
 const app = path.join(source, 'apps/desktop')
@@ -66,17 +66,25 @@ export function validatePreparedBuilderArgs(args, inputs) {
   }
 }
 
+/** @returns {string} */
+function defaultPreparedToolsDir() {
+  const require = createRequire(path.join(source, 'apps/desktop/package.json'))
+  const config = require(path.join(app, 'electron-builder.config.cjs'))
+  return path.join(app, config.directories?.buildResources || 'build', 'prepared-packaging-tools')
+}
+
 /**
  * Copy mutable toolsets into the build resources directory: upstream's custom
  * Windows tool contract requires containment there. Never chmod/sign the cache.
  * @param {import('./prepared-packaging.mjs').PreparedPackaging} inputs
+ * @param {string} [tools]
  * @returns {string[]}
  */
-function toolsetArguments(inputs) {
-  const require = createRequire(path.join(source, 'apps/desktop/package.json'))
-  const config = require(path.join(app, 'electron-builder.config.cjs'))
-  const tools = path.join(app, config.directories?.buildResources || 'build', 'prepared-packaging-tools')
+function toolsetArguments(inputs, tools = defaultPreparedToolsDir()) {
   fs.mkdirSync(tools, { recursive: true })
+  if (inputs.target.startsWith('win32-') && isUnpackedOnly(inputs.formats) && !inputs.windows && !inputs.toolsets.winCodeSign) {
+    fs.rmSync(path.join(tools, 'winCodeSign'), { recursive: true, force: true })
+  }
   return Object.entries(inputs.toolsets).map(([name, directory]) => {
     const destination = path.join(tools, name)
     fs.rmSync(destination, { recursive: true, force: true })
@@ -131,8 +139,8 @@ function selectedPlatform(args) {
   return platforms[0] || process.platform
 }
 
-/** @param {string[]} args @param {{ spawn?: typeof spawnSync }} [options] @returns {number} */
-export function runElectronBuilder(args, { spawn = spawnSync } = {}) {
+/** @param {string[]} args @param {{ spawn?: typeof spawnSync, preparedToolsDir?: string }} [options] @returns {number} */
+export function runElectronBuilder(args, { spawn = spawnSync, preparedToolsDir } = {}) {
   const validateOnly = args.includes('--validate-only')
   args = args.filter(arg => arg !== '--validate-only')
   const manifest = takeOption(args, '--prepared')
@@ -163,7 +171,7 @@ export function runElectronBuilder(args, { spawn = spawnSync } = {}) {
   if (inputs.windows?.dotnetRoot) env.DOTNET_ROOT = inputs.windows.dotnetRoot
   const result = spawn(process.execPath, [...preloads, path.join(builder, bin), ...args,
     '--config', 'electron-builder.config.cjs', '--publish', 'never', `-c.electronDist=${inputs.electron}`,
-    ...toolsetArguments(inputs)], { cwd: app, stdio: 'inherit', env })
+    ...toolsetArguments(inputs, preparedToolsDir)], { cwd: app, stdio: 'inherit', env })
   if (result.error) throw result.error
   return result.status ?? 1
 }

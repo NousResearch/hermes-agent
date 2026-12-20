@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { lockImporters } from '../../../scripts/build/pnpm-lock.mjs'
 import { isMain } from './utils.mjs'
-import { publishPackagingInputs } from './prepared-packaging.mjs'
+import { publishPackagingInputs, treeDigest } from './prepared-packaging.mjs'
 import { ensureWindowsBundleTools } from './windows-bundle-tools.mjs'
 import { prepareDmgbuild } from './prepare-dmgbuild.mjs'
 import { prepareElectronRuntime } from '../../../scripts/build/electron-runtime.mjs'
@@ -53,6 +53,41 @@ function copyTool(from, to) {
   fs.rmSync(to, { recursive: true, force: true })
   fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true })
   return to
+}
+
+/** @param {string} from @param {string} to @returns {{ path: string, digest: string | null }} */
+export function syncDirectoryTool(from, to) {
+  try {
+    if (fs.lstatSync(to).isDirectory()) {
+      const versionFile = path.join(from, 'version')
+      const targetVersion = path.join(to, 'version')
+      if (!fs.existsSync(versionFile) || fs.readFileSync(versionFile, 'utf8') === fs.readFileSync(targetVersion, 'utf8')) {
+        const digest = treeDigest(to)
+        if (treeDigest(from) === digest) return { path: to, digest }
+      }
+    }
+  } catch {
+    return { path: copyTool(from, to), digest: null }
+  }
+  return { path: copyTool(from, to), digest: null }
+}
+
+/** @param {string[]} formats @returns {boolean} */
+export function isUnpackedOnly(formats) {
+  return formats.length > 0 && formats.every(format => format === 'dir')
+}
+
+/** @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
+function windowsSigningRequested(env = process.env) {
+  if (env.AZURE_SIGN_ENDPOINT && (env.AZURE_CLIENT_ID || (env.AZURE_SIGN_ACCOUNT && env.AZURE_SIGN_PROFILE))) {
+    return true
+  }
+  return env.CSC_IDENTITY_AUTO_DISCOVERY !== 'false' && Boolean(env.WIN_CSC_LINK || env.CSC_LINK)
+}
+
+/** @param {string[]} formats @param {NodeJS.Platform} [platform] @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
+export function requiresWindowsSigningTools(formats, platform = process.platform, env = process.env) {
+  return platform === 'win32' && (!isUnpackedOnly(formats) || windowsSigningRequested(env))
 }
 
 /**
@@ -112,23 +147,28 @@ async function preparePackagingTools({ source, out, cache, target = `${process.p
 async function acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild }) {
   /** @param {string} relative */
   const load = (relative) => import(pathToFileURL(path.join(builderRoot, 'dist', relative)).href)
-  const [electronGet, sevenZip, icons] = await Promise.all([
-    load('util/electronGet.js'), load('toolsets/7zip.js'), load('toolsets/icons.js'),
-  ])
   const resourcesDir = path.join(source, 'apps/desktop', config.directories?.buildResources || 'build')
-  // An unpacked (dir) build neither archives nor converts icons (the committed .icns/.ico pass
-  // through), and on the host arch it can use the lock-verified runtime install.js already unpacked.
-  // Fetching those GitHub release assets anyway failed `--dir` whenever one of them 504'd.
-  const unpackedOnly = formats.every(format => format === 'dir')
+  // An unpacked (dir) build neither archives, converts icons, nor signs/packs MSIX (unless signing env is set),
+  // and on the host arch it reuses the lock-verified runtime install.js already unpacked.
+  const unpackedOnly = isUnpackedOnly(formats)
   const hostRuntime = unpackedOnly && packagingTargetArch(target) === process.arch
   const [archive, archiveTool, iconTools] = await Promise.all([
-    hostRuntime ? null : electronGet.downloadElectronArtifactZip({ version: config.electronVersion, platformName: process.platform,
-      arch: packagingTargetArch(target), artifactName: 'electron', cacheDir: path.join(cache, 'electron') }),
-    unpackedOnly ? null : sevenZip.getPath7za(),
-    unpackedOnly ? null : icons.getIconsToolsetPath(config.toolsets?.icons, resourcesDir),
+    hostRuntime ? null : load('util/electronGet.js').then(electronGet =>
+      electronGet.downloadElectronArtifactZip({ version: config.electronVersion, platformName: process.platform,
+        arch: packagingTargetArch(target), artifactName: 'electron', cacheDir: path.join(cache, 'electron') })),
+    unpackedOnly ? null : load('toolsets/7zip.js').then(sevenZip => sevenZip.getPath7za()),
+    unpackedOnly ? null : load('toolsets/icons.js').then(icons => icons.getIconsToolsetPath(config.toolsets?.icons, resourcesDir)),
   ])
-  const electron = hostRuntime ? copyTool(installedElectronDist(source), path.join(out, 'electron'))
-    : copyTool(/** @type {string} */ (archive), path.join(out, 'electron.zip'))
+  /** @type {Map<string, string>} */
+  const digests = new Map()
+  let electron
+  if (hostRuntime) {
+    const synced = syncDirectoryTool(installedElectronDist(source), path.join(out, 'electron'))
+    electron = synced.path
+    if (synced.digest) digests.set(electron, synced.digest)
+  } else {
+    electron = copyTool(/** @type {string} */ (archive), path.join(out, 'electron.zip'))
+  }
   /** @type {import('./prepared-packaging.mjs').PackagingToolsets} */
   const toolsets = {}
   if (archiveTool) toolsets.sevenZip = copyTool(path.dirname(path.dirname(archiveTool)), path.join(out, 'sevenZip'))
@@ -137,7 +177,7 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
     markIconsToolsetCommonJS(out)
   }
   let windows = null
-  if (process.platform === 'win32') {
+  if (requiresWindowsSigningTools(formats)) {
     const builder = await load('toolsets/winCodeSign.js')
     const tools = await ensureWindowsBundleTools({ config, resourcesDir, signing: true, load: async () => builder, prepared: null })
     const kitRoot = copyTool(path.dirname(path.dirname(tools.makeappx)), path.join(out, 'winCodeSign'))
@@ -150,6 +190,9 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
     windows = { makeappx: path.join(kit, 'makeappx.exe'), signtool: path.join(kit, 'signtool.exe'),
       dlib: path.join(kit, 'Azure.CodeSigning.Dlib.dll'), dotnetRoot: copyTool(tools.dotnetRoot, path.join(out, 'dotnet')) }
     toolsets.winCodeSign = kitRoot
+  } else if (process.platform === 'win32') {
+    fs.rmSync(path.join(out, 'winCodeSign'), { recursive: true, force: true })
+    fs.rmSync(path.join(out, 'dotnet'), { recursive: true, force: true })
   }
   if (formats.includes('AppImage')) {
     const appimage = await load('toolsets/appimage.js')
@@ -161,7 +204,7 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
     const fpm = await load('toolsets/fpm.js')
     toolsets.fpm = copyTool(path.dirname(await fpm.getFpmPath(config.toolsets?.fpm, resourcesDir)), path.join(out, 'fpm'))
   }
-  return publishPackagingInputs({ source, out, target, formats, electron, toolsets, windows, dmgbuild })
+  return publishPackagingInputs({ source, out, target, formats, electron, toolsets, windows, dmgbuild, digests })
 }
 
 if (isMain(import.meta.url)) {

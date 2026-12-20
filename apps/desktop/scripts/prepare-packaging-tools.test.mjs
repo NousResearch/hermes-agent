@@ -4,7 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { afterEach, test } from 'vitest'
-import { markIconsToolsetCommonJS } from './prepare-packaging-tools.mjs'
+import {
+  markIconsToolsetCommonJS,
+  requiresWindowsSigningTools,
+  syncDirectoryTool
+} from './prepare-packaging-tools.mjs'
+import { treeDigest } from './prepared-packaging.mjs'
 
 /** @type {string[]} */
 const roots = []
@@ -49,4 +54,70 @@ test('marking the icons toolset CommonJS is idempotent', () => {
   markIconsToolsetCommonJS(out)
   markIconsToolsetCommonJS(out)
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(icons, 'package.json'), 'utf8')), { type: 'commonjs' })
+})
+
+test('Windows signing tools are required only for packaged formats or explicit signing env', () => {
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', {}), false)
+  assert.equal(requiresWindowsSigningTools(['msix'], 'win32', {}), true)
+  assert.equal(requiresWindowsSigningTools(['zip'], 'win32', {}), true)
+  assert.equal(requiresWindowsSigningTools(['dir', 'msix'], 'win32', {}), true)
+  assert.equal(requiresWindowsSigningTools([], 'win32', {}), true)
+  assert.equal(requiresWindowsSigningTools(['msix'], 'linux', {}), false)
+  assert.equal(requiresWindowsSigningTools(['dmg'], 'darwin', {}), false)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { AZURE_SIGN_ENDPOINT: 'https://test.invalid' }), false)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { AZURE_SIGN_ENDPOINT: 'https://test.invalid', AZURE_CLIENT_ID: 'client' }), true)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { AZURE_SIGN_ENDPOINT: 'https://test.invalid', AZURE_SIGN_ACCOUNT: 'acct', AZURE_SIGN_PROFILE: 'prof' }), true)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { CSC_LINK: 'cert.pfx' }), true)
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: 'cert.pfx', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }), false)
+})
+
+test('syncDirectoryTool preserves an identical runtime tree and replaces changed, stale, or linked trees', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'packager-sync-'))
+  roots.push(root)
+  const src = path.join(root, 'src')
+  const dst = path.join(root, 'dst')
+  fs.mkdirSync(path.join(src, 'resources'), { recursive: true })
+  fs.writeFileSync(path.join(src, 'version'), 'v44.12.1')
+  fs.writeFileSync(path.join(src, 'resources', 'app.bin'), 'electron-bytes')
+
+  const copied = syncDirectoryTool(src, dst)
+  assert.equal(copied.path, dst)
+  assert.equal(copied.digest, null)
+  const payload = path.join(dst, 'resources', 'app.bin')
+  const initial = fs.statSync(payload)
+
+  const reused = syncDirectoryTool(src, dst)
+  assert.equal(reused.path, dst)
+  assert.equal(reused.digest, treeDigest(src))
+  const afterReuse = fs.statSync(payload)
+  assert.equal(afterReuse.ino, initial.ino)
+  assert.equal(afterReuse.mtimeMs, initial.mtimeMs)
+
+  fs.writeFileSync(path.join(dst, 'stale.txt'), 'leftover')
+  assert.equal(syncDirectoryTool(src, dst).digest, null)
+  assert.equal(fs.existsSync(path.join(dst, 'stale.txt')), false)
+
+  fs.writeFileSync(payload, 'corrupted')
+  assert.equal(syncDirectoryTool(src, dst).digest, null)
+  assert.equal(fs.readFileSync(payload, 'utf8'), 'electron-bytes')
+
+  fs.rmSync(dst, { recursive: true, force: true })
+  let linked = false
+  try {
+    fs.symlinkSync(src, dst, process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+  } catch {
+    linked = false
+  }
+  if (linked) {
+    assert.equal(syncDirectoryTool(src, dst).digest, null)
+    assert.equal(fs.lstatSync(dst).isSymbolicLink(), false)
+    assert.equal(fs.lstatSync(dst).isDirectory(), true)
+  }
+
+  fs.writeFileSync(path.join(src, 'version'), 'v44.12.2')
+  fs.writeFileSync(path.join(src, 'resources', 'app.bin'), 'newer-bytes')
+  assert.equal(syncDirectoryTool(src, dst).digest, null)
+  assert.equal(fs.readFileSync(path.join(dst, 'version'), 'utf8'), 'v44.12.2')
+  assert.equal(fs.readFileSync(payload, 'utf8'), 'newer-bytes')
 })

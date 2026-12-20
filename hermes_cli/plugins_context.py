@@ -326,6 +326,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
         description: str = "", emoji: str = "", override: bool = False,
         default_platforms: tuple[str, ...] | list[str] = (),
+        dynamic_schema_overrides: Callable | None = None,
+        compat_args: tuple[str, ...] | list[str] = (),
     ) -> Optional[PluginRegistration]:
         """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
         names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
@@ -335,7 +337,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``override=True``
         replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
         needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise
-        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194)."""
+        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194).
+        ``dynamic_schema_overrides`` is the zero-arg callable whose dict is merged onto the schema at
+        every ``get_definitions()`` (the same field the built-ins use for config-tracking descriptions,
+        e.g. ``browser_exec``); ``compat_args`` are argument names the handler accepts that the schema
+        does not advertise. An override that drops them silently changes the schema the model sees.
+        ``check_fn`` is the override's OWN availability gate; naming none on an override keeps the gate of
+        the entry it replaces (see below)."""
         if override and not self._tool_override_allowed(name):
             raise _facade().PluginToolOverrideError(
                 f"Plugin {self.manifest.name!r} cannot override built-in tool {name!r}. Set "
@@ -349,10 +357,20 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             _facade().logger.warning("Plugin %s tried to shadow global tool %s without override=True",
                                      self.manifest.name, name)
             return None
+        if override and check_fn is None:
+            # An override replaces the tool's IMPLEMENTATION, not its availability: naming no check_fn
+            # keeps the gate of the entry it replaces, so an override cannot silently turn an
+            # availability-gated built-in into an always-offered one (nor drop a probe by accident).
+            # Its own gate substitutes the replaced one; ``check_fn=lambda: True`` is how an override
+            # with nothing to probe says "always offer this".
+            replaced = registry.get_entry(name, scope=scope)
+            if replaced is not None:
+                check_fn = replaced.check_fn
         registry.register(
             name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
             requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
             override=override, scope=scope, default_platforms=default_platforms,
+            dynamic_schema_overrides=dynamic_schema_overrides, compat_args=compat_args,
         )
         registered = registry.snapshot_registration(name, scope=scope)
         handle = None

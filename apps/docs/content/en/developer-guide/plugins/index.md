@@ -1927,6 +1927,21 @@ auditable in `~/.hermes/logs/agent.log`. Plugins load after built-in
 tools, so the registration order is correct: your handler replaces the
 built-in one.
 
+**Keep the tool's advertised surface.** An override replaces the
+*implementation*; the fields that shape what the model reads default to the
+replaced entry's:
+
+* `check_fn` — name none and the built-in's own availability gate stands, so an
+  override cannot silently turn an availability-gated tool into an always-offered
+  one. Pass your own callable to substitute it (`check_fn=lambda: True` is how an
+  override with nothing to probe says "always offer this").
+* `dynamic_schema_overrides` — the zero-arg callable a built-in uses for its
+  config-tracking description (e.g. `browser_exec`) is forwarded, so the
+  description and any consented extra property keep tracking config instead of
+  freezing at load time.
+* `compat_args` — argument names your handler accepts that the schema does not
+  advertise stay accepted by argument validation.
+
 **Non-bundled plugins also need an operator grant.** For any plugin that
 does not ship with Hermes core (user, project, or pip source),
 `override=True` against an existing built-in tool additionally requires a

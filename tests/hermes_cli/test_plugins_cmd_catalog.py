@@ -792,6 +792,56 @@ def test_official_repin_translates_invalid_selection_config_error(world, bad_yam
     assert _head(target) == world["sha1"]
 
 
+def test_official_repin_disabled_during_clone_requires_consent(world, monkeypatch):
+    """Disabling an active official plugin during clone still gates widening and writes no backup."""
+    world["state"]["tier"] = "official"
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+    pc.cmd_enable("cat-plugin")
+    (target / "__init__.py").write_text("def register(ctx):\n    pass  # local edit\n")
+    repo = world["repo"]
+    (repo / "plugin.yaml").write_text(
+        "name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_hooks: [on_tool_start]\n"
+    )
+    world["state"]["pin"] = _commit(repo, "widen hook")
+
+    orig_clone = pc._clone_plugin_repo
+
+    def disable_then_clone(*args, **kwargs):
+        pc.cmd_disable("cat-plugin")
+        return orig_clone(*args, **kwargs)
+
+    monkeypatch.setattr(pc, "_clone_plugin_repo", disable_then_clone)
+    result = pc.dashboard_update_user_plugin("cat-plugin")
+    assert result["ok"] is False and result["consent_required"] is True, result
+    assert _head(target) == world["sha1"]
+    assert not (world["plugins_dir"].parent / "plugins-backup").exists()
+
+
+def test_official_repin_resolves_symlink_target_before_activity_check(world, tmp_path):
+    """A symlink in plugins/ to a disabled model-provider in another home is checked resolved."""
+    repo = world["repo"]
+    (repo / "plugin.yaml").write_text("name: cat-plugin\nversion: 1.0.0\ndescription: d\nkind: model-provider\n")
+    mp_sha = _commit(repo, "model provider")
+    world["state"].update(tier="official", pin=mp_sha)
+    installed, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+
+    other_home = tmp_path / "other-home"
+    other_target = other_home / "plugins" / "cat-plugin"
+    other_target.parent.mkdir(parents=True)
+    shutil.move(str(installed), str(other_target))
+    (other_home / "config.yaml").write_text("plugins:\n  disabled: [cat-plugin]\n")
+    installed.symlink_to(other_target, target_is_directory=True)
+
+    (repo / "plugin.yaml").write_text(
+        "name: cat-plugin\nversion: 2.0.0\ndescription: d\nkind: model-provider\nprovides_hooks: [on_tool_start]\n"
+    )
+    world["state"]["pin"] = _commit(repo, "widen model provider")
+
+    with pytest.raises(cat.RepinConsentRequired):
+        cat.repin_catalog_plugin(installed, cat.catalog_install_record(installed), interactive=False, consent_cb=None)
+    assert _head(other_target) == mp_sha
+
+
 def test_catalog_rows_maps_resolves_the_live_catalog_once(monkeypatch):
     """``_plugin_rows`` needs pins, versions and titles together; taking them via the three single-map
     helpers pays the whole ``load_catalog_live()`` pass — git probe, ~300 catalog YAMLs, prefer-in-tree

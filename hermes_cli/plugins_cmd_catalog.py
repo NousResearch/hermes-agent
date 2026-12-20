@@ -725,14 +725,16 @@ def repin_catalog_plugin(
             f"{str(sidecar.get('sha') or '')[:8] or 'its installed version'}; the update is available after "
             f"you update Hermes (`{recommended_update_command()}`).", failure_class="incompatible")
 
-    official_active = False
-    if entry.tier == "official":
+    def _is_installed_active() -> bool:
         try:
-            official_active = staged_plugin_active(target, target)
+            resolved = target.resolve()
+            return staged_plugin_active(resolved, resolved)
         except PluginOperationError:
             raise
         except Exception as exc:  # health: allow BLE001 -- mirrors update_plugin's boundary before staging
             raise PluginOperationError(f"Plugin '{target.name}' update was not published: {exc}") from exc
+
+    official_active = entry.tier == "official" and _is_installed_active()
     local, modified = _local_changes(target)
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
     installed_surface = plugin_surface(_read_manifest(target), target)
@@ -744,9 +746,9 @@ def repin_catalog_plugin(
         # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
         # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
         # Active official catalog pins are Nous-maintained and reviewed in hermes-agent, so widening
-        # skips the prompt while tracked local-file backup still runs; disabled or inactive official
-        # installs still require consent.
-        if not official_active:
+        # skips the prompt while tracked local-file backup still runs; recheck installed activity so
+        # a concurrent disable during clone (like disabled or inactive installs) still requires consent.
+        if not (official_active and _is_installed_active()):
             delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
             if delta and not (consent_cb is not None and consent_cb(delta)):
                 raise RepinConsentRequired(catalog_name, entry.sha, delta)

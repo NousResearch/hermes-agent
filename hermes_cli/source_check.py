@@ -553,25 +553,6 @@ def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only:
             ["merge-base", "--is-ancestor", target, co.head], cwd=co.root, git=co.git))
         if source_target.retired:
             result["retirement"] = {"destination": source_target.channel, "sourceOnly": True}
-        if co.current_branch not in (None, "HEAD", "main"):
-            # A carried branch reports its distance to main's tip, not to a release pin: 0 here
-            # silences the banner, --version and update --check on the one checkout that needs
-            # the notice. Covers both a forward-only pin (target == HEAD) and a newer release.
-            # The tip and its commit date ride along so the banner can say "up to date" at 0.
-            main_tip, _, _ = _branch_tip(co.repository, "main", co.root, co.git, "origin")
-            stamp = None
-            if not main_tip:
-                # The API tip probe failed (rate limit, offline): the fetched remote ref still names
-                # the last known tip, so the banner shows data instead of an empty "up to date".
-                main_tip, stamp = local_main_tip(co.root, co.git)
-            if main_tip:
-                result["upstreamSha"] = main_tip
-                if stamp is None:
-                    stamp = _git_stdout(["show", "-s", "--format=%cI", main_tip], cwd=co.root, git=co.git)
-                if stamp:
-                    result["upstreamDate"] = stamp
-                if main_tip != co.head:
-                    result["behind"], result["commits"] = _behind_count(co, main_tip, "main")
     return source_target
 
 

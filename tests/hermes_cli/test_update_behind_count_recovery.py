@@ -178,18 +178,18 @@ def _stable_pin(head: str):
     )
 
 
-def test_forward_only_pin_on_a_carried_branch_counts_against_main(monkeypatch):
+def test_forward_only_pin_on_a_carried_branch_never_probes_main(monkeypatch):
     co = _fork_checkout(SHA_B)
     monkeypatch.setattr(source_check, "resolve_source_target", lambda *args, **kwargs: _stable_pin(SHA_B))
-    monkeypatch.setattr(source_check, "_branch_tip", lambda *args, **kwargs: (SHA_A, False, None))
-    monkeypatch.setattr(source_check, "_behind_count", lambda *args, **kwargs: (61, []))
+    monkeypatch.setattr(source_check, "_branch_tip", lambda *args, **kwargs: pytest.fail("release must not probe main"))
 
     result: dict = {}
     source_check._resolve_channel(result, "stable", co, forward_only=True)
 
-    assert result["behind"] == 61
+    assert result["behind"] == 0
     assert result["targetSha"] == SHA_B
     assert result["aheadOfRelease"] is True
+    assert "upstreamSha" not in result
 
 
 def test_forward_only_pin_on_main_keeps_the_quiet_zero(monkeypatch):

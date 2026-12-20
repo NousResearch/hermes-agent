@@ -448,7 +448,7 @@ def test_pinned_local_branch_reports_behind_instead_of_nothing(installation):
     """
     from hermes_cli.source_check import UPDATE_AVAILABLE_NO_COUNT, check_for_updates
 
-    root, linked, home, base, head, responses, requests, git = installation
+    root, _linked, home, _base, _head, _responses, _requests, git = installation
     _bare_origin(installation)
     git("branch", "local-work")
     _commit_on(git, "local-work", "unpushed work")

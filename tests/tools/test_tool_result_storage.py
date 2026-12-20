@@ -811,6 +811,18 @@ class TestMcpEnvelopeSpillover:
         real, quoted = [pageable_archive_text(raw, "a.json", 2000)[0] for raw in (actual, literal)]
         assert real.splitlines() != quoted.splitlines()
 
+    @pytest.mark.parametrize("width", [32, 80, 2000])
+    def test_copy_of_wrapped_escape_is_not_metadata(self, width):
+        def view(raw):
+            return pageable_archive_text(raw, "report.json", width)[0].splitlines()
+
+        for suffix in ("\nB", "\tB", "\\B", "\x01B"):
+            field = "A" * (width - len('  "s": "') - 1) + suffix
+            original = json.dumps({"result": "report", "structuredContent": {"s": field}})
+            lines = view(original)
+            assert lines[5].endswith("\\")
+            assert view(json.dumps({"result": "\n".join(lines)})) != lines
+
     def test_wrap_inside_quoted_object_header(self):
         for sep in ("\u2028", "\x85", "\r", "\v"):
             prefix = sep * 2 + "<mcp-result-metadata>" + sep + "{"

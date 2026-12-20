@@ -811,7 +811,7 @@ def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
                      command_output="exit_code" in payload)
 
 
-def _quotes_mcp_boundary(text: str) -> bool:
+def _quotes_mcp_boundary(text: str, *, archive_width: int = 0) -> bool:
     # Match the archive reader's splitlines semantics without rewriting the file.
     if _ENVELOPE_METADATA_TAG not in text:
         return False
@@ -827,6 +827,13 @@ def _quotes_mcp_boundary(text: str) -> bool:
     body = "\n".join(lines[:-1])
     marker = f"\n\n{_ENVELOPE_METADATA_TAG}\n"
     pos = body.rfind(marker)
+    # A copied archive row may break anywhere, even inside a JSON escape.
+    # In that display only, a full-width field row makes parsing inconclusive.
+    # Keep the original file untouched and label the ambiguous projection.
+    if archive_width and pos >= 0 and body.endswith("}"):
+        suffix = body[pos + len(marker):]
+        if suffix.startswith("{") and any(len(row) == archive_width for row in suffix.split("\n")):
+            return True
     while pos >= 0:
         start = pos + len(marker)
         if body.startswith("{", start):
@@ -878,12 +885,12 @@ def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     # Text can itself quote a complete trailer. Always terminate such a result
     # with its actual fields (even {}), so the last standalone opening tag
     # identifies the boundary. JSON strings escape embedded line breaks.
-    quoted = _quotes_mcp_boundary(text)
+    quoted = _quotes_mcp_boundary(text, archive_width=archive_width)
     if not quoted and archive_width and _ENVELOPE_METADATA_TAG in text:
         # A virtual line break can complete the boundary. Test the reader's
         # projection without changing the underlying text or plain spills.
         wrapped, changed = _wrap_archive_lines(text, archive_width)
-        quoted = changed and _quotes_mcp_boundary(wrapped)
+        quoted = changed and _quotes_mcp_boundary(wrapped, archive_width=archive_width)
     if not extras and not quoted:
         return _Pageable(text)
     try:

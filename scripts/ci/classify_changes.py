@@ -554,6 +554,10 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "persistence/sqlite/_state/holders.py",
         "persistence/sqlite/admin/_maintenance.py",
         "persistence/sqlite/_schema_ddl.py",
+        # Saved-state compatibility preflight (hermes_cli/update_state_compat.py) shares D7b's rules
+        # and SQLite facts reader; _with_package_inits adds both packages' __init__.py automatically.
+        "persistence/sqlite/authority/state_compat.py",
+        "session_rules/state_compat.py",
         "hermes_cli/_old_updater",
         "hermes_cli/post_update",
         "hermes_cli/plugin_deps_rebuild.py",  # post_update's Store plugin-package rebuild step

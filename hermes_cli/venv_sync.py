@@ -483,7 +483,7 @@ def _tree_matches_completed_stamp(root: Path) -> bool:
 
 
 # `hermes update` flags that report and exit without changing anything (subcommands/update.py).
-_REPORT_ONLY_UPDATE_FLAGS = frozenset({"--check", "--plan", "--list-venv-holders"})
+_REPORT_ONLY_UPDATE_FLAGS = frozenset({"--check", "--plan", "--list-venv-holders", "--check-state-compat"})
 
 
 def _may_retry_completion(root: Path, command: list[str], *, current: bool) -> bool:

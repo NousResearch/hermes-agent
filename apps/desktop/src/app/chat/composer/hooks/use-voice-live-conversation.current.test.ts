@@ -92,7 +92,7 @@ describe('Callbacks from a call that is no longer current', () => {
     expect($notifications.get()).toEqual([])
   })
 
-  it('drops the old call\'s callbacks once a replacement call has started, and keeps the new call\'s', async () => {
+  it("drops the old call's callbacks once a replacement call has started, and keeps the new call's", async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const hook = mountLive()
 

@@ -62,7 +62,15 @@ function mountFollow(initial: { isAtBottom: boolean; isHistorical?: boolean; pan
   const requestToLatest = vi.fn()
 
   const view = renderHook(
-    ({ isAtBottom, isHistorical = false, paneVisible = true }: { isAtBottom: boolean; isHistorical?: boolean; paneVisible?: boolean }) =>
+    ({
+      isAtBottom,
+      isHistorical = false,
+      paneVisible = true
+    }: {
+      isAtBottom: boolean
+      isHistorical?: boolean
+      paneVisible?: boolean
+    }) =>
       useThreadBottomFollow({
         contentRef,
         isAtBottom,

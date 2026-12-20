@@ -200,8 +200,13 @@ describe('Enter while the chat is unavailable', () => {
     markReplyPaused(chat.queueSessionKey)
     setGatewayState('closed')
     const connection = {
-      blocksFullPane: false, connectionLost: true, connectionName: 'Studio', connectionUnusable: true,
-      notice: 'Studio unavailable', resumeExhausted: false, retry: vi.fn()
+      blocksFullPane: false,
+      connectionLost: true,
+      connectionName: 'Studio',
+      connectionUnusable: true,
+      notice: 'Studio unavailable',
+      resumeExhausted: false,
+      retry: vi.fn()
     }
     const { editor, onSubmit, clickSend, send } = mount({ ...chat, connection, disabled: true })
     await type(editor, 'not a queue request')
@@ -216,35 +221,48 @@ describe('Enter while the chat is unavailable', () => {
 
   it.each([
     { reason: 'reconnecting', disabled: true, sessionLoading: false, message: en.composer.placeholderReconnecting },
-    { reason: 'reconnecting while loading a chat', disabled: true, sessionLoading: true, message: en.composer.placeholderReconnecting },
-    { reason: 'loading a chat', disabled: false, sessionLoading: true, message: expect.stringMatching(/loading (chat|session)/i) }
-  ])('explains the blocked send while $reason and waits for an explicit retry', async ({ disabled, sessionLoading, message }) => {
-    if (disabled) {
-      setGatewayState('connecting')
+    {
+      reason: 'reconnecting while loading a chat',
+      disabled: true,
+      sessionLoading: true,
+      message: en.composer.placeholderReconnecting
+    },
+    {
+      reason: 'loading a chat',
+      disabled: false,
+      sessionLoading: true,
+      message: expect.stringMatching(/loading (chat|session)/i)
     }
+  ])(
+    'explains the blocked send while $reason and waits for an explicit retry',
+    async ({ disabled, sessionLoading, message }) => {
+      if (disabled) {
+        setGatewayState('connecting')
+      }
 
-    const { editor, onSubmit, rerender } = mount({ ...EXISTING_CHAT, disabled, sessionLoading })
+      const { editor, onSubmit, rerender } = mount({ ...EXISTING_CHAT, disabled, sessionLoading })
 
-    await pressEnter(editor)
-    expect($notifications.get()).toHaveLength(0)
-    await type(editor, 'keep this draft')
-    fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
-    expect($notifications.get()).toHaveLength(0)
-    await pressEnter(editor)
-    await pressEnter(editor)
+      await pressEnter(editor)
+      expect($notifications.get()).toHaveLength(0)
+      await type(editor, 'keep this draft')
+      fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
+      expect($notifications.get()).toHaveLength(0)
+      await pressEnter(editor)
+      await pressEnter(editor)
 
-    expect($notifications.get()).toMatchObject([{ title: en.settings.quickEntry.sendFailed, message }])
-    expect(composerPlainText(editor)).toBe('keep this draft')
-    expect(getQueuedPrompts('stored-work')).toEqual([])
-    expect(onSubmit).not.toHaveBeenCalled()
+      expect($notifications.get()).toMatchObject([{ title: en.settings.quickEntry.sendFailed, message }])
+      expect(composerPlainText(editor)).toBe('keep this draft')
+      expect(getQueuedPrompts('stored-work')).toEqual([])
+      expect(onSubmit).not.toHaveBeenCalled()
 
-    act(() => setGatewayState('open'))
-    await rerender({ disabled: false, sessionLoading: false })
-    expect(onSubmit).not.toHaveBeenCalled()
-    await pressEnter(editor)
-    expect(onSubmit).toHaveBeenCalledTimes(1)
-    expect(onSubmit.mock.calls[0]?.[0]).toBe('keep this draft')
-  })
+      act(() => setGatewayState('open'))
+      await rerender({ disabled: false, sessionLoading: false })
+      expect(onSubmit).not.toHaveBeenCalled()
+      await pressEnter(editor)
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(onSubmit.mock.calls[0]?.[0]).toBe('keep this draft')
+    }
+  )
 })
 
 describe('a message while the profile backend starts or stops', () => {

@@ -45,18 +45,17 @@ pub enum TerminalBackendKind {
 }
 
 /// Root Hermes configuration loaded from `HERMES_CONFIG_PATH` or `<HERMES_HOME>/config.yaml`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HermesConfig {
     /// Primary LLM provider identifier (`openai`, `anthropic`, `openrouter`, `nous`, `compatible`).
     pub provider: String,
     /// Default model identifier.
     pub model: String,
     /// Ordered fallback providers tried after transient primary failures.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<FallbackProviderConfig>,
     /// Optional custom OpenAI-compatible base URL.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// API wire dialect (`chat_completions`, `responses`, `anthropic_messages`).
     pub api_mode: String,
@@ -88,6 +87,165 @@ pub struct HermesConfig {
     pub auxiliary: BTreeMap<String, AuxiliaryRouteConfig>,
     /// Configured MCP servers keyed by logical server name.
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
+}
+
+/// Accepted forms for the top-level `model` key.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ModelSetting {
+    /// Flat model identifier.
+    Name(String),
+    /// Structured model, provider, and endpoint settings.
+    Mapping(ModelMapping),
+}
+
+/// Structured metadata accepted under a `model:` mapping.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ModelMapping {
+    /// Alternative spelling for the model identifier.
+    default: Option<String>,
+    /// Model identifier.
+    model: Option<String>,
+    /// Provider identifier, or `auto` to retain the default provider.
+    provider: Option<String>,
+    /// OpenAI-compatible endpoint.
+    base_url: Option<String>,
+}
+
+impl ModelMapping {
+    /// Normalize the mapping into the flat configuration fields.
+    fn resolve(self) -> HermesResult<(Option<String>, Option<String>, Option<String>)> {
+        let Self {
+            default,
+            model,
+            provider,
+            base_url,
+        } = self;
+        let model = match (default, model) {
+            (Some(default), Some(model)) if default != model => {
+                return Err(HermesError::Config(
+                    "model.default and model.model specify conflicting model identifiers"
+                        .to_owned(),
+                ));
+            }
+            (Some(default), _) => Some(default),
+            (None, Some(model)) => Some(model),
+            (None, None) => None,
+        };
+        let provider = provider.filter(|provider| !provider.trim().eq_ignore_ascii_case("auto"));
+        Ok((model, provider, base_url))
+    }
+}
+
+/// Deserialization-only shape that records which flat fields were present.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct HermesConfigSeed {
+    provider: Option<String>,
+    model: Option<ModelSetting>,
+    fallbacks: Option<Vec<FallbackProviderConfig>>,
+    base_url: Option<String>,
+    api_mode: Option<String>,
+    max_iterations: Option<usize>,
+    personality: Option<String>,
+    context_file_max_chars: Option<usize>,
+    save_trajectories: Option<bool>,
+    display: Option<DisplayConfig>,
+    approval: Option<ApprovalConfig>,
+    security: Option<SecurityConfig>,
+    terminal: Option<TerminalConfig>,
+    compression: Option<CompressionConfig>,
+    memory: Option<MemoryConfig>,
+    gateway: Option<GatewayConfig>,
+    toolsets: Option<ToolsetsConfig>,
+    auxiliary: Option<BTreeMap<String, AuxiliaryRouteConfig>>,
+    mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+}
+
+/// Top-level keys consumed by [`HermesConfig`] deserialization.
+const TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
+    "api_mode",
+    "approval",
+    "auxiliary",
+    "base_url",
+    "compression",
+    "context_file_max_chars",
+    "display",
+    "fallbacks",
+    "gateway",
+    "max_iterations",
+    "mcp_servers",
+    "memory",
+    "model",
+    "personality",
+    "provider",
+    "save_trajectories",
+    "security",
+    "terminal",
+    "toolsets",
+];
+
+/// Resolve either flat or structured `model` syntax into flat field values.
+fn resolve_model_setting(
+    setting: Option<ModelSetting>,
+) -> HermesResult<(Option<String>, Option<String>, Option<String>)> {
+    match setting {
+        Some(ModelSetting::Name(model)) => Ok((Some(model), None, None)),
+        Some(ModelSetting::Mapping(mapping)) => mapping.resolve(),
+        None => Ok((None, None, None)),
+    }
+}
+
+/// Reject a structured `model` value that conflicts with its flat counterpart.
+fn merge_model_setting(
+    name: &str,
+    top_level: Option<String>,
+    mapped: Option<String>,
+) -> HermesResult<Option<String>> {
+    match (top_level, mapped) {
+        (Some(top_level), Some(mapped)) if top_level != mapped => Err(HermesError::Config(
+            format!("'{name}' and 'model.{name}' specify conflicting values"),
+        )),
+        (Some(top_level), _) => Ok(Some(top_level)),
+        (None, mapped) => Ok(mapped),
+    }
+}
+
+/// Return sorted top-level YAML mapping keys that this build does not consume.
+///
+/// Empty and comment-only documents return an empty list. The input is subject
+/// to the same byte-size guard and alias pre-scan used by
+/// [`HermesConfig::load`] before it is parsed as YAML.
+pub fn ignored_top_level_keys(raw: &str) -> HermesResult<Vec<String>> {
+    let max_bytes = usize::try_from(crate::paths::MAX_YAML_FILE_BYTES).unwrap_or(usize::MAX);
+    if raw.len() > max_bytes {
+        return Err(HermesError::Security(format!(
+            "config YAML exceeds the {max_bytes}-byte limit"
+        )));
+    }
+    crate::yaml::reject_yaml_aliases(raw)?;
+    if is_comment_only_yaml(raw) {
+        return Ok(Vec::new());
+    }
+    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(raw)?;
+    if matches!(&value, serde_yaml_ng::Value::Null) {
+        return Ok(Vec::new());
+    }
+    let serde_yaml_ng::Value::Mapping(mapping) = value else {
+        return Err(HermesError::Config(
+            "config root must be a YAML mapping".to_owned(),
+        ));
+    };
+    let mut ignored = BTreeSet::new();
+    for (key, _) in mapping {
+        if let Some(key) = key.as_str()
+            && !TOP_LEVEL_CONFIG_KEYS.contains(&key)
+        {
+            ignored.insert(key.to_owned());
+        }
+    }
+    Ok(ignored.into_iter().collect())
 }
 
 impl Default for HermesConfig {
@@ -753,6 +911,13 @@ pub fn validate_fallbacks(fallbacks: &[FallbackProviderConfig]) -> HermesResult<
 
 impl HermesConfig {
     /// Load configuration from `path`, returning [`HermesConfig::default`] if the file does not exist.
+    ///
+    /// The top-level `model` key accepts either a model identifier string or a
+    /// mapping with optional `default`/`model`, `provider`, and `base_url`
+    /// fields. A mapping is normalized into the flat in-memory fields.
+    /// [`HermesConfig::save_atomic`] always writes the flat form: `model` as a
+    /// string plus top-level `provider` and `base_url`. The mapping syntax is
+    /// accepted only while loading and is not preserved when saving.
     pub fn load(path: &Path) -> HermesResult<Self> {
         let Some(raw) = crate::paths::read_regular_string_bounded(
             path,
@@ -766,9 +931,85 @@ impl HermesConfig {
             return Ok(Self::default());
         }
         crate::yaml::reject_yaml_aliases(&raw)?;
-        let cfg: Self = serde_yaml_ng::from_str(&raw)?;
+        let seed: HermesConfigSeed = serde_yaml_ng::from_str(&raw)?;
+        let cfg = Self::from_seed(seed)?;
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Return sorted top-level YAML mapping keys that this build does not consume.
+    ///
+    /// Empty and comment-only documents return an empty list. The input is
+    /// subject to the same byte-size guard and alias pre-scan as
+    /// [`HermesConfig::load`] before it is parsed as YAML.
+    pub fn ignored_top_level_keys(raw: &str) -> HermesResult<Vec<String>> {
+        crate::config::ignored_top_level_keys(raw)
+    }
+
+    /// Return ignored top-level keys from a bounded, non-symlink config file.
+    ///
+    /// Missing files return an empty list.
+    pub fn ignored_top_level_keys_from_path(path: &Path) -> HermesResult<Vec<String>> {
+        let Some(raw) = crate::paths::read_regular_string_bounded(
+            path,
+            crate::paths::MAX_YAML_FILE_BYTES,
+            "config file",
+        )?
+        else {
+            return Ok(Vec::new());
+        };
+        Self::ignored_top_level_keys(&raw)
+    }
+
+    /// Build a configuration from the deserialization-only seed shape.
+    fn from_seed(seed: HermesConfigSeed) -> HermesResult<Self> {
+        let HermesConfigSeed {
+            provider,
+            model,
+            fallbacks,
+            base_url,
+            api_mode,
+            max_iterations,
+            personality,
+            context_file_max_chars,
+            save_trajectories,
+            display,
+            approval,
+            security,
+            terminal,
+            compression,
+            memory,
+            gateway,
+            toolsets,
+            auxiliary,
+            mcp_servers,
+        } = seed;
+        let (model, mapped_provider, mapped_base_url) = resolve_model_setting(model)?;
+        let provider = merge_model_setting("provider", provider, mapped_provider)?;
+        let base_url = merge_model_setting("base_url", base_url, mapped_base_url)?;
+        let defaults = Self::default();
+        Ok(Self {
+            provider: provider.unwrap_or(defaults.provider),
+            model: model.unwrap_or(defaults.model),
+            fallbacks: fallbacks.unwrap_or(defaults.fallbacks),
+            base_url,
+            api_mode: api_mode.unwrap_or(defaults.api_mode),
+            max_iterations: max_iterations.unwrap_or(defaults.max_iterations),
+            personality: personality.unwrap_or(defaults.personality),
+            context_file_max_chars: context_file_max_chars
+                .unwrap_or(defaults.context_file_max_chars),
+            save_trajectories: save_trajectories.unwrap_or(defaults.save_trajectories),
+            display: display.unwrap_or(defaults.display),
+            approval: approval.unwrap_or(defaults.approval),
+            security: security.unwrap_or(defaults.security),
+            terminal: terminal.unwrap_or(defaults.terminal),
+            compression: compression.unwrap_or(defaults.compression),
+            memory: memory.unwrap_or(defaults.memory),
+            gateway: gateway.unwrap_or(defaults.gateway),
+            toolsets: toolsets.unwrap_or(defaults.toolsets),
+            auxiliary: auxiliary.unwrap_or(defaults.auxiliary),
+            mcp_servers: mcp_servers.unwrap_or(defaults.mcp_servers),
+        })
     }
 
     /// Validate structural bounds so invalid values fail closed early.
@@ -880,6 +1121,24 @@ impl HermesConfig {
         *self = updated;
         Ok(())
     }
+}
+
+impl<'de> Deserialize<'de> for HermesConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let seed = HermesConfigSeed::deserialize(deserializer)?;
+        Self::from_seed(seed)
+            .map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string()))
+    }
+}
+
+fn is_comment_only_yaml(raw: &str) -> bool {
+    raw.lines().all(|line| {
+        let trimmed = line.trim();
+        trimmed.is_empty() || trimmed.starts_with('#')
+    })
 }
 
 fn is_known_omitted_config_key(segments: &[&str]) -> bool {

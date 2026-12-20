@@ -57,8 +57,9 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
     );
     let fallback_secrets = SecretScope::in_memory();
 
-    let mut config = match HermesConfig::load(&home.config_file()) {
-        Ok(config) if home.config_file().is_file() => {
+    let config_path = home.config_file();
+    let mut config = match HermesConfig::load(&config_path) {
+        Ok(config) if config_path.is_file() => {
             pass(&mut checks, "config", "config.yaml is valid".to_owned());
             config
         }
@@ -83,6 +84,16 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
             HermesConfig::default()
         }
     };
+
+    let ignored_config_sections =
+        HermesConfig::ignored_top_level_keys_from_path(&config_path).unwrap_or_default();
+    if !ignored_config_sections.is_empty() {
+        warn(
+            &mut checks,
+            "config sections this build ignores",
+            ignored_config_sections.join(", "),
+        );
+    }
 
     let loaded_secrets = match loaded_secrets {
         Ok(mut secrets) => {

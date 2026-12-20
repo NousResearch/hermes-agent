@@ -18,8 +18,8 @@ from typing import Any, Dict, List
 _STR = 3
 
 
-def _opt(name: str, description: str, *, choices: List[str] | None = None) -> Dict[str, Any]:
-    row: Dict[str, Any] = {
+def _opt(name: str, description: str, *, choices: list[str] | None = None) -> dict[str, Any]:
+    row: dict[str, Any] = {
         "type": _STR,
         "name": name,
         "description": description,
@@ -30,8 +30,8 @@ def _opt(name: str, description: str, *, choices: List[str] | None = None) -> Di
     return row
 
 
-def _cmd(name: str, description: str, *options: Dict[str, Any]) -> Dict[str, Any]:
-    row: Dict[str, Any] = {"name": name, "description": description}
+def _cmd(name: str, description: str, *options: dict[str, Any]) -> dict[str, Any]:
+    row: dict[str, Any] = {"name": name, "description": description}
     if options:
         row["options"] = list(options)
     return row
@@ -43,7 +43,7 @@ _REASONING_CHOICES = [
 ]
 
 
-def build_relay_command_manifest() -> List[Dict[str, Any]]:
+def build_relay_command_manifest() -> list[dict[str, Any]]:
     """The relay lane's Discord slash-command manifest (native-tree mirror)."""
     return [
         _cmd("new", "Start a new conversation"),
@@ -70,8 +70,8 @@ def build_relay_command_manifest() -> List[Dict[str, Any]]:
         _cmd("usage", "Show token usage for this session"),
         _cmd("help", "Show available commands"),
         _cmd("insights", "Show usage insights and analytics"),
-        _cmd("reload-mcp", "Reload MCP servers from config"),
-        _cmd("reload-skills", "Re-scan skills for new or removed entries"),
+        _cmd("reload", "Reload MCP servers (mcp) or the skills list (skills)",
+             _opt("target", "What to reload", choices=["mcp", "skills"])),
         _cmd("voice", "Toggle voice reply mode"),
         _cmd("update", "Update Hermes Agent to the latest version"),
         _cmd("restart", "Gracefully restart the Hermes gateway"),

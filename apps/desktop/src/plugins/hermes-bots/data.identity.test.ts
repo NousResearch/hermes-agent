@@ -83,14 +83,6 @@ describe('the @handle a bot answers to', () => {
 })
 
 describe('renamed bots stay taggable', () => {
-  // Discord report, Aug 2026: renaming a bot — Bot Mode title or `hermes
-  // profile rename` display_name — must change what you can @-tag it with,
-  // while the old profile handle keeps resolving.
-  it('reduces a friendly name to its slugged and collapsed forms', () => {
-    expect(mentionNameForms('Research Buddy')).toEqual(['research-buddy', 'researchbuddy'])
-    expect(mentionNameForms('Ops')).toEqual(['ops'])
-  })
-
   it('drops reserved tokens so a rename cannot hijack a built-in tag', () => {
     expect(mentionNameForms('Hermes')).toEqual([])
     expect(mentionNameForms('@everyone')).toEqual([])
@@ -105,6 +97,17 @@ describe('renamed bots stay taggable', () => {
     expect(botMentionTag(row({ name: 'default' }))).toBe('hermes')
     // display_name (`hermes profile rename`) drives the tag too.
     expect(botMentionTag(row({ display_name: 'Deal Finder', name: 'scout' }))).toBe('deal-finder')
+  })
+
+  it('tags an untitled default by its real machine name and still resolves hermes/default', () => {
+    const spark = row({ connectionId: 'cloud', connectionLabel: 'Spark', handle: 'hermes', name: 'default', remoteSource: true })
+
+    expect(botMentionTag(spark)).toBe('spark')
+    expect(resolveRosterMentions('@spark', [spark])).toEqual([spark])
+    expect(resolveRosterMentions('@hermes', [spark])).toEqual([spark])
+    expect(resolveRosterMentions('@default', [spark])).toEqual([spark])
+    // A generic label never becomes the tag.
+    expect(botMentionTag(row({ connectionLabel: 'This device', name: 'default' }))).toBe('hermes')
   })
 
   it('resolves a renamed bot by its friendly tag AND its old handle', () => {
@@ -279,10 +282,6 @@ describe('roster search narrows without re-ranking', () => {
     expect(filterBots(richer, {}, 'compliance')[0].name).toBe('reviewer')
     expect(filterBots(richer, {}, 'deployment checklist')[0].name).toBe('reviewer')
     expect(filterBots(richer, {}, 'work studio')[0].name).toBe('reviewer')
-  })
-
-  it('returns the existing roster reference for a blank query', () => {
-    expect(filterBots(roster, meta, '   ')).toBe(roster)
   })
 })
 

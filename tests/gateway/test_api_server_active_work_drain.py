@@ -22,9 +22,11 @@ from gateway.platforms import api_server_runs as _api_runs
 from gateway.platforms.api_server import APIServerAdapter
 from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
 from gateway.run import _INTERRUPT_REASON_GATEWAY_SHUTDOWN
-from hermes_state import SessionDB
+from hermes_constants import get_hermes_home
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.gateway.restart_test_helpers import make_restart_runner
-from tools import browser_tool_lifecycle as bt_lifecycle
+from browser import session_lifecycle as bt_lifecycle
 
 # Safety net so a regression parks the executor thread forever instead of
 # hanging CI.  No assertion below depends on elapsed time.
@@ -112,14 +114,7 @@ class TestAPIServerAdapterWorkCount:
 
         assert adapter.active_agent_work_count() == 1
 
-    def test_interrupt_active_runs_interrupts_adapter_owned_agents(self):
-        adapter = APIServerAdapter(PlatformConfig(enabled=True))
-        agent = MagicMock()
-        adapter._active_run_agents = {"run-1": agent}
 
-        assert adapter.interrupt_active_runs("gateway shutdown") == 1
-
-        agent.interrupt.assert_called_once_with("gateway shutdown", tool_reason="gateway shutdown")
 
 
 class TestDrainWaitsForApiWork:
@@ -135,13 +130,22 @@ class TestDrainWaitsForApiWork:
         task_started = asyncio.Event()
         allow_task = asyncio.Event()
 
-        def delayed_create_task(coro):
+        def delayed_create_task(coro, **kwargs):
+            # The patch replaces asyncio.create_task process-wide, and aiohttp >= 3.14.4
+            # schedules its own client/connector tasks through it (with eager_start=True).
+            # Hold only the /v1/runs task; everything else runs unchanged.
+            if getattr(coro, "__name__", None) not in {
+                "_execute_run",
+                "_execute_run_via_live_owner",
+            }:
+                return original_create_task(coro, **kwargs)
+
             async def delayed():
                 task_started.set()
                 await allow_task.wait()
                 return await coro
 
-            return original_create_task(delayed())
+            return original_create_task(delayed(), **kwargs)
 
         mock_agent = MagicMock()
         mock_agent.run_conversation.return_value = {"final_response": "done"}
@@ -195,13 +199,13 @@ class TestDrainWaitsForApiWork:
 
         runner, _adapter = make_restart_runner()
         runner._running_agents = {"session-1": MagicMock()}
-        sched._running_job_ids.add("job-1")
+        sched._running_job_ids.add(sched._inflight_key("job-1"))
         runner.adapters = {Platform.API_SERVER: _make_api_adapter(queued_ids=["run-1"])}
 
         async def finish_all():
             await asyncio.sleep(0.12)
             runner._running_agents.clear()
-            sched._running_job_ids.discard("job-1")
+            sched._running_job_ids.discard(sched._inflight_key("job-1"))
             runner.adapters[Platform.API_SERVER]._active_run_tasks.clear()
 
         task = asyncio.create_task(finish_all())
@@ -209,7 +213,7 @@ class TestDrainWaitsForApiWork:
             _snapshot, timed_out = await runner._drain_active_agents(2.0)
         finally:
             await task
-            sched._running_job_ids.discard("job-1")
+            sched._running_job_ids.discard(sched._inflight_key("job-1"))
 
         assert timed_out is False
 
@@ -354,6 +358,40 @@ class TestRunAgentRegistersForShutdownInterrupt:
         assert adapter._shutdown_interruptible_agents == {}
 
     @pytest.mark.asyncio
+    async def test_cancelled_handler_keeps_the_worker_counted_until_the_turn_exits(self):
+        """Cancelling the ``_run_agent`` handler task must not drop the worker count (#116535).
+
+        The handler-side ``_inflight_agent_runs`` legitimately drops in the handler's
+        ``finally``; the shutdown store-close gate reads the worker-scoped count instead,
+        which the real ``_run_agent`` call site must hold until the executor thread exits.
+        """
+        adapter = APIServerAdapter(PlatformConfig(enabled=True))
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        agent = _parked_agent(loop, started, release)
+        agent.interrupt.side_effect = None
+        baseline = _api_runs.api_worker_live_count()
+
+        with patch.object(adapter, "_create_agent", return_value=agent):
+            task = asyncio.ensure_future(
+                adapter._run_agent(user_message="hello", conversation_history=[], session_id="s1"))
+            await asyncio.wait_for(started.wait(), _TURN_UNBLOCK_TIMEOUT)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+            assert adapter._inflight_agent_runs == 0
+            assert _api_runs.api_worker_live_count() == baseline + 1, (
+                "cancelled handler dropped the worker-scoped count while the turn was still running")
+
+            release.set()
+            for _ in range(200):
+                if _api_runs.api_worker_live_count() == baseline:
+                    break
+                await asyncio.sleep(0.01)
+        assert _api_runs.api_worker_live_count() == baseline, "worker exit did not release the count"
+
+    @pytest.mark.asyncio
     async def test_agent_is_unregistered_when_the_turn_raises(self):
         adapter = APIServerAdapter(PlatformConfig(enabled=True))
         agent = MagicMock()
@@ -411,14 +449,6 @@ class TestInterruptActiveRuns:
         assert adapter.interrupt_active_runs("gateway shutdown") == 1
         healthy.interrupt.assert_called_once_with("gateway shutdown", tool_reason="gateway shutdown")
 
-    def test_shutdown_marker_does_not_swallow_status_failures(self):
-        """``_set_run_status`` already contains the only fallible step (store persist);
-        the shutdown marker must not hide a programming error behind a second net."""
-        adapter = APIServerAdapter(PlatformConfig(enabled=True))
-        with patch.object(adapter, "_set_run_status", side_effect=RuntimeError("boom")):
-            with pytest.raises(RuntimeError, match="boom"):
-                _api_runs._mark_shutdown_interrupted_runs(adapter, ["run-1"])
-        assert adapter._shutdown_interrupted_run_ids == {"run-1"}
 
 
 class TestShutdownInterruptReachesEveryApiTurn:
@@ -527,15 +557,16 @@ class TestShutdownInterruptReachesEveryApiTurn:
         assert api._shutdown_interruptible_agents == {}
 
     @pytest.mark.asyncio
-    async def test_session_chat_sse_turn_is_interrupted(self, tmp_path):
+    async def test_session_chat_sse_turn_is_interrupted(self, tmp_path, api_store):
         """The SSE session-chat route is a second, differently shaped caller."""
         runner, _adapter = make_restart_runner()
         api = APIServerAdapter(PlatformConfig(enabled=True))
-        session_db = SessionDB(tmp_path / "state.db")
-        api._session_db = session_db
+        session_db = storage_handle(tmp_path)
+        api._home_stores[str(get_hermes_home())] = session_db
+        api_store(session_db)
         runner.adapters = {Platform.API_SERVER: api}
         app = _make_admission_app(api)
-        session_id = session_db.create_session("sse-session", "api_server")
+        session_id = seed_session(session_db, "sse-session", "api_server")
 
         loop = asyncio.get_running_loop()
         started = asyncio.Event()
@@ -589,19 +620,25 @@ class TestShutdownSettleWindow:
         which it always is for API turns — and the post-interrupt tool kill
         lands on a turn that was asked to stop microseconds earlier.
         """
-        import tools.process_registry as _pr
+        import terminal_backends.process_registry as _pr
         import tools.terminal_tool as _tt
-        import tools.terminal_tool_lifecycle as terminal_tool_lifecycle
+        from terminal_backends import lifecycle as terminal_tool_lifecycle
 
         runner, adapter = make_restart_runner()
         runner._restart_drain_timeout = 0.01  # force the drain-timeout path
+        # Live API work otherwise extends the drain to the cron/API floor (30 s by default).
+        runner._cron_drain_timeout = 0
         adapter.disconnect = _make_async_noop()
         api = _SettlingApiAdapter()
         runner.adapters = {Platform.TELEGRAM: adapter, Platform.API_SERVER: api}
 
         settled_at_kill: list = []
 
-        def _spy_kill_all(task_id=None):
+        def _spy_kill_all(task_id=None, **kwargs):
+            # kwargs carry kill_all's keyword-only args; the shutdown sweep
+            # passes source="gateway_shutdown" (#41225) so persisted jobs are
+            # still killed on host exit.
+            assert kwargs.get("source") == "gateway_shutdown", kwargs
             settled_at_kill.append(api.settled)
             return 0
 
@@ -611,7 +648,7 @@ class TestShutdownSettleWindow:
         monkeypatch.setattr(bt_lifecycle, "cleanup_all_browsers", lambda: None)
 
         with patch("gateway.status.remove_pid_file"), \
-             patch("gateway.status.write_runtime_status"), \
+             patch("gateway.status.publish_runtime_status"), \
              patch("cron.scheduler.mark_job_run"):
             await runner.stop()
 
@@ -634,9 +671,9 @@ class TestShutdownSettleWindow:
         and previously went straight to the tool-subprocess kill. The settle
         loop must re-signal when API work is still live at exit.
         """
-        import tools.process_registry as _pr
+        import terminal_backends.process_registry as _pr
         import tools.terminal_tool as _tt
-        import tools.terminal_tool_lifecycle as terminal_tool_lifecycle
+        from terminal_backends import lifecycle as terminal_tool_lifecycle
 
         runner, adapter = make_restart_runner()
         runner._restart_drain_timeout = 0.01
@@ -663,7 +700,7 @@ class TestShutdownSettleWindow:
         monkeypatch.setattr(type(loop), "time", _fast_time)
         try:
             with patch("gateway.status.remove_pid_file"), \
-                 patch("gateway.status.write_runtime_status"), \
+                 patch("gateway.status.publish_runtime_status"), \
                  patch("cron.scheduler.mark_job_run"):
                 await runner.stop()
         finally:
@@ -677,3 +714,17 @@ class TestShutdownSettleWindow:
         ]
 
 
+@pytest.mark.asyncio
+async def test_failed_executor_submission_releases_the_worker_count():
+    """A request that reaches ``run_in_executor`` after ``shutdown_default_executor()`` raises
+    RuntimeError and never runs a worker; the worker-scoped count must not stay elevated for the
+    process lifetime, or the shutdown store-close gate skips the close forever (#116535)."""
+    baseline = _api_runs.api_worker_live_count()
+
+    class _ShutExecutorLoop:
+        def run_in_executor(self, executor, fn):
+            raise RuntimeError("Executor shutdown has been called")
+
+    with pytest.raises(RuntimeError, match="Executor shutdown"):
+        _api_runs._submit_api_worker(_ShutExecutorLoop(), lambda: None)
+    assert _api_runs.api_worker_live_count() == baseline

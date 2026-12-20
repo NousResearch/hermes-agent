@@ -55,8 +55,10 @@ function setSessionValue<T extends boolean | number>(
   target.set(next)
 }
 
-export const setThreadAtBottom = (isAtBottom: boolean, sessionId: string | null = null) => {
-  setSessionValue($threadScrolledUpBySession, sessionId, !isAtBottom, false)
+// `scrolledUp` dims the composer; it diverges from the jump pill once the reader
+// stalls (see list.tsx), so the composer comes back while the pill stays.
+export const setThreadAtBottom = (isAtBottom: boolean, sessionId: string | null = null, scrolledUp = !isAtBottom) => {
+  setSessionValue($threadScrolledUpBySession, sessionId, scrolledUp, false)
   setSessionValue($threadJumpButtonVisibleBySession, sessionId, !isAtBottom, false)
 }
 
@@ -67,13 +69,14 @@ export const resetThreadScroll = (sessionId: string | null = null) => {
 
 export const publishThreadAtBottom = (
   isAtBottom: boolean,
-  publisher: { paneVisible: boolean; sessionId?: string | null }
+  publisher: { paneVisible: boolean; sessionId?: string | null },
+  scrolledUp = !isAtBottom
 ): void => {
   if (!publisher.paneVisible) {
     return
   }
 
-  setThreadAtBottom(isAtBottom, publisher.sessionId)
+  setThreadAtBottom(isAtBottom, publisher.sessionId, scrolledUp)
 }
 
 export const resetPublishedThreadScroll = (publisher: { paneVisible: boolean; sessionId?: string | null }): void => {
@@ -108,6 +111,35 @@ export const requestScrollToBottom = (sessionId: string | null = null) => {
   handlers.get(sessionId)?.forEach(handler => handler())
 }
 
+export type ThreadPageDirection = -1 | 1
+
+// Bare PageUp/PageDown are global keybinds, while the scroll owner lives in
+// the focused thread. Route the intent by stable session key so kept-alive and
+// split transcripts cannot page together.
+const pageHandlers = new Map<string | null, Set<(direction: ThreadPageDirection) => void>>()
+
+export const onThreadPageScrollRequest = (
+  handler: (direction: ThreadPageDirection) => void,
+  sessionKey: string | null = null
+) => {
+  const scoped = pageHandlers.get(sessionKey) ?? new Set<(direction: ThreadPageDirection) => void>()
+
+  scoped.add(handler)
+  pageHandlers.set(sessionKey, scoped)
+
+  return () => {
+    scoped.delete(handler)
+
+    if (scoped.size === 0) {
+      pageHandlers.delete(sessionKey)
+    }
+  }
+}
+
+export const requestThreadPageScroll = (direction: ThreadPageDirection, sessionKey: string | null = null) => {
+  pageHandlers.get(sessionKey)?.forEach(handler => handler(direction))
+}
+
 // Inline edit grows a sticky human bubble. Fire on pointerdown so the viewport
 // escapes stick-to-bottom before focus/layout; close clears the edit flag when
 // the inline composer unmounts.
@@ -132,14 +164,15 @@ export const notifyThreadEditClose = () => editCloseHandlers.forEach(handler => 
 
 // ── Per-session scroll position persistence ──────────────────────────────────
 // When the user scrolls up to read history, their distance-from-bottom is
-// saved keyed by sessionKey and profile. On return, the session-switch settle
+// saved alongside a visible reply when available, keyed by sessionKey and profile. The settle
 // loop restores it instead of pinning to the bottom, so the reading position
 // survives session switches. Offsets are stored as distance-from-bottom, not
 // scrollTop: the render-budget backfill prepends older turns and the switch
 // relayout reshapes content above the on-screen rows, and bottom-anchored math
 // keeps the restored view steady under that churn — the same reason the
 // "Show earlier" flow in list.tsx restores from the bottom edge.
-export type ThreadScrollState = { kind: 'bottom' } | { fromBottom: number; kind: 'offset' }
+export type ReadingAnchor = { rowId: number; y: number }
+export type ThreadScrollState = { kind: 'bottom' } | { anchor?: ReadingAnchor; fromBottom: number; kind: 'offset' }
 
 export const THREAD_SCROLL_BOTTOM: ThreadScrollState = { kind: 'bottom' }
 
@@ -162,11 +195,18 @@ export function threadScrollDistanceFromBottom(metrics: ThreadScrollMetrics): nu
 /** Classify live metrics as sticky-bottom or an exact reading offset. */
 export function threadScrollStateFromMetrics(
   metrics: ThreadScrollMetrics,
-  threshold = THREAD_SCROLL_STICKY_THRESHOLD_PX
+  threshold = THREAD_SCROLL_STICKY_THRESHOLD_PX,
+  previous?: ThreadScrollState
 ): ThreadScrollState {
   const fromBottom = threadScrollDistanceFromBottom(metrics)
 
-  return fromBottom <= threshold ? THREAD_SCROLL_BOTTOM : { fromBottom, kind: 'offset' }
+  if (fromBottom <= threshold) {
+    return THREAD_SCROLL_BOTTOM
+  }
+
+  // Re-measuring a moving tail is not a new reading position.
+  const anchor = previous?.kind === 'offset' ? previous.anchor : undefined
+  return anchor ? { anchor, fromBottom, kind: 'offset' } : { fromBottom, kind: 'offset' }
 }
 
 /** The scrollTop that re-applies `state` at the current content height. */
@@ -190,6 +230,21 @@ export type ThreadScrollRestoreResizeMetrics = {
   clearanceHeight: number
   clientHeight: number
   scrollHeight: number
+}
+
+/** `data-slot` of the spacer that reserves room under the last row for the composer. */
+export const COMPOSER_CLEARANCE_SLOT = 'aui_composer-clearance'
+
+/** Viewport metrics with the composer clearance spacer measured separately. */
+export function readThreadScrollResizeMetrics(
+  viewport: HTMLElement,
+  clearance: HTMLElement | null
+): ThreadScrollRestoreResizeMetrics {
+  return {
+    clearanceHeight: clearance?.clientHeight ?? 0,
+    clientHeight: viewport.clientHeight,
+    scrollHeight: viewport.scrollHeight
+  }
 }
 
 export function threadScrollTranscriptHeight(

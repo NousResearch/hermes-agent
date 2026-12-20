@@ -1,0 +1,21 @@
+name: hermes-lookout-comms
+title: "Hermes Lookout Comms"
+repo: https://github.com/Cesarus85/hermes-lookout-comms
+sha: 8091d252cab9d910458c3706f30b0f3cfd93f82c
+description: "Strictly read-only Email & Calendar companion plugin for Hermes Agent and hermes-lookout. Scans unread mail envelopes via verified-TLS stdlib IMAPS BODY.PEEK / EXAMINE (or optional himalaya / gog --gmail-no-send), supports production-hardened RFC 2177 IMAP IDLE, per-source degraded health alerts (/comms health), optional opt-in Stage 2 headers-only AI mail triage (From + Subject only, cached, default off = 0 tokens), read-only VIP contact warmup (/comms warmup), natural-language rule management (comms_rules), and upcoming calendar monitoring via Hermes-managed Google Calendar OAuth (calendar.readonly), stdlib HTTPS ICS, or gog. Emits findings and auto-resolves on the Hermes plugin event bus and starts safely in shadow mode. Disclosure — read-only: never sends, deletes or marks mail read, and never edits calendar events; connects with verified TLS to the IMAP server you configure (optionally a background IMAP IDLE thread), to www.googleapis.com through Hermes-managed Google OAuth (calendar.readonly), or to https ICS URLs you configure; can run your installed himalaya or gog CLIs, which inherit the Hermes process environment; when you turn on AI header triage, the From and Subject of unmatched mail go to your configured Hermes auxiliary model; state is stored under the profile's plugin-data/hermes-lookout-comms/."
+maintainer: Cesarus85
+tier: community
+category: automation
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Cesarus85/hermes-lookout-comms#readme
+version: "1.2.1"
+image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout-comms/8091d252cab9d910458c3706f30b0f3cfd93f82c/docs/banner.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - comms_rules
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+

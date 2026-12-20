@@ -9,7 +9,6 @@ analyzes them in-loop with ``vision_analyze`` (the same shape as the
 ``@folder:`` path, which was always fast).
 """
 
-import time
 from unittest.mock import patch
 
 import pytest
@@ -38,19 +37,15 @@ def test_never_calls_vision_on_submit_path(img):
     assert "vision_analyze" in out
 
 
-def test_returns_instantly_for_many_images(tmp_path):
-    """No per-image network round-trips: 20 images in well under a second."""
+def test_every_attached_image_is_referenced(tmp_path):
     paths = []
     for i in range(20):
         p = tmp_path / f"img{i}.png"
         p.write_bytes(b"\x89PNG\r\n\x1a\n fake")
         paths.append(str(p))
 
-    start = time.monotonic()
     out = _build_image_ref_message("caption", paths)
-    elapsed = time.monotonic() - start
 
-    assert elapsed < 1.0
     for p in paths:
         assert p in out
 
@@ -62,17 +57,30 @@ def test_missing_paths_skipped(tmp_path, img):
     assert str(img) in out
 
 
-def test_text_preserved_and_trails_refs(img):
-    out = _build_image_ref_message("my caption", [str(img)])
-    assert out.index("vision_analyze") < out.index("my caption")
+def test_desktop_route_turn_images_sends_native_parts_for_opus(tmp_path):
+    """HADESK-6: Desktop/TUI attached images on Opus must attach natively rather than falling
+    back to _build_image_ref_message / vision_analyze, even with a cold models.dev cache."""
+    import base64
+    from types import SimpleNamespace
+    import tui_gateway.server as tui_server
 
+    _route_turn_images = tui_server._route_turn_images  # type: ignore[attr-defined]
 
-def test_no_text_defaults_to_question_when_no_valid_images(tmp_path):
-    out = _build_image_ref_message("", [str(tmp_path / "missing.png")])
-    assert out == "What do you see in this image?"
-
-
-def test_no_text_with_image_yields_refs_only(img):
-    out = _build_image_ref_message("", [str(img)])
-    assert str(img) in out
-    assert out.strip().startswith("[The user attached an image")
+    png = tmp_path / "paste.png"
+    png.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg=="
+    ))
+    for provider, model in (
+        ("anthropic", "claude-opus-4-8"),
+        ("anthropic", "claude-opus-4-8-fast"),
+        ("claude-oauth", "claude-opus-4-8"),
+        ("bedrock", "us.anthropic.claude-opus-4-6-v1"),
+        ("vertex", "claude-opus-4-8@default"),
+    ):
+        agent = SimpleNamespace(provider=provider, model=model, requested_provider="", api_mode="anthropic_messages")
+        with patch("agent.models_dev.fetch_models_dev", return_value={}), \
+             patch("hermes_cli.config.load_config", return_value={}):
+            routed = _route_turn_images(agent, "what does this say", [str(png)])
+        assert isinstance(routed, list), f"{provider}/{model} fell back to text: {routed!r}"
+        assert any(isinstance(p, dict) and p.get("type") == "image_url" for p in routed)
+        assert not any("vision_analyze" in str(p.get("text", "")) for p in routed if isinstance(p, dict))

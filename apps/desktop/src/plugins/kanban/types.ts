@@ -21,8 +21,19 @@ export interface KanbanTask {
   warnings?: null | { count: number; highest_severity?: null | string }
   /** Worker liveness (present on running cards) — drives the arc + run clock. */
   started_at?: null | number
+  /** Start of the CURRENT run row; null/absent when the task has no active
+   *  run (or the backend predates it) — the clock falls back to started_at. */
+  current_run_started_at?: null | number
   worker_pid?: null | number
   last_heartbeat_at?: null | number
+  /** Typed block reason set by the backend on kanban_block (one of
+   *  VALID_BLOCK_KINDS — `dependency`, `needs_input`, `capability`,
+   *  `transient`; null for legacy/un-typed blocks). Kept across unblock, so
+   *  render it as CURRENT only while status is `blocked`. */
+  block_kind?: null | string
+  /** Unblock-loop counter — how many times this task re-blocked for the same
+   *  reason after a human unblock. 0/absent on legacy payloads. */
+  block_recurrences?: number
 }
 
 export interface KanbanColumn {
@@ -88,7 +99,17 @@ export interface KanbanEvent {
 export interface KanbanAttachment {
   id: number | string
   filename: string
+  stored_path?: null | string
   size?: null | number
+}
+
+/** GET /tasks/:id `link_tasks` — one resolved row per linked task, so the UI
+ *  renders titles instead of raw ids. Additive: older backends omit it and
+ *  the drawer falls back to shortId chips. */
+export interface KanbanLinkTask {
+  id: string
+  title: string
+  status: string
 }
 
 /** Fields present only on the detail endpoint (beyond the card's KanbanTask).
@@ -122,6 +143,7 @@ export interface KanbanTaskDetail {
    *  section instead of offering uploads the backend would 404 on. */
   attachments?: KanbanAttachment[] | null
   links: { parents: string[]; children: string[] }
+  link_tasks?: KanbanLinkTask[] | null
   runs: KanbanRun[]
 }
 
@@ -140,6 +162,10 @@ export interface BoardMeta {
   /** First-class Project the board is scoped to (id) + resolved name. */
   project_id?: null | string
   project_name?: null | string
+  /** Agent (profile) whose projects hold project_id; absent on boards made before it was recorded. */
+  project_profile?: null | string
+  /** The recorded owner agent no longer has the project (renamed away, deleted, archived). */
+  project_owner_missing?: boolean
 }
 
 /** POST /boards/{slug}/export — the archive the backend wrote. */
@@ -161,14 +187,12 @@ export interface BoardImportResult {
   warnings: string[]
 }
 
-/** GET /projects — first-class Hermes projects available to scope a board. */
-export interface KanbanProject {
+/** A project in some agent's store (`GET /projects?all_agents=1`): boards are shared by every agent. */
+export interface KanbanAgentProject {
   id: string
-  slug: string
   name: string
-  primary_path?: null | string
-  icon?: null | string
-  color?: null | string
+  /** Owning agent (canonical profile name). */
+  profile: string
 }
 
 /** POST /tasks/:id/estimate — rough auxiliary-model estimate (never dollars). */

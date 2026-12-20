@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { createSessionRpcDispatcher } from '@/app/contrib/session-rpc-dispatcher'
 import { prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { getSession } from '@/hermes'
+import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import {
   activeGateway,
@@ -146,7 +147,7 @@ function answer(socket: MockGateway, method: string, params: Record<string, unkn
   }
 
   if (method === 'prompt.submit') {
-    return { ok: true }
+    return { admission_id: params.submission_id, status: 'started' }
   }
 
   if (method === 'session.resume' || method === 'session.activate') {
@@ -227,8 +228,7 @@ function installDesktop(): void {
           : 9999
 
       return { port, profile, token: `${connectionId}-${profile}-token`, wsUrl: `ws://127.0.0.1:${port}/ws` }
-    }),
-    touchBackend: vi.fn(async () => undefined)
+    })
   }
 }
 
@@ -321,6 +321,7 @@ function Harness({
     navigate: vi.fn() as never,
     requestGateway,
     resetViewSync: cache.resetViewSync,
+    routedSessionId: null,
     runtimeIdByStoredSessionIdRef: cache.runtimeIdByStoredSessionIdRef,
     selectedStoredSessionId,
     selectedStoredSessionIdRef: cache.selectedStoredSessionIdRef,
@@ -352,6 +353,7 @@ function Harness({
   })
 
   const { submitText } = promptActions
+  const { createBackendSessionForSend } = sessionActions
 
   useEffect(() => {
     onReady({
@@ -360,7 +362,7 @@ function Harness({
         runtimeForStored: cache.runtimeIdByStoredSessionIdRef.current.get(mintedStoredId) ?? null,
         storedForRuntime: cache.sessionStateByRuntimeIdRef.current.get(mintedRuntimeId)?.storedSessionId ?? null
       }),
-      createSession: () => act(async () => sessionActions.createBackendSessionForSend()) as Promise<string | null>,
+      createSession: () => act(async () => createBackendSessionForSend()) as Promise<string | null>,
       submitText: (...args) => act(async () => submitText(...args)) as Promise<boolean>,
       updateSessionState: cache.updateSessionState as HarnessHandle['updateSessionState']
     })
@@ -369,7 +371,7 @@ function Harness({
     cache.sessionStateByRuntimeIdRef,
     cache.updateSessionState,
     onReady,
-    sessionActions.createBackendSessionForSend,
+    createBackendSessionForSend,
     submitText
   ])
 
@@ -511,72 +513,80 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
     { connectionId: null, activeProfile: 'default' },
     { connectionId: 'local', activeProfile: 'default' },
     { connectionId: null, activeProfile: 'omar' }
-  ])('captures the saved $connectionId default before activation from remote $activeProfile', async ({ connectionId, activeProfile }) => {
-    const primary = makePrimary()
-    setPrimaryGateway(primary as never, 'default')
-    await ensureGatewayAgent(SOURCE_ID, activeProfile)
-    ownerPort = connectionId === null ? V1_PORT : OMAR_PORT
-    const activation = deferred<void>()
-    const desktop = window.hermesDesktop!
-    vi.mocked(desktop.getConnectionFor!).mockClear()
-    const getConnection = vi.mocked(desktop.getConnection).getMockImplementation()!
-    const getConnectionFor = vi.mocked(desktop.getConnectionFor!).getMockImplementation()!
+  ])(
+    'captures the saved $connectionId default before activation from remote $activeProfile',
+    async ({ connectionId, activeProfile }) => {
+      const primary = makePrimary()
+      setPrimaryGateway(primary as never, 'default')
+      await ensureGatewayAgent(SOURCE_ID, activeProfile)
+      ownerPort = connectionId === null ? V1_PORT : OMAR_PORT
+      const activation = deferred<void>()
+      const desktop = window.hermesDesktop!
+      vi.mocked(desktop.getConnectionFor!).mockClear()
+      const getConnection = vi.mocked(desktop.getConnection).getMockImplementation()!
+      const getConnectionFor = vi.mocked(desktop.getConnectionFor!).getMockImplementation()!
 
-    vi.mocked(desktop.getConnection).mockImplementation(async profile => {
-      await activation.promise
-      return { ...(await getConnection(profile)), mode: 'remote' }
-    })
-    vi.mocked(desktop.getConnectionFor!).mockImplementation(async route => {
-      await activation.promise
-      return getConnectionFor(route)
-    })
+      vi.mocked(desktop.getConnection).mockImplementation(async profile => {
+        await activation.promise
 
-    const ambientRequest = vi.fn(async (method: string, params?: Record<string, unknown>) =>
-      (activeGateway() as unknown as MockGateway).request(method, params)
-    )
-    let handle: HarnessHandle | null = null
-    render(<Harness ambientRequest={ambientRequest} onReady={h => (handle = h)} />)
-    await waitFor(() => expect(handle).not.toBeNull())
-    $defaultProfileRoute.set({ connectionId, profile: 'omar' })
-    let creating!: Promise<string | null>
+        return { ...(await getConnection(profile)), mode: 'remote' }
+      })
+      vi.mocked(desktop.getConnectionFor!).mockImplementation(async route => {
+        await activation.promise
 
-    try {
-      act(() => prepareDefaultNewSession())
-      expect(activeGatewayConnectionId()).toBe(SOURCE_ID)
-      expect(resolveNewChatOwnerRoute()).toEqual(connectionId === null ? null : { connectionId, profile: 'omar' })
-      creating = handle!.createSession()
-      expect(runtimeOwner).toBeNull()
-    } finally {
-      activation.resolve()
-    }
+        return getConnectionFor(route)
+      })
 
-    await expect(creating).resolves.toBe(mintedRuntimeId)
-    await expect(handle!.submitText('first prompt')).resolves.toBe(true)
-    await settleTurn(handle!)
-    await expect(handle!.submitText('second prompt')).resolves.toBe(true)
-    const owner = sockets.find(socket => socket.connectUrl?.includes(`:${ownerPort}`))!
-    expect(runtimeOwner).toBe(owner)
-    expect(calls(owner).filter(method => method === 'session.create')).toHaveLength(1)
-    expect(calls(owner).filter(method => method === 'prompt.submit')).toHaveLength(2)
-    expect(desktop.getConnectionFor).not.toHaveBeenCalledWith({ connectionId: SOURCE_ID, profile: 'omar' })
+      const ambientRequest = vi.fn(async (method: string, params?: Record<string, unknown>) =>
+        (activeGateway() as unknown as MockGateway).request(method, params)
+      )
 
-    if (connectionId === null) {
-      expect(desktop.getConnection).toHaveBeenCalledWith('omar')
-      expect(desktop.getConnectionFor).not.toHaveBeenCalledWith({ connectionId: 'local', profile: 'omar' })
-      expect($connection.get()?.mode).toBe('remote')
-      expect(getSessionOwnerHint(mintedStoredId)).toBeUndefined()
-    } else {
-      expect(desktop.getConnectionFor).toHaveBeenCalledWith({ connectionId: 'local', profile: 'omar' })
-      expect(desktop.getConnection).not.toHaveBeenCalledWith('omar')
-      expect(getSessionOwnerHint(mintedStoredId)).toEqual({ connectionId, profile: 'omar' })
-    }
+      let handle: HarnessHandle | null = null
+      render(<Harness ambientRequest={ambientRequest} onReady={h => (handle = h)} />)
+      await waitFor(() => expect(handle).not.toBeNull())
+      $defaultProfileRoute.set({ connectionId, profile: 'omar' })
+      let creating!: Promise<string | null>
 
-    for (const socket of [primary, ...sockets]) {
-      if (socket !== owner) {
-        expect(socket.request.mock.calls.filter(call => sessionScoped(call[1]) || call[0] === 'session.create')).toEqual([])
+      try {
+        act(() => prepareDefaultNewSession())
+        expect(activeGatewayConnectionId()).toBe(SOURCE_ID)
+        expect(resolveNewChatOwnerRoute()).toEqual(connectionId === null ? null : { connectionId, profile: 'omar' })
+        creating = handle!.createSession()
+        expect(runtimeOwner).toBeNull()
+      } finally {
+        activation.resolve()
+      }
+
+      await expect(creating).resolves.toBe(mintedRuntimeId)
+      await expect(handle!.submitText('first prompt')).resolves.toBe(true)
+      await settleTurn(handle!)
+      await expect(handle!.submitText('second prompt')).resolves.toBe(true)
+      const owner = sockets.find(socket => socket.connectUrl?.includes(`:${ownerPort}`))!
+      expect(runtimeOwner).toBe(owner)
+      expect(calls(owner).filter(method => method === 'session.create')).toHaveLength(1)
+      expect(calls(owner).filter(method => method === 'prompt.submit')).toHaveLength(2)
+      expect(desktop.getConnectionFor).not.toHaveBeenCalledWith({ connectionId: SOURCE_ID, profile: 'omar' })
+
+      if (connectionId === null) {
+        expect(desktop.getConnection).toHaveBeenCalledWith('omar')
+        expect(desktop.getConnectionFor).not.toHaveBeenCalledWith({ connectionId: 'local', profile: 'omar' })
+        expect($connection.get()?.mode).toBe('remote')
+        expect(getSessionOwnerHint(mintedStoredId)).toBeUndefined()
+      } else {
+        expect(desktop.getConnectionFor).toHaveBeenCalledWith({ connectionId: 'local', profile: 'omar' })
+        expect(desktop.getConnection).not.toHaveBeenCalledWith('omar')
+        expect(getSessionOwnerHint(mintedStoredId)).toEqual({ connectionId, profile: 'omar' })
+      }
+
+      for (const socket of [primary, ...sockets]) {
+        if (socket !== owner) {
+          expect(
+            socket.request.mock.calls.filter(call => sessionScoped(call[1]) || call[0] === 'session.create')
+          ).toEqual([])
+        }
       }
     }
-  })
+  )
 
   it('dials homelab::omar when boot published homelab on the active primary gateway', async () => {
     const primary = makePrimary()
@@ -722,18 +732,18 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
     expect($newChatConnectionId.get()).toBe(SOURCE_ID)
   })
 
-  it('turn two still rides conn:homelab::omar after the transient hint is evicted AND a refresh returned the row untagged', async () => {
+  it('turn two still rides conn:homelab::omar after hint eviction and an untagged backend refresh is stamped by its request owner', async () => {
     const { ambientRequest, handle, omarSocket, primary } = await bootProfileRailOmar('newSessionInProfile')
 
     await expect(handle.submitText('first prompt')).resolves.toBe(true)
     await waitFor(() => expect($activeSessionId.get()).toBe(RUNTIME_ID))
     await settleTurn(handle)
 
-    // The two things that used to leave only a bare "omar" behind:
-    //  1. the bounded owner-hint map evicts (or the app relaunched);
-    //  2. the sidebar refresh comes back with the row untagged (the primary
-    //     aggregate serves a source's rows as plain profile rows whenever the
-    //     unified-list splice did not tag them).
+    // Evict the transient hint, then model the list API boundary: backend rows
+    // omit Desktop registry ids, so the response is stamped with the source
+    // captured when its request started before the owner-isolated merge.
+    const refreshOwner = activeGatewayConnectionId()
+
     _resetSessionOwnerHintsForTests()
     expect(getSessionOwnerHint(STORED_ID)).toBeUndefined()
 
@@ -743,9 +753,9 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
     }
 
     delete untagged.connection_id
-    setSessions(prev => mergeSessionPage(prev, [untagged], []))
+    setSessions(prev => mergeSessionPage(prev, stampRowsWithOwningConnection([untagged], refreshOwner, true), []))
 
-    // The row still names the exact owner: the refresh carried the tag.
+    // The durable row retains the exact owner without the transient hint.
     expect($sessions.get().find(session => sessionMatchesStoredId(session, STORED_ID))).toMatchObject({
       connection_id: SOURCE_ID,
       profile: 'omar'

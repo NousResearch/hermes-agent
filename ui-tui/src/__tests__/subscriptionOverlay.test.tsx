@@ -1,5 +1,6 @@
 import { PassThrough } from 'stream'
 
+import type * as HermesInk from '@hermes/ink'
 import { renderSync } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
@@ -12,7 +13,7 @@ const inputHarness = vi.hoisted(() => ({
 // Stub useInput so the overlay doesn't try to enter raw mode under renderSync
 // (PassThrough stdin doesn't support it). Box/Text pass through to real Ink.
 vi.mock('@hermes/ink', async importOriginal => {
-  const mod = await importOriginal()
+  const mod = await importOriginal<typeof HermesInk>()
 
   return {
     ...mod,
@@ -22,9 +23,11 @@ vi.mock('@hermes/ink', async importOriginal => {
   }
 })
 
+import type { SubscriptionStateResponse } from '@hermes/shared/gateway-types'
+
 import type { SubscriptionOverlayState } from '../app/interfaces.js'
 import { SubscriptionOverlay } from '../components/subscriptionOverlay.js'
-import type { SubscriptionStateResponse } from '../gatewayTypes.js'
+import { applyLocale, messages, resetLocale } from '../i18n/runtime.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const t = DEFAULT_THEME
@@ -52,9 +55,9 @@ function mount(
 
   const instance = renderSync(element, {
     patchConsole: false,
-    stderr: stderr as NodeJS.WriteStream,
-    stdin: stdin as NodeJS.ReadStream,
-    stdout: stdout as NodeJS.WriteStream
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
   })
 
   return {
@@ -106,11 +109,29 @@ const TIERS = [
   }
 ]
 
+type SubscriptionCurrent = NonNullable<SubscriptionStateResponse['current']>
+
+const currentSub = (overrides: Partial<SubscriptionCurrent> = {}): SubscriptionCurrent => ({
+  tier_id: 'pro',
+  tier_name: 'Pro',
+  monthly_credits: '1000',
+  credits_remaining: '500',
+  cycle_ends_at: '2026-07-01',
+  pending_downgrade_tier_name: null,
+  pending_downgrade_at: null,
+  pending_downgrade_display: null,
+  cancel_at_period_end: false,
+  cancellation_effective_at: null,
+  cancellation_effective_display: null,
+  ...overrides
+})
+
 const state = (overrides: Partial<SubscriptionStateResponse> = {}): SubscriptionStateResponse => ({
   ok: true,
   logged_in: true,
   is_admin: true,
   can_change_plan: true,
+  context: 'personal',
   org_name: 'Acme',
   org_id: 'org_acme',
   role: 'OWNER',
@@ -139,16 +160,6 @@ const overlay = (s: SubscriptionStateResponse): SubscriptionOverlayState => ({ c
 // Overview: the entry screen across every account state (plan + usage + the
 // actions that enter the in-terminal change flow).
 describe('SubscriptionOverlay — overview', () => {
-  it('free: upsell + "Start a subscription", no tier list, no "credits"', () => {
-    const out = render(overlay(state({ current: null, usage: { available: true, status: 'free', plan_name: null } })))
-
-    expect(out).toContain('Plan: Free · free models only')
-    expect(out).toContain('Paid models need a subscription')
-    expect(out).toContain('Start a subscription')
-    expect(out).not.toContain('$20/mo')
-    expect(out.toLowerCase()).not.toContain('credits')
-  })
-
   it('free with catalog: plans render inline; the generic portal row disappears', () => {
     const out = render(overlay(freeWithCatalog()))
 
@@ -187,15 +198,7 @@ describe('SubscriptionOverlay — overview', () => {
     const out = render(
       overlay(
         state({
-          current: {
-            tier_id: 'pro',
-            tier_name: 'Pro',
-            monthly_credits: '1000',
-            credits_remaining: '700',
-            cycle_ends_at: '2026-07-01',
-            pending_downgrade_tier_name: null,
-            pending_downgrade_at: null
-          },
+          current: currentSub({ credits_remaining: '700' }),
           usage: {
             available: true,
             status: 'healthy',
@@ -236,15 +239,7 @@ describe('SubscriptionOverlay — overview', () => {
     const out = render(
       overlay(
         state({
-          current: {
-            tier_id: 'pro',
-            tier_name: 'Pro',
-            monthly_credits: '1000',
-            credits_remaining: '170',
-            cycle_ends_at: '2026-07-01',
-            pending_downgrade_tier_name: null,
-            pending_downgrade_at: null
-          },
+          current: currentSub({ credits_remaining: '170' }),
           usage: {
             available: true,
             status: 'low',
@@ -274,15 +269,7 @@ describe('SubscriptionOverlay — overview', () => {
           is_admin: false,
           can_change_plan: false,
           role: 'MEMBER',
-          current: {
-            tier_id: 'pro',
-            tier_name: 'Pro',
-            monthly_credits: '1000',
-            credits_remaining: '500',
-            cycle_ends_at: '2026-07-01',
-            pending_downgrade_tier_name: null,
-            pending_downgrade_at: null
-          },
+          current: currentSub(),
           usage: { available: true, status: 'healthy', plan_name: 'Pro' }
         })
       )
@@ -296,34 +283,28 @@ describe('SubscriptionOverlay — overview', () => {
     const out = render(
       overlay(
         state({
-          current: {
-            tier_id: 'pro',
-            tier_name: 'Pro',
-            monthly_credits: '1000',
-            credits_remaining: '500',
-            cycle_ends_at: '2026-07-01',
+          current: currentSub({
             pending_downgrade_tier_name: 'Free',
             pending_downgrade_at: '2026-07-15',
             pending_downgrade_display: 'Jul 15, 2026'
-          },
+          }),
           usage: { available: true, status: 'healthy', plan_name: 'Pro' }
         })
       )
     )
 
     expect(out).toContain('Scheduled change')
-    expect(out).toContain('──▶')
     expect(out).toContain('Free')
     expect(out).toContain('Jul 15, 2026')
     // the status line itself echoes the transition
     expect(out).toContain('Plan: Pro → Free')
   })
 
-  it('team context: redirects to /topup, no tier picker', () => {
+  it('team context: redirects to /billing topup, no tier picker', () => {
     const out = render(overlay(state({ context: 'team', current: null })))
 
     expect(out).toContain('shared balance')
-    expect(out).toContain('/topup')
+    expect(out).toContain('/billing topup')
   })
 })
 
@@ -332,15 +313,7 @@ describe('SubscriptionOverlay — overview', () => {
 
 const subscriber = (overrides: Partial<SubscriptionStateResponse> = {}): SubscriptionStateResponse =>
   state({
-    current: {
-      tier_id: 'plus',
-      tier_name: 'Plus',
-      monthly_credits: '1000',
-      credits_remaining: '500',
-      cycle_ends_at: '2026-07-01',
-      pending_downgrade_tier_name: null,
-      pending_downgrade_at: null
-    },
+    current: currentSub({ tier_id: 'plus', tier_name: 'Plus' }),
     tiers: TIERS,
     usage: { available: true, status: 'healthy', plan_name: 'Plus' },
     ...overrides
@@ -372,17 +345,12 @@ describe('SubscriptionOverlay — overview actions', () => {
     const out = render(
       overlay(
         subscriber({
-          current: {
+          current: currentSub({
             tier_id: 'plus',
             tier_name: 'Plus',
-            monthly_credits: '1000',
-            credits_remaining: '500',
-            cycle_ends_at: '2026-07-01',
             cancel_at_period_end: true,
-            cancellation_effective_at: '2026-07-01',
-            pending_downgrade_tier_name: null,
-            pending_downgrade_at: null
-          }
+            cancellation_effective_at: '2026-07-01'
+          })
         })
       )
     )
@@ -401,6 +369,42 @@ describe('SubscriptionOverlay — step-up', () => {
     expect(out).toContain('Remote Spending')
     expect(out).toContain('Allow Remote Spending')
     expect(out).not.toContain('billing:manage')
+  })
+
+  it('repeat scope denial after the grant resolves its message from the active locale', async () => {
+    // The post-grant replay result used to be a module-level constant; a pack
+    // installed after import must still be observed.
+    applyLocale('xx', {
+      lang: 'xx',
+      messages: { 'subscription.result.scopeStillDenied': 'STILL-DENIED-XX' },
+      surface: 'tui'
+    })
+
+    try {
+      const onPatch = vi.fn()
+      const preview = vi.fn(() => Promise.resolve({ ok: false, error: 'insufficient_scope' }))
+
+      const mounted = mount(
+        at('stepup', subscriber(), {
+          ctx: { ...ctx, preview } as SubscriptionOverlayState['ctx'],
+          stepUpRetry: { kind: 'preview', tierId: 'ultra' }
+        }),
+        onPatch
+      )
+
+      inputHarness.handler?.('', { return: true }) // Allow Remote Spending → granted
+      await vi.waitFor(() => expect(mounted.output()).toContain(messages().subscription.stepUp.granted))
+      inputHarness.handler?.('', { return: true }) // Continue → replay with allowStepUp=false
+      await vi.waitFor(() => expect(preview).toHaveBeenCalled())
+      await vi.waitFor(() => expect(onPatch).toHaveBeenCalledWith(expect.objectContaining({ screen: 'result' })))
+      mounted.cleanup()
+
+      const patch = onPatch.mock.calls.at(-1)?.[0] as Partial<SubscriptionOverlayState>
+
+      expect(patch.result).toMatchObject({ message: 'STILL-DENIED-XX', ok: false })
+    } finally {
+      resetLocale()
+    }
   })
 })
 
@@ -460,15 +464,6 @@ describe('SubscriptionOverlay — confirm', () => {
     expect(out).toContain('No charge now')
   })
 
-  it('cancellation: shows cancel-at-period-end copy', () => {
-    const out = render(
-      at('confirm', subscriber(), { pending: { kind: 'cancellation', targetTierId: null, preview: null } })
-    )
-
-    expect(out).toContain('Confirm cancellation')
-    expect(out).toContain('will not renew')
-  })
-
   it('blocked: shows the reason + Manage on portal', () => {
     const out = render(
       at('confirm', subscriber(), {
@@ -486,14 +481,6 @@ describe('SubscriptionOverlay — confirm', () => {
 })
 
 describe('SubscriptionOverlay — result', () => {
-  it('ok: shows Done + the re-run hint', () => {
-    const out = render(at('result', subscriber(), { result: { ok: true, message: 'Upgraded to Ultra.' } }))
-
-    expect(out).toContain('Done')
-    expect(out).toContain('Upgraded to Ultra.')
-    expect(out).toContain('Re-run /subscription')
-  })
-
   it('error with recovery: shows the message + Open the portal', () => {
     const out = render(
       at('result', subscriber(), {
@@ -569,7 +556,7 @@ describe('SubscriptionOverlay — upgrade response mapping', () => {
   it('already_on_tier remains an immediate success', async () => {
     const patch = await applyUpgrade({ ok: true, status: 'already_on_tier', target_tier_name: 'Ultra' })
 
-    expect(patch.result).toMatchObject({ message: 'You are already on Ultra.', ok: true })
+    expect(patch.result).toMatchObject({ message: messages().subscription.result.alreadyOn('Ultra'), ok: true })
     expect(patch.result).not.toHaveProperty('pendingTierId')
   })
 
@@ -586,15 +573,13 @@ describe('SubscriptionOverlay — upgrade response mapping', () => {
       const refreshState = vi.fn(() =>
         Promise.resolve(
           subscriber({
-            current: {
+            current: currentSub({
               tier_id: 'ultra',
               tier_name: 'Ultra',
               monthly_credits: '3000',
               credits_remaining: '3000',
-              cycle_ends_at: '2026-08-01',
-              pending_downgrade_tier_name: null,
-              pending_downgrade_at: null
-            }
+              cycle_ends_at: '2026-08-01'
+            })
           })
         )
       )

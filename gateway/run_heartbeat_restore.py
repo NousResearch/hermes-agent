@@ -27,7 +27,7 @@ async def restore_heartbeat_watches(runner) -> None:
     Run all storage work off-loop so a cold profile DB cannot block adapters.
     """
     from gateway.run import _profile_runtime_scope
-    from gateway.run_idle_gates import profile_has_active_heartbeat
+    from gateway.run_idle_gates import profile_active_heartbeat_ids
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_constants import get_hermes_home
 
@@ -40,21 +40,44 @@ async def restore_heartbeat_watches(runner) -> None:
         home = getattr(store, "_routing_home", None) or get_hermes_home()
         # Cheap gate: with no heartbeat persisted in any served profile there is nothing to
         # restore — skip the per-origin profile-scope re-parse over every routed session.
-        if not any(profile_has_active_heartbeat(h) for h in _watched_homes(runner, home)):
+        per_home = [profile_active_heartbeat_ids(h) for h in _watched_homes(runner, home)]
+        if not any(ids is None or ids for ids in per_home):
             return restored
+        # Only routes whose session holds an active row anywhere need a profile resolve; the
+        # resolved profile still confirms below. An unprovable store keeps the full sweep.
+        wanted: set[str] | None = set()
+        for ids in per_home:
+            if ids is None:
+                wanted = None
+                break
+            wanted.update(ids)
         with _profile_runtime_scope(home):
-            entries = store.list_sessions()
-            for entry in entries:
+            # Enter each profile's scope once per scan, not once per routed session: a scope entry
+            # hydrates the secret scope and terminal policy, so N sessions cost N parses otherwise.
+            # Sources are read through _restored_source so the persisted receiving bot is re-pinned
+            # before the scope key is derived; the same source object is what gets registered.
+            by_scope: dict = {}
+            for entry in store.list_sessions():
                 if entry.origin is None or not entry.session_id or entry.suspended:
+                    continue
+                if wanted is not None and entry.session_id not in wanted:
                     continue
                 try:
                     source = runner._restored_source(entry)
-                    with runner._profile_scope_for_source(source):
-                        manager = HeartbeatManager(entry.session_id)
-                        if manager.is_active():
-                            restored.append((entry.session_key, source, entry.session_id))
+                    by_scope.setdefault(runner._profile_scope_key_for_source(source), []).append((entry, source))
                 except Exception:
                     logger.debug("heartbeat restore for %s failed", entry.session_key, exc_info=True)
+            for group in by_scope.values():
+                try:
+                    with runner._profile_scope_for_source(group[0][1]):
+                        for entry, source in group:
+                            try:
+                                if HeartbeatManager(entry.session_id).is_active():
+                                    restored.append((entry.session_key, source, entry.session_id))
+                            except Exception:
+                                logger.debug("heartbeat restore for %s failed", entry.session_key, exc_info=True)
+                except Exception:
+                    logger.debug("heartbeat restore scope for %s failed", group[0][0].session_key, exc_info=True)
         return restored
 
     try:

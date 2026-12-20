@@ -1,0 +1,28 @@
+/* The Inbox page in the redesign (inbox/index.tsx): the routed frame around its PageHeader and the
+   list below it. The header keeps the page's top band; the list, its loading frame and its empty,
+   error and no-results states take the rest and scroll on their own. Classic never renders these
+   classes: it keeps the shared search shell unchanged. */
+
+:where(:root[data-shell='portal']) .inbox-page {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+:where(:root[data-shell='portal']) .inbox-stage {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  padding-block: var(--portal-page-top) var(--portal-page-end-space);
+}
+
+:where(:root[data-shell='portal']) .inbox-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}

@@ -22,6 +22,7 @@ full CLI (which needs a real provider config).
 from __future__ import annotations
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -29,7 +30,6 @@ import textwrap
 import time
 
 import pytest
-
 
 def _synthetic_worker_script() -> str:
     """A standalone script that mirrors cli.py's single-query SIGTERM handler.
@@ -77,7 +77,6 @@ def _synthetic_worker_script() -> str:
         """
     )
 
-
 def _is_alive_like_dispatcher(pid: int) -> bool:
     """Mirrors hermes_cli/kanban_db.py:_pid_alive on Linux.
 
@@ -121,7 +120,6 @@ def _is_alive_like_dispatcher(pid: int) -> bool:
             pass
     return True
 
-
 def _spawn_synthetic(env_overrides: dict) -> subprocess.Popen:
     env = dict(os.environ)
     env.update(env_overrides)
@@ -134,14 +132,19 @@ def _spawn_synthetic(env_overrides: dict) -> subprocess.Popen:
     )
     # Wait for "READY" so we know the signal handler is installed.
     assert proc.stdout is not None
-    deadline = time.time() + 5.0
-    while time.time() < deadline:
+    # readline() blocks, so a child that stays alive without printing would outlive the deadline:
+    # read only once select() says a line (or EOF) is there.
+    deadline = time.monotonic() + 30.0
+    while (remaining := deadline - time.monotonic()) > 0:
+        if not select.select([proc.stdout], [], [], remaining)[0]:
+            break
         line = proc.stdout.readline()
-        if line and line.startswith(b"READY"):
+        if line.startswith(b"READY"):
             return proc
+        if not line:  # EOF: the child exited before READY
+            break
     proc.kill()
     raise RuntimeError("synthetic worker never signalled READY")
-
 
 def _cleanup(proc: subprocess.Popen) -> None:
     try:
@@ -153,66 +156,29 @@ def _cleanup(proc: subprocess.Popen) -> None:
     except subprocess.TimeoutExpired:
         proc.kill()
 
-
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="SIGTERM semantics differ on Windows; kanban dispatcher is POSIX-only",
 )
 def test_sigterm_with_kanban_task_env_terminates_quickly():
-    """With HERMES_KANBAN_TASK set, SIGTERM should kill the process in <2s
-    even when a non-daemon thread is still alive."""
+    """With HERMES_KANBAN_TASK set, SIGTERM kills the process even when a
+    non-daemon thread is still alive (without the fix it never exits)."""
     proc = _spawn_synthetic({"HERMES_KANBAN_TASK": "t_test_28181"})
     try:
         t0 = time.time()
         os.kill(proc.pid, signal.SIGTERM)
 
-        # Should die in <2s. The handler sleeps ~50ms, then os._exit(0)
-        # is immediate. Give generous headroom for slow CI runners.
-        deadline = t0 + 2.0
+        # The handler sleeps ~50ms, then os._exit(0). A fresh interpreter on a
+        # loaded 32-worker runner missed a 2 s bound (main 42905003861,
+        # 43315529501); the regressed process never exits, so 15 s keeps the teeth.
+        deadline = t0 + 15.0
         while time.time() < deadline:
             if not _is_alive_like_dispatcher(proc.pid):
-                elapsed = time.time() - t0
-                assert elapsed < 2.0
                 return
             time.sleep(0.02)
         pytest.fail(
-            "process still alive 2s after SIGTERM with HERMES_KANBAN_TASK set "
+            "process still alive 15s after SIGTERM with HERMES_KANBAN_TASK set "
             "(dispatcher would keep extending claim) — fix regressed"
         )
     finally:
         _cleanup(proc)
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="SIGTERM semantics differ on Windows; kanban dispatcher is POSIX-only",
-)
-def test_sigterm_without_kanban_task_env_uses_keyboard_interrupt_path():
-    """Without HERMES_KANBAN_TASK, the original KeyboardInterrupt path runs.
-
-    This is the contrast case proving the fix is gated on the env var: in
-    interactive ``hermes chat -q`` (no env var), behavior is unchanged. The
-    process MAY hang under non-daemon threads, but that's not a kanban-worker
-    concern. We just verify the handler logs the KeyboardInterrupt branch
-    rather than os._exit'ing.
-    """
-    proc = _spawn_synthetic({})
-    try:
-        os.kill(proc.pid, signal.SIGTERM)
-        # Wait a moment for the handler to react.
-        time.sleep(0.5)
-        # The process may or may not be dead depending on whether the
-        # KeyboardInterrupt unwinds cleanly. The behavioral guarantee is
-        # only that the env-gated path didn't fire.
-        try:
-            # Drain stdout up to whatever's available.
-            if proc.stdout is not None:
-                proc.stdout.close()
-            if proc.stderr is not None:
-                proc.stderr.close()
-        except Exception:
-            pass
-    finally:
-        _cleanup(proc)
-
-

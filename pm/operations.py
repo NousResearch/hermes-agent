@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import time
 import uuid
 
 from pm.filesystem import long_root
@@ -331,3 +332,99 @@ def ensure_python_tool(
     tool = _tool(python, executable)
     assert tool is not None  # Validated under the publication lock above.
     return tool
+
+
+def _open_fd_targets_under(root_resolved: Path) -> set[str]:
+    """Resolved paths under *root_resolved* currently held open via ``/proc/*/fd`` (POSIX best-effort)."""
+    proc = Path("/proc")
+    if os.name == "nt" or not proc.is_dir():
+        return set()
+    prefix = str(root_resolved) + os.sep
+    root_str = str(root_resolved)
+    held: set[str] = set()
+    try:
+        pids = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return held
+    for pid in pids:
+        fd_dir = proc / pid / "fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                raw = os.readlink(fd_dir / fd).removesuffix(" (deleted)")
+            except OSError:
+                continue
+            if raw == root_str or raw.startswith(prefix):
+                held.add(raw)
+    return held
+
+
+def collect_environment_generations(
+    root: Path, *, min_age_seconds: float = 86400,
+) -> list[Path]:
+    """Remove superseded ``gen-<hex32>`` side/test-environment directories under *root*.
+
+    Preserves the generation named in ``active.json``, generations younger than
+    *min_age_seconds*, the generation running the current interpreter, and any
+    generation holding an open file descriptor. Yields immediately when an
+    install holds ``.install.lock`` or ``active.json`` is missing/invalid.
+    """
+    from pm.filesystem import lock_fd
+
+    removed: list[Path] = []
+    if not root.is_dir() or root.is_symlink():
+        return removed
+    try:
+        mutex = (root / ".install.lock").open("a+b")
+    except OSError:
+        return removed
+    with mutex:
+        if not lock_fd(mutex.fileno(), wait=False):
+            return removed
+        try:
+            selected = _selection(root).get("generation")
+        except InstallError:
+            return removed
+        if not selected:
+            return removed
+        root_resolved = root.resolve()
+        root_str = str(root_resolved)
+        root_prefix = root_str + os.sep
+        held_targets = _open_fd_targets_under(root_resolved)
+        raw_prefix = os.path.abspath(sys.prefix)
+        active_prefix: Path | None = None
+        if raw_prefix == root_str or raw_prefix.startswith(root_prefix):
+            try:
+                active_prefix = Path(raw_prefix).resolve()
+            except OSError:
+                active_prefix = Path(raw_prefix)
+        now = time.time()
+        for entry in sorted(root.iterdir()):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if not re.fullmatch(r"gen-[0-9a-f]{32}", entry.name) or entry.name == selected:
+                continue
+            try:
+                newest_mt = entry.stat().st_mtime
+                venv_dir = entry / "venv"
+                if venv_dir.exists() and not venv_dir.is_symlink():
+                    newest_mt = max(newest_mt, venv_dir.stat().st_mtime)
+            except OSError:
+                continue
+            if now - newest_mt < min_age_seconds:
+                continue
+            gen_resolved = entry.resolve()
+            if active_prefix is not None and (
+                active_prefix == gen_resolved or active_prefix.is_relative_to(gen_resolved)
+            ):
+                continue
+            gen_str = str(gen_resolved)
+            gen_prefix = gen_str + os.sep
+            if any(h == gen_str or h.startswith(gen_prefix) for h in held_targets):
+                continue
+            shutil.rmtree(long_root(entry))
+            removed.append(entry)
+    return removed

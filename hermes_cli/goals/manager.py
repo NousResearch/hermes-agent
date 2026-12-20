@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
-from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
@@ -1363,18 +1363,20 @@ class GoalManager:
             raise RuntimeError("Goal changed while saving. Try again.")
         return state
 
-    def continue_after_edit(self) -> Optional[dict[str, Any]]:
+    def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
         previous, current = self._judged, load_goal(self.session_id)
-        if not self._state or not previous or not current or current.status != "active":
-            return None
-        if current.goal == previous["goal"] and current.edited_round_key == previous["edited_round_key"]:
-            return None
-        if _identity(current) != dict(previous, goal=current.goal, edited_round_key=current.edited_round_key):
+        if not self._state or not previous or not current or not objective_changed_only(previous, _identity(current)):
             return None  # another change (including pause/resume or a replacement) wins
         # A passing gate may already have persisted this turn before the judge started.
         self._judged, self.superseded = _identity(current), False
         current.turns_used, current.last_turn_at = self._state.turns_used, self._state.last_turn_at
+        current.gates = self._state.gates
+        if decision.get("verdict") == "gate_failed":
+            current.status, current.paused_reason = self._state.status, self._state.paused_reason
+            self._state = current
+            self._save()
+            return dict(decision, continuation_prompt=self.next_continuation_prompt(queued=decision.get("continuation_prompt") or ""))
         self._state = current
         if current.turns_used >= current.max_turns:
             return self._budget_pause(current, "continue", "goal edited")

@@ -101,7 +101,7 @@ def _special(mgr, kind, target, call, args, kwargs):
                                                verify_at=kwargs.get("verify_at") or 0.0,
                                                count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
             if mgr.superseded:
-                decision = mgr.continue_after_edit() or decision
+                decision = mgr.continue_after_edit(decision) or decision
         if mgr.superseded:
             mgr.refresh()
             return {"should_continue": False, "message": "", "verdict": "superseded"}

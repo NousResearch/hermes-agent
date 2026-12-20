@@ -858,7 +858,8 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
         retry_hint="Retry with fewer names per call.")
     if err or names is None:
         return err or tool_error("names must be a non-empty list of strings")
-    deferrable = _deferrable_in(current_tool_defs)
+    defer_tools = config.effective_defer_tools
+    _, deferrable = classify_tools(current_tool_defs, defer_tools)
     by_name = {name: _fn(td) for td, name in zip(deferrable, _tool_def_names(deferrable)) if name}
     remote_schemas, hosted_failure = remote_schemas_for(names, current_tool_defs, connector_describe, call=call)
 
@@ -881,8 +882,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
         elif unavailable := session_unavailable_error(name, session_names):
             # A core tool absent here, deferred or not: tool_search cannot surface it.
             errors[name] = unavailable
-        elif _registry_entry(name) is not None and not is_deferrable_tool_name(
-            name, load_config_readonly().effective_defer_tools):
+        elif _registry_entry(name) is not None and not is_deferrable_tool_name(name, defer_tools):
             # Registered but bridge/core/GUI-surface: a real name, wrong door.
             errors[name] = not_deferrable_error(name, session_names)
         else:

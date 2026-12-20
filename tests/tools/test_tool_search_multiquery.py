@@ -371,6 +371,21 @@ class TestMultiQuerySearch:
 
 
 class TestBatchedDescribe:
+    def test_describe_uses_the_same_deferred_set_as_search(self):
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe, dispatch_tool_search
+
+        defs = [_td("terminal", "Run a command"), _td("read_file", "Read a file")]
+        for name in ("terminal", "read_file", "terminal"):
+            config = ToolSearchConfig.from_raw({"defer": [name]})
+            search = json.loads(dispatch_tool_search(
+                {"queries": [name]}, current_tool_defs=defs, config=config,
+            ))
+            described = json.loads(dispatch_tool_describe(
+                {"names": ["terminal", "read_file"]}, current_tool_defs=defs, config=config,
+            ))
+            assert set(search["tools"]) == {name}
+            assert set(described["tools"]) == {name}
+
     def test_map_response_with_not_found(self, issue_defs):
         from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 

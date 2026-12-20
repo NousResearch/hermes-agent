@@ -164,7 +164,7 @@ async def test_edit_retargets_waiting_wake_and_discards_old_verdict(revert):
             GoalManager(entry.session_id).edit("original", expected_title="revised")
         judging.mark_done("old verdict")
         assert judging.superseded
-        decision = judging.continue_after_edit()
+        decision = judging.continue_after_edit({"verdict": "done"})
         assert decision and decision["should_continue"] and judging.state.turns_used == 1
     assert await runner._goal_continuation_is_current(event, entry)
     title = "original" if revert else "revised"

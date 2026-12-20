@@ -397,7 +397,7 @@ class GatewayGoalsMixin:
                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
                 if mgr.superseded:
-                    return mgr.continue_after_edit() or result
+                    return mgr.continue_after_edit(result) or result
                 return result
         decision = await self._run_in_executor_with_context(
             judge,

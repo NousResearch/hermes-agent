@@ -480,7 +480,7 @@ stop the rest; the summary lists what updated, what was already current and
 what failed with its reason (exit code 1 if any failed). Without a terminal
 it prints the list and updates nothing unless you pass `--yes`; with `--yes`,
 consent prompts fail closed as in any non-interactive update (new
-capabilities stay ungranted, a widened catalog pin is not applied).
+capabilities stay ungranted, a widened `verified` or `community` catalog pin or an inactive `tier: official` catalog pin is not applied).
 
 Auto-update is on by default (`plugins.auto_apply: true`): the gateway's
 scheduled check applies the same catalog re-pins and tracked Git pulls on its
@@ -493,9 +493,15 @@ was updated (old → new commit), and each one that needs your review with the
 command to run. In Desktop, expand **Details** to see why the update paused and copy the command,
 or choose **Open the Plugins tab** to view that agent’s plugins. Neither action installs the update. Both routes
 use the update security scan, and an unattended update never accepts a widened
-catalog pin or Git update (new tools, hooks, capabilities), new capabilities or a caution scan verdict on a Git update: those
+`verified` or `community` catalog pin, a widened inactive `tier: official` catalog
+pin, or a widened Git update (new tools, hooks, capabilities), new capabilities, or a caution scan verdict on a Git update: those
 wait for you to run the update yourself. (A catalog re-pin accepts a caution
 verdict, because a reviewer read that pin when it was admitted to the catalog.)
+Catalog re-pins for active `tier: official` installs skip the widening prompt
+and the new Python-dependency prompt; `dangerous` scans,
+`requires_hermes`, `--ref` holds, inactive-to-`model-provider` activation, and
+the separate host-capability grant store still apply, while disabled or inactive
+`tier: official` installs, `verified`, `community`, and Git updates still prompt.
 Auto-update does not manage pinned, manual, drifted, or pip-distribution rows,
 nor a catalog plugin you installed with `--ref` at a commit other than its
 catalog pin: that stays on the commit you chose until you name it
@@ -505,9 +511,10 @@ as an ordinary catalog install, so auto-update moves it with the catalog.
 Auto-update never moves a catalog plugin to an older commit: when the live
 catalog cannot be downloaded (offline, or slower than its 60-second download
 budget) and the catalog shipped with your Hermes is older than the install, the
-update is reported as unknown and nothing changes. New Python dependencies
-are never installed unattended either: that update waits for
-`hermes plugins update <name>` in a terminal. The same goes for an update that
+update is reported as unknown and nothing changes. New Python dependencies on
+inactive `tier: official`, `verified`, `community`, or Git updates are never
+installed unattended either: that update waits for `hermes plugins update <name>`
+in a terminal. The same goes for an update that
 turns on a plugin you have not enabled (its new version declares
 `kind: model-provider`, which loads without a `plugins.enabled` entry): in a
 terminal the update asks first, and unattended it is not applied. While `hermes update` has
@@ -527,7 +534,7 @@ The same switch and an "Update all" action are on every surface:
 | Web dashboard | Plugins page, **Update all** | Plugins page, **Auto-update** switch |
 
 `/plugins update`, Desktop and the dashboard update without asking per plugin,
-so a plugin that needs a review (widened pin or Git update, caution scan of a Git update) is
+so a plugin that needs a review (widened `verified`/`community` or inactive `tier: official` pin, widened Git update, or caution scan of a Git update) is
 listed as "needs review" with nothing changed; update it by name to review it.
 Each plugin they update is reloaded right away, as an update from the plugin's
 own Update action is: its MCP servers and skills reach open chats now, its
@@ -644,7 +651,10 @@ tools, hooks, Python dependencies, host capabilities, a provider sign-in
 (`requires_auth`), a new or changed OAuth client (`oauth:`) or a Desktop UI half the installed version did not have, the CLI shows the delta and asks `y/N` before
 anything moves, and the Desktop / dashboard **Update** button opens the same
 confirmation. Declining (or a non-interactive session) leaves the plugin at
-the old pin.
+the old pin. Active `tier: official` catalog installs skip this widening prompt
+and new Python-dependency prompts; disabled or inactive `tier: official`
+installs (like `verified`, `community`, and Git updates) still prompt, and new
+host capabilities still stay ungranted in the separate grant store until you consent.
 
 **Non-interactive sessions fail closed:** installing or updating without a
 TTY completes the install, but declared capabilities are *not* granted. Run

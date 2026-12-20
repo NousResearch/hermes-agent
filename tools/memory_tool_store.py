@@ -164,13 +164,17 @@ def _span_occurrences(text: str, span: str) -> int:
     return sum(text.startswith(span, i) for i in range(len(text) - len(span) + 1))
 
 
-def _patch_entry(entry: str, old_text: str, new_text: str) -> tuple[Optional[str], str, str]:
+def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool) -> tuple[Optional[str], str, str]:
     """``(patched entry, "", "none")``, or ``(None, error, failure class)`` when the span occurs more
     than once in the entry, the edit changes nothing, or the patched entry fails the threat scan.
     Single and batch patches both go through here, so they share one rule."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
     patched = entry.replace(old_text, new_text, 1)
+    if singleton:
+        # Match _parse_entries at the entry boundary, never trim a literal
+        # span or an intermediate value another operation may select.
+        patched = patched.strip()
     if patched == entry:
         return None, f"Patch is a no-op: '{old_text}' -> '{new_text}' leaves the entry unchanged.", "invalid_args"
     if scan_error := _scan_memory_content(patched):
@@ -482,7 +486,7 @@ class MemoryStore:
             if isinstance(idx, dict):
                 return idx
             before = entries[idx]
-            after, message, failure_class = _patch_entry(before, old_text, new_text)
+            after, message, failure_class = _patch_entry(before, old_text, new_text, singleton=True)
             if after is None:
                 return _error(message, failure_class)
             patched = entries[:idx] + [after] + entries[idx + 1:]
@@ -550,7 +554,8 @@ class MemoryStore:
 
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
-                        matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
+                        matched_entry: Optional[str] = None, *,
+                        singleton: bool) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
@@ -590,7 +595,7 @@ class MemoryStore:
         if act != "patch":
             working[idx:idx + 1] = [content] if act == "replace" else []
             return None, previous_content, "none", None
-        patched, message, failure_class = _patch_entry(previous_content, old_text, content)
+        patched, message, failure_class = _patch_entry(previous_content, old_text, content, singleton=singleton)
         if patched is None:
             return f"{pos}: {message}", None, failure_class, None
         working[idx:idx + 1] = [patched]
@@ -637,7 +642,7 @@ class MemoryStore:
                     unchanged.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
-                    op.get("matched_entry"))
+                    op.get("matched_entry"), singleton=len(ops) == 1)
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)

@@ -130,6 +130,28 @@ def test_edit_to_existing_fact_matches_reload(store, route):
     assert store.committed_version("memory") == fresh.committed_version("memory")
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_single_patch_charges_only_the_entry_that_reloads(store, batch):
+    store.memory_char_limit = 6
+    assert store.add("memory", "Tea")["success"]
+    op = {"action": "patch", "old_text": "Tea", "content": " Coffee "}
+    if batch:
+        assert store.resolve_batch_entries("memory", [op])["success"]
+        result = store.apply_batch("memory", [op])
+        assert result["patched_entries_after"] == {1: "Coffee"}
+    else:
+        result = store.patch("memory", "Tea", op["content"])
+        assert result["success"] and result["patched_entry_after"] == "Coffee"
+    assert store._path_for("memory").read_bytes() == b"Coffee"
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert fresh.committed_version("memory") == store.committed_version("memory")
+    # A later operation may target the literal intermediate entry, including spaces.
+    chain = [{**op, "old_text": "Coffee"}, {**op, "old_text": " Coffee ", "content": "Tea"}]
+    assert store.apply_batch("memory", chain)["success"]
+    assert store._entries_for("memory") == ["Tea"]
+
+
 def test_batch_counts_only_distinct_final_entries(store):
     store = MemoryStore(memory_char_limit=22)
     fact = "Ray reviews Monday"

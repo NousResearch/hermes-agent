@@ -323,9 +323,10 @@ def _context_severity(f: Finding, rel_path: str, line: str, joined: str, doc_pro
         sev = prose_cap(f) or sev    # `"en": "Bare sudo commands are …"` in a tips/translation table
     if is_test_tree(rel_path):
         # A key-shaped literal or quoted-only hostile string in a fixture is the corpus the
-        # plugin's own tests reject (#89610): a note. Executable test code steps down once.
+        # plugin's own tests reject (#89610): a note. Executable test code caps at ``high``
+        # (confirmable caution) so high-severity RCE never launders down to ``medium``/``safe``.
         inert = f.category == "credential_exposure" or is_inert_fixture_line(f, line, is_code, rel_path)
-        sev = _at_most(sev, "medium") if inert else STEP_DOWN.get(sev, sev)
+        sev = _at_most(sev, "medium") if inert else _at_most(sev, "high")
     if is_code and is_regex_alternation_token(f, line):
         sev = STEP_DOWN.get(sev, sev)
     return _inert_context_cap(f, rel_path, line, joined, is_code, doc_prose, sev)

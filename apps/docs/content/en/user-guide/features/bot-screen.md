@@ -197,14 +197,21 @@ While you hold control on a touch device, the Screen's header adds two buttons:
   remembered on each device.
 
 Holding a finger still on the screen right-clicks the agent's desktop, in either
-mode, instead of opening a Hermes menu. **Full screen** (on any device) covers
-the window with the desktop and a small bar for the keyboard, the touchpad,
-Take over / Hand back and the way out.
+mode, instead of opening a Hermes menu; with a mouse, a right-click does the same.
+**Full screen** (on any device) covers the window with the desktop and a small bar
+for the keyboard, the touchpad, Take over / Hand back and the way out.
+
+While you hold control, the pointer you see is the agent's desktop's own cursor.
+Where that cursor is invisible (an app hid it, or none has arrived yet), a small
+dot shows where the pointer is.
 
 **Fit resolution** (the ↔ button, while you hold control) gives the agent's
-desktop the size of your view instead of scaling its own size down to it: a
-phone gets a phone-sized desktop. It is on by default on phones and tablets and
-remembered on each device. When control returns to the agent, the desktop gets
+desktop the shape of your view instead of scaling its own shape down to it, as
+Selkies does: the view's shape at the screen's own size (`geometry`), so a phone
+gets a tall desktop as high as the screen, and windows and text keep the size
+they have on a desktop. While the phone keyboard is up, the desktop gets shorter
+and keeps that size. It is on by default on phones and tablets and remembered on
+each device. When control returns to the agent, the desktop gets
 its size from before the takeover back, so the agent never resumes on a
 phone-sized desktop. A size the screen cannot take is refused, and the view
 scales the desktop as before.
@@ -408,8 +415,10 @@ Xauthority, launcher log, per-agent xfconf).
   next successful hand-off rewrites it. Xvnc never pushes the screen's clipboard
   to viewers (`-SendCutText=0`), so watchers do not receive what the person in
   control copies; pasting into the screen still works.
-- **Fit resolution.** While you hold control, noVNC asks for the view's size
-  (RFB `SetDesktopSize`), which the gateway passes from the lease holder only.
+- **Fit resolution.** While you hold control, noVNC asks for the view's shape
+  scaled until one side reaches the screen's own size, and never for more pixels
+  than the device shows (RFB `SetDesktopSize`); the gateway passes it from the
+  lease holder only.
   Before the first resize of a takeover it records the screen's size
   (`<HERMES_HOME>/bot-desktop/restore-size.json`), and when the lease returns
   to the agent it sets that size back with `xrandr` on the agent's own display,

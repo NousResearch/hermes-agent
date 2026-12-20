@@ -93,40 +93,37 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     $updateOverlayOpen.set(false)
   })
 
-  it.each([false, true] as const)(
-    'shows pre-flight active tasks and Update when idle (portal=%s)',
-    async portal => {
-      $shellChoice.set(portal)
-      getUpdateActiveWorkMock.mockResolvedValue({
-        active_work: [
-          {
-            current_tool: 'process_manage',
-            elapsed_s: 1500,
-            kind: 'chat',
-            profile: 'hermes-contributor',
-            session_id: 'local-abc',
-            title: 'Long PR verification',
-            waiting_for_user: true
-          }
-        ],
-        count: 1
-      })
+  it.each([false, true] as const)('shows pre-flight active tasks and Update when idle (portal=%s)', async portal => {
+    $shellChoice.set(portal)
+    getUpdateActiveWorkMock.mockResolvedValue({
+      active_work: [
+        {
+          current_tool: 'process_manage',
+          elapsed_s: 1500,
+          kind: 'chat',
+          profile: 'hermes-contributor',
+          session_id: 'local-abc',
+          title: 'Long PR verification',
+          waiting_for_user: true
+        }
+      ],
+      count: 1
+    })
 
-      renderOverlay()
+    renderOverlay()
 
-      expect(await screen.findByText('1 active task is running')).toBeTruthy()
-      expect(screen.getByText('Long PR verification')).toBeTruthy()
-      expect(screen.getByText('Needs your answer')).toBeTruthy()
-      expect(screen.getByRole('button', { name: 'Update when idle' })).toBeTruthy()
+    expect(await screen.findByText('1 active task is running')).toBeTruthy()
+    expect(screen.getByText('Long PR verification')).toBeTruthy()
+    expect(screen.getByText('Needs your answer')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Update when idle' })).toBeTruthy()
 
-      // Clicking "Stop active work & update now" requires explicit confirmation first.
-      fireEvent.click(screen.getByRole('button', { name: 'Stop active work & update now' }))
-      expect(screen.getByText('Stop active work and update now?')).toBeTruthy()
-      expect(screen.getByRole('button', { name: 'Stop & update now' })).toBeTruthy()
-      expect(screen.getByTestId('backend-update-active-work')).toBeTruthy()
-      expect(screen.getByTestId('backend-update-force-confirm')).toBeTruthy()
-    }
-  )
+    // Clicking "Stop active work & update now" requires explicit confirmation first.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop active work & update now' }))
+    expect(screen.getByText('Stop active work and update now?')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Stop & update now' })).toBeTruthy()
+    expect(screen.getByTestId('backend-update-active-work')).toBeTruthy()
+    expect(screen.getByTestId('backend-update-force-confirm')).toBeTruthy()
+  })
 
   it.each([false, true] as const)(
     'renders waiting view with Open chat, Continue in background, Cancel, and Force (portal=%s)',
@@ -194,63 +191,60 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     }
   )
 
-  it.each([false, true] as const)(
-    'orders the waiting actions for the shell (portal=%s)',
-    portal => {
-      $shellChoice.set(portal)
-      $backendUpdateApply.set({
-        applying: true,
-        command: null,
-        error: null,
-        log: [],
-        message: 'Waiting for active work…',
-        percent: null,
-        stage: 'pull'
-      })
-      $backendUpdateWait.set({
-        actionId: 'a-order',
-        activeWork: [{ kind: 'cron', title: 'Nightly sync' }],
-        cancelError: null,
-        cancelling: false,
-        canCancel: true,
-        forcing: false,
-        owner: null,
-        ownerMode: null,
-        preflightError: null,
-        preflightInstallPending: false,
-        preflightLoading: false,
-        preflightOwner: null,
-        preflightOwnerMode: null,
-        preflightWork: [],
-        waitRemainingS: null,
-        waitingForIdle: true
-      })
+  it.each([false, true] as const)('orders the waiting actions for the shell (portal=%s)', portal => {
+    $shellChoice.set(portal)
+    $backendUpdateApply.set({
+      applying: true,
+      command: null,
+      error: null,
+      log: [],
+      message: 'Waiting for active work…',
+      percent: null,
+      stage: 'pull'
+    })
+    $backendUpdateWait.set({
+      actionId: 'a-order',
+      activeWork: [{ kind: 'cron', title: 'Nightly sync' }],
+      cancelError: null,
+      cancelling: false,
+      canCancel: true,
+      forcing: false,
+      owner: null,
+      ownerMode: null,
+      preflightError: null,
+      preflightInstallPending: false,
+      preflightLoading: false,
+      preflightOwner: null,
+      preflightOwnerMode: null,
+      preflightWork: [],
+      waitRemainingS: null,
+      waitingForIdle: true
+    })
 
-      renderOverlay()
+    renderOverlay()
 
-      const force = screen.getByRole('button', { name: 'Stop active work & update now' })
-      const cancel = screen.getByRole('button', { name: 'Cancel update' })
-      const background = screen.getByRole('button', { name: 'Continue in background' })
-      const row = (portal ? force : background).parentElement
+    const force = screen.getByRole('button', { name: 'Stop active work & update now' })
+    const cancel = screen.getByRole('button', { name: 'Cancel update' })
+    const background = screen.getByRole('button', { name: 'Continue in background' })
+    const row = (portal ? force : background).parentElement
 
-      expect(row?.className).toBe(portal ? 'discovery-welcome-actions' : 'grid gap-2')
+    expect(row?.className).toBe(portal ? 'discovery-welcome-actions' : 'grid gap-2')
 
-      if (portal) {
-        // Portal: Force update far left · Cancel update · Continue in background far right.
-        expect(force.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-        expect(cancel.compareDocumentPosition(background) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      } else {
-        // Classic's vertical stack: Continue in background on top → Cancel update → Force update on bottom.
-        expect(background.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-        expect(cancel.compareDocumentPosition(force) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      }
-
-      fireEvent.click(force)
-      const keepWaiting = screen.getByRole('button', { name: 'Keep waiting' })
-      const stopNow = screen.getByRole('button', { name: 'Stop & update now' })
-      expect(keepWaiting.compareDocumentPosition(stopNow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    if (portal) {
+      // Portal: Force update far left · Cancel update · Continue in background far right.
+      expect(force.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(cancel.compareDocumentPosition(background) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    } else {
+      // Classic's vertical stack: Continue in background on top → Cancel update → Force update on bottom.
+      expect(background.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(cancel.compareDocumentPosition(force) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     }
-  )
+
+    fireEvent.click(force)
+    const keepWaiting = screen.getByRole('button', { name: 'Keep waiting' })
+    const stopNow = screen.getByRole('button', { name: 'Stop & update now' })
+    expect(keepWaiting.compareDocumentPosition(stopNow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 
   it('keeps the update running when clicking Continue in background and hides Cancel past pause', () => {
     $backendUpdateApply.set({

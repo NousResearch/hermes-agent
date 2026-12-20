@@ -107,93 +107,94 @@ export function renderComposerQueueSlot({
   ) : null
   const visible = queuedPrompts.filter(entry => !entry.detachedHold)
 
-  const panel = visible.length > 0 ? (
-    <QueuePanel
-      busy={busy}
-      editingId={queueEdit?.entryId ?? null}
-      entries={visible}
-      onDelete={id => {
-        const serverStatus = queuedPrompts.find(entry => entry.id === id)?.serverStatus
+  const panel =
+    visible.length > 0 ? (
+      <QueuePanel
+        busy={busy}
+        editingId={queueEdit?.entryId ?? null}
+        entries={visible}
+        onDelete={id => {
+          const serverStatus = queuedPrompts.find(entry => entry.id === id)?.serverStatus
 
-        // A server-owned row is an admission in the authority's FIFO, not local state: Delete
-        // withdraws it there (a lost `unknown` turn is acknowledged, exactly like Discard). The
-        // pending fanout then retires the card; a local removal here would only hide live work.
-        if (serverStatus && gateway) {
+          // A server-owned row is an admission in the authority's FIFO, not local state: Delete
+          // withdraws it there (a lost `unknown` turn is acknowledged, exactly like Discard). The
+          // pending fanout then retires the card; a local removal here would only hide live work.
+          if (serverStatus && gateway) {
+            if (sessionLoading) {
+              return
+            }
+
+            const withdraw = serverStatus === 'unknown' ? discardLostPrompt : cancelQueuedPrompt
+
+            withdraw(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch((error: unknown) =>
+              notifyError(error, t.composer.queueCancelFailed)
+            )
+
+            return
+          }
+
+          if (removeQueuedPrompt(activeQueueSessionKey, id) && queueEdit?.entryId === id) {
+            exitQueuedEdit('cancel')
+          }
+        }}
+        onDiscardLost={
+          gateway && !sessionLoading
+            ? id => {
+                // Server-owned row: the authority's pending fanout retires it
+                // from the queue once the acknowledgement commits. Canonical
+                // local sessions key the queue by their own session id, so the
+                // stored key stands in when the runtime id is not bound yet.
+                discardLostPrompt(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch(
+                  (error: unknown) => notifyError(error, t.composer.queueLostDiscard)
+                )
+              }
+            : undefined
+        }
+        onEdit={beginQueuedEdit}
+        onResume={() => {
           if (sessionLoading) {
             return
           }
 
-          const withdraw = serverStatus === 'unknown' ? discardLostPrompt : cancelQueuedPrompt
-
-          withdraw(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch((error: unknown) =>
-            notifyError(error, t.composer.queueCancelFailed)
+          // The owner holds its own queue after a Stop: it releases it there first, or it never runs.
+          resumeParkedQueue(sessionId, activeQueueSessionKey, gateway?.request.bind(gateway)).then(
+            () => {
+              // Idle → kick the head immediately; busy → the settle drain
+              // takes over now that the park is lifted.
+              if (!busy) {
+                void drainNextQueued()
+              }
+            },
+            (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
           )
-
-          return
-        }
-
-        if (removeQueuedPrompt(activeQueueSessionKey, id) && queueEdit?.entryId === id) {
-          exitQueuedEdit('cancel')
-        }
-      }}
-      onDiscardLost={
-        gateway && !sessionLoading
-          ? id => {
-              // Server-owned row: the authority's pending fanout retires it
-              // from the queue once the acknowledgement commits. Canonical
-              // local sessions key the queue by their own session id, so the
-              // stored key stands in when the runtime id is not bound yet.
-              discardLostPrompt(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch(
-                (error: unknown) => notifyError(error, t.composer.queueLostDiscard)
-              )
-            }
-          : undefined
-      }
-      onEdit={beginQueuedEdit}
-      onResume={() => {
-        if (sessionLoading) {
-          return
-        }
-
-        // The owner holds its own queue after a Stop: it releases it there first, or it never runs.
-        resumeParkedQueue(sessionId, activeQueueSessionKey, gateway?.request.bind(gateway)).then(
-          () => {
-            // Idle → kick the head immediately; busy → the settle drain
-            // takes over now that the park is lifted.
-            if (!busy) {
-              void drainNextQueued()
-            }
-          },
-          (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
-        )
-      }}
-      onSendNow={id => {
-        if (!sessionLoading) {
-          void sendQueuedNow(id)
-        }
-      }}
-      onSteerNow={id => {
-        if (sessionLoading) {
-          return
-        }
-
-        // A server row is steered by its owner, which consumes the admission so it never also runs;
-        // the pending fanout retires the card.
-        if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {
-          if (gateway) {
-            steerQueuedPrompt(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch(
-              (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
-            )
+        }}
+        onSendNow={id => {
+          if (!sessionLoading) {
+            void sendQueuedNow(id)
+          }
+        }}
+        onSteerNow={id => {
+          if (sessionLoading) {
+            return
           }
 
-          return
-        }
+          // A server row is steered by its owner, which consumes the admission so it never also runs;
+          // the pending fanout retires the card.
+          if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {
+            if (gateway) {
+              steerQueuedPrompt(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch(
+                (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
+              )
+            }
 
-        void steerQueuedNow(id)
-      }}
-      parked={queueParked}
-    />
-  ) : null
+            return
+          }
+
+          void steerQueuedNow(id)
+        }}
+        parked={queueParked}
+      />
+    ) : null
 
   if (!pause && !panel) {
     return null

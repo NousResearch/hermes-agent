@@ -222,6 +222,58 @@ function formatUpstreamDate(value: string): string {
   return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
 }
 
+function UpdateNotice({ info, t }: { info: SessionInfo; t: Theme }) {
+  const T = useT().chatBits.branding
+
+  if (typeof info.update_behind !== 'number') {
+    return null
+  }
+
+  if (info.update_behind > 0) {
+    return (
+      <Text bold color={t.color.warn}>
+        {info.update_behind === 1 ? T.commitsBehindOne(info.update_behind) : T.commitsBehindOther(info.update_behind)}
+        <Text bold={false} color={t.color.warn} dimColor>
+          {T.runPrefix}
+        </Text>
+        <Text bold color={t.color.warn}>
+          {info.update_command || 'hermes update'}
+        </Text>
+        <Text bold={false} color={t.color.warn} dimColor>
+          {T.toUpdate}
+        </Text>
+      </Text>
+    )
+  }
+
+  if (info.update_behind === 0) {
+    return (
+      <Text color={t.color.muted}>
+        ✓ up to date
+        {info.update_upstream_sha ? ` · upstream ${info.update_upstream_sha.slice(0, 8)}` : ''}
+        {info.update_upstream_date ? ` · ${formatUpstreamDate(info.update_upstream_date)}` : ''}
+      </Text>
+    )
+  }
+
+  // `-1` (UPDATE_AVAILABLE_NO_COUNT) means an update exists whose distance could not be
+  // counted; never present that state as up to date.
+  return (
+    <Text bold color={t.color.warn}>
+      ! update available
+      <Text bold={false} color={t.color.warn} dimColor>
+        {T.runPrefix}
+      </Text>
+      <Text bold color={t.color.warn}>
+        {info.update_command || 'hermes update'}
+      </Text>
+      <Text bold={false} color={t.color.warn} dimColor>
+        {T.toUpdate}
+      </Text>
+    </Text>
+  )
+}
+
 const SKILLS_MAX = 8
 const TOOLSETS_MAX = 8
 
@@ -500,28 +552,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         <Text color={t.color.muted}>{T.helpHint}</Text>
       </Text>
 
-      {typeof info.update_behind === 'number' && (
-        info.update_behind > 0 ? (
-          <Text bold color={t.color.warn}>
-            {info.update_behind === 1 ? T.commitsBehindOne(info.update_behind) : T.commitsBehindOther(info.update_behind)}
-            <Text bold={false} color={t.color.warn} dimColor>
-              {T.runPrefix}
-            </Text>
-            <Text bold color={t.color.warn}>
-              {info.update_command || 'hermes update'}
-            </Text>
-            <Text bold={false} color={t.color.warn} dimColor>
-              {T.toUpdate}
-            </Text>
-          </Text>
-        ) : (
-          <Text color={t.color.muted}>
-            ✓ up to date
-            {info.update_upstream_sha ? ` · upstream ${info.update_upstream_sha.slice(0, 8)}` : ''}
-            {info.update_upstream_date ? ` · ${formatUpstreamDate(info.update_upstream_date)}` : ''}
-          </Text>
-        )
-      )}
+      <UpdateNotice info={info} t={t} />
 
       {info.install_warning && (
         <Text bold color={t.color.warn} wrap="wrap">

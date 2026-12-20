@@ -1516,13 +1516,8 @@ def _session_info(agent, session: dict | None = None) -> dict:
         refresh_update_check_if_stale()
         info["update_behind"] = get_update_result(timeout=0.5)
         status = get_update_status() or {}
-        sha, stamp = status.get("upstreamSha"), status.get("upstreamDate")
-        if not sha:
-            with contextlib.suppress(Exception):
-                from hermes_cli.source_check import local_main_tip
-                sha, stamp = local_main_tip()
-        info["update_upstream_sha"] = sha
-        info["update_upstream_date"] = stamp
+        info["update_upstream_sha"] = status.get("upstreamSha") or status.get("targetSha")
+        info["update_upstream_date"] = status.get("upstreamDate")
         info["update_command"] = recommended_update_command()
     if live_agent and (warn := _probe_credentials(agent)):
         info["credential_warning"] = warn

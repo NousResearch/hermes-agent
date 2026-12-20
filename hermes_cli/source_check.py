@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -637,6 +638,33 @@ def _behind_count(co: _Checkout, target: str, branch: Optional[str] = None) -> t
     return UPDATE_AVAILABLE_NO_COUNT, []
 
 
+def _target_commit_date(co: _Checkout, target: str, commits: list) -> Optional[str]:
+    # Only read the local object for HEAD: an unfetched release target in a partial clone can
+    # trigger a long promisor walk, and a stale refs/remotes tip is never the checked target.
+    if target == co.head:
+        date = _git_stdout(["show", "-s", "--format=%cI", "HEAD"], cwd=co.root, git=co.git)
+        if date:
+            return date
+    for row in commits:
+        if isinstance(row, dict) and row.get("sha") == target:
+            at = row.get("at")
+            if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0:
+                return datetime.fromtimestamp(at / 1000, tz=UTC).isoformat()
+    return None
+
+
+def _record_upstream_target(result: dict, co: _Checkout, target: Optional[str] = None) -> None:
+    """Expose the exact target this check compared against, never a stale local ref."""
+    sha = target or result.get("targetSha") or result.get("upstreamSha")
+    if not isinstance(sha, str) or not _is_full_sha(sha):
+        return
+    result["upstreamSha"] = sha
+    commits = result.get("commits")
+    date = _target_commit_date(co, sha, commits if isinstance(commits, list) else [])
+    if date:
+        result["upstreamDate"] = date
+
+
 def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
                   heal: Optional[tuple[Path, dict]]) -> None:
     """Compare the checkout with ``selected_branch``'s remote tip, falling back to main if it was deleted."""
@@ -655,6 +683,7 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
         main_tip, _, _ = _branch_tip(co.repository, "main", co.root, co.git, remote if co.embedded else "origin")
         if main_tip:
             result["behind"], result["commits"] = _behind_count(co, main_tip, "main")
+            result["upstreamSha"] = main_tip
         return
     if missing and selected_branch != "main":
         result["branch"] = "main"
@@ -733,6 +762,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         cached = {**cached, "dirty": co.dirty, "currentBranch": co.current_branch}
         if cached.get("channel"):
             _hold_refused_release(cached, co, home)
+        _record_upstream_target(cached, co)
         return cached
     result["fetchedAt"] = int(now * 1000)
     source_target = None
@@ -748,6 +778,8 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         heal = branch_config_path and not branch and configured_branch == selected_branch
         _check_branch(result, co, selected_branch,
                       heal=(branch_config_path, desktop_config) if heal else None)
+    if "error" not in result:
+        _record_upstream_target(result, co)
     _write_cache(cache_file, identity, now, result)
     if result.get("channel"):
         _hold_refused_release(result, co, home)

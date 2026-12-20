@@ -217,3 +217,29 @@ def test_forward_only_pin_at_main_tip_stays_zero(monkeypatch):
     source_check._resolve_channel(result, "stable", co, forward_only=True)
 
     assert result["behind"] == 0
+
+
+def test_record_upstream_target_exposes_the_checked_target(monkeypatch):
+    co = _fork_checkout(SHA_B)
+    monkeypatch.setattr(
+        source_check,
+        "_git_stdout",
+        lambda args, **kwargs: "2026-12-04T04:14:00-05:00" if "show" in args else None,
+    )
+
+    result: dict = {"targetSha": SHA_B, "commits": []}
+    source_check._record_upstream_target(result, co)
+
+    assert result["upstreamSha"] == SHA_B
+    assert result["upstreamDate"] == "2026-12-04T04:14:00-05:00"
+
+
+def test_record_upstream_target_uses_compare_commit_date_when_unfetched(monkeypatch):
+    co = _fork_checkout(SHA_A)
+    monkeypatch.setattr(source_check, "_git_stdout", lambda args, **kwargs: None)
+
+    result: dict = {"targetSha": SHA_B, "commits": [{"sha": SHA_B, "at": 1796357640000}]}
+    source_check._record_upstream_target(result, co)
+
+    assert result["upstreamSha"] == SHA_B
+    assert result["upstreamDate"] == "2026-12-04T04:14:00+00:00"

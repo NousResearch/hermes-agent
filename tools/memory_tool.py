@@ -147,7 +147,7 @@ def _validate_single_op(store, action, target, content, old_text) -> Optional[st
     if action == "add" and not content:
         FAILURE_CLASS.set("missing_content")
         return tool_error("Content is required for 'add' action.", success=False)
-    if action in ("remove", "patch") and not old_text:
+    if action in ("remove", "patch") and not (old_text or "").strip():
         FAILURE_CLASS.set("missing_old_text")
         return json.dumps({
             "success": False,
@@ -155,7 +155,7 @@ def _validate_single_op(store, action, target, content, old_text) -> Optional[st
                       f"to {action}. None was provided. Reissue the {action} with old_text "
                       f"set to part of one of the current_entries below."),
             "current_entries": store._entries_for(target), "usage": store._usage(target)}, ensure_ascii=False)
-    if action == "patch" and not content:
+    if action == "patch" and not str(content or "").strip():
         FAILURE_CLASS.set("missing_content")
         return tool_error(f"content (the new text for the old_text span) is required for 'patch' action. "
                           f"{PATCH_DROP_HINT}", success=False)

@@ -319,6 +319,18 @@ def test_manifest_update_uses_same_explicit_home(tmp_path, monkeypatch):
     assert manifest["tasks"][0]["status"] == "completed"
 
 
+def test_a_reused_id_keeps_the_id_but_not_the_other_calls_files(tmp_path):
+    """A second call drawing an ID whose directory exists keeps the ID for the admission check and gets no
+    writers, so neither its header nor its refusal can replace the first call's progress."""
+    deleg_id, _writers, paths = create_live_transcripts([{"goal": "original"}], delegation_id="deleg_reused", home=tmp_path)
+    directory = Path(paths[0]).parent
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+
+    assert create_live_transcripts([{"goal": "duplicate"}], delegation_id=deleg_id, home=tmp_path) == (
+        deleg_id, [None], [])
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == before
+
+
 def test_manifest_records_inherited_child_model(tmp_path):
     """With delegation.model blank the dispatch-time model is None; the manifest must still name what ran (#123452)."""
     deleg_id, _writers, paths = create_live_transcripts([{"goal": "a"}, {"goal": "b"}], home=tmp_path)

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
-from tools.context import hosted_tool_refusal, run_async
+from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -585,9 +585,9 @@ class ToolRegistry:
     def _toolset_entries(self, toolset: str, scope: Optional[str]) -> list[ToolEntry]:
         return self._grouped(list(self._merged_tools(scope).values())).get(toolset, [])
 
-    def _snapshot_entries(self) -> list[ToolEntry]:
+    def _snapshot_entries(self, scope: Optional[str] = None) -> list[ToolEntry]:
         with self._lock:
-            return list(self._merged_tools(None).values())
+            return list(self._merged_tools(scope).values())
 
     def _toolset_has_exposable_tools(self, toolset: str, entries: list[ToolEntry]) -> bool:
         """True when at least one tool in *toolset* would be exposed. Mirrors
@@ -624,8 +624,8 @@ class ToolRegistry:
     def get_registered_toolset_names(self) -> list[str]:
         return sorted(self._grouped(self._snapshot_entries()))
 
-    def get_all_entries(self) -> list[ToolEntry]:
-        return self._snapshot_entries()
+    def get_all_entries(self, *, scope: Optional[str] = None) -> list[ToolEntry]:
+        return self._snapshot_entries(scope)
 
     def get_tool_names_for_toolset(self, toolset: str) -> list[str]:
         return sorted(e.name for e in self._grouped(self._snapshot_entries()).get(toolset, []))
@@ -1015,7 +1015,8 @@ class ToolRegistry:
             error_type="tool_result_contract", tool=name, result_type=result_type)
 
     def dispatch(
-        self, name: str, args: dict, *, scope: Optional[str] = None, **kwargs) -> str | dict:
+        self, name: str, args: dict, *, scope: Optional[str] = None,
+        _before_handler: Optional[Callable[[], None]] = None, **kwargs) -> str | dict:
         """Execute a tool handler by name: async handlers bridged via ``run_async()``,
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
@@ -1030,13 +1031,23 @@ class ToolRegistry:
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
-            # plugin handler is not broken by every field the dispatcher injects (#68318).
+            # plugin handler is not broken by every field the dispatcher injects.
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
-            if entry.is_async:
-                result = run_async(entry.handler(args, **kwargs))
-            else:
-                result = entry.handler(args, **kwargs)
+
+            def invoke():
+                if _before_handler is not None:
+                    _before_handler()
+                return entry.handler(args, **kwargs)
+
+            # The guard runs inside the coroutine: a Stop queued on the tool loop before it starts must win.
+            async def invoke_async():
+                return await invoke()
+
+            result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
+        except ToolNotStarted as e:
+            logger.info("Tool %s not started: %s", name, e)
+            return tool_error(str(e))
         except Exception as e:
             # exc_info already renders the exception, so keep the message copy bounded.
             logger.exception("Tool %s dispatch error: %s", name, _bound_error_text(str(e)))

@@ -63,18 +63,15 @@ async def inbound_references(runner, source, session_key, text):
     return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home)
 
 
-async def turn_references(runner, event, source, session_key, text):
-    """An inbound turn's text with the references of the text the model reads expanded; None when
-    refused. The classic CLI's committed ``api_text`` replaces ``text`` at the turn
-    (``TurnRunner._prepare_turn_message``), so ITS references are expanded and rebound for this
-    execution, and the returned text, the stored user row, is ``text`` with the same attached
-    context, as a typed turn stores it: later turns still read the content. A refused local turn
-    leaves its refusal on ``event`` for the prepare step to answer with."""
+async def authored_reference_context(runner, event, source, session_key, message_text):
+    """Return rendered sender text and its attached context separately, or None on refusal.
+    Never expand generated notes, transcripts or quoted messages."""
     from gateway.session_cli_turn import cli_turn, rebind_api_text
     api_text = cli_turn(event.message_id).get('api_text')
-    target = text if api_text is None else api_text
+    authored = event.text or ""
+    target = authored if api_text is None else api_text
     if "@" not in target:
-        return text
+        return message_text, ""
     if source.platform == Platform.LOCAL:
         expanded, refusal = await inbound_references(runner, source, session_key, target)
         if refusal is not None:
@@ -82,27 +79,17 @@ async def turn_references(runner, event, source, session_key, text):
             return None
     elif (expanded := await runner._expand_inbound_context_references(source, session_key, target)) is None:
         return None
-    if api_text is None:
-        return expanded
-    rebind_api_text(event.message_id, expanded)
-    # The expansion appends its context after the message, so that tail belongs to the stored row too.
-    head = api_text.lstrip()
-    tail = expanded[len(head):] if expanded.startswith(head) else ""
-    return f"{text}{tail}".strip() if tail else text
-
-
-async def authored_reference_context(runner, event, source, session_key):
-    """What the sender's own references attach to the turn: ``""`` when there are none, None when the
-    injection was refused. Only ``event.text`` is read for references. Everything the prepare step
-    puts around it (the sender label, channel history, media and document notes, transcripts, the
-    quoted reply) is other people's or generated text, so a reference inside it stays literal."""
-    authored = event.text or ""
-    expanded = await turn_references(runner, event, source, session_key, authored)
-    if expanded is None:
-        return None
-    # The expansion appends its warnings and attached context after the (stripped) message.
-    head = authored.lstrip()
-    return expanded[len(head):] if expanded != authored and expanded.startswith(head) else ""
+    if api_text is not None:
+        rebind_api_text(event.message_id, expanded)
+    if expanded == target:
+        return message_text, ""
+    from agent.context_references import parse_context_references, render_reference_chips
+    rendered = render_reference_chips(target, parse_context_references(target))
+    # Keep CLI-only prefixes out of the stored row and leave any pending voice prefix untouched.
+    if authored and message_text.endswith(authored):
+        sender = rendered if api_text is None else render_reference_chips(authored, parse_context_references(authored))
+        message_text = message_text.removesuffix(authored) + sender
+    return message_text, expanded.removeprefix(rendered.lstrip())
 
 
 async def managed_turn_text(authority, row, policy):

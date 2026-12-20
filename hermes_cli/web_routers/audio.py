@@ -23,7 +23,7 @@ from hermes_cli.web_deps import late
 from hermes_cli.web_server_chat import _ws_auth_ok, _ws_request_is_allowed
 from hermes_cli.web_server_gateway import _read_dashboard_json_response, _split_text_for_speak_stream
 from hermes_cli.web_server_surface import policy
-from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET
+from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET, VOICE_LIVE_SOCKET
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from hermes_cli.web_models import (
     AudioTranscriptionRequest,
@@ -195,6 +195,9 @@ async def get_voice_live_status(profile: Optional[str] = None):
 @router.post("/api/audio/voice-live/session")
 async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: Optional[str] = None):
     """Open a session on one live voice engine with the profile's credentials.
+
+    For plugins, return only the negotiated transport and greeting. The authenticated
+    voice-live-stream socket rechecks the selection and opens the provider in the same profile.
 
     Vendor keys stay on this host. GPT-Live exchanges the renderer's WebRTC SDP offer for the
     answer (client delegation fixed at creation). Gemini Live mints a single-use token with the
@@ -577,6 +580,31 @@ async def stt_lease(payload: STTLeaseRequest, profile: Optional[str] = None):
     if result.get("error"):  # warm-up never raises: a load failure returns as error=str(exc)
         result = {**result, "error": client_error(result["error"])}
     return {"ok": True, "lease": lease, "active": payload.active, **result}
+
+
+@router.websocket("/api/audio/voice-live-stream")
+async def voice_live_stream(ws: WebSocket):
+    """One authenticated socket per plugin call, under its owner's profile for both directions."""
+    from speech.voice.plugin_stream import run_call
+    if not _ws_auth_ok(ws, socket=VOICE_LIVE_SOCKET):
+        await ws.close(code=4401)
+        return
+    if not _ws_request_is_allowed(ws):
+        await ws.close(code=4403)
+        return
+    await ws.accept(subprotocol=getattr(ws, "_hermes_ws_subprotocol", None))
+    profile = (ws.query_params.get("profile") or "").strip() or None
+    try:
+        with grant_home_scope(getattr(ws, "_hermes_native_grant", None)), _config_profile_scope(profile):
+            await run_call(ws.receive_text, ws.send_text)
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:  # health: allow BLE001 -- third-party errors can contain credentials or transcripts
+        _log.warning("Voice plugin call ended (%s)", type(exc).__name__)
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await ws.close(code=1011, reason="Voice plugin failed. Check the server and plugin settings.")
+        return
+    await ws.close()
 
 
 @router.websocket("/api/audio/transcribe-stream")

@@ -20,7 +20,7 @@ from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
 from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
-from speech.voice.live_engines import VOICE_CHAT_MODES
+from speech.voice.live_engines import VOICE_CHAT_MODES, voice_chat_modes
 from speech.voice.live_auth import AUTH_MODES
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
 from utils import same_base_url_origin
@@ -489,6 +489,7 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
                 **base, "category": _CATEGORY_MERGE.get(kind, kind),
                 "options": _custom_provider_options(kind, list(base["options"]), cfg)}
 
+    merge("voice.voice_chat_mode", list(voice_chat_modes()))
     merge("memory.provider", _memory_provider_schema_options(cfg))
     merge("context.engine", _context_engine_schema_options(cfg))
 

@@ -9,8 +9,15 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { engineKeyRoute, isLiveEngineMode, LIVE_ENGINE_MODES, LIVE_ENGINE_SIGN_IN, type VoiceChatMode } from '@/lib/voice-live'
-import { ENGINE_COPY, engineShortName } from '@/lib/voice-live-copy'
+import {
+  engineKeyRoute,
+  isLiveEngineMode,
+  isPluginLiveMode,
+  LIVE_ENGINE_MODES,
+  LIVE_ENGINE_SIGN_IN,
+  type VoiceChatMode
+} from '@/lib/voice-live'
+import { ENGINE_COPY, engineShortName, pluginVoiceName } from '@/lib/voice-live-copy'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import {
@@ -49,6 +56,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
   }
 
   const engines = LIVE_ENGINE_MODES.filter(mode => status.engines[mode])
+  const plugins = Object.keys(status.engines).filter(isPluginLiveMode)
   const missing = engines.filter(mode => !status.engines[mode]?.available)
   const signIns = missing.flatMap(mode => LIVE_ENGINE_SIGN_IN[mode] ?? [])
   // A backend from before the engine table knows only chained | gpt-live: no Auto row there.
@@ -86,6 +94,16 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
             value={mode}
           >
             {ENGINE_COPY[mode](c).label}
+          </DropdownMenuRadioItem>
+        ))}
+        {plugins.map(mode => (
+          <DropdownMenuRadioItem
+            className={dropdownMenuRow}
+            disabled={disabled || !status.engines[mode]?.available}
+            key={mode}
+            value={mode}
+          >
+            {pluginVoiceName(mode)}
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>

@@ -5,6 +5,7 @@ import type { OwnerScope, ProfileScope } from '@/api/client'
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
+  isPluginLiveMode,
   LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
   type LiveAuthMode,
@@ -134,7 +135,7 @@ export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHi
   const status = $voiceLiveStatus.get()
   const mode = selectedVoiceChatMode(status)
 
-  if (isLiveEngineMode(mode) && status?.available) {
+  if (isLiveEngineMode(mode) && !isPluginLiveMode(mode) && status?.available) {
     LIVE_ENGINES[mode].prewarm?.(owner, history())
   }
 }

@@ -287,9 +287,9 @@ class TTSSpeakRequest(BaseModel):
 class VoiceLiveSessionRequest(BaseModel):
     """POST /api/audio/voice-live/session: open a session on one live voice engine.
 
-    ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
-    absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
-    the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
+    ``engine`` names a built-in row (default ``gpt-live``) or the selected ``plugin:<plugin-id>``.
+    GPT-Live needs the renderer's WebRTC ``sdp`` offer. Hosted WebSocket engines mint a token.
+    Plugins open on a separate authenticated gateway socket. ``history`` seeds the voice model with prior text
     turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
     engine: str = "gpt-live"
     sdp: str = ""

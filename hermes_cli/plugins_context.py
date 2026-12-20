@@ -988,6 +988,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return register_scoped_provider(self, "register_tts_provider", provider)
 
     @scoped_provider_registrar
+    def register_realtime_voice_provider(self, provider):
+        from agent.realtime_voice.registry import PLUGIN_MODE
+
+        if not PLUGIN_MODE.fullmatch(f"plugin:{self.plugin_id}") or getattr(provider, "name", None) != self.plugin_id:
+            raise ValueError("Realtime voice provider name must match a lowercase plugin ID")
+        return register_scoped_provider(self, "register_realtime_voice_provider", provider)
+
+    @scoped_provider_registrar
     def register_transcription_provider(self, provider):
         return register_scoped_provider(self, "register_transcription_provider", provider)
 

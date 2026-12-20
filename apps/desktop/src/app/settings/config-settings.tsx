@@ -12,6 +12,8 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { asText } from '@/lib/text'
+import { isPluginLiveMode } from '@/lib/voice-live'
+import { pluginVoiceName } from '@/lib/voice-live-copy'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import {
@@ -108,6 +110,12 @@ const VOICE_MODE_LABELS = {
   'grok-live': 'Grok Voice',
   'gemini-live': 'Gemini Live',
   'elevenlabs-live': 'ElevenLabs Realtime'
+}
+
+function voiceModeLabels(kinds: ReturnType<typeof useVoiceKindsCopy>, options: unknown[] = []) {
+  const plugins = options.filter(isPluginLiveMode).map(mode => [mode, pluginVoiceName(mode)])
+
+  return { ...VOICE_MODE_LABELS, ...Object.fromEntries(plugins), auto: kinds.autoOption, chained: kinds.chatOption }
 }
 
 export function ConfigSettings({
@@ -967,7 +975,7 @@ function ConfigSettingsInner({
             key === 'tts.elevenlabs.voice_id'
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
-                ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
+                ? voiceModeLabels(voiceKinds, field.options)
                 : undefined
           }
           profile={hostScope()}
@@ -979,6 +987,7 @@ function ConfigSettingsInner({
       {key === 'voice.voice_chat_mode' ? (
         <LiveVoiceAccess
           authFor={authKey => getNested(config, authKey)}
+          key={String(loadedConfig && getNested(loadedConfig, key))}
           onAuthChange={(authKey, value) => updateConfig(setConfigField(config, authKey, value))}
           profile={scopeProfile}
         />

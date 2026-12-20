@@ -46,6 +46,7 @@ const ROUTE = '/api/gateway-connections'
 export type RelayedSocketPath =
   | '/api/audio/speak-stream'
   | '/api/audio/transcribe-stream'
+  | '/api/audio/voice-live-stream'
   | '/api/host-terminal'
   | '/api/ws'
 

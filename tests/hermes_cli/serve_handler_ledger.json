@@ -10,7 +10,7 @@
    "undecided": 182
   },
   "websocket": {
-   "undecided": 10
+   "undecided": 11
   }
  },
  "decisions": [
@@ -413,6 +413,7 @@
   {"current_path": "hermes_cli.web_routers.ops:set_webhook_enabled", "decision": "undecided", "handler": "PUT /api/webhooks/{name}/enabled", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:speak_stream_ws", "decision": "undecided", "handler": "WS /api/audio/speak-stream", "kind": "websocket", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:transcribe_stream_ws", "decision": "undecided", "handler": "WS /api/audio/transcribe-stream", "kind": "websocket", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.audio:voice_live_stream", "decision": "undecided", "handler": "WS /api/audio/voice-live-stream", "kind": "websocket", "ref": ""},
   {"current_path": "hermes_cli.web_routers.chat_ws:console_ws", "decision": "undecided", "handler": "WS /api/console", "kind": "websocket", "ref": ""},
   {"current_path": "hermes_cli.web_routers.display:display_ws", "decision": "undecided", "handler": "WS /api/display/ws", "kind": "websocket", "ref": ""},
   {"current_path": "hermes_cli.web_routers.chat_ws:events_ws", "decision": "undecided", "handler": "WS /api/events", "kind": "websocket", "ref": ""},

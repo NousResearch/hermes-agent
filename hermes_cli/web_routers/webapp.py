@@ -21,7 +21,7 @@ from hermes_cli.dashboard_auth.request_utils import _http_origin
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
     BatchTicketParseError, GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, MAX_BATCH_TICKET_BODY_BYTES,
-    PLUGIN_SOCKET, RELAY_SOCKET, SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET,
+    PLUGIN_SOCKET, RELAY_SOCKET, SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET, VOICE_LIVE_SOCKET,
     parse_socket_ticket_batch, validate_plugin_id)
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -232,6 +232,7 @@ SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
     HOST_TERMINAL_SOCKET: ("host_terminal", False),
     SPEAK_STREAM_SOCKET: ("gateway_ticket", False),
     TRANSCRIBE_STREAM_SOCKET: ("gateway_ticket", False),
+    VOICE_LIVE_SOCKET: ("gateway_ticket", False),
     RELAY_SOCKET: ("gateway_connections", False),
     PLUGIN_SOCKET: ("gateway_ticket", True),
 }
@@ -361,7 +362,7 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
                               plugin: str | None = None, connection_id: str | None = None):
     """The browser's one-use ticket for one dial of *socket* on this same origin: ``gateway`` for
     ``/api/ws`` (also offered as the ``hermes-gateway-ticket.`` subprotocol), ``host-terminal`` for
-    ``/api/host-terminal``, ``speak-stream`` and ``transcribe-stream`` for ``/api/audio/<name>``,
+    ``/api/host-terminal``, the voice streams for ``/api/audio/<name>``,
     ``relay`` for ``/api/relay/<id>/...``, and ``plugin`` for ``/api/plugins/<plugin>/...`` (offered
     only as the ``hermes-plugin-ticket.`` subprotocol). The upgrade gate redeems it as this caller's
     login; it opens that socket and nothing else, so the browser mints one per dial. A ``gateway``

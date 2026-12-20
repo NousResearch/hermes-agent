@@ -34,6 +34,22 @@ export function systemTagged(text: string): string {
   return `<system>${text.replace(/<(\/?)system>/gi, '<$1system\u200b>')}</system>`
 }
 
+/** Plugin sessions ride the authenticated gateway socket. No vendor credentials in the browser. */
+export function pluginSocketVendor(label: string): RealtimeSocketVendor {
+  return {
+    inputSampleRate: 24_000,
+    keepAliveMs: null,
+    label,
+    noteItem: text => messageItem('system', text),
+    protocols: () => [],
+    sayEvents: text => [
+      messageItem('user', systemTagged(`Say this to the user now, word for word, then stop: ${text}`)),
+      { type: 'response.create' }
+    ],
+    sessionLimitMs: null
+  }
+}
+
 export const REALTIME_SOCKET_VENDORS: Readonly<Record<RealtimeSocketEngine, RealtimeSocketVendor>> = {
   // Wire: https://elevenlabs.io/docs/eleven-agents/guides/openai-realtime-compatibility ("point your
   // existing client at ElevenLabs and keep the events you already use"), so client events follow the

@@ -79,6 +79,9 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "``tts.provider`` unless it is a built-in name (rejected with a warning) or a "
      "``tts.providers.<name>: type: command`` entry shares it (command-providers win).",
      {"normalize": "lower"}),
+    ("register_realtime_voice_provider", "realtime_voice_provider", "agent.realtime_voice.registry",
+     "agent.realtime_voice.provider:RealtimeVoiceProvider", "realtime voice provider",
+     "Register the plugin's full-duplex voice engine as plugin:<plugin-id> for voice.voice_chat_mode.", {}),
     ("register_transcription_provider", "transcription_provider", "agent.transcription_registry",
      "agent.transcription_provider:TranscriptionProvider", "transcription provider",
      "Register an :class:`agent.transcription_provider.TranscriptionProvider`; ``provider.name`` is "

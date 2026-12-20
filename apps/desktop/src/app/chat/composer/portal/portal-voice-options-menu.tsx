@@ -16,7 +16,7 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { isLiveEngineMode } from '@/lib/voice-live'
+import { isLiveEngineMode, isPluginLiveMode } from '@/lib/voice-live'
 import { engineShortName } from '@/lib/voice-live-copy'
 import { $activeConnectionId } from '@/store/connections'
 import { DESKTOP_BUTTON_ACTIONS, recordAction, recordFeatureToggle, recordFeatureUse } from '@/store/desktop-metrics'
@@ -189,11 +189,21 @@ export function CallKindStatus() {
   }
 
   const live = isLiveEngineMode(status.mode) && status.available
+  const unavailablePlugin = !live && isPluginLiveMode(status.mode)
+  const hasPlugin = Object.keys(status.engines).some(isPluginLiveMode)
 
   return (
     <div className="portal-composer-voice-note" data-testid="voice-call-kind" role="note">
-      <span className="block">{live ? kinds.menuLive(engineShortName(t.composer, status.mode)) : kinds.menuChat}</span>
-      {live ? null : <span className="portal-composer-voice-hint">{kinds.menuLiveHint}</span>}
+      <span className="block">
+        {unavailablePlugin
+          ? (status.reason ?? kinds.notReady)
+          : live
+            ? kinds.menuLive(engineShortName(t.composer, status.mode))
+            : kinds.menuChat}
+      </span>
+      {live || hasPlugin || unavailablePlugin ? null : (
+        <span className="portal-composer-voice-hint">{kinds.menuLiveHint}</span>
+      )}
     </div>
   )
 }

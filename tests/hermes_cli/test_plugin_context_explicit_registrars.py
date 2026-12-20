@@ -26,7 +26,7 @@ def test_each_registrar_registers_into_its_rows_registry(row):
     name = "probe" + kind.replace("_", "")
     provider = _provider_for(base_ref, name)
     manager = PluginManager()
-    ctx = PluginContext(PluginManifest(name="probe", source="bundled"), manager)
+    ctx = PluginContext(PluginManifest(name=name, source="bundled"), manager)
     registry = importlib.import_module(registry_mod)
 
     handle = getattr(ctx, method)(provider)
@@ -87,7 +87,7 @@ def test_make_scoped_provider_registrar_still_builds_a_working_method(row, monke
     assert str(inspect.signature(built)) == f"(self, {options.get('param', 'provider')})"
     name = "probebuilt" + kind.replace("_", "")
     manager = PluginManager()
-    ctx = PluginContext(PluginManifest(name="probe", source="bundled"), manager)
+    ctx = PluginContext(PluginManifest(name=name, source="bundled"), manager)
     registry = importlib.import_module(registry_mod)
     real, transactions = plugins_loader.replacement_coordinator, []
 

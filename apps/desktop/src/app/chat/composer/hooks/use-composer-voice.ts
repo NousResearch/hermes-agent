@@ -17,6 +17,7 @@ import { spokenAside, type VoiceAside } from '@/lib/voice-aside'
 import {
   engineKeyRoute,
   isLiveEngineMode,
+  isPluginLiveMode,
   LIVE_ENGINE_SIGN_IN,
   LIVE_ENGINE_VENDOR,
   type LiveAuthFallback,
@@ -349,6 +350,15 @@ export function useComposerVoice({
     const mode = selectedVoiceChatMode(status)
     const liveMode = liveEngineToStart(status)
 
+    if (!liveMode && isPluginLiveMode(mode)) {
+      notify({
+        id: 'voice-live-unavailable',
+        kind: 'warning',
+        message: status?.reason ?? t.notifications.voice.couldNotStartSession
+      })
+      return
+    }
+
     if (isLiveEngineMode(mode)) {
       const provider = engineStatusFor(status, mode)
       const signIn = LIVE_ENGINE_SIGN_IN[mode]
@@ -419,6 +429,10 @@ export function useComposerVoice({
   const fallBackFromRefusedEngine = (error: unknown, refused: LiveEngineMode): boolean => {
     const status = $voiceLiveStatus.get()
 
+    if (isPluginLiveMode(refused)) {
+      return false
+    }
+
     if (configuredVoiceChatMode(status) !== 'auto') {
       return reportRefusedSubscription(error, refused)
     }
@@ -458,7 +472,7 @@ export function useComposerVoice({
       (engine.auth === 'subscription' ||
         (engine.auth === 'auto' && !engine.credentials.apiKey && !engine.credentials.nous))
 
-    if (!signIn || !endedOnPlan) {
+    if (isPluginLiveMode(refused) || !signIn || !endedOnPlan) {
       return false
     }
 

@@ -78,22 +78,22 @@ describe('browser-hosted Desktop voice streams', () => {
     expect(mint.init?.credentials).toBe('same-origin')
   })
 
-  it('dictates on a ticket minted for the dictation stream, the session token kept out of the URL', async () => {
+  it.each(['transcribe-stream', 'voice-live-stream'])('mints a ticket for %s without exposing the session token', async stream => {
     seedWebappSession('served-token')
     const fetchMock = serveTickets()
     expect(installBrowserDesktopBridge()).toBe(true)
 
-    const url = new URL(await resolveSiblingWsUrl({ profile: 'worker-a' }, '/api/audio/transcribe-stream'))
+    const url = new URL(await resolveSiblingWsUrl({ profile: 'worker-a' }, `/api/audio/${stream}`))
 
-    expect(url.pathname).toBe('/api/audio/transcribe-stream')
-    expect(url.searchParams.get('ticket')).toBe('transcribe-stream-ticket')
+    expect(url.pathname).toBe(`/api/audio/${stream}`)
+    expect(url.searchParams.get('ticket')).toBe(`${stream}-ticket`)
     expect(url.searchParams.get('profile')).toBe('worker-a')
     expect(url.toString()).not.toContain('served-token')
 
     const [mint, ...others] = minted(fetchMock)
     expect(others).toEqual([])
     expect(mint.url.pathname).toBe('/api/webapp/socket-ticket')
-    expect(mint.url.searchParams.get('socket')).toBe('transcribe-stream')
+    expect(mint.url.searchParams.get('socket')).toBe(stream)
     expect(new Headers(mint.init?.headers).get('X-Hermes-Session-Token')).toBe('served-token')
   })
 

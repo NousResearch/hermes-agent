@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
+from tools.connectors.effects import changed_after_approval
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
@@ -345,6 +346,9 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     def _dispatch(next_args: dict[str, Any]) -> Any:
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
+            # Execution middleware runs after the approval card was read from function_args.
+            if refusal := changed_after_approval(function_name, function_args, next_args):
+                return tool_error(refusal)
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls

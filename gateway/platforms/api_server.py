@@ -88,16 +88,16 @@ def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_pe
 
 
 def _approval_request_event(run_id: str, approval_data: Optional[dict[str, Any]], **fields: Any) -> dict[str, Any]:
-    """The ``approval.request`` payload every approval surface emits (runs bridge, session stream,
-    chat completions): the flagged command redacted before egress (#48456), the ``_run_event``
-    envelope, and the ``choices`` the client may send back to ``POST /v1/runs/{id}/approval``."""
+    """The ``approval.request`` every surface emits (runs bridge, session stream, chat completions): display text
+    redacted before egress (#48456), the ``_run_event`` envelope, and the ``choices`` ``POST .../approval`` accepts."""
     from gateway.platforms.api_server_runs import _run_event
     from gateway.run import _redact_approval_command
+    from tools.connectors.effects import redact_effect
     event = dict(approval_data or {})  # consent prompts (MCP, vault) carry server/model text in the description
-    event.update({k: _redact_approval_command(event[k]) for k in ("command", "description") if k in event})
+    event.update({k: (redact_effect if k == "effect" else _redact_approval_command)(event[k])
+                  for k in ("command", "description", "effect") if k in event})
     event.update(_run_event(run_id, "approval.request", **fields, choices=_approval_event_choices(
-        smart_denied=bool(event.get("smart_denied")),
-        allow_session=event.get("allow_session") is not False,
+        smart_denied=bool(event.get("smart_denied")), allow_session=event.get("allow_session") is not False,
         allow_permanent=event.get("allow_permanent") is not False)))
     return event
 

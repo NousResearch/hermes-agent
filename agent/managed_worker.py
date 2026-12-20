@@ -170,6 +170,10 @@ class WorkerChannel:
 # wedged turn. The owner picks the interval from that timeout (``activity_interval``).
 ACTIVITY_FRAME_SECONDS = 30
 ACTIVITY_FRAME = {'type': 'activity'}
+# The approval keys a worker sends and the owner accepts: one set, so neither side drops a field
+# the other relays (``effect``, the connector summary, included).
+APPROVAL_FRAME_FIELDS = frozenset(
+    {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit', 'effect'})
 
 
 def activity_interval(wedge_timeout):
@@ -337,9 +341,8 @@ class WorkerControls:
 
     def approval(self, data):
         from approval.gate import observe_gateway_settle
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
         prompt_id = data['request_id']
-        self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
+        self.channel.send('approval', data={k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS})
 
         def settled(_reason):
             self.channel.send('prompt_settled', prompt_id=prompt_id)

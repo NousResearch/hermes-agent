@@ -9,6 +9,7 @@
 pub mod cdp;
 pub mod dialog;
 pub mod exec_harness;
+pub mod run_steps;
 pub mod session;
 pub mod tools;
 pub mod url_policy;
@@ -21,6 +22,11 @@ pub use cdp::{
 pub use dialog::{
     BrowserDialogTool, DialogQueue, DialogRegistry, MAX_DIALOG_ID_BYTES, MAX_DIALOG_TEXT_BYTES,
     MAX_PENDING_DIALOGS, PendingDialog, validate_dialog_id,
+};
+pub use run_steps::{
+    AllowAllLease, BatchReceipt, BatchStep, BatchValidationError, BatchValidationErrorKind,
+    LeaseFence, MAX_BATCH_STEPS, SessionLeaseFence, StepAbort, StepAction, StepBatch,
+    StepDispatcher, StepErrorKind, StepReceipt, StepVerdict, run_steps,
 };
 pub use session::{
     BrowserSessionInfo, BrowserSessionManager, DialogState, SessionConfig, Viewport,

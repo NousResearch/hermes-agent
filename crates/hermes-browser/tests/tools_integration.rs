@@ -494,13 +494,10 @@ async fn computer_use_mouse_keyboard_and_scroll_actions_execute() {
     let tool = ComputerUseTool::browser(transport.clone(), Viewport::new(640, 480).unwrap());
     assert_eq!(tool.name(), "computer_use");
     assert_eq!(tool.toolset(), "computer_use");
-    assert_eq!(
-        tool.parameters_schema()["properties"]["action"]["enum"]
-            .as_array()
-            .unwrap()
-            .len(),
-        9
-    );
+    let schema = tool.parameters_schema();
+    let actions = schema["properties"]["action"]["enum"].as_array().unwrap();
+    assert_eq!(actions.len(), 10);
+    assert!(actions.contains(&json!("run_steps")));
 
     for (args, action) in [
         (

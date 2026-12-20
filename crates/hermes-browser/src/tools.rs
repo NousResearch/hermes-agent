@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 use crate::cdp::{
     BrowserContextRegistry, CDP_CLOSE_TIMEOUT, dom_snapshot_untruncated, truncate_chars_checked,
 };
+use crate::run_steps::{
+    BatchStep, LeaseFence, MAX_BATCH_STEPS, SessionLeaseFence, StepBatch, StepDispatcher,
+    StepErrorKind, StepVerdict, run_steps as execute_steps,
+};
 use crate::{
     BrowserSessionManager, BrowserUrlPolicy, CdpConfig, CdpTransport, DEFAULT_MAX_PAYLOAD_BYTES,
     DialogState, MAX_DOM_SNAPSHOT_CHARS, VaultPreviewRedactor, Viewport,
@@ -566,6 +570,14 @@ pub trait DesktopBackend: Send + Sync {
 
     /// Capture a PNG preview with a temporary textual annotation.
     async fn annotate_preview(&self, annotation: &str, full_page: bool) -> HermesResult<String>;
+
+    /// Return and clear the verdict for the most recent input action.
+    ///
+    /// Defaults to [`StepVerdict::Ok`] so existing backends retain their
+    /// behavior. Backends with independent effect checks may override this.
+    fn take_last_verdict(&self) -> StepVerdict {
+        StepVerdict::Ok
+    }
 }
 
 /// Headless desktop backend implemented directly with CDP input and page methods.
@@ -734,16 +746,26 @@ pub struct ComputerUseTool {
     backend: Arc<dyn DesktopBackend>,
     viewport: Viewport,
     redactor: VaultPreviewRedactor,
+    lease_fence: Arc<dyn LeaseFence>,
+    session_lease: Option<Arc<SessionLeaseFence>>,
 }
 
 impl ComputerUseTool {
     /// Construct a computer-use tool over an injected desktop backend.
+    ///
+    /// The tool starts with a shared [`SessionLeaseFence`] in bot control.
+    /// Retain the handle from [`Self::session_lease_fence`] to signal a human
+    /// takeover, or install an externally owned fence with
+    /// [`Self::with_lease_fence`].
     #[must_use]
     pub fn new(backend: Arc<dyn DesktopBackend>, viewport: Viewport) -> Self {
+        let session_lease = Arc::new(SessionLeaseFence::new());
         Self {
             backend,
             viewport,
             redactor: VaultPreviewRedactor::new(),
+            lease_fence: Arc::clone(&session_lease) as Arc<dyn LeaseFence>,
+            session_lease: Some(session_lease),
         }
     }
 
@@ -760,6 +782,29 @@ impl ComputerUseTool {
         self
     }
 
+    /// Install an externally owned fence for every input action.
+    ///
+    /// Retain the shared handle used to signal takeover. Installing a custom
+    /// fence replaces the default [`SessionLeaseFence`].
+    #[must_use]
+    pub fn with_lease_fence(mut self, lease_fence: Arc<dyn LeaseFence>) -> Self {
+        self.lease_fence = lease_fence;
+        self.session_lease = None;
+        self
+    }
+
+    /// Return the fence checked before every input action.
+    #[must_use]
+    pub fn lease_fence(&self) -> &Arc<dyn LeaseFence> {
+        &self.lease_fence
+    }
+
+    /// Return the default controllable session fence, if none was replaced.
+    #[must_use]
+    pub fn session_lease_fence(&self) -> Option<&Arc<SessionLeaseFence>> {
+        self.session_lease.as_ref()
+    }
+
     /// Return the bounds applied to pointer and scroll coordinates.
     #[must_use]
     pub const fn viewport(&self) -> Viewport {
@@ -772,7 +817,47 @@ impl ComputerUseTool {
         &self.backend
     }
 
+    fn check_lease(&self) -> HermesResult<()> {
+        self.lease_fence
+            .check()
+            .map_err(|error| HermesError::Cancelled(error.to_string()))
+    }
+
     async fn execute_action(
+        &self,
+        action: &str,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> HermesResult<ToolResult> {
+        let input_action = matches!(
+            action,
+            "mouse_move"
+                | "left_click"
+                | "right_click"
+                | "double_click"
+                | "type"
+                | "key"
+                | "scroll"
+        );
+        if input_action {
+            self.check_lease()?;
+        }
+        let result = self.execute_action_inner(action, args, ctx).await;
+        if input_action {
+            // Single actions never report backend verdicts; discard the verdict
+            // the input left behind so it cannot leak into a later batch.
+            let _ = self.backend.take_last_verdict();
+        }
+        result
+    }
+
+    /// Dispatch one action without the lease check.
+    ///
+    /// Batch steps are fenced by [`execute_steps`] immediately before dispatch,
+    /// so [`ComputerUseStepDispatcher`] calls this directly; a second check
+    /// here would race a takeover and collapse the human-has-control abort
+    /// into an ordinary step failure.
+    async fn execute_action_inner(
         &self,
         action: &str,
         args: &Value,
@@ -798,10 +883,26 @@ impl ComputerUseTool {
             "scroll" => self.scroll_action(args, ctx).await,
             "screenshot" => self.screenshot_action(args, ctx).await,
             "annotate_preview" => self.annotate_action(args, ctx).await,
+            "run_steps" => self.run_steps_action(args, ctx).await,
             other => Err(HermesError::Validation(format!(
-                "unknown computer_use action '{other}'; expected mouse_move, left_click, right_click, double_click, type, key, scroll, screenshot, or annotate_preview"
+                "unknown computer_use action '{other}'; expected mouse_move, left_click, right_click, double_click, type, key, scroll, screenshot, annotate_preview, or run_steps"
             ))),
         }
+    }
+
+    async fn run_steps_action(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        // Drain any verdict left by an earlier action so it cannot leak into step 1.
+        let _ = self.backend.take_last_verdict();
+        let batch = StepBatch::preflight(args, self.viewport)
+            .map_err(|error| HermesError::Validation(error.to_string()))?;
+        let dispatcher = ComputerUseStepDispatcher { tool: self, ctx };
+        let receipt = execute_steps(&batch, &dispatcher, self.lease_fence.as_ref())
+            .await
+            .map_err(|error| HermesError::Cancelled(error.to_string()))?;
+        let failed = !receipt.succeeded();
+        let mut result = self.redacted_output(receipt.to_json(), ctx)?;
+        result.is_error = failed;
+        Ok(result)
     }
 
     async fn mouse_move(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
@@ -846,8 +947,10 @@ impl ComputerUseTool {
 
     async fn key_action(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         ensure_fields(args, &["action", "key"])?;
-        let key = required_string(args, "key")?;
-        KeyStroke::parse(key)?;
+        let raw = args.get("key").and_then(Value::as_str).ok_or_else(|| {
+            HermesError::Validation("'key' must be a non-empty string".to_owned())
+        })?;
+        let key = required_key(raw)?;
         self.backend.key(key).await?;
         self.redacted_output(json!({"action": "key", "key": key}), ctx)
     }
@@ -917,6 +1020,73 @@ impl ComputerUseTool {
     }
 }
 
+struct ComputerUseStepDispatcher<'a> {
+    tool: &'a ComputerUseTool,
+    ctx: &'a ToolContext,
+}
+
+#[async_trait]
+impl StepDispatcher for ComputerUseStepDispatcher<'_> {
+    async fn dispatch(&self, step: &BatchStep) -> Result<StepVerdict, StepErrorKind> {
+        let result = match self
+            .tool
+            .execute_action_inner(step.action.as_str(), &step.arguments(), self.ctx)
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                // Drain any verdict the failed attempt left behind so it cannot
+                // leak into the next step.
+                let _ = self.tool.backend.take_last_verdict();
+                return Err(step_error_kind(&error));
+            }
+        };
+        step_verdict(&result, self.tool.backend.as_ref())
+    }
+}
+
+fn step_error_kind(error: &HermesError) -> StepErrorKind {
+    match error {
+        HermesError::Config(_) | HermesError::Validation(_) => StepErrorKind::Validation,
+        HermesError::Security(_) => StepErrorKind::Security,
+        HermesError::Timeout(_) => StepErrorKind::Timeout,
+        HermesError::Cancelled(_) => StepErrorKind::Cancelled,
+        HermesError::Serialization(_) | HermesError::Protocol(_) => StepErrorKind::Protocol,
+        HermesError::NotFound(_) | HermesError::Conflict(_) => StepErrorKind::Unavailable,
+        HermesError::Io(_)
+        | HermesError::Provider(_)
+        | HermesError::Tool(_)
+        | HermesError::Storage(_) => StepErrorKind::Backend,
+    }
+}
+
+fn step_verdict(
+    result: &ToolResult,
+    backend: &dyn DesktopBackend,
+) -> Result<StepVerdict, StepErrorKind> {
+    // Always drain so a verdict left by an earlier action cannot leak into a
+    // later step; a valid metadata verdict still takes precedence.
+    let backend_verdict = backend.take_last_verdict();
+    if result.is_error {
+        return Err(StepErrorKind::Backend);
+    }
+    Ok(result
+        .metadata
+        .get("verdict")
+        .and_then(Value::as_str)
+        .and_then(parse_verdict)
+        .unwrap_or(backend_verdict))
+}
+
+fn parse_verdict(raw: &str) -> Option<StepVerdict> {
+    match raw {
+        "ok" => Some(StepVerdict::Ok),
+        "verified" => Some(StepVerdict::Verified),
+        "suspected_noop" => Some(StepVerdict::SuspectedNoop),
+        _ => None,
+    }
+}
+
 impl std::fmt::Debug for ComputerUseTool {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -948,7 +1118,7 @@ impl Tool for ComputerUseTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["mouse_move", "left_click", "right_click", "double_click", "type", "key", "scroll", "screenshot", "annotate_preview"]
+                    "enum": ["mouse_move", "left_click", "right_click", "double_click", "type", "key", "scroll", "screenshot", "annotate_preview", "run_steps"]
                 },
                 "x": {"type": "number", "minimum": 0, "exclusiveMaximum": self.viewport.width},
                 "y": {"type": "number", "minimum": 0, "exclusiveMaximum": self.viewport.height},
@@ -957,17 +1127,51 @@ impl Tool for ComputerUseTool {
                 "delta_x": {"type": "number", "minimum": -MAX_SCROLL_DELTA, "maximum": MAX_SCROLL_DELTA},
                 "delta_y": {"type": "number", "minimum": -MAX_SCROLL_DELTA, "maximum": MAX_SCROLL_DELTA},
                 "full_page": {"type": "boolean"},
-                "annotation": {"type": "string", "maxLength": MAX_ANNOTATION_CHARS}
+                "annotation": {"type": "string", "maxLength": MAX_ANNOTATION_CHARS},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["mouse_move", "left_click", "right_click", "double_click", "type", "key", "scroll"]
+                            },
+                            "x": {"type": "number", "minimum": 0, "exclusiveMaximum": self.viewport.width},
+                            "y": {"type": "number", "minimum": 0, "exclusiveMaximum": self.viewport.height},
+                            "text": {"type": "string", "minLength": 1, "maxLength": MAX_DOM_SNAPSHOT_CHARS},
+                            "key": {"type": "string", "minLength": 1},
+                            "delta_x": {"type": "number", "minimum": -MAX_SCROLL_DELTA, "maximum": MAX_SCROLL_DELTA},
+                            "delta_y": {"type": "number", "minimum": -MAX_SCROLL_DELTA, "maximum": MAX_SCROLL_DELTA}
+                        },
+                        "required": ["action"],
+                        "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": MAX_BATCH_STEPS
+                }
             },
             "required": ["action"],
             "additionalProperties": false
         })
     }
 
+    fn prepare_approval(
+        &self,
+        args: &Value,
+        _ctx: &ToolContext,
+    ) -> HermesResult<Option<hermes_tools::PreparedApproval>> {
+        let action = normalized_action(args)?;
+        if action == "run_steps" {
+            StepBatch::preflight(args, self.viewport)
+                .map_err(|error| HermesError::Validation(error.to_string()))?;
+        }
+        Ok(None)
+    }
+
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
-        ensure_object(&args)?;
-        let action = required_string(&args, "action")?;
-        self.execute_action(action, &args, ctx).await
+        let action = normalized_action(&args)?;
+        self.execute_action(action.as_str(), &args, ctx).await
     }
 }
 
@@ -1151,6 +1355,35 @@ fn ensure_object(args: &Value) -> HermesResult<()> {
     ))
 }
 
+fn normalized_action(args: &Value) -> HermesResult<String> {
+    ensure_object(args)?;
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|action| !action.is_empty())
+        .ok_or_else(|| HermesError::Validation("'action' must be a non-empty string".to_owned()))?
+        .to_ascii_lowercase();
+    if matches!(
+        action.as_str(),
+        "mouse_move"
+            | "left_click"
+            | "right_click"
+            | "double_click"
+            | "type"
+            | "key"
+            | "scroll"
+            | "screenshot"
+            | "annotate_preview"
+            | "run_steps"
+    ) {
+        return Ok(action);
+    }
+    Err(HermesError::Validation(format!(
+        "unknown computer_use action '{action}'; expected mouse_move, left_click, right_click, double_click, type, key, scroll, screenshot, annotate_preview, or run_steps"
+    )))
+}
+
 fn ensure_fields(args: &Value, allowed: &[&str]) -> HermesResult<()> {
     let object = args.as_object().ok_or_else(|| {
         HermesError::Validation("tool arguments must be a JSON object".to_owned())
@@ -1174,6 +1407,21 @@ fn required_string<'a>(args: &'a Value, key: &str) -> HermesResult<&'a str> {
         .ok_or_else(|| HermesError::Validation(format!("'{key}' must be a non-empty string")))
 }
 
+/// Trim and parse a `key` argument exactly as it is dispatched to the backend.
+///
+/// Shared with batch preflight in [`crate::run_steps`] so single actions and
+/// batch steps accept and reject exactly the same keys.
+pub(crate) fn required_key(raw: &str) -> HermesResult<&str> {
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(HermesError::Validation(
+            "'key' must be a non-empty string".to_owned(),
+        ));
+    }
+    KeyStroke::parse(key)?;
+    Ok(key)
+}
+
 fn required_text<'a>(args: &'a Value, key: &str, maximum: usize) -> HermesResult<&'a str> {
     let value = args
         .get(key)
@@ -1182,7 +1430,11 @@ fn required_text<'a>(args: &'a Value, key: &str, maximum: usize) -> HermesResult
     required_text_value(value, key, maximum)
 }
 
-fn required_text_value<'a>(value: &'a str, key: &str, maximum: usize) -> HermesResult<&'a str> {
+pub(crate) fn required_text_value<'a>(
+    value: &'a str,
+    key: &str,
+    maximum: usize,
+) -> HermesResult<&'a str> {
     if value.is_empty() {
         return Err(HermesError::Validation(format!(
             "'{key}' must not be empty"

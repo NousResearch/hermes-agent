@@ -328,6 +328,219 @@ class TestPendingSwitchAppliesAtTurnSettle:
             ("claude-opus-4-6", "anthropic", "xhigh"),
         ]
 
+        # A subsequent prompt.submit must succeed rather than being refused as busy.
+        turn2_done = threading.Event()
+        turn2_models: list[str] = []
+        orig_start_work = server._start_session_work
+
+        def _track_turn2(fn, **kw):
+            def _wrapped():
+                try:
+                    return fn()
+                finally:
+                    turn2_done.set()
+
+            return orig_start_work(_wrapped, **kw)
+
+        agent.run_conversation = lambda prompt, conversation_history=None, **_kw: (
+            turn2_models.append(agent.model)
+            or {
+                "final_response": "second reply",
+                "messages": [
+                    *(conversation_history or []),
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": "second reply"},
+                ],
+            }
+        )
+        monkeypatch.setattr(server, "_start_session_work", _track_turn2)
+        server._sessions["sid-turn"] = session
+        try:
+            resp2 = server.handle_request({
+                "id": "p2",
+                "method": "prompt.submit",
+                "params": {"session_id": "sid-turn", "text": "follow up"},
+            })
+            assert not resp2.get("error"), f"follow-up prompt.submit should succeed: {resp2}"
+            assert turn2_done.wait(timeout=10.0), "follow-up turn did not finish"
+            assert turn2_models == ["claude-opus-4-6"]
+            assert session["running"] is False
+        finally:
+            server._sessions.pop("sid-turn", None)
+
+    def test_replacement_pick_stashed_mid_commit_survives_s1_and_applies_at_settle(self, monkeypatch):
+        """Regression for #173589 re-review: if a new deferred pick S2 arrives while running is
+        still True just before S1 commits, S1 must not clobber S2, and settle drains S2 cleanly."""
+        s2_injected = {"done": False, "resp": None}
+        real_commit = server._commit_agent_switch
+
+        def _commit_with_mid_commit_s2(sid, session, agent, result, current_model, snapshot, **kwargs):
+            if not s2_injected["done"] and result.new_model == "claude-opus-4-6":
+                s2_injected["done"] = True
+                assert session["running"] is True
+                # Interleave S2 arriving on the RPC thread right before S1 commits.
+                s2_injected["resp"] = server.handle_request({
+                    "id": "mid-2",
+                    "method": "config.set",
+                    "params": {
+                        "session_id": sid,
+                        "key": "model",
+                        "value": "gpt-5.4 --provider openai --session --reasoning low",
+                    },
+                })
+                assert s2_injected["resp"]["result"]["deferred"] is True
+            return real_commit(sid, session, agent, result, current_model, snapshot, **kwargs)
+
+        monkeypatch.setattr(server, "_commit_agent_switch", _commit_with_mid_commit_s2)
+        session, agent, emitted, persisted = self._run_turn_with_mid_turn_switch(monkeypatch, outcome="complete")
+
+        assert s2_injected["done"] is True
+        assert [entry["model"] for entry in agent.switched] == ["claude-opus-4-6", "gpt-5.4"]
+        assert agent.model == "gpt-5.4"
+        assert agent.provider == "openai"
+        assert agent.reasoning_config == {"enabled": True, "effort": "low"}
+        assert persisted and persisted[-1] == ("gpt-5.4", "openai", {"enabled": True, "effort": "low"})
+        assert "pending_model_switch" not in session
+        assert session["running"] is False
+
+        idle_infos = [
+            a[2] for a in emitted
+            if len(a) >= 3 and a[0] == "session.info" and a[1] == "sid-turn" and a[2].get("running") is False
+        ]
+        assert len(idle_infos) == 1
+        assert (idle_infos[0]["model"], idle_infos[0]["provider"], idle_infos[0]["reasoning_effort"]) == (
+            "gpt-5.4", "openai", "low",
+        )
+
+    def test_direct_pending_apply_does_not_clobber_replacement_pick_stashed_mid_commit(self, monkeypatch):
+        """In isolation (e.g. turn-start _apply_pending_model_switch), S1's commit and trailing
+        cleanup must not pop a newer replacement pick S2 stashed while S1 was committing."""
+        agent = _make_agent(model="openai/gpt-5.2", provider="openai", reasoning_config={"enabled": True, "effort": "medium"})
+        session = _make_session(
+            agent=agent,
+            running=True,
+            pending_model_switch={
+                "raw": "claude-sonnet-4-6 --provider anthropic --session --reasoning low",
+                "confirm_expensive_model": False,
+                "display_model": "claude-sonnet-4-6",
+                "display_provider": "anthropic",
+                "display_reasoning_effort": "low",
+            },
+        )
+        server._sessions["sid-s1s2"] = session
+        emitted: list[tuple] = []
+        orig_switch_model = agent.switch_model
+        s2_stashed = {"done": False}
+
+        def _switch_model_injecting_s2(**kw):
+            orig_switch_model(**kw)
+            if not s2_stashed["done"] and kw["new_model"] == "claude-sonnet-4-6":
+                s2_stashed["done"] = True
+                resp = server.handle_request({
+                    "id": "s2",
+                    "method": "config.set",
+                    "params": {
+                        "session_id": "sid-s1s2",
+                        "key": "model",
+                        "value": "claude-opus-4-6 --provider anthropic --session --reasoning xhigh",
+                    },
+                })
+                assert resp["result"]["deferred"] is True
+
+        agent.switch_model = _switch_model_injecting_s2
+        monkeypatch.setattr(server, "_emit", lambda *a: emitted.append(a))
+        monkeypatch.setattr(server, "_persist_live_session_runtime", lambda _s: None)
+        monkeypatch.setattr(server, "_persist_live_session_system_prompt", lambda _s: None)
+        monkeypatch.setattr(server, "_append_model_switch_marker", lambda *_a, **_k: None)
+        monkeypatch.setattr(server, "_pending_switch_selection_warning", lambda *_a, **_k: None)
+        monkeypatch.setattr(server, "_expensive_model_confirm", lambda *_a, **_k: None)
+        monkeypatch.setattr(server, "_merge_preflight_warning", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            "hermes_cli.model_switch.switch_model",
+            lambda **kw: _fake_switch_result(
+                kw["raw_input"], kw["explicit_provider"] or kw["current_provider"],
+                base_url="https://api.anthropic.com", api_mode="anthropic_messages",
+            ),
+        )
+        try:
+            server._apply_pending_model_switch("sid-s1s2", session)
+            assert s2_stashed["done"] is True
+            assert agent.model == "claude-sonnet-4-6"
+            pending = session.get("pending_model_switch")
+            assert pending is not None, "S1 commit clobbered accepted replacement pick S2"
+            assert pending["display_model"] == "claude-opus-4-6"
+            assert pending["display_provider"] == "anthropic"
+            assert pending["display_reasoning_effort"] == "xhigh"
+
+            # UI overlay still shows S2, and applying pending again adopts S2 cleanly.
+            info = server._session_info(agent, session)
+            assert (info["model"], info["provider"], info["reasoning_effort"]) == (
+                "claude-opus-4-6", "anthropic", "xhigh",
+            )
+            server._apply_pending_model_switch("sid-s1s2", session)
+            assert "pending_model_switch" not in session
+            assert agent.model == "claude-opus-4-6"
+            assert agent.reasoning_config == {"enabled": True, "effort": "xhigh"}
+        finally:
+            server._sessions.pop("sid-s1s2", None)
+
+    def test_direct_pending_reset_does_not_clobber_replacement_pick_stashed_mid_reset(self, monkeypatch):
+        """A queued /model reset must not pop a newer replacement pick S2 stashed while reset runs."""
+        agent = _make_agent(model="claude-sonnet-4-6", provider="anthropic")
+        session = _make_session(
+            agent=agent,
+            running=True,
+            pending_model_switch={
+                "raw": "reset",
+                "confirm_expensive_model": False,
+                "display_model": "default/model",
+                "display_provider": "openai",
+                "display_reasoning_effort": "",
+            },
+        )
+        server._sessions["sid-reset-s2"] = session
+        orig_switch_model = agent.switch_model
+        s2_stashed = {"done": False}
+
+        def _switch_model_injecting_s2(**kw):
+            orig_switch_model(**kw)
+            if not s2_stashed["done"] and kw["new_model"] == "default/model":
+                s2_stashed["done"] = True
+                resp = server.handle_request({
+                    "id": "s2-after-reset",
+                    "method": "config.set",
+                    "params": {
+                        "session_id": "sid-reset-s2",
+                        "key": "model",
+                        "value": "claude-opus-4-6 --provider anthropic --session --reasoning xhigh",
+                    },
+                })
+                assert resp["result"]["deferred"] is True
+
+        agent.switch_model = _switch_model_injecting_s2
+        monkeypatch.setattr(server, "_emit", lambda *a: None)
+        monkeypatch.setattr(server, "_config_model_target", lambda: ("default/model", "openai"))
+        monkeypatch.setattr(server, "_persist_live_session_runtime", lambda _s: None)
+        monkeypatch.setattr(server, "_persist_live_session_system_prompt", lambda _s: None)
+        monkeypatch.setattr(server, "_append_model_switch_marker", lambda *_a, **_k: None)
+        monkeypatch.setattr(server, "_pending_switch_selection_warning", lambda *_a, **_k: None)
+        monkeypatch.setattr(server, "_expensive_model_confirm", lambda *_a, **_k: None)
+        monkeypatch.setattr(server, "_merge_preflight_warning", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            "hermes_cli.model_switch.switch_model",
+            lambda **kw: _fake_switch_result(kw["raw_input"], kw["explicit_provider"] or kw["current_provider"]),
+        )
+        try:
+            server._apply_pending_model_switch("sid-reset-s2", session)
+            assert s2_stashed["done"] is True
+            assert agent.model == "default/model"
+            pending = session.get("pending_model_switch")
+            assert pending is not None, "queued reset clobbered accepted replacement pick S2"
+            assert pending["display_model"] == "claude-opus-4-6"
+            assert pending["display_reasoning_effort"] == "xhigh"
+        finally:
+            server._sessions.pop("sid-reset-s2", None)
+
     @pytest.mark.parametrize("fail_drop_notice", [False, True], ids=["warn", "notice-fails"])
     def test_failed_switch_resyncs_and_settles_on_old_model(self, monkeypatch, fail_drop_notice):
         def fail_switch(*args, **kwargs):

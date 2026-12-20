@@ -1034,7 +1034,8 @@ def _absorb_turn_result(
                     _apply_model_switch(
                         sid, session, _raw, confirm_expensive_model=False,
                         pin_session_override=bool(_prev_override),
-                        persist_override=False, count_switch=False)  # session-internal restore, never config.yaml
+                        persist_override=False, count_switch=False,
+                        expected_pending_switch=None)  # session-internal restore, never config.yaml or pending pick
                 except Exception as _moa_restore_exc:
                     logger.warning("MoA one-shot model restore failed: %s", _moa_restore_exc)
         elif _restore is None:
@@ -1260,26 +1261,42 @@ def _release_turn_scopes(sid: str, session: dict, st: _TurnRun) -> None:
 
 
 def _apply_pending_switch_at_settle(sid: str, session: dict, *, profile_bound: bool = True) -> None:
-    """Apply a mid-turn queued model switch before the turn settles to idle.
+    """Apply mid-turn queued model switches before the turn settles to idle.
 
     Runs while ``session["running"]`` is still True (outside ``history_lock``) so no concurrent
     ``prompt.submit`` or idle ``config.set`` can race ``agent.switch_model()``, and so any
     intermediate ``session.info`` emitted mid-commit still carries ``running=True`` until
-    ``_emit_settled_session_info`` publishes the authoritative settled tuple. Compute-host sessions
-    keep their stash so the next turn frame crosses into the child process. Skip sessions marked
-    ``_closing`` or ``_finalized`` to avoid switching an agent during or after teardown.
+    ``_emit_settled_session_info`` publishes the authoritative settled tuple. Drains replacement
+    picks stashed while an earlier settle switch is committing (bounded) so accepted picks are
+    never silently dropped. Compute-host sessions keep their stash so the next turn frame crosses
+    into the child process. Skip sessions marked ``_closing`` or ``_finalized`` to avoid switching
+    an agent during or after teardown.
     """
-    if (session.get("_compute_host_active") or session.get("_closing")
-            or session.get("_finalized") or not session.get("pending_model_switch")
-            or session.get("agent") is None):
-        return
     try:
+        lock = session.get("history_lock") or contextlib.nullcontext()
+        with lock:
+            if (session.get("_compute_host_active") or session.get("_closing")
+                    or session.get("_finalized") or not session.get("pending_model_switch")
+                    or session.get("agent") is None):
+                return
         scope = (
             contextlib.nullcontext()
             if profile_bound or not session.get("profile_home")
             else _session_profile_runtime_scope(session))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         with scope:
-            _apply_pending_model_switch(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            for _ in range(8):
+                with lock:
+                    if (session.get("_compute_host_active") or session.get("_closing")
+                            or session.get("_finalized") or session.get("agent") is None):
+                        break
+                    pending_before = session.get("pending_model_switch")
+                if not pending_before:
+                    break
+                _apply_pending_model_switch(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                with lock:
+                    pending_after = session.get("pending_model_switch")
+                if not pending_after or pending_after is pending_before:
+                    break
     except Exception:
         logger.exception("Failed to apply pending model switch while settling session %s", sid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
@@ -1425,7 +1442,11 @@ def _run_prompt_submit(
                 reset_transport(transport_token)
                 # A stale interim closure must not fire during a later turn.
                 st.agent.interim_assistant_callback = None
-                _apply_pending_switch_at_settle(sid, session, profile_bound=st.scopes.profile is not None)
+                try:
+                    _apply_pending_switch_at_settle(sid, session, profile_bound=st.scopes.profile is not None)
+                except Exception:
+                    logger.exception(  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                        "Pending model switch settle guard caught error for session %s", sid)
                 with session["history_lock"]:
                     session["running"] = False
                     session["last_active"] = time.time()

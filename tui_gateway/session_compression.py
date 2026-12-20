@@ -195,12 +195,16 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
     A dropped pick is a warning notice, not an ``error``: clients paint ``error`` as a failed turn
     (Desktop's red retry card under the user's message) while this turn runs normally on the old model.
     The session.info re-sync moves the pill off the pick the session never adopted."""
-    pending = session.pop("pending_model_switch", None)
+    with session.get("history_lock") or contextlib.nullcontext():
+        pending = session.pop("pending_model_switch", None)
     if not pending or session.get("agent") is None:
         return
     model = pending.get("display_model") or pending["raw"]
     try:
-        result = _apply_model_switch(sid, session, pending["raw"], confirm_expensive_model=bool(pending.get("confirm_expensive_model")))
+        result = _apply_model_switch(
+            sid, session, pending["raw"],
+            confirm_expensive_model=bool(pending.get("confirm_expensive_model")),
+            expected_pending_switch=pending)
         # Honour the expensive-model confirm: drop the switch rather than spend on a model the user
         # never confirmed.
         if not result.get("confirm_required"):

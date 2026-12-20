@@ -161,12 +161,55 @@ def _turn_replay_window(agent: Any) -> int:
     return keep
 
 
+def _project_image_hints(api_messages: list[dict[str, Any]]) -> None:
+    """Render retained image paths for tools without changing the host references used by replay.
+
+    Resolve only the profile's own root, once per request, never a path from user text.
+    Wire messages can still share their content lists and parts with canonical history.
+    """
+    pattern = None
+    visible = None
+    for msg in api_messages:
+        content = msg.get("content")
+        if msg.get("role") != "user" or not isinstance(content, list):
+            continue
+        if not any(isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES for p in content):
+            continue
+        for i, part in enumerate(content):
+            if not isinstance(part, dict) or part.get("type") != "text":
+                continue
+            text = part.get("text")
+            if not isinstance(text, str) or "[Image attached at: " not in text:
+                continue
+            from agent.image_routing import _NATIVE_HINTS_RE
+
+            hints = _NATIVE_HINTS_RE.search(text)
+            if not hints:
+                continue
+            if pattern is None:
+                from gateway.session_ingress_media import native_inputs_root
+                from terminal_backends.credential_files import to_agent_visible_cache_path
+
+                root = str(native_inputs_root())
+                visible = to_agent_visible_cache_path(root, host_spill=True)
+                if visible == root:
+                    return
+                pattern = re.compile(r"^\[Image attached at: " + re.escape(root)
+                                     + r"[/\\]([0-9a-f]{64})[/\\]([^/\\\n]+)\]$", re.MULTILINE)
+            mapped = text[:hints.start(1)] + pattern.sub(
+                lambda m: f"[Image attached at: {visible}/{m[1]}/{m[2]}]" if visible
+                else "[Image attached; file unavailable in this sandbox]", hints[1])
+            if mapped != text:
+                if msg["content"] is content:
+                    msg["content"] = list(content)
+                msg["content"][i] = {**part, "text": mapped}
+
+
 def replay_for_agent(agent: Any, api_messages: list[dict[str, Any]]) -> None:
-    """``build_api_messages`` hook: replay only when this turn's model takes images natively."""
-    if not any(m.get("role") == "user" and isinstance(m.get("content"), str)
-               and "[screenshot" in m["content"] for m in api_messages):
-        return
-    if (keep := _turn_replay_window(agent)) <= 0:
-        return
-    if attached := replay_recent_images(api_messages, keep):
-        logger.info("image_replay: re-attached %d earlier image(s) to the request", attached)
+    """Replay from host paths first, then project both live and replayed image hints."""
+    if any(m.get("role") == "user" and isinstance(m.get("content"), str)
+           and "[screenshot" in m["content"] for m in api_messages):
+        keep = _turn_replay_window(agent)
+        if keep > 0 and (attached := replay_recent_images(api_messages, keep)):
+            logger.info("image_replay: re-attached %d earlier image(s) to the request", attached)
+    _project_image_hints(api_messages)

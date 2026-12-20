@@ -65,6 +65,41 @@ def _rebuilt_request(tmp_path, live_turns):
     return [m for m in request if m["role"] == "user"]
 
 
+def test_docker_image_hint_on_live_and_rebuilt_requests(tmp_path, monkeypatch):
+    _config()
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    live, path = _live_turn(tmp_path, "label.png", "Read this")
+    from terminal_backends.credential_files import get_cache_directory_mounts
+
+    mounts = {Path(m["host_path"]).resolve(): m["container_path"] for m in get_cache_directory_mounts()}
+    expected = f"{mounts[path.parents[2]]}/native-inputs/{path.parent.name}/{path.name}"
+    request, _ = build_api_messages(
+        _Agent(), [live], current_turn_user_idx=0,
+        ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
+    sent = request[0]["content"]
+    assert sent[0]["text"] == f"Read this\n\n[Image attached at: {expected}]"
+    assert sent[1] == live["content"][1]
+    assert f"[Image attached at: {path}]" in _durable_content(live["content"])
+    assert _rebuilt_request(tmp_path, [live])[0]["content"] == sent
+
+
+def test_unmounted_image_hint_keeps_pixels_and_caption_without_replay(tmp_path, monkeypatch):
+    from tools import terminal_tool
+
+    _config(replay_recent_images=0)
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setattr(terminal_tool, "_docker_session_isolation_enabled", lambda: True)
+    caption = "Explain [Image attached at: /example.png]"
+    live, path = _live_turn(tmp_path, "label.png", caption)
+    request, _ = build_api_messages(
+        _Agent(), [live], current_turn_user_idx=0,
+        ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
+    sent = request[0]["content"]
+    assert sent[0]["text"] == f"{caption}\n\n[Image attached; file unavailable in this sandbox]"
+    assert sent[1] == live["content"][1]
+    assert str(path) in live["content"][0]["text"]
+
+
 def test_replay_window_is_resolved_once_per_turn(tmp_path):
     """Every request of one turn (each tool-loop iteration) sends the same bytes, even if the config
     changes mid-turn; the next turn picks the change up."""

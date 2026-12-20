@@ -1005,6 +1005,30 @@ describe('mergeInFlightMessages', () => {
 })
 
 describe('mid-turn redirect corrections', () => {
+  it('only overlays matching sealed intervals and never targets a closed reply', () => {
+    const prompt = user('prompt', 'Look')
+    const sealed = assistant('inflight-assistant-segment-0-runtime', 'First. Second.', { interim: true })
+    const steer = user('user-inflight-correction-0-runtime', 'Change')
+    const closed = assistant('assistant-stream-runtime', 'Done.', { pending: false })
+    const saved = [prompt, assistantWithTool('one', 'First. '), assistant('two', 'Second.')]
+    const options = { sameActiveTurn: true, keepPending: true }
+    const result = mergeInFlightMessages([prompt, sealed, steer, closed], saved, options)
+    expect(result.messages[1].parts).toEqual([...saved[1].parts, ...saved[2].parts])
+    expect(result.messages).toHaveLength(4)
+    expect(result.streamId).toBeNull()
+
+    for (const unmatched of [
+      { ...sealed, id: 'other' },
+      { ...sealed, id: 'durable', interim: false },
+      assistant(sealed.id, 'Different.', { interim: true })
+    ]) {
+      const open = { ...closed, pending: true }
+      const recovery = mergeInFlightMessages([prompt, unmatched, steer, open], saved, options)
+      expect(recovery.messages.find(row => row.id === unmatched.id)).toEqual(unmatched)
+      expect(recovery.streamId).not.toBe(open.id)
+    }
+  })
+
   it('keeps completed tools in their sealed segments and targets only the newest reply across corrections', () => {
     const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
     const first = assistantWithTool('saved-1', 'First.', { interim: true, pending: false })
@@ -1016,7 +1040,8 @@ describe('mid-turn redirect corrections', () => {
     })
     const base = [
       prompt, segment(0, 'First.'), user('user-inflight-correction-0-runtime', 'Change'),
-      segment(1, 'Rebuilt.'), user('user-inflight-correction-1-runtime', 'Again'), live
+      segment(1, 'Rebuilt.'), user('user-inflight-correction-1-runtime', 'Again'), live,
+      user('user-queued-runtime', 'Next')
     ]
     const tail = [prompt, first, user('steer', 'Change'), second]
     const options = { keepPending: true, sameActiveTurn: true }

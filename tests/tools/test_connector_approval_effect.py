@@ -290,8 +290,13 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
 
     approval.register_gateway_notify(SESSION, notify)
     directive = _PreToolCallDirective(action="approve", message="Sending mail needs your OK", rule_key="mail")
-    calls = [threading.Thread(target=lambda draft=draft: results.append(_resolve_block_from_details(
-        directive, "connectors__gmail__GMAIL_SEND_DRAFT", args={"draft_id": draft}))) for draft in ("d1", "d2")]
+    def run_call(draft):
+        outcome = _resolve_block_from_details(directive, "connectors__gmail__GMAIL_SEND_DRAFT", args={"draft_id": draft})
+        with seen:
+            results.append(outcome)
+            seen.notify_all()
+
+    calls = [threading.Thread(target=run_call, args=(draft,)) for draft in ("d1", "d2")]
     try:
         for call in calls:
             call.start()
@@ -300,11 +305,13 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
         assert cards[0]["request_id"] != cards[1]["request_id"]
         # An older client answers "session" to the first: the second is still undecided.
         approval.resolve_gateway_approval(SESSION, "session", request_id=cards[0]["request_id"])
-        calls[0].join(timeout=10)
-        assert results == [None] and calls[1].is_alive()
+        with seen:
+            assert seen.wait_for(lambda: len(results) == 1, timeout=10)
+        assert results == [None] and sum(call.is_alive() for call in calls) == 1
         approval.resolve_gateway_approval(SESSION, "deny", request_id=cards[1]["request_id"])
-        calls[1].join(timeout=10)
-        assert results[1].startswith("BLOCKED")
+        for call in calls:
+            call.join(timeout=10)
+        assert len(results) == 2 and results[1].startswith("BLOCKED")
     finally:
         approval.unregister_gateway_notify(SESSION)
         for card in cards:

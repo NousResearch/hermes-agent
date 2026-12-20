@@ -1048,7 +1048,7 @@ export const esOverrides = {
         lockedDesc:
           'Detectado. El agente te pedirá desbloquearlo cuando necesite un inicio de sesión, o puedes desbloquearlo ahora.',
         unlockedDesc:
-          'Desbloqueado para esta sesión. Se bloquea automáticamente tras 30 minutos de inactividad o al cerrar Hermes.',
+          'Permanece desbloqueado hasta que selecciones Bloquear o Hermes deje de ejecutarse. Así, las tareas programadas y los chats conservan el acceso. Las sesiones interactivas de 1Password pueden caducar antes.',
         statusLocked: 'Bloqueado',
         statusNotDetected: 'No detectado',
         statusOff: 'Desactivado',
@@ -4319,6 +4319,15 @@ export const esOverrides = {
     queueResume: 'Reanudar',
     queueResumeTip: 'La cola se pausó al detener; reanuda el envío de los turnos en cola',
     queueLostNote: 'Turno perdido durante el reinicio',
+    workerChecking: 'Comprobando la ejecución anterior',
+    workerPaused: 'Chat en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerStillPaused: 'Sigue en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerCheckAgain: 'Volver a comprobar',
+    workerInspect: 'Ver progreso',
+    workerLeavePaused: 'Mantener en pausa',
+    workerCheckFailed: 'No se pudo comprobar la ejecución anterior. Este chat sigue en pausa.',
+    workerNoProgress: 'Aún no hay progreso guardado.',
+    workerReadFailed: 'No se pudo leer el progreso guardado.',
     restoreImageDraft: 'Restaurar borrador con imagen',
     queueCancelFailed: 'No se pudo quitar el turno en cola',
     queueLostDiscard: 'Descartar',
@@ -4398,6 +4407,9 @@ export const esOverrides = {
       goalDoneTurns: (turns: number) => `${turns} ${turns === 1 ? 'turno' : 'turnos'}`,
       goalTurn: (turn: number) => `Turno ${turn}`,
       goalActions: 'Acciones del objetivo',
+      copyGoal: 'Copiar objetivo',
+      editGoal: 'Editar objetivo',
+      stopGoal: 'Detener objetivo',
       viewDetails: 'Ver detalles',
       addCriterion: 'Añadir criterio',
       addCriterionDialogTitle: 'Añadir criterio',
@@ -5974,6 +5986,7 @@ export const esOverrides = {
       'Este chat está abierto como transcripción de solo lectura: el envío está desactivado.',
     machineUnreachable: machine =>
       machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
+    chatUpdatesPaused: 'Actualizaciones y envío en pausa',
     sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:

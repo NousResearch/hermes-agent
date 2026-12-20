@@ -2624,7 +2624,7 @@ def looks_like_codex_intermediate_ack(
     turn's own user row: ``messages`` is the whole session, #69778, and a nudge row starts no new turn).
     A response then needs a future ack + action marker, or a bounded pronounless clause + transition cue."""
     from agent.turn_context import reanchor_current_turn_user_idx as turn_user_idx
-    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message) + 1:]):
+    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message, getattr(agent, "_current_turn_message_uid", None)) + 1:]):
         return False
     assistant_text = agent._strip_think_blocks(assistant_content or "").strip().lower()
     if not assistant_text or len(assistant_text) > 1200:

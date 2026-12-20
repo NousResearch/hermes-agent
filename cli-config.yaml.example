@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 59
+_config_version: 60
 
 # =============================================================================
 # Database Configuration
@@ -613,7 +613,8 @@ terminal:
 # LSP Diagnostics (post-write lint for write_file / patch)
 # =============================================================================
 # lsp:
-#   enabled: true
+#   enabled: false
+#   install_strategy: manual
 #   # Language servers only load code a project ships (its .venv interpreter,
 #   # node_modules TypeScript, svelte.config.js, cargo/Gradle/mix build files)
 #   # in the git worktree of the directory you launched Hermes in or opened

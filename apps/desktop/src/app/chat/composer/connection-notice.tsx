@@ -27,7 +27,10 @@ export function ComposerConnectionNotice({
       role="status"
     >
       <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{message || t.desktop.machineUnreachable(machine ?? '')}</span>
+      <span className="min-w-0 flex-1 text-pretty">
+        {message || t.desktop.machineUnreachable(machine ?? '')}
+        {message !== t.desktop.chatUpdatesPaused && ` · ${t.desktop.chatUpdatesPaused}`}
+      </span>
       {onRetry && (
         <Button className="h-6 shrink-0 px-2 text-xs" onClick={onRetry} size="sm" type="button" variant="outline">
           {t.desktop.resumeRetry}

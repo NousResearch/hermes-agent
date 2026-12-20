@@ -17,7 +17,7 @@ _ACTION_COMMANDS = {
     'goal.clear': ('goal', 'clear'), 'goal.unwait': ('goal', 'unwait'),
     'loop.pause': ('loop', 'pause'), 'loop.resume': ('loop', 'resume'), 'loop.stop': ('loop', 'stop'),
 }
-_SUBGOAL_ACTIONS = frozenset({'subgoal.add', 'subgoal.remove', 'subgoal.clear'})
+_GOAL_MUTATIONS = frozenset({'goal.edit', 'subgoal.add', 'subgoal.remove', 'subgoal.clear'})
 # A heartbeat saved before /heartbeat retired into `/loop … --later --forever` keeps its card; its buttons
 # act on that row directly (no typed command names it any more: /loop's controls answer the loop first).
 _HEARTBEAT_ACTIONS = {'heartbeat.pause': 'pause', 'heartbeat.resume': 'resume', 'heartbeat.clear': 'stop'}
@@ -25,13 +25,19 @@ _ENVELOPE = ('type', 'output', 'notice', 'message', 'display')
 
 
 def _validate(action, args):
+    if action == 'goal.edit':
+        if (not isinstance(args, dict) or set(args) != {'text', 'expected_title'}
+                or not isinstance(args['expected_title'], str)
+                or not isinstance(args['text'], str) or not args['text'].strip()):
+            raise AuthorityRefusal('invalid_params')
+        return
     if not isinstance(args, dict) or set(args) - {'text', 'index'}:
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.remove' and (type(args.get('index')) is not int or args['index'] < 1):
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.add' and (not isinstance(args.get('text'), str) or not args['text'].strip()):
         raise AuthorityRefusal('invalid_params')
-    if action not in _ACTION_COMMANDS and action not in _SUBGOAL_ACTIONS and action not in _HEARTBEAT_ACTIONS:
+    if action not in _ACTION_COMMANDS and action not in _GOAL_MUTATIONS and action not in _HEARTBEAT_ACTIONS:
         raise AuthorityRefusal('invalid_params')
 
 
@@ -65,8 +71,8 @@ async def _heartbeat(connection, ref, params, action):
     return {'type': 'exec', 'output': output}
 
 
-async def _subgoal(connection, ref, params, action, args):
-    """A criterion button on the session's goal manager. A goal that is gone or an index that no longer exists is a refusal the card shows; the typed /subgoal command reports the same cases as text."""
+async def _goal_mutation(connection, ref, params, action, args):
+    """An objective or criterion button on the session's goal manager. A goal that is gone or an index that no longer exists is a refusal the card shows; the typed /subgoal command reports the same cases as text."""
     from pathlib import Path
     from agent.i18n import t
     from gateway.platforms.base import MessageEvent
@@ -87,6 +93,9 @@ async def _subgoal(connection, ref, params, action, args):
         if not mgr.has_goal():
             raise AuthorityRefusal('goal_not_active', detail=t('gateway.subgoal.no_goal'))
         try:
+            if action == 'goal.edit':
+                mgr.edit(**args)
+                return {'type': 'exec'}
             if action == 'subgoal.add':
                 added = mgr.add_subgoal(args['text'].strip())
                 output = t('gateway.subgoal.added', index=len(mgr.state.subgoals), text=added)
@@ -242,8 +251,8 @@ async def control(connection, ref, params):
     scope = {key: params[key] for key in ('session_id', 'profile') if key in params}
     # Other viewers (another Desktop window, Ink) repaint their cards from session.control.update, not the
     # reply: execute_command publishes it for the automation commands, the criterion buttons here.
-    if action in _SUBGOAL_ACTIONS:
-        result = await _subgoal(connection, ref, scope, action, args)
+    if action in _GOAL_MUTATIONS:
+        result = await _goal_mutation(connection, ref, scope, action, args)
         publish(connection.authority, ref.session_id)
     elif action in _HEARTBEAT_ACTIONS:
         result = await _heartbeat(connection, ref, scope, action)
@@ -254,4 +263,5 @@ async def control(connection, ref, params):
         result = await execute_command(connection, ref, {**scope, 'name': name, 'arg': arg}, dispatch=True)
     from gateway.session_ancillary import read
     snapshot = await read(connection, ref, scope, kind='control')
-    return {**snapshot, 'dispatch': {key: result.get(key) for key in _ENVELOPE}}
+    return {**snapshot, 'dispatch': {key: result.get(key) for key in _ENVELOPE},
+            **({'goal_resume': result['goal_resume']} if result.get('goal_resume') else {})}

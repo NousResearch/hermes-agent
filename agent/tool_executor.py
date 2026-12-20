@@ -44,7 +44,7 @@ from agent.inline_tool_executors import (
     is_memory_provider_tool, resolve_invoke_tool_executor, tool_hook_ids,
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
-from agent.message_metadata import stamp_data_use
+from agent.message_metadata import stamp_data_use, tag_turn_row
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
@@ -349,7 +349,7 @@ def _append_skipped_tool_results(
     for tc in tool_calls:
         name = _tc_name(tc)
         result = content.replace("{name}", name)
-        messages.append(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none"))
+        messages.append(tag_turn_row(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")))
         if emit_cancelled_hook and claim_skipped_post(tc):
             _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
                 agent, result, status="cancelled", **cancellation_metadata(agent, started=False),
@@ -1145,7 +1145,7 @@ def _commit_tool_result(
             logging.debug("Tool result metadata callback error: %s", callback_error)
     stamp_data_use(tool_message, sorted(facts.data_use))
     if land is None:
-        messages.append(tool_message)
+        messages.append(tag_turn_row(tool_message))
         landed = _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}")
     else:
         landed = land(tool_message, subdir_hints, notices)
@@ -1774,7 +1774,7 @@ def _skip_remaining_sequential(agent, messages: list, remaining, effective_task_
 def _append_invalid_arguments_result(agent, messages: list, ref: _ToolCallRef, parse_error: str) -> bool:
     """Emit + append the parse-error result for a call whose arguments were not a JSON object."""
     ref.emit_invalid_arguments(agent, parse_error)
-    messages.append(make_tool_result_message(ref.name, parse_error, ref.call_id))
+    messages.append(tag_turn_row(make_tool_result_message(ref.name, parse_error, ref.call_id)))
     return _flush_session_db_after_tool_progress(agent, messages, stage=f"invalid tool arguments {ref.name}")
 
 

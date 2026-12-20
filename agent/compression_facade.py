@@ -145,7 +145,9 @@ def _run_under_progress_timeout(
         # caller-visible state only via the returned value of an ADMITTED commit (the host discards results
         # on timeout/cancel); durable SessionDB mutation is already gated behind the commit fence inside
         # compress_context.
-        snapshot = copy.deepcopy(messages)
+        from agent.turn_identity_projection import WorkerSnapshot
+
+        snapshot = WorkerSnapshot(copy.deepcopy(messages))
         result_msgs, result_prompt = run(
             fence, target_messages=snapshot, same_turn_fallback_recovery=same_turn_fallback_recovery
         )

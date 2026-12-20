@@ -1167,6 +1167,62 @@ def register(ctx):
 - `ctx.get_config()` / `ctx.set_config()` access only this plugin's settings namespace; `ctx.state` stores plugin-owned runtime data under the active agent.
 - If this function crashes, the plugin is disabled but Hermes continues fine
 
+### Inspect a profile and follow delegated work
+
+`ctx.inventory()` returns a frozen `PluginInventory` with two tuples. `plugins` lists discovered
+plugins by registry key, including disabled ones. `tools` lists registered tools by name, with
+their toolset and description. This includes global tools and this profile's registrations,
+not a session's temporary tools. The inventory does not run availability checks or grant
+permission to call a tool. Use `ctx.dispatch_tool()` for a call.
+
+`ctx.register_subagent_observer()` delivers a `SubagentEvent` when Hermes announces a child
+and when it reports the result. The event contains IDs and the role, not the goal, summary
+or tool arguments. A stop also carries the status and elapsed milliseconds. Hermes removes
+both subscriptions on unload. The callback is synchronous and its return value is ignored.
+
+```python
+from hermes_cli.plugin_events import SubagentEvent
+
+
+def register(ctx):
+    def observe(event: SubagentEvent) -> None:
+        if event.phase == "stop":
+            ctx.state.set("last_status", event.status)
+
+    ctx.register_subagent_observer(observe)
+```
+
+`ctx.current_cron_execution()` returns the same frozen `CronExecution` in both isolation
+modes. Outside the firing profile, after the run, or in delegated work it returns `None`.
+
+### Use speech and media from a plugin
+
+`ctx.media` runs in the profile that owns the plugin, even under `plugins.isolation: host`.
+Hermes selects the provider and resolves credentials. Calls from a different profile fail
+rather than borrowing its credentials. The records returned by the service are immutable.
+
+```python
+def repeat_recording(ctx, path: str) -> tuple[str, ...]:
+    if not ctx.media.settings().transcription_enabled:
+        return ()
+    transcript = ctx.media.transcribe(path)
+    return ctx.media.synthesize(transcript.text).paths
+```
+
+- `settings()` reports the transcription provider and language, synthesis provider and voice,
+  and the wake phrase and eligible surfaces. It never opens a microphone.
+- `transcribe(path, model=...)` uses the configured speech recognizer. `transcribe_local(path)`
+  only tries installed local recognizers. Neither overrides disabled transcription.
+- `synthesize(text)` returns the provider, all output paths and whether the files can be sent
+  as voice messages. `stream_pcm(text, receive)` calls `receive(chunk, sample_rate)` with mono
+  signed 16-bit little-endian audio. Return `False` to stop. If the method returns `False`,
+  no audio was delivered. The plugin decides whether to request file synthesis instead.
+- `cache("image", url)` and `cache("video", url)` store generated media under the profile
+  cache with the same URL, redirect and size checks as the native providers.
+- `accepts_images()` checks the current model route. `await ctx.media.native_image(source, question)`
+  returns text, an image data URL and a summary for that route. A refused route never triggers
+  an auxiliary model call.
+
 **`dispatch_tool` example — a slash command that runs a tool:**
 
 ```python
@@ -2619,6 +2675,23 @@ from hermes_cli.config_effective import load_root_config
 callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="")
 ```
 
+### Hold new work while Hermes is paused
+
+`hermes pause` (or `/pause`) holds new work until `hermes resume`: cron, Kanban, `/loop` and new gateway turns stop starting it, and work already running is left alone. A plugin that starts agent work on its own, from a webhook, a poller or a platform event outside the normal message path, checks `agent.estop.check_paused(component, logger)` before it starts. It returns `True` while the pause is on, for the agent's own home or the root home. It logs one line to `logger` the first time `component` (a short name for your plugin's trigger) sees the pause, and logs again only after a call with that `component` has seen Hermes unpaused. Nothing is cached, so call it per event rather than once at startup.
+
+```python
+import logging
+
+from agent.estop import check_paused
+
+logger = logging.getLogger(__name__)
+
+def on_comment_event(event):
+    if check_paused("myplugin-comments", logger):
+        return  # paused: drop it, or keep it and retry after `hermes resume`
+    start_agent_turn(event)
+```
+
 ### Schedule a job once and read where cron delivers it
 
 `cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Its functions call the code cron itself runs.
@@ -2726,7 +2799,7 @@ def register(ctx):
 **Runtime behavior:**
 
 - The handler is queued at plugin-load time and wired into the adapter's `slack_bolt.AsyncApp` when the Slack platform connects.
-- Each callback is wrapped defensively: if your handler raises, the gateway logs the error and best-effort-acks the click so Slack stops retrying.
+- Each callback is wrapped: a click from a user the gateway's allowlist does not admit (the same check as the built-in approval buttons) is acked and never reaches your handler; if your handler raises, the gateway logs the error and best-effort-acks the click so Slack stops retrying.
 - Standard slack_bolt rules apply — `await ack()` within 3 seconds, then do longer work.
 - For multi-workspace deployments the handler fires for clicks from any connected workspace; use `body["team"]["id"]` if you need to scope behaviour.
 

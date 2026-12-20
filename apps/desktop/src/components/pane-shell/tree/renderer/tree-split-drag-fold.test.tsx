@@ -205,3 +205,115 @@ describe('a sash drag past a pane’s fold length (Figma 1054:22350)', () => {
     expect($paneStates.get().sessions?.widthOverride).toBe(260)
   })
 })
+
+describe('the right tool panel folds the same way (mirror of the left sidebar)', () => {
+  const hideFiles = vi.fn()
+  const hideReview = vi.fn()
+
+  /** The redesign's tool panel: files + review stacked right of the chat, every tenant
+   *  declaring the fold chrome — the shape controller.tsx gives the tools in portal. */
+  function mountToolPanel(extraPanes: string[] = []) {
+    const tools = group(['files', 'review', ...extraPanes], { id: 'grp-tools' })
+    const main = group(['workspace'], { id: 'grp-main' })
+    const tree = split('row', [main, tools], [3, 1], 'spl-tools')
+
+    $layoutTree.set(tree)
+
+    const { container: host } = render(
+      <MemoryRouter>
+        <TreeSplit node={tree} root rootRow />
+      </MemoryRouter>
+    )
+
+    const container = host.querySelector<HTMLElement>('[data-tree-split="spl-tools"]')!
+    const [first, second] = [...container.children] as HTMLElement[]
+
+    setWidth(container, 1000)
+    setWidth(first, 700)
+    setWidth(second, 300)
+    setWidth(host.querySelector<HTMLElement>('[data-tree-group="grp-tools"]')!, 300)
+
+    return { sash: second.querySelector('[role="separator"]')!, tools: second, workspace: first }
+  }
+
+  beforeEach(() => {
+    hideFiles.mockClear()
+    hideReview.mockClear()
+
+    disposers.push(
+      registry.register({
+        area: 'panes',
+        data: {
+          dragCollapseBelow: '120px',
+          minWidth: '160px',
+          onDragCollapse: hideFiles,
+          placement: 'right',
+          width: '300px'
+        },
+        id: 'files',
+        render: () => null,
+        title: 'Files'
+      }),
+      registry.register({
+        area: 'panes',
+        data: {
+          dragCollapseBelow: '120px',
+          minWidth: '160px',
+          onDragCollapse: hideReview,
+          placement: 'right',
+          width: '300px'
+        },
+        id: 'review',
+        render: () => null,
+        title: 'Review'
+      })
+    )
+  })
+
+  it('rests at the minimum short of the fold length', async () => {
+    const { sash, tools } = mountToolPanel()
+
+    // The panel sits RIGHT of the seam: dragging the seam right SHRINKS it.
+    await drag(sash, 700, 840)
+    expect(tools.style.flexBasis).toBe('160px')
+    release(840)
+
+    expect(hideFiles).not.toHaveBeenCalled()
+    expect($paneStates.get().files?.widthOverride).toBe(160)
+  })
+
+  it('folds every tool in the panel and writes no size, so the panel returns at its width', async () => {
+    setPaneWidthOverride('files', 320)
+    setPaneWidthOverride('review', 320)
+    const { sash } = mountToolPanel()
+
+    // Drag the seam well past the panel's minimum (160px) toward the fold length.
+    await drag(sash, 700, 900)
+    release(900)
+
+    expect(hideFiles).toHaveBeenCalledOnce()
+    expect(hideReview).toHaveBeenCalledOnce()
+    // The fold writes no size: the user's resize survives for the reopen.
+    expect($paneStates.get().files?.widthOverride).toBe(320)
+    expect($paneStates.get().review?.widthOverride).toBe(320)
+  })
+
+  it('never folds when a tenant of the zone opts out (a plugin pane stacked in)', async () => {
+    disposers.push(
+      registry.register({
+        area: 'panes',
+        data: { minWidth: '160px', placement: 'right', width: '300px' },
+        id: 'plugin-tool',
+        render: () => null,
+        title: 'Plugin'
+      })
+    )
+    const { sash } = mountToolPanel(['plugin-tool'])
+
+    await drag(sash, 700, 900)
+    release(900)
+
+    expect(hideFiles).not.toHaveBeenCalled()
+    expect(hideReview).not.toHaveBeenCalled()
+  })
+})

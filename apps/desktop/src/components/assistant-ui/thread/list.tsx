@@ -64,7 +64,7 @@ import { type ReaderHold, useReaderHold } from './use-reader-hold'
 import { useScrollbackRelease } from './use-scrollback-release'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useThreadBottomFollow } from './use-thread-bottom-follow'
-import { useThreadResizePin } from './use-thread-resize-pin'
+import { isEditing as isThreadEditing, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
@@ -1276,7 +1276,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     /** Apply the restore target; returns the top it applied, or null when the hold kept it back. */
     const applyTarget = (node: HTMLElement, metrics?: { clientHeight: number; scrollHeight: number }) => {
-      if (hold.active && target.kind === 'bottom') {
+      if ((hold.active && target.kind === 'bottom') || isThreadEditing(node)) {
         return null
       }
       const box = metrics ?? { clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }
@@ -1347,7 +1347,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
       stableFrames = height === lastHeight && !clamped ? stableFrames + 1 : 0
       lastHeight = height
-      applyTarget(node, { clientHeight, scrollHeight: height })
+      const appliedTop = applyTarget(node, { clientHeight, scrollHeight: height })
 
       // A running bottom target never reaches a stable height: every streamed
       // token grows scrollHeight. Waiting for stability kept the paint mask
@@ -1368,7 +1368,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         if (target.kind === 'bottom') {
           // Hand back to use-stick-to-bottom locked, so late async growth
           // (images, highlight) keeps following the bottom.
-          void scrollToBottomUnlessSelecting('instant')
+          // Don't re-arm the library behind an editor that blocked the restore.
+          if (appliedTop !== null) {
+            void scrollToBottomUnlessSelecting('instant')
+          }
           loadSettledRef.current = true
         } else if (clamped) {
           // Content hasn't finished arriving (the backfill transition is still

@@ -75,7 +75,7 @@ function isTimelineJumping(scroller: Element): boolean {
  * `data-editing` flag alone is cleared by the editor's effect cleanup while it
  * is still mounted (StrictMode remount), and a re-pin must never move an open editor.
  */
-function isEditing(scroller: Element): boolean {
+export function isEditing(scroller: Element): boolean {
   return scroller.hasAttribute('data-editing') || scroller.querySelector(EDIT_COMPOSER) !== null
 }
 

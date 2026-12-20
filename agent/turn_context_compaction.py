@@ -19,6 +19,7 @@ from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     compression_skipped_due_to_lock, conversation_history_after_compression,
 )
+from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.turn_context")
 
@@ -27,9 +28,9 @@ logger = logging.getLogger("agent.turn_context")
 class CompactionOutcome:
     """Locals rebuilt by turn-start compaction (``build_turn_context`` reads them back)."""
 
-    messages: List[Dict[str, Any]]
+    messages: list[dict[str, Any]]
     active_system_prompt: Optional[str]
-    conversation_history: Optional[List[Dict[str, Any]]]
+    conversation_history: Optional[list[dict[str, Any]]]
     current_turn_user_idx: int
     # A preflight pass (threshold or engine-driven) actually rebuilt ``messages``.
     compressed: bool = False
@@ -113,12 +114,14 @@ def _refund_api_call(agent: Any, api_call_count: int) -> int:
     return api_call_count
 
 
-def _reanchor(agent: Any, messages: List[Any], user_message: Any) -> int:
+def _reanchor(agent: Any, messages: list[Any], user_message: Any) -> int:
     """Compaction rebuilt ``messages``: re-anchor this turn's user index so the
     api_content stamp, injection site and persist-override row hit the same dict."""
     from agent.turn_context import reanchor_current_turn_user_idx
 
-    idx = reanchor_current_turn_user_idx(messages, user_message)
+    # The staged uid is immutable: a projection without it (a context engine that rebuilt the rows) leaves the
+    # turn unproven (-1), so no override lands; build_api_messages still sends the turn's context on the wire.
+    idx = reanchor_current_turn_user_idx(messages, user_message, agent._current_turn_message_uid)
     agent._persist_user_message_idx = idx
     return idx
 
@@ -127,67 +130,120 @@ def _reanchor(agent: Any, messages: List[Any], user_message: Any) -> int:
 
 
 def run_turn_start_compaction(
-    agent: Any, *, messages: List[Dict[str, Any]], system_message: Optional[str],
-    active_system_prompt: Optional[str], conversation_history: Optional[List[Dict[str, Any]]],
+    agent: Any, *, messages: list[dict[str, Any]], system_message: Optional[str],
+    active_system_prompt: Optional[str], conversation_history: Optional[list[dict[str, Any]]],
     current_turn_user_idx: int, user_message: Any, effective_task_id: str,
 ) -> CompactionOutcome:
-    """Idle compaction, then preflight compression (or the uncompressed guard)."""
+    """Idle compaction, preflight compression (or the uncompressed guard), then the cold-cache prune."""
     out = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
     )
-    _idle_compaction(agent, out, system_message, user_message, effective_task_id)
+    # A Stop during the idle pass skips preflight; the loop's first iteration ends the turn interrupted.
+    if _idle_compaction(agent, out, system_message, user_message, effective_task_id):
+        return out
     _preflight_compression(agent, out, system_message, user_message, effective_task_id)
+    from agent.turn_proactive_prune import turn_start_cold_prune
+
+    turn_start_cold_prune(agent, out, effective_task_id)
     return out
 
 
-def _idle_compaction(
-    agent: Any, out: CompactionOutcome, system_message: Optional[str], user_message: Any,
-    effective_task_id: str,
-) -> None:
-    """Idle-triggered compaction (opt-in; ``idle_compact_after_seconds``): fires on the
-    wall-clock gap since ``_last_activity_ts``; a cheap gap check gates the estimate."""
+def idle_reference_timestamp(messages: list[Any], current_turn_user_idx: Optional[int]) -> Optional[float]:
+    """Newest ``timestamp`` among the transcript rows that precede this turn's user message.
+
+    This is the idle reference for idle compaction (#79357). The in-memory ``_last_activity_ts``
+    cannot serve: every turn entry re-stamps it before the idle check runs (the durable turn
+    lease's ``start()``, the gateway's cached-agent reset), and a rebuilt agent (cache eviction,
+    restart) starts with it set to construction time — so the measured gap was always ~0. The
+    transcript's own timestamps survive all three. Returns ``None`` when no prior row carries a
+    usable timestamp, so the caller can fall back to the in-memory clock.
+    """
+    end = current_turn_user_idx if isinstance(current_turn_user_idx, int) and current_turn_user_idx >= 0 else len(messages)
+    newest: Optional[float] = None
+    for msg in messages[:end]:
+        if not isinstance(msg, dict):
+            continue
+        ts = msg.get("timestamp")
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)) or ts <= 0:
+            continue
+        if newest is None or ts > newest:
+            newest = float(ts)
+    return newest
+
+
+@dataclass(frozen=True)
+class IdleAdmission:
+    """What the idle gates measured when they admitted a compaction."""
+
+    tokens: int
+    floor_tokens: int
+    last_compaction_tokens: int
+
+
+def idle_compaction_admission(
+    agent: Any, messages: list[Any], system_prompt: str, idle_gap: float,
+) -> Optional[IdleAdmission]:
+    """The idle gates (``_should_idle_compact``) for *messages* after *idle_gap* seconds, shared by the
+    turn-start trigger and the gateway's background run: None when they refuse."""
     from agent import turn_context as _tc
 
-    messages = out.messages
-    _idle_after = getattr(agent, "compression_idle_compact_after_seconds", 0)
-    if not (agent.compression_enabled and _idle_after > 0 and messages):
-        return
-    _idle_gap = time.time() - getattr(agent, "_last_activity_ts", time.time())
-    if _idle_gap < _idle_after:
-        return
     _compressor = agent.context_compressor
     # A live or restored native checkpoint must reach its issuer once so real usage,
     # rather than an opaque ciphertext estimate, decides whether local compression is
     # still needed.  Threshold and post-tool preflight honor the same latch.
     if bool(getattr(_compressor, "awaiting_real_usage_after_compression", False)):
-        return
+        return None
     # Route-aware pressure: on compacted native-Codex sessions the durable figure
     # overstates the wire, so reuse the preflight estimator.
-    _idle_tokens = _tc._preflight_request_tokens(
-        agent, messages, out.active_system_prompt or ""
-    )
+    tokens = _tc._preflight_request_tokens(agent, messages, system_prompt)
     # Don't summarise a thread already below the post-compression target size.
-    _idle_floor = int(_compressor.threshold_tokens * _compressor.summary_target_ratio)
-    _idle_cooldown = getattr(
-        _compressor, "get_active_compression_failure_cooldown", lambda: None
-    )()
+    floor = int(_compressor.threshold_tokens * _compressor.summary_target_ratio)
+    cooldown = getattr(_compressor, "get_active_compression_failure_cooldown", lambda: None)()
     # What the previous pass actually produced — the honest floor versus the theoretical
-    # ``_idle_floor``. Type pin: compressor doubles expose truthy non-ints here; only a real
+    # ``floor``. Type pin: compressor doubles expose truthy non-ints here; only a real
     # int may raise the floor, anything else falls back to 0 (original semantics).
-    _idle_last_compaction = getattr(_compressor, "last_compression_rough_tokens", 0)
-    if not isinstance(_idle_last_compaction, int) or isinstance(_idle_last_compaction, bool):
-        _idle_last_compaction = 0
+    last = getattr(_compressor, "last_compression_rough_tokens", 0)
+    if not isinstance(last, int) or isinstance(last, bool):
+        last = 0
     if not _tc._should_idle_compact(
-        enabled=agent.compression_enabled, idle_after_seconds=_idle_after,
-        idle_gap_seconds=_idle_gap, tokens=_idle_tokens, floor_tokens=_idle_floor,
-        cooldown_active=bool(_idle_cooldown), last_compaction_tokens=_idle_last_compaction,
+        enabled=agent.compression_enabled,
+        idle_after_seconds=getattr(agent, "compression_idle_compact_after_seconds", 0),
+        idle_gap_seconds=idle_gap, tokens=tokens, floor_tokens=floor,
+        cooldown_active=bool(cooldown), last_compaction_tokens=last,
     ):
-        return
+        return None
+    return IdleAdmission(tokens=tokens, floor_tokens=floor, last_compaction_tokens=last)
+
+
+def _idle_compaction(
+    agent: Any, out: CompactionOutcome, system_message: Optional[str], user_message: Any,
+    effective_task_id: str,
+) -> bool:
+    """Idle-triggered compaction (opt-in; ``idle_compact_after_seconds``): fires on the
+    wall-clock gap since the newest pre-turn transcript row (``idle_reference_timestamp``;
+    ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate.
+    Returns True when a compaction pass ran and an interrupt is pending after it."""
+    messages = out.messages
+    _idle_after = getattr(agent, "compression_idle_compact_after_seconds", 0)
+    if not (agent.compression_enabled and _idle_after > 0 and messages):
+        return False
+    _now = time.time()
+    _idle_ref = idle_reference_timestamp(messages, out.current_turn_user_idx)
+    if _idle_ref is None:
+        _idle_ref = getattr(agent, "_last_activity_ts", _now)
+    _idle_gap = _now - _idle_ref
+    if _idle_gap < _idle_after:
+        return False
+    admitted = idle_compaction_admission(agent, messages, out.active_system_prompt or "", _idle_gap)
+    if admitted is None:
+        return False
+    _compressor = agent.context_compressor
+    _idle_tokens = admitted.tokens
     logger.info(
         "Idle compaction: %ss idle >= %ss, ~%s tokens > %s floor (last compaction produced ~%s) (session %s)",
-        int(_idle_gap), _idle_after, f"{_idle_tokens:,}", f"{_idle_floor:,}",
-        f"{_idle_last_compaction:,}" if _idle_last_compaction > 0 else "n/a",
+        int(_idle_gap), _idle_after, f"{_idle_tokens:,}", f"{admitted.floor_tokens:,}",
+        f"{admitted.last_compaction_tokens:,}" if admitted.last_compaction_tokens > 0 else "n/a",
         agent.session_id or "none",
     )
     _idle_status = automatic_compaction_status_message(
@@ -203,7 +259,7 @@ def _idle_compaction(
     if _idle_status:
         agent._emit_status(_idle_status)
     out.messages, out.active_system_prompt = agent._compress_context(
-        messages, system_message, approx_tokens=_idle_tokens, task_id=effective_task_id
+        messages, system_message, approx_tokens=_idle_tokens, task_id=effective_task_id, trigger="idle",
     )
     # ``_compress_context`` returns the INPUT list object when it skips; only
     # re-baseline and re-anchor after a real compaction.
@@ -212,6 +268,7 @@ def _idle_compaction(
             agent, out.messages, out.conversation_history
         )
         out.current_turn_user_idx = _reanchor(agent, out.messages, user_message)
+    return is_interrupt_requested(agent)
 
 
 def _codex_native_auto_compaction(agent: Any) -> bool:
@@ -241,6 +298,11 @@ def _preflight_compression(
         _rearm_uncompressed_overflow_warn(agent, out.messages, out.active_system_prompt)
         return
     _compressor = agent.context_compressor
+    # A structural no-op ("nothing eligible among N messages") is a verdict about that transcript;
+    # the gateway daemon keeps this compressor across turns, so a grown transcript re-arms it.
+    _lift = getattr(_compressor, "lift_structural_backoff_if_grown", None)
+    if callable(_lift):
+        _lift(len(out.messages))
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, _compressor.protect_first_n, _compressor.protect_last_n,
         _compressor.threshold_tokens,
@@ -381,8 +443,14 @@ def _run_preflight_passes(
         _orig_tokens = _preflight_tokens
         out.messages, out.active_system_prompt = agent._compress_context(
             _preflight_input, system_message, approx_tokens=_preflight_tokens,
-            task_id=effective_task_id,
+            task_id=effective_task_id, trigger="turn_start_threshold",
         )
+        if is_interrupt_requested(agent):
+            # A pass that Stop cut short proves nothing; never fail closed on it.
+            out.conversation_history = conversation_history_after_compression(
+                agent, out.messages, out.conversation_history
+            )
+            break
         if out.messages is _preflight_input and compression_skipped_due_to_lock(agent):
             # Lock-skip: another path holds the lock, so this is a DEFER, not proof of
             # incompressibility — don't arm the blocker; stop passes this turn.
@@ -458,7 +526,8 @@ def _engine_preflight_maintenance(
     )
     _engine_input = out.messages
     out.messages, out.active_system_prompt = agent._compress_context(
-        _engine_input, system_message, approx_tokens=_preflight_tokens, task_id=effective_task_id
+        _engine_input, system_message, approx_tokens=_preflight_tokens, task_id=effective_task_id,
+        trigger="engine_preflight",
     )
     # ``_compress_context`` returns the INPUT list on every skip path and an engine
     # may no-op; re-baseline/re-anchor only after a REAL compaction.
@@ -471,7 +540,7 @@ def _engine_preflight_maintenance(
 
 
 def _rearm_uncompressed_overflow_warn(
-    agent: Any, messages: List[Any], active_system_prompt: Optional[str]
+    agent: Any, messages: list[Any], active_system_prompt: Optional[str]
 ) -> None:
     """Uncompressed session guard: the warning fires from the loop's pre-API site;
     here we only RE-ARM the dedup once back under the window."""

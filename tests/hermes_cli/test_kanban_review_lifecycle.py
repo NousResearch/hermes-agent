@@ -647,9 +647,8 @@ def test_review_dispatch_preserves_task_skills_and_adds_reviewer_skill(
     )
     captured: list[list[str]] = []
 
-    def spawn(task, workspace):
+    def spawn(task, workspace, board=None):
         captured.append(list(task.skills or []))
-        return None
 
     with kbc.connect() as conn:
         task_id = kb.create_task(

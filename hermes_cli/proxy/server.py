@@ -8,10 +8,11 @@ The one shim: after a *clean* upstream EOF, a ``text/event-stream`` response tha
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import logging
 import signal
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import urlsplit
 
 try:
@@ -29,10 +30,13 @@ from hermes_cli.proxy.sse_done import DONE_SSE_FRAME, SseDoneTracker, content_ty
 logger = logging.getLogger(__name__)
 
 # Stripped when forwarding upstream: ``host``/``content-length`` are recomputed by aiohttp,
-# ``authorization`` is replaced with our bearer; everything else passes through.
+# ``authorization`` is replaced with our bearer, and the other key headers clients send
+# (Anthropic ``x-api-key``, Azure ``api-key``, Google ``x-goog-api-key``) may carry the caller's
+# proxy token, which must never leave; everything else passes through.
 _HOP_BY_HOP_HEADERS = frozenset({
     "host", "content-length", "connection", "keep-alive", "proxy-authenticate",
     "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "authorization",
+    "x-api-key", "api-key", "x-goog-api-key",
 })
 # aiohttp recomputes Content-Encoding/Content-Length on stream — let it.
 _RESPONSE_DROP_HEADERS = _HOP_BY_HOP_HEADERS | {"content-encoding", "content-length"}
@@ -43,13 +47,41 @@ DEFAULT_HOST = "127.0.0.1"
 # including chunked bodies.
 MAX_REQUEST_BYTES = 10_000_000
 
+# Lets the operator pin the caller token (from .env) over the published one; it is the
+# proxy's own token, never the upstream credential, and is never forwarded upstream.
+PROXY_TOKEN_ENV = "HERMES_PROXY_TOKEN"
+
+
+class PublicationError(RuntimeError):
+    """The listener bound, but publishing its caller token (``on_listening``) failed."""
+
+
+def proxy_token_is_sendable(token: str) -> bool:
+    """True when a client can present ``token`` verbatim in an ``Authorization`` header: non-empty,
+    ASCII (HTTPX, under the OpenAI SDK, refuses other header text), no surrounding whitespace
+    (presented values are stripped) and no control characters (CR/LF, 0x00-0x1f, 0x7f)."""
+    return (bool(token) and token.isascii() and token == token.strip()
+            and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in token))
+
+
+def _request_is_authorized(authorization: str, proxy_token: str) -> bool:
+    """Constant-time check of an ``Authorization: Bearer`` value against the proxy token.
+
+    Loopback is no boundary between OS accounts, so every forwarded request must present the
+    token; only an account that can read it (the operator's) can spend the attached credential.
+    """
+    scheme, _, presented = authorization.partition(" ")
+    if scheme.lower() != "bearer":  # the auth scheme is case-insensitive (RFC 9110 §11.1)
+        return False
+    return hmac.compare_digest(presented.strip().encode(errors="surrogateescape"), proxy_token.encode())
+
 
 def _require_aiohttp() -> None:
     if not AIOHTTP_AVAILABLE:
         raise RuntimeError("aiohttp is required for `hermes proxy`. Run `hermes setup` to install it.")
 
 
-def _json_error(status: int, message: str, code: str = "proxy_error") -> "web.Response":
+def _json_error(status: int, message: str, code: str = "proxy_error") -> web.Response:
     """OpenAI-style error JSON response."""
     body = {"error": {"message": message, "type": code, "code": code}}
     return web.json_response(body, status=status)
@@ -126,13 +158,18 @@ def _filter_headers(headers, drop: frozenset = _HOP_BY_HOP_HEADERS) -> dict:
     return {key: value for key, value in headers.items() if key.lower() not in drop}
 
 
-async def _open_upstream(request: "web.Request", rel_path: str, body: bytes, cred: UpstreamCredential):
+async def _open_upstream(request: web.Request, rel_path: str, body: bytes, cred: UpstreamCredential):
     """Send the request upstream with ``cred``; returns ``(session, response)`` or
     ``(error_response, None)``."""
     upstream_url = f"{cred.base_url.rstrip('/')}{rel_path}"
     if request.query_string:  # preserved verbatim
         upstream_url = f"{upstream_url}?{request.query_string}"
     fwd_headers = _filter_headers(request.headers)
+    if cred.extra_headers:
+        present = {key.lower() for key in fwd_headers}
+        for key, value in cred.extra_headers:
+            if key.lower() not in present:
+                fwd_headers[key] = value
     fwd_headers["Authorization"] = f"{cred.token_type} {cred.bearer}"
     logger.debug("proxy: forwarding %s %s -> %s (body=%d bytes)", request.method, rel_path, upstream_url, len(body))
     try:
@@ -150,7 +187,7 @@ async def _open_upstream(request: "web.Request", rel_path: str, body: bytes, cre
         await session.close()
         logger.warning("proxy: upstream connection failed: %s", exc)
         return _json_error(502, f"upstream connection failed: {exc}", code="upstream_unreachable"), None
-    except asyncio.TimeoutError:
+    except TimeoutError:
         await session.close()
         return _json_error(504, "upstream request timed out", code="upstream_timeout"), None
     except Exception:
@@ -159,7 +196,7 @@ async def _open_upstream(request: "web.Request", rel_path: str, body: bytes, cre
     return session, upstream_resp
 
 
-async def _stream_back(request: "web.Request", session, upstream_resp) -> "web.StreamResponse":
+async def _stream_back(request: web.Request, session, upstream_resp) -> web.StreamResponse:
     """Relay status + filtered headers, then the body chunk-by-chunk, appending a missing SSE
     ``[DONE]`` only after a clean EOF."""
     resp = web.StreamResponse(
@@ -191,8 +228,10 @@ async def _stream_back(request: "web.Request", session, upstream_resp) -> "web.S
     return resp
 
 
-def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST) -> "web.Application":
+def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, *, proxy_token: str) -> web.Application:
     """Build the aiohttp application bound to a specific upstream adapter.
+
+    ``proxy_token`` is the bearer every ``/v1`` caller must present; there is no open mode.
 
     Every adapter method is synchronous and blocking (the Nous adapter takes the 15s cross-process
     ``_auth_store_lock()`` and may POST a token refresh; xAI rotates its key pool under a lock),
@@ -200,13 +239,15 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST) -> "web
     the single loop and every other in-flight streaming completion.
     """
     _require_aiohttp()
+    if not proxy_token_is_sendable(proxy_token):
+        raise ValueError("the proxy needs a caller token without surrounding whitespace or control characters")
     # The bind address is fixed for the app's lifetime, so derive the Host policy once.
     bound = _canonical_host(bound_host.strip("[]"))
     wildcard = _is_wildcard(bound)
     allowed_hosts = _LOOPBACK_HOSTS | {bound}
 
     @web.middleware
-    async def local_only(request: "web.Request", handler):
+    async def local_only(request: web.Request, handler):
         refusal = _local_request_error(
             request.headers.get("Host", ""),
             request.headers.get("Origin"),
@@ -222,15 +263,23 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST) -> "web
             )
         return await handler(request)
 
-    app = web.Application(client_max_size=MAX_REQUEST_BYTES, middlewares=[local_only])
+    # _require_aiohttp() above guarantees ``web`` is the aiohttp module here.
+    @web.middleware  # ty: ignore[missing-union-attribute]
+    async def caller_token(request: web.Request, handler):  # ty: ignore[missing-union-attribute]
+        # Every route: /health reads (and for xAI may persist) credential-pool state too.
+        if not _request_is_authorized(request.headers.get("Authorization", ""), proxy_token):
+            return _json_error(401, "invalid or missing proxy bearer token", code="unauthorized")
+        return await handler(request)
+
+    app = web.Application(client_max_size=MAX_REQUEST_BYTES, middlewares=[local_only, caller_token])
     # AppKey: forward-compat with aiohttp versions that strip bare-string keys.
     app[web.AppKey("adapter", UpstreamAdapter)] = adapter
 
-    async def handle_health(request: "web.Request") -> "web.Response":
+    async def handle_health(request: web.Request) -> web.Response:
         authenticated = await asyncio.to_thread(adapter.is_authenticated)
         return web.json_response({"status": "ok", "upstream": adapter.display_name, "authenticated": authenticated})
 
-    async def handle_proxy(request: "web.Request") -> "web.StreamResponse":
+    async def handle_proxy(request: web.Request) -> web.StreamResponse:
         rel_path = "/" + request.match_info.get("tail", "").lstrip("/")
         if rel_path not in adapter.allowed_paths:
             allowed = ", ".join(sorted(adapter.allowed_paths))
@@ -276,28 +325,41 @@ async def run_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     shutdown_event: Optional[asyncio.Event] = None,
+    *,
+    proxy_token: str,
+    on_listening: Optional[Callable[[], None]] = None,
 ) -> None:
-    """Run the proxy in the current event loop until shutdown_event is set."""
+    """Run the proxy in the current event loop until shutdown_event is set.
+
+    ``on_listening`` runs once the socket is bound, so a start that fails to bind publishes nothing.
+    The runner is closed on every exit, including a bind or publication failure; a publication
+    failure is raised as :class:`PublicationError` so callers can tell it from a bind error.
+    """
     _require_aiohttp()
-    app = create_app(adapter, bound_host=host)
+    app = create_app(adapter, bound_host=host, proxy_token=proxy_token)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, host=host, port=port)
-    await site.start()
-    logger.info("proxy: listening on http://%s:%d/v1 -> %s", host, port, adapter.display_name)
-    stop_event = shutdown_event or asyncio.Event()
-    if shutdown_event is None:  # we own the loop's lifetime → wire signal handlers
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            try:
-                loop.add_signal_handler(sig, stop_event.set)  # windows-footgun: ok
-            except NotImplementedError:
-                pass  # Windows / restricted envs — Ctrl+C still raises KeyboardInterrupt
     try:
+        site = web.TCPSite(runner, host=host, port=port)
+        await site.start()
+        logger.info("proxy: listening on http://%s:%d/v1 -> %s", host, port, adapter.display_name)
+        if on_listening is not None:
+            try:
+                on_listening()
+            except Exception as exc:
+                raise PublicationError(str(exc)) from exc
+        stop_event = shutdown_event or asyncio.Event()
+        if shutdown_event is None:  # we own the loop's lifetime → wire signal handlers
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    loop.add_signal_handler(sig, stop_event.set)  # windows-footgun: ok
+                except NotImplementedError:
+                    pass  # Windows / restricted envs — Ctrl+C still raises KeyboardInterrupt
         await stop_event.wait()
     finally:
         logger.info("proxy: shutting down")
         await runner.cleanup()
 
 
-__all__ = ["create_app", "run_server", "DEFAULT_HOST", "DEFAULT_PORT", "AIOHTTP_AVAILABLE"]
+__all__ = ["AIOHTTP_AVAILABLE", "DEFAULT_HOST", "DEFAULT_PORT", "PublicationError", "create_app", "run_server"]

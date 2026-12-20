@@ -3,16 +3,18 @@
 The footer tells the model (and user) when a claimed file mutation did not land; the explainer
 summarises why a turn ended without a final answer. Every method resolves through ``AIAgent``'s MRO.
 """
+import logging
 import os
 import re
 from contextlib import suppress
 from typing import Any, Dict, Optional
 
 from agent.i18n import t
+from persistence.core.errors import PERSISTENCE_ERROR_CAUSES
 from agent.tool_dispatch_helpers import (
     _extract_error_preview, _extract_file_mutation_targets, _extract_landed_file_mutation_paths
 )
-from agent.tool_result_classification import (
+from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS, file_mutation_result_landed
 )
 
@@ -31,7 +33,7 @@ def empty_response_explanation(model: str = "") -> str:
 
 
 # Exact ``turn_exit_reason`` → catalog key of the explanation body (prefixed with the no-reply marker).
-_EXIT_REASON_EXPLANATIONS: Dict[str, str] = {
+_EXIT_REASON_EXPLANATIONS: dict[str, str] = {
     "empty_response_exhausted": "explainer.empty_response",
     "all_retries_exhausted_no_response": "explainer.exit.all_retries_exhausted_no_response",
     "partial_stream_recovery": "explainer.exit.partial_stream_recovery",
@@ -53,8 +55,22 @@ _EXIT_REASON_PREFIX_EXPLANATIONS = tuple(
 _PERSISTENCE_CAUSES = frozenset({"compression", "compression_closed", "turn_lease", "session_row_missing", "locked", "replaced", "deleted_wal", "corrupt", "fts_index", "disk"})
 
 
-def _persistence_explanation_key(cause: Optional[str]) -> str:
-    return f"explainer.persistence.{cause}" if cause in _PERSISTENCE_CAUSES else "explainer.persistence.default"
+# Causes whose copy carries steps that still apply after a tool round (refresh the client, free disk space, run
+# `doctor`, which files to keep); the unclassified default's copy does too. The other causes' copy (busy,
+# compression, another process took the session) is only retry advice.
+_RECOVERY_CAUSES = frozenset({
+    "compression_closed", "session_row_missing", "replaced", "deleted_wal", "corrupt", "fts_index", "disk"})
+
+
+def _persistence_explanation_keys(cause: Optional[str], tools_may_have_run: bool = False) -> tuple[str, ...]:
+    key = f"explainer.persistence.{cause}" if cause in _PERSISTENCE_CAUSES else "explainer.persistence.default"
+    if not tools_may_have_run:
+        return (key,)
+    # Once a tool may have run, "send it again" alone could repeat its action: retry-only copy is replaced,
+    # recovery copy keeps its steps and gains the check-before-repeating sentence.
+    if cause in _RECOVERY_CAUSES or key == "explainer.persistence.default":
+        return (key, "explainer.persistence.tool_round_check")
+    return ("explainer.persistence.tool_round_busy" if cause == "locked" else "explainer.persistence.tool_round",)
 
 
 def _file_mutation_identity(path: str, task_id: Optional[str]) -> str:
@@ -62,7 +78,7 @@ def _file_mutation_identity(path: str, task_id: Optional[str]) -> str:
     on case-insensitive hosts. A failure recorded as ``notes.md`` and the write that later
     lands as ``/repo/notes.md`` (or ``Notes.md`` on Windows) must meet on the same key."""
     try:
-        from tools.file_tools_paths import _resolve_path_for_task
+        from terminal_backends.workspace_paths import _resolve_path_for_task
 
         resolved = str(_resolve_path_for_task(path, task_id or "default"))
     except Exception:
@@ -112,7 +128,7 @@ class TurnExplainersMixin:
     """File-mutation failure footer + turn-completion explainer (see module docstring)."""
 
     def _record_file_mutation_result(
-        self, tool_name: str, args: Dict[str, Any], result: Any, is_error: bool,
+        self, tool_name: str, args: dict[str, Any], result: Any, is_error: bool,
         *, task_id: Optional[str] = None,
     ) -> None:
         """Record a ``write_file`` / ``patch`` outcome for the turn-end verifier.
@@ -122,8 +138,9 @@ class TurnExplainersMixin:
         failure time. A later success on the same identity (any spelling) removes the entry.
         No-op when the per-turn state dict is not initialised (tool dispatched outside ``run_conversation``).
         """
-        if tool_name not in _FILE_MUTATING_TOOLS:
-            return
+        from tools.context import host_feature_enabled
+        if tool_name not in _FILE_MUTATING_TOOLS or not host_feature_enabled("file_mutation_bookkeeping"):
+            return  # hosted: the target is in the agent's sandbox; it is never resolved or stat'd here
         state = getattr(self, "_turn_failed_file_mutations", None)
         if state is None:
             return
@@ -140,7 +157,7 @@ class TurnExplainersMixin:
             # Hermes-authored content from later user hand-edits.
             mgr = getattr(self, "_checkpoint_mgr", None)
             if mgr is not None and getattr(mgr, "enabled", False):
-                from tools.file_tools_paths import container_backend_for_task
+                from terminal_backends.workspace_paths import container_backend_for_task
                 if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
                     for _p in landed_paths:
                         with suppress(Exception):
@@ -164,7 +181,7 @@ class TurnExplainersMixin:
                     state.pop(path, None)
 
     @staticmethod
-    def _file_mutations_still_failed(failed: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    def _file_mutations_still_failed(failed: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Drop entries whose target changed on disk since the failed call.
 
         The recorder only sees write_file/patch receipts; a terminal redirect or an
@@ -208,7 +225,7 @@ class TurnExplainersMixin:
         return cls._FOOTER_PATH_RE.sub(lambda m: f"`{m.group(0)}`", text)
 
     @classmethod
-    def _format_file_mutation_failure_footer(cls, failed: Dict[str, Dict[str, Any]]) -> str:
+    def _format_file_mutation_failure_footer(cls, failed: dict[str, dict[str, Any]]) -> str:
         """Render the per-turn failed-mutation dict as a user-facing footer.
 
         Up to 10 paths with their first error preview, then an overflow count; "" when nothing failed.
@@ -233,8 +250,12 @@ class TurnExplainersMixin:
     @staticmethod
     def _format_turn_completion_explanation(
         turn_exit_reason: str, persistence_cause: Optional[str] = None, db_path=None, model: str = "",
+        tools_may_have_run: bool = False,
     ) -> str:
         """User-facing explanation for an abnormal turn ending, or "" for normal / unknown reasons.
+
+        ``tools_may_have_run`` (a tool round could not be saved after a tool may have run) makes the
+        storage copy ask the user to check before repeating anything.
 
         ``text_response(...)`` is the healthy terminal; unknown/diagnostic-only reasons (e.g.
         ``guardrail_halt``, which surfaces its own message) are not second-guessed.
@@ -254,22 +275,72 @@ class TurnExplainersMixin:
             body = t(key, model=model or t("explainer.shared.the_model"))
         elif reason == "session_persistence_failed":
             from hermes_constants import display_hermes_home, profile_cli_selector
-            from hermes_state_errors import STORAGE_RECOVERY_DOCS_URL
+            from storage_user_copy import STORAGE_RECOVERY_DOCS_URL
 
             # Copy-pasteable, so pin every `hermes` command to the profile whose store failed:
             # a multi-profile backend (Desktop serve) hosts sessions whose state.db is NOT the
             # process default, and a bare `hermes` follows active_profile (#105887).
-            fill: Dict[str, str] = {
+            fill: dict[str, str] = {
                 "home": display_hermes_home(), "profile_arg": profile_cli_selector(),
                 "recovery_docs": STORAGE_RECOVERY_DOCS_URL, "db_path": "", "backups_dir": "",
             }
             if persistence_cause in ("corrupt", "fts_index"):
                 from hermes_constants import get_default_hermes_root
-                from hermes_state import _default_db_path
+                from persistence_assembly import profile_scope, store_location
 
-                fill["db_path"] = str(db_path or _default_db_path())
+                fill["db_path"] = str(db_path or store_location(profile_scope()))
                 fill["backups_dir"] = str(get_default_hermes_root() / "backups")
-            body = t(_persistence_explanation_key(persistence_cause), **fill)
+            body = " ".join(t(key, **fill) for key in _persistence_explanation_keys(persistence_cause, tools_may_have_run))
         else:
             body = None
         return t("explainer.no_reply_prefix") + body if body else ""
+
+
+_MODEL_SLOT = "\x00model\x00"
+
+
+def _explainer_reasons() -> tuple[str, ...]:
+    return (*_EXIT_REASON_EXPLANATIONS, *(prefix for prefix, _ in _EXIT_REASON_PREFIX_EXPLANATIONS),
+            "session_persistence_failed")
+
+
+def is_turn_explainer_reply(reply: Any, turn_exit_reason: Optional[str] = None, *, model: Optional[str] = None,
+                            formatter=None) -> bool:
+    """True when ``reply`` is exactly a rendered turn-completion explainer and nothing else (what the
+    cron scheduler withholds from delivery). A reply that only starts with the no-reply prefix is not.
+
+    ``turn_exit_reason`` / ``model`` name the turn (the scheduler knows both); without a reason every
+    explainer is tried, and without a model the model name is a wildcard slot in the rendered text.
+    ``formatter`` defaults to ``TurnExplainersMixin._format_turn_completion_explanation``.
+    """
+    text = reply.strip() if isinstance(reply, str) else ""
+    if not text:
+        return False
+    fmt = formatter or TurnExplainersMixin._format_turn_completion_explanation
+    forms: tuple[dict[str, Any], ...] = tuple(
+        {**form, **after_tools}
+        for form in (({"model": model}, {}) if model is not None else ({"model": _MODEL_SLOT}, {}))
+        for after_tools in ({}, {"tools_may_have_run": True})
+    )
+    for reason in ((turn_exit_reason,) if turn_exit_reason else _explainer_reasons()):
+        for cause in (None, *PERSISTENCE_ERROR_CAUSES):
+            for kwargs in forms:
+                try:
+                    try:
+                        variant = fmt(reason, cause, **kwargs)
+                    except TypeError:  # a formatter without the cause/model parameters
+                        variant = fmt(reason)
+                except Exception:  # an unrenderable variant cannot match; the reply is delivered
+                    logging.getLogger(__name__).debug("explainer variant %r/%r failed to render", reason, cause,
+                                                      exc_info=True)
+                    continue
+                if not isinstance(variant, str) or not variant.strip():
+                    continue
+                variant = variant.strip()
+                if _MODEL_SLOT in variant:
+                    head, _, tail = variant.partition(_MODEL_SLOT)
+                    if text.startswith(head) and text.endswith(tail) and len(text) > len(head) + len(tail):
+                        return True
+                elif text == variant:
+                    return True
+    return False

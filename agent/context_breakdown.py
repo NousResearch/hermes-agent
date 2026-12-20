@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from agent.i18n import t
+
+if TYPE_CHECKING:
+    from agent.codex_responses_adapter import NativeReplayRoute
 
 _SKILLS_BLOCK_RE = re.compile(r"<available_skills>.*?</available_skills>", re.DOTALL)
 _SUBAGENT_TOOL_NAMES = frozenset({"delegate_task"})
@@ -76,10 +79,10 @@ def _skills_block(stable: str) -> str:
     return m.group(0) if m else ""
 
 
-def _split_tools(tools: Sequence[dict]) -> Tuple[List[dict], List[dict], List[dict]]:
-    builtin: List[dict] = []
-    mcp: List[dict] = []
-    subagent: List[dict] = []
+def _split_tools(tools: Sequence[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    builtin: list[dict] = []
+    mcp: list[dict] = []
+    subagent: list[dict] = []
     for tool in tools:
         fn = tool.get("function") if isinstance(tool, dict) else None
         name = str((fn if isinstance(fn, dict) else tool).get("name") or "")
@@ -88,7 +91,7 @@ def _split_tools(tools: Sequence[dict]) -> Tuple[List[dict], List[dict], List[di
     return builtin, mcp, subagent
 
 
-def _memory_blocks(agent: Any) -> Tuple[str, str]:
+def _memory_blocks(agent: Any) -> tuple[str, str]:
     memory_block = user_block = ""
     store = getattr(agent, "_memory_store", None)
     try:
@@ -112,7 +115,7 @@ def _join(*parts: str) -> str:
     return "\n\n".join(part for part in parts if part).strip()
 
 
-def _glyph(cat: Dict[str, Any]) -> str:
+def _glyph(cat: dict[str, Any]) -> str:
     return _CATEGORIES.get(str(cat.get("id") or ""), (None, "▪"))[1]
 
 
@@ -127,9 +130,16 @@ def context_display_source(compressor: Any) -> str:
     return "local_estimate" if isinstance(real, (int, float)) and shown > 0 and shown != real else "provider_usage"
 
 
-def context_usage_fields(compressor: Any) -> Dict[str, Any]:
+def display_prompt_tokens(compressor: Any) -> int:
+    """A checkpoint-producing response priced the old prompt. Keep that ledger out of current occupancy."""
+    if getattr(compressor, "awaiting_real_usage_after_compression", False) is True:
+        return 0
+    return max(0, int(getattr(compressor, "last_prompt_tokens", 0) or 0))
+
+
+def context_usage_fields(compressor: Any) -> dict[str, Any]:
     """Current occupancy only; lifetime throughput is never a context fallback."""
-    used = max(0, getattr(compressor, "last_prompt_tokens", 0) or 0)
+    used = display_prompt_tokens(compressor)
     maximum = getattr(compressor, "context_length", 0) or 0
     if not used or not maximum:
         return {}
@@ -140,13 +150,66 @@ def context_usage_fields(compressor: Any) -> Dict[str, Any]:
             "context_source": source, "context_estimated": source != "provider_usage"}
 
 
-def compute_session_context_breakdown(agent: Any, messages: Optional[List[dict]] = None) -> Dict[str, Any]:
-    """Return a Cursor-style context usage breakdown for one live agent."""
+def _categories(system_prompt: str, skills: str, tools: Sequence[dict], messages: list[dict],
+                *, replay: Optional[NativeReplayRoute], rules: str = "", memory: str = "") -> dict[str, Any]:
+    """The category list in display order and its estimated total."""
+    from agent.codex_responses_adapter import native_responses_replay_items
     from agent.model_metadata import estimate_messages_tokens_rough
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.native_compaction import has_compaction_checkpoint
+    # A checkpoint on disk need not survive the current request's issuer and model checks.
+    # Project only the estimate: a usage anchor must still match the original priced prefix.
+    if replay and any(has_compaction_checkpoint(m.get("codex_reasoning_items")) for m in messages):
+        items = native_responses_replay_items(replay, messages)
+        if items is not None and has_compaction_checkpoint(items):
+            messages = items
+    builtin_tools, mcp_tools, subagent_tools = _split_tools(tools)
+    tokens_by_id = {
+        "system_prompt": _chars_to_tokens(system_prompt),
+        "tool_definitions": _json_tokens(builtin_tools),
+        "rules": _chars_to_tokens(rules),
+        "skills": _chars_to_tokens(skills),
+        "mcp": _json_tokens(mcp_tools),
+        "subagent_definitions": _json_tokens(subagent_tools),
+        "memory": _chars_to_tokens(memory),
+        "conversation": estimate_messages_tokens_rough(messages),
+    }
+    return {
+        "categories": [
+            {"color": color, "id": category_id, "label": _category_label(category_id), "tokens": tokens_by_id[category_id]}
+            for category_id, (color, _glyph_) in _CATEGORIES.items()
+            if tokens_by_id[category_id] > 0 or category_id in _ALWAYS_REPORTED
+        ],
+        "estimated_total": sum(tokens_by_id.values()),
+    }
+
+
+def stored_context_breakdown(system_prompt: str, tools: Sequence[dict], messages: list[dict], *,
+                             replay: Optional[NativeReplayRoute] = None) -> dict[str, Any]:
+    """Categories and estimated total from a frozen system prompt and tool schemas, without an agent. Only an
+    agent re-renders the prompt's tiers apart, so ``rules`` and ``memory`` count inside ``system_prompt``."""
+    skills_index = _skills_block(system_prompt)
+    return _categories(_strip_blocks(system_prompt, skills_index), skills_index, tools, messages, replay=replay)
+
+
+def breakdown_replay_route(agent: Any) -> Optional[NativeReplayRoute]:
+    """Resolve the wire model without refreshing the account catalog for a status read."""
+    from agent.codex_responses_adapter import native_replay_route
+    from agent.model_metadata_http import offline
+    with offline():
+        return native_replay_route(agent)
+
+
+def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]] = None) -> dict[str, Any]:
+    """Return a Cursor-style context usage breakdown for one live agent."""
+    return live_context_breakdown(agent, messages or [], replay=breakdown_replay_route(agent))
+
+
+def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional[NativeReplayRoute]) -> dict[str, Any]:
+    """Measure the live prompt with the replay decision used to key this snapshot."""
+    from agent.prompt_cache_clock import cache_window_payload
+    from agent.usage_anchor import anchored_reading
     from agent.system_prompt import build_system_prompt_parts
 
-    messages = messages or []
     parts = build_system_prompt_parts(agent)
     stable = parts.get("stable", "") or ""
     skills_index = _skills_block(stable)
@@ -154,18 +217,10 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[List[dict]]
     system_prompt_text = _join(
         _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
     )
-    builtin_tools, mcp_tools, subagent_tools = _split_tools(list(getattr(agent, "tools", None) or []))
-    tokens_by_id = {
-        "system_prompt": _chars_to_tokens(system_prompt_text),
-        "tool_definitions": _json_tokens(builtin_tools),
-        "rules": _chars_to_tokens(parts.get("context", "") or ""),
-        "skills": _chars_to_tokens(skills_index),
-        "mcp": _json_tokens(mcp_tools),
-        "subagent_definitions": _json_tokens(subagent_tools),
-        "memory": _chars_to_tokens(_join(memory_block, user_block)),
-        "conversation": estimate_messages_tokens_rough(messages),
-    }
-    estimated_total = sum(tokens_by_id.values())
+    breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []), messages,
+                            replay=replay, rules=parts.get("context", "") or "",
+                            memory=_join(memory_block, user_block))
+    estimated_total = breakdown["estimated_total"]
 
     comp = getattr(agent, "context_compressor", None)
     context_max = int(getattr(comp, "context_length", 0) or 0) if comp else 0
@@ -175,41 +230,31 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[List[dict]]
     # prompt_tokens with replayed thinking that evaporates at the turn boundary, so
     # anchoring on the LAST response makes the meter sawtooth. Fall back to the
     # last-response anchor, then measured, then estimated.
-    anchor = getattr(agent, "_turn_base_usage_anchor", None)
-    context_used = anchored_context_tokens(messages, anchor, charge_stale_thinking=False)
-    if context_used is None:
-        anchor = getattr(agent, "_usage_anchor", None)
-        context_used = anchored_context_tokens(messages, anchor)
-    if context_used is None:
-        measured_used = int(getattr(comp, "last_prompt_tokens", 0) or 0) if comp else 0
+    reading = (anchored_reading(messages, getattr(agent, "_turn_base_usage_anchor", None), charge_stale_thinking=False)
+               or anchored_reading(messages, getattr(agent, "_usage_anchor", None)))
+    if reading is None:
+        measured_used = display_prompt_tokens(comp)
         context_used = measured_used if measured_used > 0 else estimated_total
         source = context_display_source(comp) if measured_used > 0 else "local_estimate"
     else:
-        delta = messages[int(anchor["base_count"]):]
-        if delta and delta[0].get("role") == "assistant":
-            delta = delta[1:]
-        source = "provider_usage_plus_estimate" if delta else "provider_usage"
+        context_used, source = reading
     # A single prompt can never exceed the model window; any excess is estimate drift.
     if context_max:
         context_used = min(context_used, context_max)
 
     return {
-        "categories": [
-            {"color": color, "id": category_id, "label": _category_label(category_id), "tokens": tokens_by_id[category_id]}
-            for category_id, (color, _glyph_) in _CATEGORIES.items()
-            if tokens_by_id[category_id] > 0 or category_id in _ALWAYS_REPORTED
-        ],
+        **breakdown,
         "context_max": context_max,
         "context_percent": max(0, min(100, round(context_used / context_max * 100))) if context_max else 0,
         "context_used": context_used,
         "context_source": source,
         "context_estimated": source != "provider_usage",
-        "estimated_total": estimated_total,
         "model": getattr(agent, "model", "") or "",
+        "prompt_cache": cache_window_payload(agent),
     }
 
 
-def compute_context_details(agent: Any) -> Dict[str, Any]:
+def compute_context_details(agent: Any) -> dict[str, Any]:
     """Expanded per-skill / per-toolset cost listing for ``/context all``.
 
     Reuses the ``hermes prompt-size`` attribution (index-line bytes from the
@@ -245,12 +290,12 @@ def compute_context_details(agent: Any) -> Dict[str, Any]:
 # (monospace is not guaranteed on messaging platforms).
 
 
-def render_context_grid(payload: Dict[str, Any]) -> List[str]:
+def render_context_grid(payload: dict[str, Any]) -> list[str]:
     """Glyph grid: 100 cells, one per percent of the context window; categories
     fill in declaration order, the remainder is free space."""
     context_max = int(payload.get("context_max") or 0)
     total_cells = _GRID_COLUMNS * _GRID_ROWS
-    cells: List[str] = []
+    cells: list[str] = []
     if context_max > 0:
         for cat in payload.get("categories") or []:
             tokens = int(cat.get("tokens") or 0)
@@ -262,7 +307,7 @@ def render_context_grid(payload: Dict[str, Any]) -> List[str]:
     return [" ".join(cells[row * _GRID_COLUMNS:(row + 1) * _GRID_COLUMNS]) for row in range(_GRID_ROWS)]
 
 
-def render_context_category_lines(payload: Dict[str, Any]) -> List[str]:
+def render_context_category_lines(payload: dict[str, Any]) -> list[str]:
     """Render the 'Estimated usage by category' table as plain-text lines."""
     categories = payload.get("categories") or []
     context_max = int(payload.get("context_max") or 0)
@@ -285,12 +330,12 @@ def render_context_category_lines(payload: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def _toolset_row(group: Dict[str, Any]) -> str:
+def _toolset_row(group: dict[str, Any]) -> str:
     return t("gateway.context.toolset_row", toolset=f"{group['toolset']:<24}", count=f"{group['tool_count']:>3}",
              tokens=f"{group['schema_tokens']:>8,}")
 
 
-def _skill_row(entry: Dict[str, Any]) -> str:
+def _skill_row(entry: dict[str, Any]) -> str:
     name = str(entry.get("name") or "")
     if len(name) > 28:
         name = name[:27] + "…"
@@ -299,7 +344,7 @@ def _skill_row(entry: Dict[str, Any]) -> str:
     return t("gateway.context.skill_row", name=f"{name:<28}", index_tokens=f"{entry['index_tokens']:>6,}", md_tokens=md_str)
 
 
-def _table(lines: List[str], title: str, rows: List[Dict[str, Any]], fmt) -> None:
+def _table(lines: list[str], title: str, rows: list[dict[str, Any]], fmt) -> None:
     """Append a titled, display-capped table (blank-separated from a preceding one)."""
     if not rows:
         return
@@ -311,23 +356,23 @@ def _table(lines: List[str], title: str, rows: List[Dict[str, Any]], fmt) -> Non
         lines.append(t("gateway.context.and_more", count=len(rows) - _DETAILS_TABLE_LIMIT))
 
 
-def render_context_details_lines(details: Dict[str, Any]) -> List[str]:
+def render_context_details_lines(details: dict[str, Any]) -> list[str]:
     """Render the expanded ``/context all`` per-skill / per-toolset tables."""
-    lines: List[str] = []
+    lines: list[str] = []
     _table(lines, t("gateway.context.toolsets_title"), details.get("toolsets") or [], _toolset_row)
     _table(lines, t("gateway.context.skills_title"), details.get("skills") or [], _skill_row)
     return lines
 
 
 def render_context_breakdown_lines(
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
     *,
-    details: Optional[Dict[str, Any]] = None,
+    details: Optional[dict[str, Any]] = None,
     grid: bool = True,
-) -> List[str]:
+) -> list[str]:
     """Full /context view. ``grid`` prepends the glyph grid (CLI; the gateway
     keeps its own gauge); ``details`` appends the expanded listings."""
-    lines: List[str] = [*render_context_grid(payload), ""] if grid else []
+    lines: list[str] = [*render_context_grid(payload), ""] if grid else []
     lines.extend(render_context_category_lines(payload))
 
     context_max = int(payload.get("context_max") or 0)
@@ -339,6 +384,9 @@ def render_context_breakdown_lines(
         if source:
             source_label = t(f"gateway.context.source.{source}") if source in _CONTEXT_SOURCES else source
             lines.append(t("gateway.context.source_line", source=source_label))
+    from agent.prompt_cache_clock import render_prompt_cache_line
+    if cache_line := render_prompt_cache_line(payload.get("prompt_cache")):
+        lines.append(cache_line)
 
     if details is None:
         lines.extend(["", t("gateway.context.hint_all")])

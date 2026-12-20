@@ -41,8 +41,17 @@ def _run_wizard(monkeypatch, selected="openai.gpt-5.6-terra"):
     )
 
 
+def test_wizard_reports_source_without_printing_key_prefix(monkeypatch, capsys):
+    monkeypatch.setattr("hermes_cli.env_loader.get_secret_source", lambda name: "bitwarden")
+    _run_wizard(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert TOKEN[:12] not in out
+    assert "Bedrock API Key: configured ✓ (from Bitwarden)" in out
+
+
 def test_wizard_writes_named_provider_carrying_the_key_env(monkeypatch):
-    home, cfg = _run_wizard(monkeypatch)
+    _home, cfg = _run_wizard(monkeypatch)
 
     # The credential must travel via a named provider entry: that is the only
     # resolution branch that reads key_env.

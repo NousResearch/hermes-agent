@@ -2,12 +2,11 @@
 
 import http.server
 import json
+import os
 import subprocess
 import threading
 import time
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 import pytest
 
@@ -19,6 +18,7 @@ from agent.verify.environment import (
 )
 from agent.verify.recipes import Recipe
 from agent.verify.runner import run_verify
+from tests.loopback_ports import listen_port as _free_port
 
 
 class TestManifest:
@@ -175,6 +175,34 @@ class TestComposeGuard:
 
         assert mock_phase.called
 
+    @pytest.mark.platforms("posix")
+    def test_compose_probe_and_recipe_share_filtered_environment(self, tmp_path, monkeypatch):
+        docker = tmp_path / "docker"
+        docker.write_text(
+            "#!/bin/sh\n"
+            'echo "$VERIFY_PROJECT:${OPENAI_API_KEY+set}" > "$2.env"\n'
+        )
+        docker.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setenv("VERIFY_PROJECT", "demo")
+        monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+
+        def wait_for_start(url, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                marker = tmp_path / "up.env"
+                if marker.exists() and marker.read_text().endswith("\n"):
+                    return True, 200, None
+                time.sleep(0.01)
+            return False, None, "start did not finish"
+
+        monkeypatch.setattr("agent.verify.runner._poll_readiness", wait_for_start)
+        result = run_verify(tmp_path, self._compose_recipe(), ready_timeout=5)
+        assert result.ok
+        steps = ("ps", "build", "up")
+        observed = {step: (tmp_path / f"{step}.env").read_text().strip() for step in steps}
+        assert observed == dict.fromkeys(steps, "demo:")
+
     def test_guard_skipped_when_no_mutating_phase_selected(self, tmp_path, monkeypatch):
         probe = MagicMock()
         monkeypatch.setattr("agent.verify.runner._compose_live_state_reason", probe)
@@ -192,14 +220,6 @@ class TestComposeGuard:
         assert payload["recipe"] == "x"
         assert payload["phases"][0]["command"] == "true"
         assert payload["readiness"] is None
-
-
-def _free_port() -> int:
-    import socket
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class TestReadiness:
@@ -263,3 +283,68 @@ class TestReadiness:
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
+class TestTerminateProcessGroupGuard:
+    """_terminate_process_group must never killpg a group the child does not
+    lead: a child spawned without start_new_session shares OUR process group,
+    and the group signal would take the verify runner down with it."""
+
+    def test_shared_group_child_gets_terminate_only(self, monkeypatch):
+        import os as _os
+
+        from agent.verify.runner import _terminate_process_group
+
+        proc = MagicMock()
+        proc.pid = 999
+        proc.poll.return_value = None
+        monkeypatch.setattr(_os, "getpgid", lambda pid: 555)  # != pid: shared group
+        killpg_calls = []
+        monkeypatch.setattr(_os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
+
+        _terminate_process_group(proc)
+
+        assert killpg_calls == []
+        proc.terminate.assert_called_once()
+
+    def test_real_shared_group_child_does_not_signal_us(self):
+        """Real child in our own group: if killpg fired, this test process would
+        be dead before the assertion. The direct child still dies."""
+        import os as _os
+
+        from agent.verify.runner import _terminate_process_group
+
+        proc = subprocess.Popen(
+            ["sleep", "60"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            assert _os.getpgid(proc.pid) == _os.getpgid(0)  # shared group precondition
+            _terminate_process_group(proc)
+            proc.wait(timeout=5)
+            assert proc.returncode is not None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    def test_real_group_leader_child_is_group_killed(self):
+        """Control: a start_new_session child leads its own group and is killed
+        through the group signal path."""
+        import os as _os
+
+        from agent.verify.runner import _terminate_process_group
+
+        proc = subprocess.Popen(
+            ["sleep", "60"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            process_group=0,
+        )
+        try:
+            assert _os.getpgid(proc.pid) == proc.pid  # leader precondition
+            _terminate_process_group(proc)
+            proc.wait(timeout=5)
+            assert proc.returncode is not None
+        finally:
+            if proc.poll() is None:
+                proc.kill()

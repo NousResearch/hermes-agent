@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 from agent.deadline import kill_process_tree
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
-from tools.environments.local import hermes_subprocess_env
+from terminal_backends.local import served_model_cli_env
 
 MIN_CODEX_VERSION = (0, 125, 0)
 
@@ -93,16 +93,11 @@ class CodexAppServerClient:
         extra_args: Optional[list[str]] = None, env: Optional[dict[str, str]] = None,
     ) -> None:
         self._codex_bin = codex_bin
-        # codex needs LLM provider creds but must not receive Tier-1 Hermes secrets (gateway/GitHub/infra tokens).
-        # codex app-server is a model-driving CLI executor: it runs a model-chosen agentic loop that
-        # executes shell commands, so it legitimately needs LLM provider credentials
-        # (inherit_credentials=True) to authenticate against the model endpoint. But the previous
-        # `os.environ.copy()` also handed it every Tier-1 Hermes secret — gateway bot tokens, GitHub auth,
-        # Modal/Daytona infra tokens, the dashboard session token, AUXILIARY_* side-LLM keys,
-        # GATEWAY_RELAY_* auth — none of which a coding subprocess has any use for. Route through the
-        # centralized helper so Tier-1 + dynamic-internal secrets are always stripped while provider creds
-        # still flow, matching copilot_acp_client (#29157 sibling spawn-site gap).
-        spawn_env = hermes_subprocess_env(inherit_credentials=True)
+        # codex app-server runs a model-chosen agentic loop, so it needs the served profile's LLM provider
+        # credentials (never the launch profile's during a routed turn), but no Tier-1 Hermes secret:
+        # gateway bot tokens, GitHub auth, Modal/Daytona infra tokens, the dashboard session token,
+        # AUXILIARY_* side-LLM keys, GATEWAY_RELAY_* auth (#29157 sibling spawn-site gap).
+        spawn_env = served_model_cli_env()
         if env:
             spawn_env.update(env)
         if codex_home:
@@ -219,10 +214,10 @@ class CodexAppServerClient:
         for _rid, pending in pending_items:
             pending.put_nowait(synthetic)
 
-    def __enter__(self) -> "CodexAppServerClient":
+    def __enter__(self) -> CodexAppServerClient:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
     def request(self, method: str, params: Optional[dict] = None, timeout: float = 30.0) -> dict:
@@ -353,7 +348,7 @@ class CodexAppServerClient:
 def parse_codex_version(output: str) -> Optional[tuple[int, int, int]]:
     """Parse ``codex --version`` output ("codex-cli 0.130.0 ...") into (major, minor, patch)."""
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", output or "")
-    return tuple(int(g) for g in match.groups()) if match else None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else None
 
 
 def check_codex_binary(
@@ -364,6 +359,7 @@ def check_codex_binary(
         proc = subprocess.run(
             [codex_bin, "--version"], capture_output=True, text=True, encoding='utf-8', errors='replace',
             timeout=10, stdin=subprocess.DEVNULL,
+            check=False,
         )
     except FileNotFoundError:
         return False, f"codex CLI not found at {codex_bin!r}. Install with: npm i -g @openai/codex"

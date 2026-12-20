@@ -10,10 +10,13 @@ user's message before transitioning into the assistant persona.
 ``finalize_turn`` closes the tool-call sequence on interrupt by appending a
 synthetic ``assistant`` message before persistence. ``final_response`` is
 typically empty on an interrupt, so the placeholder text is used rather than
-an empty-content assistant turn.
+an empty-content assistant turn. The synthetic row is hidden from the user
+(``content=""`` + ``display_kind="hidden"``); the placeholder lives in the
+``api_content`` sidecar, substituted at API-build time for the LLM.
 """
 
 
+from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.turn_finalizer import finalize_turn
 
 
@@ -29,6 +32,8 @@ class _StubCompressor:
 
 class _StubAgent:
     """Minimal agent surface that ``finalize_turn`` reads from."""
+
+    _last_persistence_error_cause: str | None
 
     def __init__(self):
         self.max_iterations = 90
@@ -153,9 +158,11 @@ def test_interrupt_after_tool_closes_sequence_with_placeholder():
 
     # Tail must now be an assistant message, not a raw tool result.
     assert messages[-1]["role"] == "assistant"
-    # Empty final_response falls back to the explicit placeholder rather
-    # than persisting an empty-content assistant turn.
-    assert messages[-1]["content"].strip()
+    # Hidden from user: content intentionally empty, display_kind marks it
+    # hidden; placeholder lives in api_content (LLM sees it via sidecar).
+    assert messages[-1]["content"] == ""
+    assert messages[-1]["display_kind"] == "hidden"
+    assert messages[-1]["api_content"] == _INTERRUPTED_PLACEHOLDER
 
     # The persisted snapshot is alternation-safe: appending a new user
     # message would follow an assistant, not an orphan tool.
@@ -234,6 +241,32 @@ def test_non_interrupted_tool_tail_gets_visible_close():
     assert agent.persisted_messages[-1]["role"] == "assistant"
     follow_on = agent.persisted_messages + [{"role": "user", "content": "continue"}]
     _assert_no_tool_then_user(follow_on)
+
+
+def test_tool_tail_preserves_incremental_persistence_failure():
+    """A failed result append already has a cause; the silent-tail close must keep it."""
+    agent = _StubAgent()
+    agent._last_persistence_error_cause = "locked"
+    result = finalize_turn(
+        agent,
+        final_response="",
+        api_call_count=1,
+        interrupted=False,
+        failed=True,
+        messages=_pending_tool_result_tail(),
+        conversation_history=None,
+        effective_task_id="task-1",
+        turn_id="turn-1",
+        user_message="edit the file",
+        original_user_message="edit the file",
+        _should_review_memory=False,
+        _turn_exit_reason="session_persistence_failed",
+    )
+
+    assert result["failed"] is True
+    assert result["completed"] is False
+    assert result["turn_exit_reason"] == "session_persistence_failed"
+    assert result["failure_reason"] == "session_persistence_failed:locked"
 
 
 def test_tool_tail_with_streamed_text_is_recovered_not_marked_pending():

@@ -6,9 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli import goals
-
-
+from hermes_cli.goals import manager as goals
 def _surface(surface, mgr, monkeypatch, prompts=None):
     prompts = prompts if prompts is not None else []
     if surface == "cli":
@@ -60,11 +58,11 @@ def _surface(surface, mgr, monkeypatch, prompts=None):
 @pytest.mark.parametrize('command', [
     'show', 'draft', 'draft build it', 'drafting docs', 'wait', 'wait nope',
     'wait {pid} build', 'unwait', 'gate add true', 'gate remove 1',
-    'gate clear', 'gate list', 'pause', 'resume', 'clear', 'stop', 'done',
+    'gate clear', 'gate list', 'pause', 'resume', 'continue 30', 'clear', 'stop', 'done',
     'build it\nverify: test passes', 'status', '',
 ])
 def test_surface_goal_state_matches_cli(surface, command, monkeypatch):
-    monkeypatch.setattr(goals, 'draft_contract', lambda objective: goals.GoalContract())
+    monkeypatch.setattr('hermes_cli.goals.draft_contract', lambda objective: goals.GoalContract())
     goals._DB_CACHE.clear()
     command = command.format(pid=os.getpid())
     snapshots = []
@@ -80,6 +78,8 @@ def test_surface_goal_state_matches_cli(surface, command, monkeypatch):
         if state:
             from dataclasses import asdict
             state = asdict(state)
+            # Compare whether a resume happened, not its wall-clock instant across two runs.
+            state['resumed_at'] = state['resumed_at'] > 0
             for key in ('created_at', 'updated_at', 'waiting_since'):
                 state.pop(key, None)
         snapshots.append(state)
@@ -97,7 +97,7 @@ def test_drafts_start_work_but_inspection_and_literal_prefixes_do_not_draft(
         if draft_result == 'error':
             raise RuntimeError('aux offline')
         return goals.GoalContract(verification='tests pass') if draft_result == 'contract' else None
-    monkeypatch.setattr(goals, 'draft_contract', draft)
+    monkeypatch.setattr('hermes_cli.goals.draft_contract', draft)
     goals._DB_CACHE.clear()
     mgr = goals.GoalManager(session_id='draft-' + surface)
     prompts = []
@@ -117,3 +117,76 @@ def test_drafts_start_work_but_inspection_and_literal_prefixes_do_not_draft(
     assert goals.load_goal(mgr.session_id).goal == 'drafting docs'
     assert calls == ['build it']
     assert prompts[-1] == 'drafting docs'
+
+
+def _dispatch(mgr, arg):
+    from hermes_cli.goal_command import dispatch_goal_command
+    return dispatch_goal_command(mgr, arg, authorize_gate=lambda: None)
+
+
+@pytest.mark.parametrize('command, paused, status', [
+    ('resume last goal', False, 'active'), ('continue the work', True, 'active'),
+    ('pause for now', False, 'paused'), ('status please', False, 'active'),
+])
+def test_control_verb_with_trailing_words_never_replaces_the_goal(command, paused, status):
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='verb-wins-' + command.replace(' ', '-'))
+    mgr.set('original objective')
+    if paused:
+        mgr.pause(reason='user-paused')
+    from hermes_cli.goal_command import is_goal_control
+    assert is_goal_control(command)  # gateway busy path dispatches instead of rejecting
+    result = _dispatch(mgr, command)
+    state = goals.load_goal(mgr.session_id)
+    assert (state.goal, state.status) == ('original objective', status)
+    assert f"(ignored {command.split(' ', 1)[1]!r}" in result.output
+
+
+
+def test_continue_gives_a_budget_spent_goal_another_round(monkeypatch):
+    """A goal that used its whole budget pauses; /goal continue [N] runs it N more turns (default: its budget)."""
+    monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('continue', 'not yet', False, None, False))
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='continue-budget', default_max_turns=2)
+    mgr.set('ship the feature')
+    for _ in range(2):
+        decision = mgr.evaluate_after_turn('worked on it')
+    assert mgr.state.status == 'paused' and '/goal continue for 2 more turns' in decision['message']
+    assert '/goal continue for 2 more turns' in mgr.status_line()
+    result = _dispatch(mgr, 'continue')
+    state = goals.load_goal(mgr.session_id)
+    assert (state.status, state.turns_used, state.max_turns) == ('active', 0, 2)
+    assert result.prompt and '2 more turns' in result.output
+    mgr.pause(reason='user-paused')
+    for bad in ('continue 0', 'continue -1', 'resume +5000'):
+        assert _dispatch(mgr, bad).error and goals.load_goal(mgr.session_id).status == 'paused'
+    _dispatch(mgr, 'continue 30')
+    state = goals.load_goal(mgr.session_id)
+    assert (state.goal, state.status, state.max_turns) == ('ship the feature', 'active', 30)
+
+
+def test_a_judge_that_read_the_previous_round_never_saves_over_a_continue(monkeypatch):
+    """A slow post-turn judge must not undo a /goal continue N sent while it ran (same goal, new round)."""
+    goals._DB_CACHE.clear()
+    judging = goals.GoalManager(session_id='continue-race')
+    judging.set('ship the feature')
+    with judging.unless_replaced():
+        _dispatch(goals.GoalManager(session_id='continue-race'), 'continue 5')
+        judging.state.turns_used += 1
+        judging._save()
+    assert judging.superseded
+    assert goals.load_goal('continue-race').max_turns == 5
+
+
+def test_double_dash_sets_control_word_goal_and_announces_the_replace():
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='verb-escape')
+    mgr.set('original objective')
+    result = _dispatch(mgr, '-- pause the nightly cron')
+    assert goals.load_goal(mgr.session_id).goal == 'pause the nightly cron'
+    assert 'was: original objective' in result.output
+    mgr.clear()
+    fresh = goals.GoalManager(session_id=mgr.session_id)  # gateway/TUI reload per command
+    assert 'replaced' not in _dispatch(fresh, 'fresh objective').output
+    _dispatch(fresh, '--dry-run the migration')
+    assert goals.load_goal(mgr.session_id).goal == '--dry-run the migration'

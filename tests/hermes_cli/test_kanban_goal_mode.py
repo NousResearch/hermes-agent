@@ -6,7 +6,7 @@ Covers three layers:
    and a legacy DB (without the columns) migrates cleanly.
 2. Spawn: _default_spawn sets the HERMES_KANBAN_GOAL_MODE env vars only
    when the card opts in.
-3. Loop: goals.run_kanban_goal_loop continuation / completion / budget
+3. Loop: goals.kanban_loop.run_kanban_goal_loop continuation / completion / budget
    behaviour, driven entirely through injected callbacks (no live model).
 """
 
@@ -19,9 +19,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import goals
-
-
+from hermes_cli.goals import kanban_loop as kanban_goal_loop
 @pytest.fixture
 def kanban_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
@@ -109,7 +107,7 @@ def _patch_judge(monkeypatch, verdicts):
         # 5-tuple contract: verdict, reason, parse failure, wait, transport failure.
         return v, f"scripted:{v}", False, None, False
 
-    monkeypatch.setattr(goals, "judge_goal", _fake_judge)
+    monkeypatch.setattr(kanban_goal_loop, "judge_goal", _fake_judge)
 
 
 def test_loop_stops_when_worker_already_completed(monkeypatch):
@@ -117,7 +115,7 @@ def test_loop_stops_when_worker_already_completed(monkeypatch):
     _patch_judge(monkeypatch, ["continue"])  # should never be consulted
     turns = []
 
-    res = goals.run_kanban_goal_loop(
+    res = kanban_goal_loop.run_kanban_goal_loop(
         task_id="t1",
         goal_text="do the thing",
         run_turn=lambda p: turns.append(p) or "x",
@@ -127,6 +125,71 @@ def test_loop_stops_when_worker_already_completed(monkeypatch):
     )
     assert res["outcome"] == "completed_by_worker"
     assert turns == []  # no extra turns
+
+
+def test_loop_stops_on_judge_transport_failure(monkeypatch):
+    """Regression #91264: judge transport failure must stop the loop instead of
+    being coerced to continue via WAIT."""
+    def _failing_judge(*args, **kwargs):
+        # 5-tuple: verdict, reason, parse_failed, wait, transport_failed
+        return "wait", "judge transport unreachable", False, None, True
+
+    monkeypatch.setattr(kanban_goal_loop, "judge_goal", _failing_judge)
+    turns = []
+
+    res = kanban_goal_loop.run_kanban_goal_loop(
+        task_id="t1",
+        goal_text="do the thing",
+        run_turn=lambda p: turns.append(p) or "x",
+        task_status_fn=lambda: "running",
+        block_fn=lambda r: pytest.fail("should not block"),
+        first_response="first attempt",
+    )
+    assert res["outcome"] == "stopped"
+    assert "judge transport failure" in res["reason"]
+    assert turns == []
+
+
+def test_loop_stops_on_worker_failed_flag(monkeypatch):
+    """Regression #91264: worker returning {'failed': True} stops the loop
+    immediately with the failure reason."""
+    _patch_judge(monkeypatch, ["continue", "continue"])
+
+    res = kanban_goal_loop.run_kanban_goal_loop(
+        task_id="t1",
+        goal_text="do the thing",
+        run_turn=lambda p: {
+            "response": "crashed mid-execution",
+            "failed": True,
+            "failure_reason": "context_window_exceeded",
+        },
+        task_status_fn=lambda: "running",
+        block_fn=lambda r: pytest.fail("should not block"),
+        first_response="first attempt",
+    )
+    assert res["outcome"] == "stopped"
+    assert res["reason"] == "worker failed: context_window_exceeded"
+
+
+def test_loop_stops_on_worker_failed_flag_default_reason(monkeypatch):
+    """Regression #91264: worker returning {'failed': True} without failure_reason
+    uses 'unknown' as fallback."""
+    _patch_judge(monkeypatch, ["continue", "continue"])
+
+    res = kanban_goal_loop.run_kanban_goal_loop(
+        task_id="t1",
+        goal_text="do the thing",
+        run_turn=lambda p: {
+            "response": "crashed without reason",
+            "failed": True,
+        },
+        task_status_fn=lambda: "running",
+        block_fn=lambda r: pytest.fail("should not block"),
+        first_response="first attempt",
+    )
+    assert res["outcome"] == "stopped"
+    assert res["reason"] == "worker failed: unknown"
+
 
 
 

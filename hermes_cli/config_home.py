@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from hermes_constants import mkdir_under_hermes_home
 
 
 class HomeInitializationError(RuntimeError):
@@ -36,7 +37,9 @@ def _ensure_directory(path: Path, *, create: bool, secure: bool, home: Path) -> 
             if not link.is_dir():
                 raise FileNotFoundError(f"Directory link is unavailable: {link}")
         if create:
-            path.mkdir(parents=True, exist_ok=True)
+            # The canonical boundary: a named home that a delete or rename moved after the
+            # caller's liveness check stays missing; default and custom homes are created as before.
+            mkdir_under_hermes_home(path)
         elif not path.is_dir():
             raise FileNotFoundError(f"Required directory does not exist: {path}")
         # The operator owns permissions beyond a link, including logs/curator.
@@ -52,14 +55,23 @@ def _ensure_directory(path: Path, *, create: bool, secure: bool, home: Path) -> 
         ) from exc
 
 
-def initialize_home(home: Path, subdirs: tuple[str, ...], ensured: set[str]) -> None:
+MANAGED_REQUIRED_SUBDIRS: tuple[str, ...] = ("cron", "sessions", "logs", "memories")
+
+
+def initialize_home(
+    home: Path,
+    subdirs: tuple[str, ...],
+    ensured: set[str],
+    *,
+    managed_subdirs: tuple[str, ...] = MANAGED_REQUIRED_SUBDIRS,
+) -> None:
     from hermes_cli.config import _ensure_default_soul_md, is_managed
 
     managed = is_managed()
     old_umask = os.umask(0o007) if managed else None
     try:
         _ensure_directory(home, create=not managed, secure=not managed, home=home)
-        required = ("cron", "sessions", "logs", "memories") if managed else subdirs
+        required = managed_subdirs if managed else subdirs
         for subdir in required:
             _ensure_directory(home / subdir, create=not managed, secure=not managed, home=home)
         if managed:
@@ -80,7 +92,7 @@ def initialize_home(home: Path, subdirs: tuple[str, ...], ensured: set[str]) -> 
 
 
 def config_load_issue(exc: Exception):
-    from hermes_cli.config import ConfigIssue
+    from hermes_cli.config_issues import ConfigIssue
 
     if isinstance(exc, (HomeInitializationError, OSError)):
         return ConfigIssue(

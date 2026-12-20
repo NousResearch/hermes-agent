@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Regression suite for #89622: clicking a profile in the rail did nothing.
@@ -69,8 +70,7 @@ function installDesktop(): void {
       profile,
       token: 'registry-token'
     })),
-    getGatewayWsUrlFor: vi.fn(async () => 'ws://127.0.0.1:6161/ws'),
-    touchBackend: vi.fn(async () => undefined)
+    getGatewayWsUrlFor: vi.fn(async () => 'ws://127.0.0.1:6161/ws')
   }
 }
 

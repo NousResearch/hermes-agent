@@ -9,8 +9,14 @@ existing call sites and tests patching ``run_agent.<helper>`` keep working.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import logging
+import threading
 import time
+import weakref
+from collections import OrderedDict
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -22,7 +28,7 @@ STREAM_DIAG_HEADERS = (
 )
 
 
-def stream_diag_init() -> Dict[str, Any]:
+def stream_diag_init() -> dict[str, Any]:
     """Fresh per-attempt diagnostic dict; mutated in place by the streaming functions and read by the retry block."""
     return {
         "started_at": time.time(), "first_chunk_at": None, "chunks": 0, "bytes": 0,
@@ -33,7 +39,7 @@ def stream_diag_init() -> Dict[str, Any]:
     }
 
 
-def stream_diag_capture_response(agent: Any, diag: Dict[str, Any], http_response: Any) -> None:
+def stream_diag_capture_response(agent: Any, diag: dict[str, Any], http_response: Any) -> None:
     """Snapshot headers + HTTP status at stream open (so they survive a drop before the first chunk). Best-effort."""
     if http_response is None or not isinstance(diag, dict):
         return
@@ -43,7 +49,7 @@ def stream_diag_capture_response(agent: Any, diag: Dict[str, Any], http_response
         pass
     try:
         headers = getattr(http_response, "headers", None) or {}
-        captured: Dict[str, str] = {}
+        captured: dict[str, str] = {}
         for name in STREAM_DIAG_HEADERS:
             try:
                 if val := headers.get(name):
@@ -55,11 +61,246 @@ def stream_diag_capture_response(agent: Any, diag: Dict[str, Any], http_response
         pass
 
 
+# ── Request timing: one monotonic clock per attempt, shared by every streaming wire ─────────────
+# chat_completions, anthropic_messages and codex_responses stamp the same hops; the ``API call #N``
+# line and the per-turn trace read them back. A dict per attempt, no I/O, no lock. The send and
+# headers hops are stamped on the attempt's own dict (``api_timed_open``), so a retired attempt's late
+# return cannot write a newer one's; chunk/output stamps read ``agent._api_timing`` only from paths
+# the wires already fence to the live attempt (accept_chunk / writer-current checks).
+_API_HOPS = (("hdr", "headers"), ("ttfb", "first_chunk"), ("ttft", "first_delta"))
+
+
+def _best_effort(default: Any = None):
+    """Timing is diagnostics: a fault in it is logged at DEBUG and returns ``default``, never
+    propagating into a stream, the usage accounting or the turn pipeline."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def guarded(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                logger.debug("timing diagnostic %s failed", fn.__name__, exc_info=True)
+                return default
+        return guarded
+    return wrap
+
+
+@_best_effort()
+def api_timing_start(agent: Any) -> dict:
+    """The request is about to be sent: open a fresh attempt clock (returned, and current on the agent)."""
+    timing = agent._api_timing = {"send": time.monotonic()}
+    return timing
+
+
+# The attempt clock each thread opened, per agent: a worker keeps reading after its attempt was retired
+# (stale kill, then a retry opens a new clock), and its late output must not stamp the retry.
+_attempt_owner = threading.local()
+
+
+def _current_timing(agent: Any) -> Optional[dict]:
+    """The agent's current attempt clock, or None when the calling thread opened an attempt for this
+    agent that has since been replaced (a retired worker). Threads that opened none use the current."""
+    timing = getattr(agent, "_api_timing", None)
+    by_agent = getattr(_attempt_owner, "by_agent", None)
+    try:
+        owned = by_agent.get(agent) if by_agent is not None else None
+    except TypeError:  # an agent that cannot be weakly referenced is never tracked
+        owned = None
+    if owned is not None and owned is not timing:
+        return None
+    return timing if isinstance(timing, dict) else {}
+
+
+def api_timed_open(agent: Any, open_fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Send through ``open_fn`` on a fresh attempt clock owned by the calling thread. The SDK openers
+    return once the headers arrived, so ``headers`` is stamped on THIS attempt's dict."""
+    timing = api_timing_start(agent)
+    if isinstance(timing, dict):
+        # Weak keys: a finished agent's entry goes with it (pool workers live for the process).
+        by_agent = _attempt_owner.__dict__.setdefault("by_agent", weakref.WeakKeyDictionary())
+        with contextlib.suppress(TypeError):
+            by_agent[agent] = timing
+    opened = open_fn(*args, **kwargs)
+    api_timing_mark(timing, "headers")
+    return opened
+
+
+@_best_effort()
+def api_timing_mark(owner: Any, hop: str) -> None:
+    """Stamp ``headers`` / ``first_chunk`` once per attempt (first stamp wins). ``owner`` is the
+    attempt's own dict, or the agent (its current attempt)."""
+    timing = owner if isinstance(owner, dict) else _current_timing(owner)
+    if isinstance(timing, dict) and hop not in timing:
+        timing[hop] = time.monotonic()
+
+
+@_best_effort("")
+def api_timing_field(agent: Any) -> str:
+    """`` hdr=<s> ttfb=<s> ttft=<s> first=<kind>`` (seconds since the send) for the hops this attempt
+    reached; ``first`` names what the first output was (text / reasoning / tool / delta)."""
+    timing = getattr(agent, "_api_timing", None)
+    if not isinstance(timing, dict) or "send" not in timing:
+        return ""
+    send = timing["send"]
+    field = "".join(f" {name}={max(0.0, timing[hop] - send):.2f}s" for name, hop in _API_HOPS if hop in timing)
+    return field + (f" first={timing['first_kind']}" if "first_kind" in timing else "")
+
+
+# ── Per-turn hop trace: received → … → first delta, one INFO line per turn ──────────────────────
+# Pipeline order of the hops a gateway turn can stamp; the line prints the ones it reached.
+_TURN_HOPS = ("received", "admitted", "claimed", "inbound", "resolved", "session_loaded", "prepared", "worker_start",
+              "agent_ready", "prompt_start", "prompt_built", "http_send", "headers", "first_chunk", "first_delta")
+# The turn's trace rides the turn's context (copied into its executor thread); None outside a turn.
+TURN_TRACE: ContextVar[Optional[TurnTrace]] = ContextVar("turn_trace", default=None)
+_parked: OrderedDict[str, TurnTrace] = OrderedDict()  # admission id -> trace, until its turn claims it
+_PARKED_MAX = 512
+
+
+class TurnTrace:
+    """Monotonic stamps for one turn's hops plus span notes (``*_ms``, ``rows``, ``agent``)."""
+
+    __slots__ = ("logged", "marks", "notes", "owner", "session_id", "t0")
+
+    def __init__(self, *, session_id: str = "", t0: Optional[float] = None) -> None:
+        self.t0 = time.monotonic() if t0 is None else t0
+        self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
+        self.owner: Any = None  # weakref to the agent whose conversation this turn is (bind_turn_trace)
+
+    def mark(self, hop: str, **notes: Any) -> TurnTrace:
+        self.marks.setdefault(hop, time.monotonic())
+        self.notes.update(notes)
+        return self
+
+    def span(self, name: str, started: float, **notes: Any) -> None:
+        """Record ``<name>_ms`` = now - ``started`` (a ``time.monotonic()`` taken before the phase)."""
+        self.notes[f"{name}_ms"] = round((time.monotonic() - started) * 1000)
+        self.notes.update(notes)
+
+    def line(self) -> str:
+        hops = " ".join(f"{h}={round((self.marks[h] - self.t0) * 1000)}" for h in _TURN_HOPS if h in self.marks)
+        if "prompt_start" in self.marks and "prompt_built" in self.marks:
+            self.notes["prompt_build_ms"] = round((self.marks["prompt_built"] - self.marks["prompt_start"]) * 1000)
+        notes = " ".join(f"{k}={v}" for k, v in self.notes.items())
+        return f"session={self.session_id or '-'} {hops} (ms since received) {notes}".rstrip()
+
+
+@_best_effort()
+def turn_trace_begin(hop: str, *, session_id: str = "") -> None:
+    """Stamp ``hop`` on the turn's trace, starting one now when the context has none, or only an
+    earlier turn's (it already passed ``hop``): turns that skip the admission ledger get a line too."""
+    trace = TURN_TRACE.get()
+    if trace is None or hop in trace.marks:
+        trace = TurnTrace(session_id=session_id)
+        TURN_TRACE.set(trace)
+    trace.mark(hop)
+
+
+@contextlib.contextmanager
+def claimed_turn_trace(admission_id: Any, session_id: str) -> Any:
+    """Scope of one claimed admission: its parked trace (else one starting now) is installed for the
+    whole row and restored on every exit (early returns, errors), never left in the drain task."""
+    trace = _parked.pop(str(admission_id), None) or TurnTrace(session_id=session_id)
+    token = TURN_TRACE.set(trace.mark("claimed"))
+    try:
+        yield trace
+    finally:
+        TURN_TRACE.reset(token)
+
+
+@_best_effort()
+def park_turn_trace(key: Any, trace: TurnTrace) -> None:
+    """Hold an admitted input's trace until its turn claims it (bounded: an input never run is dropped)."""
+    _parked[str(key)] = trace
+    while len(_parked) > _PARKED_MAX:
+        _parked.popitem(last=False)
+
+
+@_best_effort()
+def turn_trace_mark(hop: str, **notes: Any) -> None:
+    if (trace := TURN_TRACE.get()) is not None:
+        trace.mark(hop, **notes)
+
+
+@_best_effort()
+def turn_trace_span(name: str, started: float, **notes: Any) -> None:
+    if (trace := TURN_TRACE.get()) is not None:
+        trace.span(name, started, **notes)
+
+
+@_best_effort()
+def bind_turn_trace(agent: Any) -> Optional[TurnTrace]:
+    """The turn's trace as ``agent`` may use it: the first agent to call the model in the turn owns it.
+    Child conversations (``delegate_task`` subagents copy the turn's context) get None, so a child's
+    first output can never log or rewrite the parent's line; their own API timing is unaffected."""
+    trace = TURN_TRACE.get()
+    if trace is None:
+        return None
+    if trace.owner is None:
+        try:
+            trace.owner = weakref.ref(agent)
+        except TypeError:  # not weak-referenceable: the trace is turn-scoped anyway
+            trace.owner = lambda: agent
+    return trace if trace.owner() is agent else None
+
+
+# Stop/finish reasons meaning "the model declined": Anthropic ``refusal``, OpenAI-style ``content_filter``,
+# Bedrock ``content_filtered`` / ``guardrail_intervened``.
+_REFUSAL_STOPS = frozenset({"refusal", "content_filter", "content_filtered", "guardrail_intervened"})
+
+
+@_best_effort()
+def note_refusal(agent: Any, *, stop_reason: Any = None, response: Any = None) -> None:
+    """Record a refusal as the attempt's first output (kind ``refusal``) when a wire reports one by
+    stop reason, or by a normalized ``response`` whose first choice finished ``content_filter``; text
+    the refusal already streamed keeps its earlier stamp (first stamp wins)."""
+    if stop_reason is None and response is not None:
+        choices = getattr(response, "choices", None) or [None]
+        stop_reason = getattr(choices[0], "finish_reason", None)
+    if stop_reason in _REFUSAL_STOPS:
+        note_first_output(agent, "refusal")
+
+
+async def turn_trace_await(span: str, hop: str, awaitable: Any) -> Any:
+    """Await ``awaitable`` as the ``span`` phase (``<span>_ms`` + ``rows`` when it returns a sized
+    result), then stamp ``hop``. The result and any exception pass through untouched."""
+    started = time.monotonic()
+    result = await awaitable
+    turn_trace_span(span, started, rows=len(result) if hasattr(result, "__len__") else "-")
+    turn_trace_mark(hop)
+    return result
+
+
+@_best_effort()
+def note_first_output(agent: Any, kind: str) -> None:
+    """The attempt's first output a user can see: ``text`` after the think/context scrubbers delivered
+    it, ``reasoning`` on a surface showing it, a ``tool`` call starting, Codex ``commentary``. Called
+    from the agent's shared delivery seams (every wire), not the spinner callback: stamp the API clock
+    and, once per turn, log the hop trace with this attempt's send/headers/first-chunk folded in.
+    A wire with no API clock still gets its ``first_delta`` stamped on the trace. A retired attempt's
+    late output (its worker still reading after a retry opened a new clock) stamps nothing."""
+    timing = _current_timing(agent)
+    if timing is None:
+        return
+    if timing and "first_delta" not in timing:
+        timing["first_delta"], timing["first_kind"] = time.monotonic(), kind
+    trace = getattr(agent, "_api_turn_trace", None)
+    if trace is None or trace.logged:
+        return
+    trace.logged = True
+    for hop, key in (("http_send", "send"), ("headers", "headers"), ("first_chunk", "first_chunk"),
+                     ("first_delta", "first_delta")):
+        if key in timing:
+            trace.marks.setdefault(hop, timing[key])
+    trace.mark("first_delta", first_output=timing.get("first_kind", kind))
+    trace.session_id = str(getattr(agent, "session_id", "") or trace.session_id)
+    logger.info("Turn timing: %s", trace.line())
+
+
 def flatten_exception_chain(error: BaseException) -> str:
     """Compact ``Outer(msg) <- Inner(msg) <- ...`` rendering, walking ``__cause__`` then ``__context__``
     (deduped, max 4 deep): the OpenAI SDK wraps httpx errors so only the wrapper class is visible at
     the catch site; the inner RemoteProtocolError/ConnectError/ReadError says WHY the stream died."""
-    seen: List[BaseException] = []
+    seen: list[BaseException] = []
     link: Optional[BaseException] = error
     while link is not None and len(seen) < 4 and link not in seen:
         seen.append(link)
@@ -76,7 +317,7 @@ def flatten_exception_chain(error: BaseException) -> str:
     return " <- ".join(render(e) for e in seen) if seen else type(error).__name__
 
 
-def _diag_fields(diag: Optional[Dict[str, Any]]) -> tuple:
+def _diag_fields(diag: Optional[dict[str, Any]]) -> tuple:
     """(http_status, bytes, chunks, elapsed, ttfb, serving_provider, finish_reason_seen, upstream)
     for the retry log line; ``-`` when unknown."""
     _bytes = _chunks = 0
@@ -108,7 +349,7 @@ def _diag_fields(diag: Optional[Dict[str, Any]]) -> tuple:
 
 def log_stream_retry(
     agent: Any, *, kind: str, error: BaseException, attempt: int, max_attempts: int,
-    mid_tool_call: bool, diag: Optional[Dict[str, Any]] = None,
+    mid_tool_call: bool, diag: Optional[dict[str, Any]] = None,
 ) -> None:
     """Structured WARNING to ``agent.log`` for a transient stream drop + retry, always logged regardless of
     UI verbosity. With *diag*, also records upstream headers, HTTP status, bytes/chunks, elapsed and TTFB on
@@ -145,7 +386,7 @@ def log_stream_retry(
 
 def emit_stream_drop(
     agent: Any, *, error: BaseException, attempt: int, max_attempts: int,
-    mid_tool_call: bool, diag: Optional[Dict[str, Any]] = None,
+    mid_tool_call: bool, diag: Optional[dict[str, Any]] = None,
 ) -> None:
     """One compact user-visible status line for a stream drop+retry, plus the full WARNING via log_stream_retry.
     ``after Xs`` distinguishes "couldn't connect" (0s) from "died mid-stream" (idle-kill / proxy timeout)."""
@@ -207,6 +448,9 @@ def connect_exhausted_notice(error: BaseException, *, attempts: int, base_url: A
     names the host, the attempt count and the serialized request size so a body-size limit is
     distinguishable from an outage without reading agent.log."""
     from urllib.parse import urlparse
+    from agent.stream_max_lifetime import StreamLifetimeExceeded
+    if isinstance(error, StreamLifetimeExceeded):  # the stream DID open; the opt-in cap cut every attempt
+        return f"❌ {error} ({attempts} attempt{'s' if attempts != 1 else ''})"
     request = _failed_request(error)
     host = urlparse(str(getattr(request, "url", None) or base_url or "")).hostname or "the endpoint"
     size = _request_body_bytes(request)
@@ -230,11 +474,11 @@ def buffer_connect_exhausted_notice(agent: Any, error: BaseException, *, attempt
 
 __all__ = [
     "STREAM_DIAG_HEADERS",
-    "connect_exhausted_notice",
     "buffer_connect_exhausted_notice",
-    "stream_diag_init",
-    "stream_diag_capture_response",
+    "connect_exhausted_notice",
+    "emit_stream_drop",
     "flatten_exception_chain",
     "log_stream_retry",
-    "emit_stream_drop",
+    "stream_diag_capture_response",
+    "stream_diag_init",
 ]

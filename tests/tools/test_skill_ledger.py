@@ -32,7 +32,7 @@ Original body.
 def ledger_env(tmp_path, monkeypatch):
     """Isolated HERMES_HOME + skills dir for skill_manage and the ledger."""
     from agent import skill_utils
-    from tools import skill_ledger, skill_manager_tool, skill_usage
+    from tools import skill_ledger, skill_usage
 
     home = tmp_path / "home"
     skills_dir = home / "skills"
@@ -40,7 +40,7 @@ def ledger_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(skill_ledger, "get_hermes_home", lambda: home)
     monkeypatch.setattr(skill_usage, "get_hermes_home", lambda: home)
-    monkeypatch.setattr(skill_manager_tool, "SKILLS_DIR", skills_dir)
+    monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", skills_dir)
     monkeypatch.setattr(skill_utils, "get_all_skills_dirs", lambda: [skills_dir])
     return {"home": home, "skills": skills_dir}
 
@@ -122,6 +122,38 @@ def test_foreground_patch_is_ledgered_as_agent(ledger_env):
     rows = [r for r in skill_ledger.list_entries(skill="my-skill") if r["action"] == "patch"]
     assert len(rows) == 1
     assert rows[0]["actor"] == "agent"
+
+
+def test_rollback_restores_only_digest_verified_blobs(ledger_env):
+    """A truncated backup blob must refuse the rollback (not restore zero bytes), a
+    valid empty file still rolls back, and the pre-rollback safety capture must
+    repair a corrupt blob for the current content rather than reuse it."""
+    from tools import skill_ledger
+
+    skill_md = ledger_env["skills"] / "my-skill" / "SKILL.md"
+    skill_md.parent.mkdir()
+
+    def entry_for(data: bytes) -> str:
+        entry = skill_ledger.append_entry("patch", "my-skill", before=[
+            {"path": str(skill_md), "sha256": skill_ledger._store_blob(data)}], after=[])
+        assert entry
+        return entry
+
+    truncated = entry_for(b"backup")
+    (skill_ledger.blobs_dir() / hashlib.sha256(b"backup").hexdigest()).write_bytes(b"")
+    skill_md.write_bytes(b"current")
+    ok, msg = skill_ledger.rollback_entry(truncated)
+    assert not ok and "missing blob" in msg
+    assert skill_md.read_bytes() == b"current"
+
+    (skill_ledger.blobs_dir() / hashlib.sha256(b"current").hexdigest()).write_bytes(b"")
+    ok, msg = skill_ledger.rollback_entry(entry_for(b""))
+    assert ok, msg
+    assert skill_md.read_bytes() == b""
+    safety = next(r for r in skill_ledger.list_entries() if r["action"] == "pre-rollback")
+    ok, msg = skill_ledger.rollback_entry(safety["id"])
+    assert ok, msg
+    assert skill_md.read_bytes() == b"current"
 
 
 def test_rollback_refuses_paths_outside_hermes_home(ledger_env):
@@ -311,7 +343,7 @@ def test_rollback_fails_closed_when_safety_capture_fails(ledger_env, monkeypatch
         )
     )
     assert patched["success"] is True
-    entry = [r for r in skill_ledger.list_entries("my-skill") if r["action"] == "patch"][0]
+    entry = next(r for r in skill_ledger.list_entries("my-skill") if r["action"] == "patch")
     current = skill_md.read_bytes()
 
     monkeypatch.setattr(skill_ledger, "append_entry", lambda *a, **k: None)
@@ -338,7 +370,7 @@ def test_rollback_removes_files_created_by_the_mutation(ledger_env):
     extra = ledger_env["skills"] / "my-skill" / "references" / "extra.md"
     assert extra.exists()
 
-    entry = [r for r in skill_ledger.list_entries("my-skill") if r["action"] == "write_file"][0]
+    entry = next(r for r in skill_ledger.list_entries("my-skill") if r["action"] == "write_file")
     ok, msg = skill_ledger.rollback_entry(entry["id"])
     assert ok is True, msg
     assert not extra.exists()  # created by the mutation → removed on rollback
@@ -469,10 +501,10 @@ def test_delete_after_rehome_ledgers_full_package_from_backup(ledger_env):
     deleted = json.loads(skill_manage(action="delete", name="my-skill"))
     assert deleted["success"] is True
 
-    delete_entry = [
+    delete_entry = next(
         r for r in skill_ledger.list_entries(skill="my-skill")
         if r["action"] == "delete"
-    ][0]
+    )
     before_names = {Path(i["path"]).name for i in delete_entry["before"]}
     assert "SKILL.md" in before_names
     assert "extra.md" in before_names, (
@@ -536,10 +568,10 @@ def test_delete_rollback_without_backup_still_works(ledger_env):
 
     deleted = json.loads(skill_manage(action="delete", name="my-skill"))
     assert deleted["success"] is True
-    delete_entry = [
+    delete_entry = next(
         r for r in skill_ledger.list_entries(skill="my-skill")
         if r["action"] == "delete"
-    ][0]
+    )
     assert {Path(i["path"]).name for i in delete_entry["before"]} == {"SKILL.md"}
 
     ok, msg = skill_ledger.rollback_entry(delete_entry["id"])

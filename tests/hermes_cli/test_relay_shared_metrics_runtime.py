@@ -6,7 +6,7 @@ import contextvars
 import json
 import sqlite3
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from types import SimpleNamespace
 from typing import Any
 
@@ -405,6 +405,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "model": "claude-sonnet",
         "outcome": "success",
         "provider": "anthropic",
+        "route_class": "other",
         "ttft_bucket": "unknown",
     }
     serialized_events = json.dumps(direct_runtime.events)
@@ -427,6 +428,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "hermes.client.active",
         "hermes.install.milestone",
         "hermes.install.snapshot",
+        "hermes.model_attempt.count",
         "hermes.model_route.count",
         "hermes.task_cost.count",
         "hermes.task_run.duration",
@@ -447,15 +449,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "dimensions": {},
         "value": 1,
     }
-    assert metrics["hermes.model_route.count"]["dimensions"] == {
-        "call_role": "primary",
-        # The call recovered from an unclassified provider error before succeeding.
-        "error_class": "unknown",
-        "model": "claude-sonnet",
-        "outcome": "success",
-        "provider": "anthropic",
-        "ttft_bucket": "unknown",
-    }
+    assert metrics["hermes.model_route.count"]["dimensions"] == ends[0][2]
     assert metrics["hermes.model_route.count"]["value"] == 1
     assert metrics["hermes.tool_call.count"] == {
         "name": "hermes.tool_call.count",
@@ -640,15 +634,15 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
         "pre_tool_call",
         **cancelled,
         tool_call_id="sensitive-cancelled-tool-call",
-        tool_name="browser_navigate",
-        args={"url": prompt_canary},
+        tool_name="browser_exec",
+        args={"code": prompt_canary},
     )
     lifecycle.invoke_hook(
         "post_tool_call",
         **cancelled,
         tool_call_id="sensitive-cancelled-tool-call",
-        tool_name="browser_navigate",
-        args={"url": prompt_canary},
+        tool_name="browser_exec",
+        args={"code": prompt_canary},
         result={"error": tool_canary},
         status="cancelled",
         duration_ms=31_000,
@@ -668,9 +662,9 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
     _join_export_workers()
     root = tmp_path / "hermes-home" / "telemetry" / "shared_metrics"
     store = SharedMetricsStore(root / "metrics.sqlite3", root / "outbox")
-    tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: tomorrow,
     )
     assert len(store.create_and_export_package_if_due()) == 1
@@ -700,6 +694,7 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
             "model": "custom",
             "outcome": outcome,
             "provider": "custom",
+            "route_class": "other",
             "ttft_bucket": route_by_outcome[outcome]["dimensions"]["ttft_bucket"],
         }
         assert route_by_outcome[outcome]["value"] == 1
@@ -709,7 +704,7 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
     } == {
         ("terminal", "success", "none"),
         ("read_file", "failed", "unknown"),
-        ("browser_navigate", "cancelled", "interrupted"),
+        ("browser_exec", "cancelled", "interrupted"),
     }
     assert {
         counter["dimensions"]["outcome"]
@@ -785,7 +780,7 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
         json.loads(package.read_text(encoding="utf-8")) for package in packages
     ]
     for package in package_payloads:
-        assert package["schema_version"] == "hermes.shared_metrics.v3"
+        assert package["schema_version"] == "hermes.shared_metrics.v4"
         for metric in package["metrics"]:
             key = (metric["name"], tuple(sorted(metric["dimensions"].items())))
             package_values[key] = package_values.get(key, 0) + metric["value"]
@@ -817,9 +812,9 @@ def test_real_binding_correlates_plugin_approval_denial_to_tool_metric(
     monkeypatch,
 ):
     from hermes_cli.observability.shared_metrics import SharedMetricsStore
-    from tools import approval
-    import tools.approval_prompt as approval_prompt
-    import tools.approval_context as approval_context
+    from approval import gate as approval
+    from approval import prompt as approval_prompt
+    from approval import context as approval_context
 
     assert real_binding_runtime._native is not None
     base = {
@@ -1749,6 +1744,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
         "model": "claude-sonnet",
         "outcome": "failed",
         "provider": "anthropic",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 
@@ -1795,6 +1791,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
         "model": "gpt-5",
         "outcome": "success",
         "provider": "openai-api",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 
@@ -2360,10 +2357,10 @@ def test_tool_category_comes_from_runtime_registry_metadata(
     direct_runtime,
     monkeypatch,
 ):
-    import model_tools
+    from tools import schemas as tool_schemas
 
     monkeypatch.setattr(
-        model_tools,
+        tool_schemas,
         "get_toolset_for_tool",
         lambda name: "terminal" if name == "runtime_only_tool" else None,
     )
@@ -2460,9 +2457,9 @@ def test_task_retry_count_survives_provider_fallback_ordinal_reset(direct_runtim
 def test_failed_flush_keeps_daily_export_open_for_later_task(
     direct_runtime, tmp_path, monkeypatch, caplog
 ):
-    current_time = datetime(2026, 7, 28, 9, tzinfo=timezone.utc)
+    current_time = datetime(2026, 7, 28, 9, tzinfo=UTC)
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: current_time,
     )
     original_flush = direct_runtime.subscribers.flush
@@ -2531,8 +2528,8 @@ def _finish_desktop_task(session_id: str, task_id: str) -> None:
 def parked_flush(direct_runtime, monkeypatch):
     """A flush that blocks like the real barrier does while another session's tool runs."""
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
-        lambda: datetime(2026, 7, 28, 9, tzinfo=timezone.utc),
+        "hermes_cli.observability.shared_metrics.store._utc_now",
+        lambda: datetime(2026, 7, 28, 9, tzinfo=UTC),
     )
     state = SimpleNamespace(attempts=0, entered=threading.Event(), release=threading.Event())
 
@@ -2857,13 +2854,13 @@ def test_install_snapshot_is_daily_and_carries_only_bucketed_counts(
     lifecycle.invoke_hook("pre_llm_call", **event)
     lifecycle.finalize_session(session_id="t3")
 
-    [snapshot] = _stored_counters(tmp_path)["hermes.install.snapshot"]
-    assert snapshot == {
+    [snapshot] = _stored_counters(tmp_path)["hermes.install.snapshot"]  # group chats, hosting: own files
+    assert {k: v for k, v in snapshot.items() if not k.startswith(("group_chat_", "hosting"))} == {
         "cron_job_count_bucket": "0", "display_language": "en", "install_age_bucket": snapshot["install_age_bucket"],
         "main_provider": "none", "mcp_server_count_bucket": "1", "memory_provider": "plugin",
         "messaging_platform_count_bucket": "0", "plugin_count_bucket": "3_to_5",
         "profile_count_bucket": snapshot["profile_count_bucket"], "skill_count_bucket": "0",
-        "terminal_backend": "local", "local_model_provider_used": "no",
+        "terminal_backend": "local", "local_model_provider_used": "no", "compression_prepare_ahead": "on",
         **{k: snapshot[k] for k in ("behind_bucket", "gpu_class", "ram_bucket", "release_channel", "version_age_bucket")},
     }
 
@@ -2998,3 +2995,43 @@ def test_recovered_rows_report_saved_only_once_the_store_holds_them(real_binding
     assert relay_shared_metrics.record_process_marks_saved([row]) == 1
     saved = [(r["metric_name"], r["dimensions"], r["value"]) for r in SharedMetricsStore().counter_snapshot()]
     assert saved == [("hermes.process.exit", row[1], 1)]
+
+
+def _cli_turn(session_id: str, parent_session_id: str = "") -> None:
+    hook = dict(session_id=session_id, task_id=f"{session_id}-t", platform="cli")
+    lifecycle.invoke_hook("pre_llm_call", **hook, parent_session_id=parent_session_id)
+    relay_shared_metrics.finish_task_run(**hook, result={"completed": True})
+
+
+def test_finite_cli_runs_report_their_own_entrypoint(direct_runtime, tmp_path, monkeypatch):
+    """`hermes -z` / `chat -q` / `-Q` runs (HERMES_SINGLE_QUERY_SESSION) report `one_shot`, a
+    dispatcher-spawned one (kanban worker, A2A forward) `background`; the REPL stays `interactive`,
+    and a delegated child or a non-CLI surface keeps its own entrypoint inside a finite run."""
+    monkeypatch.delenv("HERMES_SINGLE_QUERY_SESSION", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_SOURCE", raising=False)
+    _cli_turn("repl")
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    _cli_turn("oneshot")
+    _cli_turn("child", parent_session_id="oneshot")
+    _finish_desktop_task("desktop", "desktop-t")
+    monkeypatch.setenv("HERMES_SESSION_SOURCE", "kanban")
+    _cli_turn("kanban")
+    for session_id in ("repl", "oneshot", "child", "desktop", "kanban"):
+        lifecycle.finalize_session(session_id=session_id)
+    _join_export_workers()
+
+    started = sorted((d["entrypoint"], d["execution_surface"], v)
+                     for d, v in _stored_values(tmp_path, "hermes.task_run.started"))
+    assert started == [
+        ("background", "cli", 1), ("delegated", "cli", 1), ("interactive", "cli", 1),
+        ("interactive", "desktop", 1), ("one_shot", "cli", 1),
+    ]
+    finished = {d["entrypoint"] for d, _ in _stored_values(tmp_path, "hermes.task_run.finished")}
+    assert finished == {"background", "delegated", "interactive", "one_shot"}
+    # Delegated children are not sessions of their own.
+    sessions = sorted((d["entrypoint"], d["execution_surface"], d["turn_count_bucket"])
+                      for d, _ in _stored_values(tmp_path, "hermes.session.count"))
+    assert sessions == [
+        ("background", "cli", "1"), ("interactive", "cli", "1"), ("interactive", "desktop", "1"),
+        ("one_shot", "cli", "1"),
+    ]

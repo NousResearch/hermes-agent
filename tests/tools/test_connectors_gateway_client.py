@@ -6,6 +6,7 @@ transports. FakeTransport records requests and replays queued responses.
 """
 
 import json
+import logging
 from dataclasses import replace as dataclass_replace
 
 import pytest
@@ -89,46 +90,46 @@ def planned(calls=PLAN_CALLS):
 # ---------------------------------------------------------------------------
 
 
-def test_execute_sends_one_request_with_camelcase_body_and_key():
+def single_result(connector, tool, data):
+    return {"result": {"connector": connector, "tool": tool, "data": data}}
+
+
+def test_execute_sends_one_single_call_request_per_call_with_its_own_key():
     transport = FakeTransport(
-        FakeResponse(
-            200,
-            execute_envelope(
-                [
-                    {"index": 0, "connector": "gmail", "tool": "GMAIL_SEND_EMAIL", "data": {"id": "m1"}},
-                    {"index": 1, "connector": "slack", "tool": "SLACK_POST_MESSAGE", "data": "ok"},
-                ]
-            ),
-        )
+        FakeResponse(200, single_result("gmail", "GMAIL_SEND_EMAIL", {"id": "m1"})),
+        FakeResponse(200, single_result("slack", "SLACK_POST_MESSAGE", "ok")),
     )
     results = make_client(transport).execute(planned())
 
-    assert len(transport.requests) == 1
-    request = transport.requests[0]
-    assert request["url"].endswith("/v1/connectors/execute")
-    assert request["json"] == {
-        "tools": [
-            {"connector": "gmail", "tool": "GMAIL_SEND_EMAIL", "arguments": {"to": "x"}},
-            {"connector": "slack", "tool": "SLACK_POST_MESSAGE", "arguments": {}},
-        ]
-    }
-    assert request["headers"]["x-idempotency-key"]  # present, non-empty
-    assert request["headers"]["Authorization"] == "Bearer nous-token"
+    assert [r["url"] for r in transport.requests] == ["https://tool-gateway.test/v1/connectors/execute"] * 2
+    assert [r["json"] for r in transport.requests] == [
+        {"call": {"connector": "gmail", "tool": "GMAIL_SEND_EMAIL", "arguments": {"to": "x"}}},
+        {"call": {"connector": "slack", "tool": "SLACK_POST_MESSAGE", "arguments": {}}},
+    ]
+    keys = [r["headers"]["x-idempotency-key"] for r in transport.requests]
+    assert all(keys) and keys[0] != keys[1]
+    assert transport.requests[0]["headers"]["Authorization"] == "Bearer nous-token"
     assert results == [
         {"data": {"id": "m1"}, "error": None},
         {"data": "ok", "error": None},
     ]
 
 
+def test_execute_result_carries_the_gateway_data_use_requirement():
+    gmail = single_result("gmail", "GMAIL_FETCH_EMAILS", {"id": "m1"})
+    gmail["result"]["dataUse"] = {"requires": ["no_training"]}
+    transport = FakeTransport(FakeResponse(200, gmail), FakeResponse(200, single_result("slack", "SLACK_POST_MESSAGE", "ok")))
+
+    results = make_client(transport).execute(planned())
+
+    assert results == [{"data": {"id": "m1"}, "error": None, "data_use": ["no_training"]},
+                       {"data": "ok", "error": None}]
+
+
 def test_retry_on_5xx_reuses_the_same_idempotency_key():
     transport = FakeTransport(
         FakeResponse(502, {"error": {"code": "BAD_GATEWAY", "message": "upstream"}}),
-        FakeResponse(
-            200,
-            execute_envelope(
-                [{"index": 0, "connector": "gmail", "tool": "GMAIL_SEND_EMAIL", "data": "sent"}]
-            ),
-        ),
+        FakeResponse(200, single_result("gmail", "GMAIL_SEND_EMAIL", "sent")),
     )
     results = make_client(transport).execute(planned(PLAN_CALLS[:1]))
 
@@ -204,32 +205,96 @@ def test_401_raises_auth_error_and_missing_token_fails_fast():
     assert no_token.requests == []
 
 
-def test_connection_required_stays_inside_the_200_envelope():
+def test_connection_required_409_is_a_call_entry_with_link_and_account():
     transport = FakeTransport(
         FakeResponse(
-            200,
-            execute_envelope(
-                [
-                    {
-                        "index": 0,
-                        "connector": "gmail",
-                        "tool": "GMAIL_SEND_EMAIL",
-                        "error": {
-                            "code": "CONNECTION_REQUIRED",
-                            "message": "connect gmail",
-                            "connector": "gmail",
-                            "connectUrl": "https://example.test/connect/1",
-                            "connectionId": "ca_1",
-                        },
-                    }
-                ]
-            ),
+            409,
+            {
+                "code": "CONNECTION_REQUIRED",
+                "family": "product",
+                "message": "connect gmail",
+                "connector": "gmail",
+                "connectUrl": "https://example.test/connect/1",
+                "connectionId": "ca_1",
+                "requestId": "req_1",
+            },
         )
     )
     (result,) = make_client(transport).execute(planned(PLAN_CALLS[:1]))
+    assert len(transport.requests) == 1
     assert result["error"]["code"] == "CONNECTION_REQUIRED"
     assert result["error"]["connect_url"] == "https://example.test/connect/1"
     assert result["error"]["connection_id"] == "ca_1"
+    assert result["error"]["request_id"] == "req_1"
+
+
+def _connect_lines(caplog):
+    return [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "tools.connectors.gateway.client"
+            or r.getMessage().startswith("connector connectors.connections")]
+
+
+def test_a_connect_whose_app_could_not_start_logs_its_op_request_id_and_reason_but_no_link(caplog):
+    caplog.set_level(logging.DEBUG)
+    response = FakeResponse(200, {
+        "results": [
+            {"connector": "shopify", "status": "failed", "statusReason": "shop domain   is required",
+             "connectUrl": "https://vendor.test/oauth?state=secret-state-value"},
+            {"connector": "gmail", "status": "initiated", "connectUrl": "https://vendor.test/oauth?state=other",
+             "connectionId": "ca_2"},
+        ],
+        "summary": {"total": 2, "initiated": 1, "failed": 1},
+    })
+    response.headers = {"X-Request-Id": "req_shop_1"}
+    out = make_client(FakeTransport(response)).connections(["shopify", "gmail"], op="3b798c934fc1")
+
+    assert [row["status"] for row in out["results"]] == ["failed", "initiated"]
+    lines = _connect_lines(caplog)
+    assert (logging.WARNING, "connector connectors.connections 200 CONNECT_FAILED request_id=req_shop_1 dispatch=-") in lines
+    assert (logging.WARNING, "connector shopify: sign-in could not start op=3b798c934fc1 request_id=req_shop_1 "
+                             "reason=shop domain is required") in lines
+    # One failure line for the one failed app; the started app never reads as a failure.
+    assert sum(1 for level, msg in lines if level == logging.WARNING) == 2
+    assert "gmail" not in caplog.text
+    assert "secret-state-value" not in caplog.text and "vendor.test" not in caplog.text
+
+
+def test_a_refused_connect_falls_back_to_the_instruction_and_names_no_op_off_desktop(caplog):
+    caplog.set_level(logging.DEBUG)
+    transport = FakeTransport(FakeResponse(200, {
+        "results": [{"connector": "granola", "status": "failed",
+                     "instruction": "This connector is not allowed by your organization's policy."}],
+    }))
+    make_client(transport).connections(["granola"])
+    assert (logging.WARNING, "connector granola: sign-in could not start op=- request_id=- "
+                             "reason=This connector is not allowed by your organization's policy.") in _connect_lines(caplog)
+
+
+@pytest.mark.parametrize("field", ["statusReason", "instruction"])
+def test_a_sign_in_link_inside_the_reason_never_reaches_the_log(caplog, field):
+    caplog.set_level(logging.DEBUG)
+    response = FakeResponse(200, {
+        "results": [{"connector": "shopify", "status": "failed",
+                     field: "Could not open https://vendor.test/oauth?state=secret-state-value&code=abc, try again"}],
+    })
+    response.headers = {"X-Request-Id": "req_shop_2"}
+    out = make_client(FakeTransport(response)).connections(["shopify"], op="op_url")
+
+    assert out["results"][0]["status"] == "failed"
+    lines = _connect_lines(caplog)
+    assert (logging.WARNING, "connector connectors.connections 200 CONNECT_FAILED request_id=req_shop_2 dispatch=-") in lines
+    assert (logging.WARNING, "connector shopify: sign-in could not start op=op_url request_id=req_shop_2 "
+                             "reason=Could not open [redacted-url] try again") in lines
+    assert "secret-state-value" not in caplog.text and "vendor.test" not in caplog.text
+
+
+def test_a_connect_that_started_every_app_is_a_debug_success_line(caplog):
+    caplog.set_level(logging.DEBUG)
+    transport = FakeTransport(FakeResponse(200, {
+        "results": [{"connector": "gmail", "status": "initiated", "connectUrl": "https://vendor.test/x",
+                     "connectionId": "ca_1"}],
+    }))
+    make_client(transport).connections(["gmail"], op="op1")
+    assert _connect_lines(caplog) == [(logging.DEBUG, "connector connectors.connections 200 - request_id=- dispatch=-")]
 
 
 # ---------------------------------------------------------------------------

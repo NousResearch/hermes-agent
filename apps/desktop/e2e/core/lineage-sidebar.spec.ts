@@ -44,11 +44,9 @@ function viewport(page: Page) {
   return page.locator('[data-slot="aui_thread-viewport"]').filter({ visible: true }).first()
 }
 
-/** Visible sidebar session rows (rows own a [data-row-actions] cluster; chat bubbles do not). */
+/** Visible sidebar session rows (the Portal agent cards own one `data-session-key` per chat). */
 function sidebarRows(page: Page) {
-  const row = '*:has(> [data-row-actions])'
-
-  return page.locator(`${row}:not(${row} *)`).filter({ visible: true })
+  return page.locator('[data-session-key]').filter({ visible: true })
 }
 
 /** Markers of every user bubble, in order, and how often each assistant marker renders. */
@@ -151,24 +149,42 @@ test('lineage: a branch child is its own titled row and switching never leaks tu
         await openSession(page, parentId, A(2))
         const parent = await renderedMarkers(page)
         expect(parent.users, `round ${round}: parent never shows the branch turn`).not.toContain(U(5))
+        expect(new Set(parent.users).size, `round ${round}: parent user prompts unique`).toBe(parent.users.length)
         expect(new Set(parent.assistants).size, `round ${round}: parent assistant parts unique`).toBe(
           parent.assistants.length
         )
+        await expect(
+          viewport(page).locator('[data-slot="branch-fork-marker"]'),
+          `round ${round}: parent has no fork marker`
+        ).toHaveCount(0)
 
         await openSession(page, branchId, A(5))
         const branch = await renderedMarkers(page)
         expect(
+          branch.users.filter(m => m === U(1)),
+          `round ${round}: inherited parent prompt rendered once as a user bubble`
+        ).toHaveLength(1)
+        expect(
           branch.users.filter(m => m === U(5)),
           `round ${round}: branch turn once`
         ).toHaveLength(1)
+        expect(new Set(branch.users).size, `round ${round}: branch user prompts unique`).toBe(branch.users.length)
         expect(new Set(branch.assistants).size, `round ${round}: branch assistant parts unique`).toBe(
           branch.assistants.length
         )
+        await expect(
+          viewport(page).locator('[data-slot="branch-fork-marker"]'),
+          `round ${round}: branch renders a single fork marker`
+        ).toHaveCount(1)
       }
 
-      // Every frame sampled across the switches (transient duplicates included).
-      const violations = await page.evaluate(() => (window as any).__coreSampler?.violations ?? [])
-      expect(violations, 'no marker rendered twice in any sampled frame').toEqual([])
+      // Every frame sampled across the switches (transient duplicates and ordering included).
+      const sampler = await page.evaluate(
+        () => (window as any).__coreSampler ?? { order: [], samples: 0, violations: [] }
+      )
+      expect(sampler.samples, 'sampler observed rendered frames').toBeGreaterThan(0)
+      expect(sampler.violations, 'no marker rendered twice in any sampled frame').toEqual([])
+      expect(sampler.order, 'no marker rendered out of order in any sampled frame').toEqual([])
 
       await page.reload()
       await waitForInteractive(app, page)

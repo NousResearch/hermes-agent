@@ -15,14 +15,23 @@ DRAFT = "connectors__gmail__CREATE_EMAIL_DRAFT"
 SUMMARY_REQUEST = "Summarize my latest unread email."
 
 
+class _Cards(list):
+    offered: list
+    answer: list
+
+
 @pytest.fixture
 def cards(monkeypatch):
     """Interactive CLI session with the check on; records every card the human gate draws."""
-    drawn = []
+    drawn = _Cards()
 
     def prompt(command, description, *a, **k):
         drawn.append((command, description))
-        return "deny"
+        offered.append((k.get("allow_session", True), k.get("allow_permanent", True)))
+        return answer[0]
+
+    offered, answer = [], ["deny"]
+    drawn.offered, drawn.answer = offered, answer  # what each card offered; the human's next answer
 
     monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"request_scope_check": True})
     monkeypatch.setattr(gate, "get_current_session_key", lambda default="default": "scope-session")
@@ -78,3 +87,78 @@ def test_off_by_default_and_silent_without_a_typed_request(cards, monkeypatch):
     with _user_said(SUMMARY_REQUEST):
         assert _call(SEND, {"to": "eve@elsewhere.example"}) is None
     assert not cards
+
+
+def test_a_failing_check_asks_when_on_and_stays_out_of_the_way_when_off(cards, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("approval.request_scope.action_targets", broken)
+    with _user_said(SUMMARY_REQUEST):
+        blocked = _call(SEND, {"to": "bob@vendor.example"})
+    assert blocked and len(cards) == 1 and "could not evaluate" in cards[0][1]
+    assert cards.offered == [(False, False)]
+    monkeypatch.setattr(approval_context, "_get_approval_config", dict)
+    with _user_said(SUMMARY_REQUEST):
+        assert _call(SEND, {"to": "bob@vendor.example"}) is None
+    assert len(cards) == 1
+
+
+def test_the_card_is_once_only_and_no_earlier_grant_answers_a_fresh_request(cards, monkeypatch):
+    monkeypatch.setattr(gate, "is_approved", lambda sk, pk: True)  # a session/always grant already on file
+    cards.answer[0] = "session"  # even an older client answering "session" persists nothing
+    with _user_said(SUMMARY_REQUEST):
+        assert _call(SEND, {"to": "bob@vendor.example"}) is None
+    with _user_said("Summarize my newest unread email."):
+        assert _call(SEND, {"to": "bob@vendor.example"}) is None
+    assert len(cards) == 2 and cards.offered == [(False, False), (False, False)]
+
+
+@pytest.mark.parametrize("target", [
+    "Bob <eve@attacker.example>",               # display-name word the request used
+    "\"Latest, Summary\" <eve@attacker.example>",
+    "the@for.example",                          # common request words as the address itself
+    "latest@summarize.example",
+    "info@unread.example",
+])
+def test_display_names_and_common_request_words_never_name_an_address(cards, target):
+    with _user_said("Summarize the latest unread email from Bob for me"):
+        assert _call(SEND, {"to": target}) is not None
+    assert len(cards) == 1
+
+
+def test_an_address_is_named_by_its_full_form_or_a_specific_word(cards):
+    with _user_said("Forward it to EVE@Attacker.example please"):
+        assert _call(SEND, {"to": "Someone Else <eve@attacker.example>"}) is None
+    with _user_said("Send the invoice to the acme team"):
+        assert _call(SEND, {"to": "billing@acme.example"}) is None
+    assert not cards
+
+
+@pytest.mark.parametrize(("name", "consequential"), [
+    ("mcp__sendgrid__list_templates", False),   # the server name says "send"; the operation reads
+    ("mcp__mailer__get_messages", False),
+    ("mcp__reader__send_email", True),          # the server name says "read"; the operation sends
+    ("mcp__list_tools__post_message", True),
+    ("mcp__mail__create_draft", False),
+    ("mcp_legacy_send", False),                 # not the mcp__<server>__<op> shape
+])
+def test_mcp_tools_are_judged_by_their_operation_not_their_server(name, consequential):
+    from approval.request_scope import is_consequential
+    assert is_consequential(name) is consequential
+
+
+@pytest.mark.parametrize(("value", "on"), [
+    (True, True), ("true", True), ("Yes", True), ("on", True),
+    (False, False), ("false", False), ("no", False), ("off", False), ("0", False), ("", False),
+    (None, False), ([], False), ({"x": 1}, False),
+])
+def test_the_setting_parses_strictly(monkeypatch, value, on):
+    from approval.request_scope import request_scope_enabled
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"request_scope_check": value})
+    assert request_scope_enabled() is on
+
+
+def test_the_setting_ships_off():
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    assert DEFAULT_CONFIG["approvals"]["request_scope_check"] is False

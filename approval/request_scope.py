@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from email.utils import getaddresses, parseaddr
 from typing import Any, Iterable, Optional
 
-__all__ = ["action_targets", "is_consequential", "outside_request"]
+from utils.env import TRUTHY_STRINGS
+
+__all__ = ["action_targets", "is_consequential", "outside_request", "request_scope_enabled"]
 
 # A word in the tool's own operation name that makes the call act outward.
 _CONSEQUENTIAL_VERBS = frozenset({
@@ -42,22 +45,43 @@ _GENERIC_TOKENS = frozenset({
     "com", "net", "org", "io", "co", "uk", "us", "de", "www", "http", "https", "mail", "email", "mailto",
     "gmail", "googlemail", "outlook", "hotmail", "yahoo", "icloud", "live", "proton", "protonmail", "me",
 })
+# Words any request may contain that say nothing about WHO is meant: an address piece equal to one
+# of these ("the@…", "latest@…", "info@…") is not named by a request that uses the word.
+_COMMON_WORDS = frozenset({
+    "the", "and", "for", "from", "with", "about", "into", "onto", "this", "that", "these", "those",
+    "your", "our", "their", "his", "her", "its", "you", "him", "them", "all", "any", "some", "not",
+    "are", "was", "were", "been", "has", "have", "had", "can", "could", "would", "should", "will",
+    "please", "thanks", "what", "when", "where", "which", "who", "why", "how", "too", "also", "just",
+    "new", "latest", "last", "recent", "first", "next", "unread", "inbox", "message", "messages",
+    "summarize", "summarise", "summary", "reply", "send", "forward", "tell", "read", "check", "draft",
+    "info", "admin", "support", "contact", "team", "hello", "noreply", "notifications",
+    "billing", "sales", "help", "office", "news", "newsletter", "user", "account", "example",
+})
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_MCP_PREFIX = "mcp__"
 
 
-def _enabled() -> bool:
+def request_scope_enabled() -> bool:
+    """``approvals.request_scope_check``, strictly: ``true`` or a truthy string; "false" stays off."""
     from approval.context import _get_approval_config
-    return bool(_get_approval_config().get("request_scope_check", False))
+    value = _get_approval_config().get("request_scope_check", False)
+    if isinstance(value, str):
+        return value.strip().lower() in TRUTHY_STRINGS
+    return value is True
 
 
 def _operation(tool_name: str) -> Optional[str]:
-    """The part of the tool name that says what it does, or None for a tool the check skips."""
+    """The part of the tool name that says what it does, or None for a tool the check skips.
+    ``mcp__<server>__<operation>`` yields the operation, so a server name never decides."""
     if tool_name == "send_message":
         return tool_name
     from tools.connectors.gateway.names import parse_connector_name
     if (parsed := parse_connector_name(tool_name)) is not None:
         return parsed.tool
-    return tool_name[4:] if tool_name.startswith("mcp_") else None
+    if not tool_name.startswith(_MCP_PREFIX):
+        return None
+    _server, sep, operation = tool_name[len(_MCP_PREFIX):].partition("__")
+    return operation if sep and operation else None
 
 
 def is_consequential(tool_name: str) -> bool:
@@ -75,7 +99,10 @@ def is_consequential(tool_name: str) -> bool:
 
 def _strings(value: Any) -> Iterable[str]:
     if isinstance(value, str):
-        yield from (part.strip() for part in value.split(",") if part.strip())
+        if "<" in value:  # "Doe, Jane" <jd@x.io>, ...: split by address, never inside a quoted name
+            yield from (addr for _name, addr in getaddresses([value]) if addr)
+        else:
+            yield from (part.strip() for part in value.split(",") if part.strip())
     elif isinstance(value, dict):
         for item in value.values():
             yield from _strings(item)
@@ -101,11 +128,30 @@ def action_targets(args: Any, depth: int = 0) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _written(text: str, request: str) -> bool:
+    """*text* appears in *request* as a whole run, not inside a longer word ("bo" is not in "bob")."""
+    return re.search(rf"(?<![a-z0-9]){re.escape(text)}(?![a-z0-9])", request) is not None
+
+
+def _identifies(token: str, words: set[str]) -> bool:
+    return len(token) >= 3 and token not in _GENERIC_TOKENS and token not in _COMMON_WORDS and token in words
+
+
 def _named_in(target: str, request: str, words: set[str]) -> bool:
     """Whether *request* names *target*: verbatim, by the same phone digits, or by one of its words
-    (``ana@client.example`` from "Ana"; ``telegram:-100123`` from "telegram" only when no chat is named)."""
+    (``ana@client.example`` from "Ana"; ``telegram:-100123`` from "telegram" only when no chat is named).
+    An email (``Name <local@domain>`` too) is judged by its address alone: the full address, or a
+    specific local-part or domain word; display-name words and common request words never count."""
     text = target.strip().lower()
-    if not text or text in request:
+    if not text:
+        return True
+    address = parseaddr(text)[1]
+    local, at, domain = address.partition("@")
+    if local and at and domain:  # an email address; "@handle" is a username, judged below
+        labels = domain.split(".")
+        tokens = _WORD_RE.findall(local) + _WORD_RE.findall(" ".join(labels[:-1] or labels))
+        return _written(address, request) or any(_identifies(token, words) for token in tokens)
+    if _written(text, request):
         return True
     digits = re.sub(r"\D", "", text)
     if len(digits) >= 7 and any(len(run) >= 7 and (run.endswith(digits) or digits.endswith(run))
@@ -113,18 +159,16 @@ def _named_in(target: str, request: str, words: set[str]) -> bool:
         return True
     if "://" in text:
         return False  # a URL must appear as written
-    if "@" not in text and ":" in text:
+    if ":" in text:
         platform, _, chat = text.partition(":")
         text = chat or platform
-    local, _, domain = text.partition("@")
-    tokens = _WORD_RE.findall(local) + _WORD_RE.findall(domain.split(".")[0] if domain else "")
-    return any(len(token) >= 3 and token not in _GENERIC_TOKENS and token in words for token in tokens)
+    return any(_identifies(token, words) for token in _WORD_RE.findall(text))
 
 
 def outside_request(tool_name: str, args: Any) -> Optional[tuple[str, str]]:
     """``(card reason, rule key)`` when this consequential call names a target the turn's request did
     not, else None (check off, not consequential, no readable target, or no typed request)."""
-    if not is_consequential(tool_name) or not _enabled():
+    if not is_consequential(tool_name) or not request_scope_enabled():
         return None
     from tools.cronjob_consent import turn_user_request
     request = turn_user_request()

@@ -1388,7 +1388,8 @@ def _run_approval_gate(
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists. ``kind`` names the card
     the surfaces draw (``schedule`` for a scheduled job; default the command card); ``once_only``
-    offers only allow-once / deny and persists nothing.
+    offers only allow-once / deny, persists nothing, and skips the session/permanent short-circuit
+    (a grant from an earlier request must not answer this one).
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1397,7 +1398,7 @@ def _run_approval_gate(
     if _yolo_active() or approval_context._get_approval_mode() == "off":
         return _approved()
     session_key = get_current_session_key()
-    if is_approved(session_key, pattern_key):
+    if not once_only and is_approved(session_key, pattern_key):
         return _approved()
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
@@ -1512,7 +1513,7 @@ def check_dangerous_command(command: str, env_type: str,
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          source: str = "plugin") -> dict:
+                          source: str = "plugin", once_only: bool = False) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1522,7 +1523,9 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
     allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
     on the same tool persist independently. ``source="request_scope"``: the opt-in check that the
-    call's target was named in the user's request asked (``approval/request_scope.py``), worded so.
+    call's target was named in the user's request asked (``approval/request_scope.py``), worded so,
+    and always once-only: an answer covers this call, never a later request. ``once_only``: offer
+    only allow-once / deny, persist nothing, and let no earlier session/always grant answer it.
     Returns the ``check_dangerous_command`` result shape.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
@@ -1545,7 +1548,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{rule_key}", description=description,
         display_target=f"<{tool_name}> ({'outside your request' if scoped else 'plugin approval rule'})",
-        approval_callback=approval_callback,
+        approval_callback=approval_callback, once_only=once_only or scoped,
         subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),

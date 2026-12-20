@@ -267,9 +267,10 @@ approvals:
 
 When a connected-app or MCP tool sends, replies, forwards, posts, publishes, deletes, pays or transfers (judged from the tool's own name, so a draft or a read is never caught), or `send_message` runs, Hermes reads the recipients, accounts and resources in the call (`to`, `cc`, `bcc`, `recipient`, `target`, `channel`, `account`, `repo`, phone numbers, ...) and checks each against **your own message this turn**. It never uses the text of emails, pages or tool results for this, and nothing is sent to another model.
 
-- A target you wrote, or a word of it (`ana@client.example` after "reply to Ana", `+1 555 010 4477` in any spacing), proceeds as before.
-- A target you never mentioned gets one approval card naming it: *"Not in your request: this connectors__gmail__SEND_EMAIL call targets bob@vendor.example ..."*. If a plugin rule already asks about the same call, that card carries this line instead of a second card.
+- A target you wrote, or a word of it (`ana@client.example` after "reply to Ana", `+1 555 010 4477` in any spacing), proceeds as before. An email address is judged by the address alone: its display name (`Bob <eve@other.example>`) and everyday request words ("the", "latest", "summarize", "info") never count as naming it.
+- A target you never mentioned gets one approval card naming it: *"Not in your request: this connectors__gmail__SEND_EMAIL call targets bob@vendor.example ..."*. If a plugin rule already asks about the same call, that card carries this line instead of a second card. The card offers only allow-once or deny: an answer covers that call, never a later request.
 - Asking again in a new message that names the target lets the call through without the card.
+- If the check itself fails on a call while it is on, the call gets the card rather than running unchecked.
 
 Limits: the check is about *who or what* the action reaches, not whether you asked for that kind of action ("summarize Bob's email" names Bob, so a send to Bob is not flagged). Calls whose only target is an opaque ID (delete message `18c2…`) and turns with no typed message (cron runs, background results, relayed messages) are not checked; their existing approval rules still apply. `--yolo` and `approvals.mode: off` skip the card; in `-q`, cron and unattended sessions the card cannot be answered and the call is blocked under those sessions' deny modes.
 

@@ -1623,8 +1623,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
-        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
-        # commands touching /etc".
+        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE commands touching /etc".
         "smart_policy": "",
         # After this many consecutive guardian DENYs in a session, the deny message escalates to a
         # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
@@ -1640,6 +1639,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # /clear, /new, /reset, /undo confirm before discarding state (Approve Once / Always Approve / Cancel via
         # approval.slash_confirm; native buttons on Telegram/Discord/Slack). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
         "destructive_slash_confirm": True,
+        "request_scope_check": False,  # opt-in: ask once before a send reaches a target the request never named
     },
     # Permanently allowed dangerous command patterns (added via "always" approval).
     "command_allowlist": [],

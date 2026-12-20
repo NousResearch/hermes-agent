@@ -351,6 +351,11 @@ class GoalGate:
     # make any test pass by editing the test; a frozen path that no longer matches fails the gate.
     frozen: dict[str, str] = field(default_factory=dict)
 
+    def failure_prompt(self, goal: str) -> str:
+        return CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
+            goal=goal, command=self.command, exit_code=self.last_exit_code, attempt=self.attempts,
+            max_retries=self.max_retries, output=self.last_output_tail or "(no output)")
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -1205,12 +1210,7 @@ def _identity(state: GoalState) -> dict[str, Any]:
 
 
 class GoalManager:
-    """Per-session goal state + continuation decisions.
-
-    The CLI and gateway each hold one per live session. ``evaluate_after_turn`` calls the judge and
-    returns the decision dict that drives the next turn; ``next_continuation_prompt`` is the
-    canonical user-role message to feed back into ``run_conversation``.
-    """
+    """Per-session goal state, judging and continuation decisions."""
 
     def __init__(self, session_id: str, *, default_max_turns: int = DEFAULT_MAX_TURNS):
         self.session_id = session_id
@@ -1366,13 +1366,14 @@ class GoalManager:
     def continue_after_edit(self) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
         previous, current = self._judged, load_goal(self.session_id)
-        if not previous or not current or current.status != "active" or current.goal == previous["goal"]:
+        if not self._state or not previous or not current or current.status != "active" or current.goal == previous["goal"]:
             return None
         if _identity(current) != dict(previous, goal=current.goal, edited_round_key=current.edited_round_key):
             return None  # another change (including pause/resume or a replacement) wins
-        self._state, self._judged, self.superseded = current, _identity(current), False
-        current.turns_used += 1
-        current.last_turn_at = time.time()
+        # A passing gate may already have persisted this turn before the judge started.
+        self._judged, self.superseded = _identity(current), False
+        current.turns_used, current.last_turn_at = self._state.turns_used, self._state.last_turn_at
+        self._state = current
         if current.turns_used >= current.max_turns:
             return self._budget_pause(current, "continue", "goal edited")
         self._save()
@@ -1589,10 +1590,7 @@ class GoalManager:
                 )
 
             self._save()
-            prompt = CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
-                goal=state.goal, command=gate.command, exit_code=exit_code, attempt=gate.attempts,
-                max_retries=gate.max_retries, output=tail or "(no output)",
-            )
+            prompt = gate.failure_prompt(state.goal)
             return _decision(
                 "active", True, prompt, "gate_failed",
                 f"gate failed ({failure}): $ {gate.command}",
@@ -1943,11 +1941,13 @@ class GoalManager:
             f"↻ Continuing toward goal ({state.turns_used}/{state.max_turns}): {reason}",
         )
 
-    def next_continuation_prompt(self) -> Optional[str]:
+    def next_continuation_prompt(self, *, queued: str = "") -> Optional[str]:
         s = self._state
         if not s or s.status != "active":
             return None
-        # Contract first (it carries the verification surface); subgoals fold in as extra criteria.
+        if queued.startswith(CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.partition("{goal}")[0]):
+            if failed := next((gate for gate in s.gates if gate.attempts), None):
+                return failed.failure_prompt(s.goal)
         if s.has_contract():
             contract_block = s.contract.render_block()
             if s.subgoals:

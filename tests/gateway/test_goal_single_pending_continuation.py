@@ -153,7 +153,11 @@ async def test_edit_retargets_waiting_wake_and_discards_old_verdict():
     key = goal_round_key(judging.set("original"))
     event = runner._synthetic_prompt_event(_slack_thread_source(), judging.next_continuation_prompt())
     event._goal_round = key
+    judging.add_gate("echo ok")
     with judging.unless_replaced():
+        # A passing gate saves the turn before the verdict returns.
+        judging.state.turns_used += 1
+        assert judging._check_gates() is None
         GoalManager(entry.session_id).edit("revised", expected_title="original", round_key=key)
         judging.mark_done("old verdict")
         assert judging.superseded
@@ -161,6 +165,13 @@ async def test_edit_retargets_waiting_wake_and_discards_old_verdict():
         assert decision and decision["should_continue"] and judging.state.turns_used == 1
     assert await runner._goal_continuation_is_current(event, entry)
     assert event.text == decision["continuation_prompt"] and "Goal: revised" in event.text
+    judging.add_gate("echo diagnostic && exit 1")
+    failure = judging.evaluate_after_turn("work")
+    event.text = failure["continuation_prompt"]
+    assert "diagnostic" in event.text and "Exit code: 1" in event.text
+    judging.edit("final", expected_title="revised", round_key=key)
+    assert await runner._goal_continuation_is_current(event, entry)
+    assert event.text == failure["continuation_prompt"].replace("Goal: revised", "Goal: final")
     judging.pause()
     judging.resume()
     assert not await runner._goal_continuation_is_current(event, entry)

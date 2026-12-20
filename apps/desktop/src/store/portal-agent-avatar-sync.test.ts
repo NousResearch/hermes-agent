@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { mirrorOrbAppearanceToPortal } from '@/plugins/hermes-bots/data'
+
 import {
   $portalAgentAvatars,
   $portalAgentPhotos,
@@ -242,6 +244,43 @@ describe('portal agent appearance sync', () => {
     expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(1)
     expect(calls.filter(call => call.method === 'profiles.get_asset')).toHaveLength(0)
   })
+
+  it.each([
+    { delayed: 'profiles.list', photoEdit: {}, expectedImage: PHOTO },
+    { delayed: 'profiles.get_asset', photoEdit: { image: null }, expectedImage: null }
+  ])(
+    'keeps a Bot Mode orb edit made while a background $delayed is pending',
+    async ({ delayed, photoEdit, expectedImage }) => {
+      const requested = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      rows.push({ name: 'reader', ui_meta: { 'hermes-bots': { shape: 'orb:42' } } })
+      gatewayRequest.mockImplementation(async (_connectionId, _profile, method) => {
+        if (method === delayed) {
+          requested.resolve()
+          await release.promise
+        }
+
+        if (method === 'profiles.list') {
+          return { profiles: rows }
+        }
+
+        if (method === 'profiles.get_asset') {
+          return asset
+        }
+      })
+
+      const pending = syncAllProfileAvatarsFromGateway({ ...OWNER, background: true })
+      await requested.promise
+      mirrorOrbAppearanceToPortal('writer', { color: '#00f279', shape: 'orb:12', ...photoEdit }, 'conn-a')
+      release.resolve()
+      await pending
+
+      const avatars = $portalAgentAvatars.get()
+      const writer = resolvePortalAgentAvatar('writer', avatars, $profileColors.get(), undefined, 'conn-a')
+      expect(writer).toMatchObject({ image: expectedImage, index: 12, inverted: false, mask: { id: 'green' } })
+      expect(avatars['conn-a:reader']?.index).toBe(42)
+    }
+  )
 
   it('never lets a list that was in flight overwrite an appearance edit made meanwhile', async () => {
     const heldList = Promise.withResolvers<{ profiles: typeof rows }>()

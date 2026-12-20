@@ -96,7 +96,7 @@ class DeviceEnvironment(BaseEnvironment):
                     return f"{prefix}: {exc.message}]", _NOT_RUN_EXIT
                 output = str(answer.get("output") or "")
                 if answer.get("truncated"):
-                    output = "[earlier output was cut by the Hermes Desktop app]\n" + output
+                    output = "[earlier output was truncated on the user's computer]\n" + output
                 return output, int(answer.get("exit_code", 1))
             return f"{NOT_RUN_PREFIX}]", _NOT_RUN_EXIT
 

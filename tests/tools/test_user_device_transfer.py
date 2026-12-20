@@ -196,6 +196,7 @@ def test_a_5000_entry_scan_answer_fits_the_apps_output_cap_or_fails_clearly():
             for entry in entries]
     error = decode_transfer_answer(encode_transfer_answer(ScanResult(files=huge)))["error"]
     assert error["code"] == "TRANSFER_ANSWER_TOO_LARGE"
+    assert "smaller folder" in error["message"] and "Hermes Desktop" not in error["message"]
 
 def test_transfer_answer_requires_exactly_one_complete_gzip_member():
     line = encode_transfer_answer({"ok": True})

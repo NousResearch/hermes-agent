@@ -78,9 +78,9 @@ class SessionDeviceRoute:
             release_session_devices(self.authority, [self.session_id])
             raise DeviceRequestError(0, "Execution on this computer is only available in local chats")
         if self.withdrawn:
-            raise DeviceRequestError(0, "the user turned off Execution on this computer")
+            raise DeviceRequestError(0, "the user turned off computer access")
         if live is None or not self.connected():
-            raise DeviceRequestError(0, "the Hermes Desktop app is not connected")
+            raise DeviceRequestError(0, "the user's computer is not connected to this chat")
         # The owning profile rides every request: the app judges that agent's setting, never the one on screen.
         owned = {**params, "profile": _profile_label(self.authority.profile_id)}
         result, error = ask_transport(live.event_stream, self.session_id, method, owned,
@@ -89,8 +89,8 @@ class SessionDeviceRoute:
             code = error.get("code")
             raise DeviceRequestError(code if isinstance(code, int) else 0, str(error.get("message") or "refused"))
         if not isinstance(result, dict):
-            raise DeviceRequestError(0, "the Hermes Desktop app did not answer" if self.connected()
-                                     else "the Hermes Desktop app is not connected", outcome_unknown=True)
+            raise DeviceRequestError(0, "the app on the user's computer did not answer" if self.connected()
+                                     else "the user's computer is not connected to this chat", outcome_unknown=True)
         return result
 
 

@@ -376,6 +376,8 @@ export type BotsMessages = {
     touchpadHint: string
     fullscreen: string
     exitFullscreen: string
+    fitResolution: string
+    fitResolutionHint: string
     handBack: string
     handBackForce: string
     handBackForceHint: string

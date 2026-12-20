@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
@@ -149,17 +150,34 @@ async def _open_rfb(profile_home: Path):
     return reader, writer, relay
 
 
+async def _before_resize(profile_home: str, sizes: list[tuple[int, int]]) -> None:
+    """The lease holder's resize of a gateway-hosted screen, before it reaches the VNC server: the desktop's size is
+    recorded, to be given back when control returns to the agent (``bots/desktop/screen_size.py``). Never fatal to
+    the stream: a size the display cannot take is refused by the VNC server itself."""
+    from bots.desktop import screen_size
+    screen_size.watch()
+    try:
+        await asyncio.to_thread(screen_size.prepare, profile_home)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        # xrandr missing, failing or hung: the resize goes ahead, and nothing is recorded to give back.
+        _log.warning("display ws: could not record the size of %s before a %dx%d resize: %s", profile_home,
+                     *sizes[-1], exc)
+
+
 async def _bridge(ws: WebSocket, info: dict) -> None:
     """Pump RFB bytes between the viewer socket (already accepted) and THIS profile's Xvnc, gated by
     the lease."""
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _lease
+    from bots.desktop import screen_size
     from bots.desktop.rfb_filter import RfbClientFilter
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable
 
     profile_home = str(info["hermes_home"])
     profile_key = hermes_home_key(profile_home)
     viewer_id = str(info.get("viewer_id") or info.get("user_id") or "viewer")
+    # A desktop fitted to a holder's view before a restart is given back when this process next sees control return.
+    screen_size.watch()
     try:
         reader, writer, relay = await _open_rfb(Path(profile_home))
     except (OSError, RuntimeError, TerminalPolicyUnavailable) as exc:
@@ -237,6 +255,8 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
             except ValueError as exc:
                 await ws.close(code=_CLOSE_PROTOCOL, reason=str(exc)[:100])
                 return
+            if (resizes := rfb_filter.take_resizes()) and relay is None:
+                await _before_resize(profile_home, resizes)
             if allowed:
                 writer.write(allowed)
                 await writer.drain()  # backpressure toward the browser

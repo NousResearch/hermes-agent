@@ -15,6 +15,8 @@ import type { RosterRow } from './types'
 type FakeRfb = {
   canvas: HTMLCanvasElement
   focusOnClick: boolean
+  resizeRequests: number
+  resizeSession: boolean
   sendKey: ReturnType<typeof vi.fn>
   showDotCursor: boolean
   target: HTMLElement
@@ -60,7 +62,9 @@ vi.mock('./i18n', () => ({
       touchpad: 'Touchpad',
       touchpadHint: 'Touchpad mode',
       fullscreen: 'Full screen',
-      exitFullscreen: 'Exit full screen'
+      exitFullscreen: 'Exit full screen',
+      fitResolution: 'Fit resolution',
+      fitResolutionHint: 'Fit the desktop to this view'
     }
   })
 }))
@@ -76,6 +80,19 @@ vi.mock('@novnc/novnc', () => ({
     focusOnClick = true
     showDotCursor = false
     sendKey = vi.fn()
+    resizeRequests = 0
+    private fitting = false
+    // As noVNC: turning resizeSession on asks for the view's size right away, unless the client is view-only.
+    get resizeSession() {
+      return this.fitting
+    }
+    set resizeSession(on: boolean) {
+      this.fitting = on
+
+      if (on && !this.viewOnly) {
+        this.resizeRequests += 1
+      }
+    }
     canvas: HTMLCanvasElement
     target: HTMLElement
     constructor(target: HTMLElement) {
@@ -99,7 +116,7 @@ vi.mock('@novnc/novnc', () => ({
 import { displayRequest } from './screen-connection'
 import { KEYBOARD_FILLER, XK } from './screen-keyboard'
 import { BotScreenPane } from './screen-pane'
-import { $screenState } from './screen-state'
+import { $screenState, setScreenLease } from './screen-state'
 
 const bot: RosterRow = { name: 'default' }
 
@@ -481,5 +498,85 @@ it('offers neither on a device without touch input', async () => {
 
   expect(view.container.querySelector('[data-slot="bot-screen-keyboard"]')).toBeNull()
   expect(view.container.querySelector('[data-slot="bot-screen-touchpad"]')).toBeNull()
+  view.unmount()
+})
+
+it('fits the remote desktop to a phone while holding it, until fitting is turned off there', async () => {
+  touchFirst()
+  const view = await held()
+  const fit = view.container.querySelector('[data-slot="bot-screen-fit"]')!
+
+  await waitFor(() => expect(rfbs[0].resizeSession).toBe(true))
+  // The request went out once control was lifted, not while the client was still view-only.
+  expect(rfbs[0].resizeRequests).toBeGreaterThan(0)
+  expect(fit.getAttribute('aria-pressed')).toBe('true')
+
+  fireEvent.click(fit)
+  await waitFor(() => expect(rfbs[0].resizeSession).toBe(false))
+  expect(fit.getAttribute('aria-pressed')).toBe('false')
+  expect(localStorage.getItem('hermes.botScreen.fitResolution')).toBe('0')
+  view.unmount()
+})
+
+it('keeps the remote size on a desktop unless fitting was chosen there, and never fits while only watching', async () => {
+  const view = await held()
+
+  expect(rfbs[0].resizeSession).toBe(false)
+  expect(view.container.querySelector('[data-slot="bot-screen-fit"]')!.getAttribute('aria-pressed')).toBe('false')
+  view.unmount()
+
+  rfbs.length = 0
+  localStorage.setItem('hermes.botScreen.fitResolution', '1')
+  const chosen = await held()
+
+  await waitFor(() => expect(rfbs[0].resizeSession).toBe(true))
+  chosen.unmount()
+
+  rfbs.length = 0
+  vi.mocked(displayRequest).mockResolvedValue({
+    ...status,
+    lease: { ...status.lease, viewer_hash: 'someone-else' },
+    ticket: 'test-ticket',
+    viewer_id: 'this-viewer'
+  })
+  const watching = render(<BotScreenPane bot={bot} />)
+  await waitFor(() => expect(rfbs).toHaveLength(1))
+  await waitFor(() => expect(watching.getByText('Take over')).toBeTruthy())
+
+  expect(rfbs[0].resizeSession).toBe(false)
+  expect(watching.container.querySelector('[data-slot="bot-screen-fit"]')).toBeNull()
+  watching.unmount()
+})
+
+it("asks for this view's size once a takeover from watching has lifted view-only", async () => {
+  touchFirst()
+  vi.mocked(displayRequest).mockResolvedValue({
+    ...status,
+    lease: { ...status.lease, holder: 'agent', viewer_hash: null },
+    ticket: 'test-ticket',
+    viewer_id: 'this-viewer'
+  })
+  const view = render(<BotScreenPane bot={bot} />)
+  await waitFor(() => expect(rfbs).toHaveLength(1))
+  await waitFor(() => expect(view.getByText('Take over')).toBeTruthy())
+  expect(rfbs[0].resizeRequests).toBe(0)
+
+  // The gateway grants the lease to this viewer while the stream is live: view-only and fitting change together.
+  setScreenLease(bot, status.lease!)
+  await waitFor(() => expect(rfbs[0].viewOnly).toBe(false))
+  await waitFor(() => expect(rfbs[0].resizeRequests).toBeGreaterThan(0))
+  view.unmount()
+})
+
+it('names the size the stream shows, which Fit resolution changes, over the one the screen started at', async () => {
+  const view = await held()
+  const meta = () => view.container.querySelector('[data-slot="bot-screen-meta"]')?.textContent ?? ''
+
+  rfbs[0].canvas.width = 1600
+  rfbs[0].canvas.height = 900
+  await waitFor(() => expect(meta()).toContain('1600x900'))
+  rfbs[0].canvas.width = 412
+  rfbs[0].canvas.height = 846
+  await waitFor(() => expect(meta()).toContain('412x846'))
   view.unmount()
 })

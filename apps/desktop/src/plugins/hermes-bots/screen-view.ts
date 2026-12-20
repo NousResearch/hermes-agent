@@ -1,8 +1,9 @@
 /**
  * How this device views and drives a bot screen, apart from the stream itself (screen-pane.tsx):
  *
- * - `useScreenTouchControls`: the phone keyboard (a hidden textarea, screen-keyboard.ts) and touchpad mode
- *   (screen-touchpad.ts), with the choice kept per device.
+ * - `useScreenTouchControls`: the phone keyboard (a hidden textarea, screen-keyboard.ts), touchpad mode
+ *   (screen-touchpad.ts) and Fit resolution (noVNC's resizeSession: the remote desktop takes this view's size while
+ *   this viewer holds control; the gateway gives it its size back on hand back), with the choices kept per device.
  * - `useScreenFullscreen`: the pane covering the window, in the browser's own full screen where it allows.
  */
 
@@ -14,6 +15,7 @@ import { bindTouchpad } from './screen-touchpad'
 /** The noVNC client as these controls drive it. */
 export type ControlledRfb = {
   focusOnClick: boolean
+  resizeSession: boolean
   sendKey: SendKey
   showDotCursor: boolean
   viewOnly: boolean
@@ -48,10 +50,15 @@ function writeChoice(key: string, value: string): void {
 }
 
 const TOUCH_MODE_KEY = 'hermes.botScreen.touchMode'
+const FIT_KEY = 'hermes.botScreen.fitResolution'
 
 /** Touchpad mode unless this device chose direct touch; it is the default where touch is the primary pointer,
  *  since direct touch on a phone-sized view of a desktop rarely lands where it was meant. */
 const readTouchpad = () => readChoice(TOUCH_MODE_KEY, 'touchpad', 'direct') ?? touchIsPrimary()
+
+/** Fit the remote desktop to this view while holding control, unless this device chose otherwise. On by default
+ *  where touch is the primary pointer: a desktop scaled down to a phone is unreadable, one sized for it is not. */
+const readFit = () => readChoice(FIT_KEY, '1', '0') ?? touchIsPrimary()
 
 export function useScreenTouchControls({
   canvasHost,
@@ -66,6 +73,7 @@ export function useScreenTouchControls({
 }) {
   const [touchInput] = useState(hasTouchInput)
   const [touchpad, setTouchpad] = useState(readTouchpad)
+  const [fit, setFit] = useState(readFit)
   const keyboardInput = useRef<HTMLTextAreaElement | null>(null)
   const keyboardUnbind = useRef<(() => void) | null>(null)
   // noVNC moves focus to its canvas on every click or tap, which closes the phone keyboard. While that
@@ -146,6 +154,14 @@ export function useScreenTouchControls({
     })
   }, [])
 
+  const toggleFit = useCallback(() => {
+    setFit(on => {
+      writeChoice(FIT_KEY, on ? '0' : '1')
+
+      return !on
+    })
+  }, [])
+
   const touchpadActive = touchInput && touchpad && holding && live
 
   useEffect(() => {
@@ -176,15 +192,97 @@ export function useScreenTouchControls({
     }
   }, [canvasHost, rfb, syncCanvasFocus, touchpadActive])
 
+  // Dynamic resolution: while this viewer holds control, the remote desktop takes this view's size (noVNC asks for
+  // it now and on every resize; the bridge passes the holder's request alone). Handing back stops asking, and the
+  // gateway gives the desktop its size from before the takeover back. A server that cannot resize refuses, and the
+  // view keeps scaling the desktop to fit.
+  const fitActive = fit && holding && live
+
+  useEffect(() => {
+    const client = rfb.current
+
+    if (!client) {
+      return
+    }
+
+    client.resizeSession = false
+
+    if (!fitActive) {
+      return
+    }
+
+    // noVNC asks for the size the moment resizeSession turns on, and not at all while it is view-only. Control is
+    // lifted (viewOnly off) by another effect of the same commit, so this turns on after the commit's effects.
+    const turnOn = setTimeout(() => {
+      client.resizeSession = true
+    }, 0)
+
+    return () => clearTimeout(turnOn)
+  }, [fitActive, rfb])
+
   return {
+    fit,
     keyboardRef,
     openKeyboard,
     syncCanvasFocus,
+    toggleFit,
     toggleTouchpad,
     touchInput,
     touchpad,
     touchpadActive
   }
+}
+
+/** The remote desktop's size as the stream shows it now: noVNC sizes its canvas to the framebuffer. Fit
+ *  resolution (or the screen's owner) can change it after the status that names the screen was read. */
+export function useStreamSize(canvasHost: RefObject<HTMLDivElement | null>, live: boolean): null | string {
+  const [size, setSize] = useState<null | string>(null)
+
+  useEffect(() => {
+    const host = canvasHost.current
+
+    if (!live || !host) {
+      setSize(null)
+
+      return
+    }
+
+    let watched: HTMLCanvasElement | null = null
+
+    const read = () => {
+      const canvas = host.querySelector('canvas')
+
+      if (canvas && canvas.width > 0 && canvas.height > 0) {
+        setSize(`${canvas.width}x${canvas.height}`)
+      }
+    }
+
+    const dimensions = new MutationObserver(read)
+
+    // noVNC may put a new canvas in on a reconnect: follow whichever one is there.
+    const follow = () => {
+      const canvas = host.querySelector('canvas')
+
+      if (canvas && canvas !== watched) {
+        dimensions.disconnect()
+        dimensions.observe(canvas, { attributeFilter: ['height', 'width'], attributes: true })
+        watched = canvas
+      }
+
+      read()
+    }
+
+    const children = new MutationObserver(follow)
+    children.observe(host, { childList: true, subtree: true })
+    follow()
+
+    return () => {
+      children.disconnect()
+      dimensions.disconnect()
+    }
+  }, [canvasHost, live])
+
+  return size
 }
 
 /** The top layer: above every stacking context and out of any clipping or transformed ancestor. */

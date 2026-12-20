@@ -274,14 +274,15 @@ def test_a_stale_idle_check_never_writes_into_the_replacement_screens_log(tmp_pa
 
 @pytest.mark.platforms("posix")
 def test_stop_leaves_no_idle_check_output_behind(tmp_path, monkeypatch):
-    """``idle-watch.out`` is the launcher's idle check output: it belongs to the stopped screen like its pid."""
+    """``idle-watch.out`` is the launcher's idle check output: it belongs to the stopped screen like its pid, and so
+    does the size a holder's view gave that display (``restore-size.json``, bots/desktop/screen_size.py)."""
     sd = tmp_path / "bd"
     sd.mkdir()
     monkeypatch.setattr(runtime, "state_dir", lambda: sd)
     proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
         (sd / "launcher.pid").write_text(f"{proc.pid} {runtime._create_time(proc.pid)}", encoding="utf-8")
-        for name in ("env", "activity", "idle-watch.out"):
+        for name in ("env", "activity", "idle-watch.out", "restore-size.json"):
             (sd / name).write_text("300\n", encoding="utf-8")
         assert runtime._stop_locked(sd) is True
         proc.wait(5)

@@ -49,7 +49,7 @@ import {
   setScreenUnavailable,
   setScreenViewer
 } from './screen-state'
-import { useScreenFullscreen, useScreenTouchControls } from './screen-view'
+import { useScreenFullscreen, useScreenTouchControls, useStreamSize } from './screen-view'
 import type { RosterRow } from './types'
 
 type RfbLike = {
@@ -285,11 +285,12 @@ function ScreenFullscreenBar({
   )
 }
 
-/** Which display the screen is and its size. */
-function ScreenMeta({ status }: { status: DisplayStatus | null }) {
+/** Which display the screen is and its size: the one the stream shows (Fit resolution changes it), else the one
+ *  the screen started at. */
+function ScreenMeta({ status, streamSize }: { status: DisplayStatus | null; streamSize: null | string }) {
   return status?.display ? (
     <span className="text-muted-foreground" data-slot="bot-screen-meta">
-      {status.display} · {status.geometry}
+      {status.display} · {streamSize ?? status.geometry}
     </span>
   ) : null
 }
@@ -341,25 +342,31 @@ function PhoneKeyboardInput({
   ) : null
 }
 
-/** How this device views the screen: the phone keyboard and touchpad mode (touch devices, while holding it) and
- *  full screen. */
+/** How this device views the screen: the phone keyboard and touchpad mode (touch devices, while holding it), Fit
+ *  resolution (while holding it) and full screen. */
 function ScreenViewControls({
+  fit,
   holding,
   labels,
+  onFit,
   onFullscreen,
   onKeyboard,
   onTouchpad,
   touchInput,
   touchpad
 }: {
+  fit: boolean
   holding: boolean
   labels: {
+    fitResolution: string
+    fitResolutionHint: string
     fullscreen: string
     keyboard: string
     keyboardHint: string
     touchpad: string
     touchpadHint: string
   }
+  onFit: () => void
   onFullscreen: () => void
   onKeyboard: () => void
   onTouchpad: () => void
@@ -394,6 +401,20 @@ function ScreenViewControls({
             </Button>
           </Tip>
         </>
+      ) : null}
+      {holding ? (
+        <Tip label={labels.fitResolutionHint}>
+          <Button
+            aria-label={labels.fitResolution}
+            aria-pressed={fit}
+            data-slot="bot-screen-fit"
+            onClick={onFit}
+            size="sm"
+            variant={fit ? 'secondary' : 'ghost'}
+          >
+            <Codicon name="arrow-both" />
+          </Button>
+        </Tip>
       ) : null}
       <Tip label={labels.fullscreen}>
         <Button
@@ -437,10 +458,11 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const attachGeneration = useRef(0)
   const dialedAt = useRef(0)
   const rapidEvictions = useRef(0)
-  // The phone keyboard and touchpad mode (touch devices), kept per device; full screen.
+  // The phone keyboard and touchpad mode (touch devices) and Fit resolution, kept per device; full screen.
   const view = useScreenTouchControls({ canvasHost, holding: iHold, live: conn === 'live', rfb })
   const { syncCanvasFocus } = view
   const { enterFullscreen, exitFullscreen, fullscreen, paneRoot } = useScreenFullscreen(status?.running)
+  const streamSize = useStreamSize(canvasHost, conn === 'live')
 
   const refresh = useCallback(async () => {
     // A reply that a newer request, a start result or a pushed event overtook is dropped by
@@ -836,7 +858,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         <span className="font-medium" data-slot="bot-screen-title">
           {t.screen.title}
         </span>
-        <ScreenMeta status={status} />
+        <ScreenMeta status={status} streamSize={streamSize} />
         {status?.placement?.startsWith('terminal:') ? (
           // Where the desktop lives matters for what a takeover can reach: inside the terminal's sandbox,
           // not on the gateway host.
@@ -880,8 +902,10 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           </>
         )}
         <ScreenViewControls
+          fit={view.fit}
           holding={iHold}
           labels={t.screen}
+          onFit={view.toggleFit}
           onFullscreen={enterFullscreen}
           onKeyboard={view.openKeyboard}
           onTouchpad={view.toggleTouchpad}

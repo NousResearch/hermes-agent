@@ -184,6 +184,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   agent: 'robot',
   alert: 'warning-diamond',
   archive: 'archive',
+  'arrow-both': 'arrows-horizontal', // the Screen's Fit resolution (the desktop takes the view's size)
   'arrow-down': 'arrow-down',
   'arrow-left': 'arrow-left', // band back (906:19470)
   'arrow-right': 'arrow-right', // band forward (906:19472, the mirrored arrow-left)

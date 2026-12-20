@@ -20,8 +20,10 @@ use hermes_core::{
 };
 use hermes_cron::{CronExpr, CronScheduler, JobExecutor, MissedRunPolicy, parse_schedule_input};
 use hermes_gateway::{
-    A2ARuntimeConfig, GatewayApprovalBroker, GatewayState, SessionTurnCoordinator, TelegramAdapter,
-    TelegramPoller, TelegramPollerConfig, TurnControls,
+    A2ARuntimeConfig, DEFAULT_MAX_SLACK_SEEN_ENVELOPES, GatewayApprovalBroker, GatewayState,
+    SessionTurnCoordinator, SlackActionHandler, SlackApprovalActionHandler, SlackClickerAllowlist,
+    SlackSocketDispatcher, SlackSocketRunner, TelegramAdapter, TelegramPoller,
+    TelegramPollerConfig, TurnControls,
 };
 use hermes_platforms::{SafeProfileExportFile, open_safe_profile_export_files};
 use hermes_providers::{ModelCatalog, ModelInfo};
@@ -3117,6 +3119,55 @@ async fn build_gateway_telegram_poller(
     Ok(Some(poller))
 }
 
+pub(crate) fn build_slack_clicker_allowlist(
+    secrets: &SecretScope,
+) -> HermesResult<SlackClickerAllowlist> {
+    let users = secrets
+        .get_respecting_empty("SLACK_ALLOWED_USERS")
+        .unwrap_or_default();
+    let mut allowlist = SlackClickerAllowlist::new(users.split(','));
+    if allowlist.allowed_users.is_empty() {
+        return Err(HermesError::Config(
+            "SLACK_ALLOWED_USERS must contain at least one Slack user ID when Socket Mode is enabled"
+                .to_owned(),
+        ));
+    }
+    if let Some(channels) = secrets.get_respecting_empty("SLACK_ALLOWED_CHANNELS") {
+        allowlist = allowlist.with_channels(channels.split(','));
+    }
+    if let Some(teams) = secrets.get_respecting_empty("SLACK_ALLOWED_TEAMS") {
+        allowlist = allowlist.with_teams(teams.split(','));
+    }
+    Ok(allowlist)
+}
+
+/// Construct the production Slack Socket Mode runner when an app token is configured.
+pub(crate) fn build_gateway_slack_socket(
+    secrets: &SecretScope,
+    approval_broker: &Arc<GatewayApprovalBroker>,
+) -> HermesResult<Option<Arc<SlackSocketRunner>>> {
+    let Some(app_token) = secrets.get_respecting_empty("SLACK_APP_TOKEN") else {
+        return Ok(None);
+    };
+    if app_token.trim().is_empty() {
+        return Ok(None);
+    }
+    let allowlist = build_slack_clicker_allowlist(secrets)?;
+    let approval_handler: Arc<dyn SlackActionHandler> =
+        Arc::new(SlackApprovalActionHandler::new(Arc::clone(approval_broker)));
+    let handlers = ["approve", "approve_session", "deny"]
+        .into_iter()
+        .map(|action_id| (action_id.to_owned(), Arc::clone(&approval_handler)))
+        .collect();
+    let dispatcher = Arc::new(SlackSocketDispatcher::new(
+        allowlist,
+        handlers,
+        DEFAULT_MAX_SLACK_SEEN_ENVELOPES,
+    ));
+    let runner = SlackSocketRunner::new(secrecy::SecretString::from(app_token.trim()), dispatcher)?;
+    Ok(Some(Arc::new(runner)))
+}
+
 /// Start the shared HTTP/WebSocket/Webhook gateway and cron scheduler until Ctrl+C.
 pub(crate) async fn serve_gateway(
     cli: &Cli,
@@ -3170,6 +3221,7 @@ pub(crate) async fn serve_gateway(
         &controls,
     )
     .await?;
+    let slack_socket = build_gateway_slack_socket(environment.secrets.as_ref(), &approval_broker)?;
     drop(pairing_secret);
     let state = Arc::new(GatewayState {
         agent: Arc::clone(&runtime.agent),
@@ -3191,6 +3243,11 @@ pub(crate) async fn serve_gateway(
     let telegram_task = telegram_poller.map(|poller| {
         tracing::info!("starting outbound-only Telegram long-polling");
         tokio::spawn(poller.run(shutdown_rx.clone()))
+    });
+    let slack_task = slack_socket.map(|runner| {
+        tracing::info!("starting Slack Socket Mode client");
+        let shutdown = shutdown_rx.clone();
+        tokio::spawn(async move { runner.run(shutdown).await })
     });
     let cron_task = tokio::spawn({
         let cron = Arc::clone(&cron);
@@ -3236,6 +3293,7 @@ pub(crate) async fn serve_gateway(
         server_task,
         cron_task,
         telegram_task,
+        slack_task,
         shutdown_tx,
         tokio::signal::ctrl_c(),
         GATEWAY_SHUTDOWN_GRACE,
@@ -3256,6 +3314,7 @@ async fn run_gateway_supervised<F>(
     server_task: GatewayTaskHandle,
     cron_task: GatewayTaskHandle,
     mut telegram_task: Option<GatewayTaskHandle>,
+    mut slack_task: Option<GatewayTaskHandle>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     signal: F,
     grace: Duration,
@@ -3295,6 +3354,13 @@ where
                 classify_gateway_task_exit("Telegram poller", outcome, shutdown_requested),
             );
         }
+        outcome = join_optional_task(&mut slack_task) => {
+            let shutdown_requested = *shutdown_tx.borrow();
+            record_gateway_error(
+                &mut first_error,
+                classify_gateway_task_exit("Slack Socket Mode client", outcome, shutdown_requested),
+            );
+        }
     }
 
     let _ = shutdown_tx.send(true);
@@ -3304,6 +3370,7 @@ where
         ("gateway server", server_task),
         ("cron scheduler", cron_task),
         ("Telegram poller", telegram_task),
+        ("Slack Socket Mode client", slack_task),
     ] {
         let Some(mut handle) = task else {
             continue;
@@ -4285,6 +4352,7 @@ mod gateway_supervision_tests {
             server,
             cron,
             telegram,
+            None,
             shutdown_tx,
             async move {
                 let _ = sig_rx.await;
@@ -4312,6 +4380,7 @@ mod gateway_supervision_tests {
                 server,
                 cron,
                 None,
+                None,
                 shutdown_tx,
                 pending(),
                 Duration::from_millis(500),
@@ -4332,6 +4401,7 @@ mod gateway_supervision_tests {
             run_gateway_supervised(
                 server,
                 cron,
+                None,
                 None,
                 shutdown_tx,
                 pending(),
@@ -4364,6 +4434,7 @@ mod gateway_supervision_tests {
                 server,
                 cron,
                 telegram,
+                None,
                 shutdown_tx,
                 pending(),
                 Duration::from_millis(500),
@@ -4388,6 +4459,7 @@ mod gateway_supervision_tests {
                 server,
                 cron,
                 telegram,
+                None,
                 shutdown_tx,
                 pending(),
                 Duration::from_millis(500),
@@ -4400,6 +4472,33 @@ mod gateway_supervision_tests {
             err.to_string().contains("Telegram poller task failed"),
             "{err}"
         );
+        assert!(*shutdown_rx.borrow());
+    }
+
+    #[tokio::test]
+    async fn unexpected_slack_error_triggers_shutdown_and_returns_err() {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let server = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let cron = spawn_cooperative(shutdown_rx.clone(), Duration::ZERO);
+        let slack = Some(tokio::spawn(async {
+            Err(HermesError::Protocol("slack boom".to_owned()))
+        }));
+        let err = timeout(
+            Duration::from_secs(2),
+            run_gateway_supervised(
+                server,
+                cron,
+                None,
+                slack,
+                shutdown_tx,
+                pending(),
+                Duration::from_millis(500),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(err.to_string().contains("slack boom"), "{err}");
         assert!(*shutdown_rx.borrow());
     }
 
@@ -4426,7 +4525,15 @@ mod gateway_supervision_tests {
         let started = Instant::now();
         let err = timeout(
             Duration::from_secs(2),
-            run_gateway_supervised(server, cron, None, shutdown_tx, async { Ok(()) }, grace),
+            run_gateway_supervised(
+                server,
+                cron,
+                None,
+                None,
+                shutdown_tx,
+                async { Ok(()) },
+                grace,
+            ),
         )
         .await
         .unwrap()
@@ -4446,7 +4553,15 @@ mod gateway_supervision_tests {
         let started = Instant::now();
         let err = timeout(
             Duration::from_secs(2),
-            run_gateway_supervised(server, cron, telegram, shutdown_tx, async { Ok(()) }, grace),
+            run_gateway_supervised(
+                server,
+                cron,
+                telegram,
+                None,
+                shutdown_tx,
+                async { Ok(()) },
+                grace,
+            ),
         )
         .await
         .unwrap()

@@ -1873,6 +1873,92 @@ mod driver_tests {
     }
 
     #[test]
+    fn slack_socket_env_is_optional_and_rejects_invalid_configuration() {
+        let broker = Arc::new(hermes_gateway::GatewayApprovalBroker::new());
+        let empty = SecretScope::in_memory();
+        assert!(
+            commands::build_gateway_slack_socket(&empty, &broker)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("SLACK_ALLOWED_USERS", "U1").unwrap();
+        for token in [
+            ["xoxb", "not", "an", "app", "token"].join("-"),
+            ["xapp", "invalid token"].join("-"),
+        ] {
+            secrets.set("SLACK_APP_TOKEN", token.as_str()).unwrap();
+            let error = commands::build_gateway_slack_socket(&secrets, &broker).unwrap_err();
+            assert!(!error.to_string().contains(token.as_str()), "{error}");
+        }
+        secrets.set("SLACK_APP_TOKEN", "xapp-").unwrap();
+        assert!(commands::build_gateway_slack_socket(&secrets, &broker).is_err());
+
+        secrets
+            .set(
+                "SLACK_APP_TOKEN",
+                ["xapp", "1", "ABCD", "1234", "fixture"].join("-"),
+            )
+            .unwrap();
+        secrets.remove("SLACK_ALLOWED_USERS");
+        assert!(commands::build_gateway_slack_socket(&secrets, &broker).is_err());
+        for users in ["", "   ", ",", ", ,"] {
+            secrets.set("SLACK_ALLOWED_USERS", users).unwrap();
+            assert!(
+                commands::build_gateway_slack_socket(&secrets, &broker).is_err(),
+                "empty user allowlist was accepted: {users:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn slack_socket_env_builds_redacted_runner_without_requiring_bot_token() {
+        let broker = Arc::new(hermes_gateway::GatewayApprovalBroker::new());
+        let app_token = ["xapp", "1", "ABCD", "1234", "super", "fixture"].join("-");
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("SLACK_APP_TOKEN", app_token.as_str()).unwrap();
+        secrets
+            .set("SLACK_ALLOWED_USERS", " U_SECRET_1, U_SECRET_2 ")
+            .unwrap();
+        secrets.set("SLACK_ALLOWED_CHANNELS", " C_SECRET ").unwrap();
+        secrets.set("SLACK_ALLOWED_TEAMS", " T_SECRET ").unwrap();
+        let runner = commands::build_gateway_slack_socket(&secrets, &broker)
+            .unwrap()
+            .unwrap();
+        let debug = format!("{runner:?}");
+        assert!(debug.contains("allowed_user_count: 2"), "{debug}");
+        assert!(debug.contains("allowed_channel_count: Some(1)"), "{debug}");
+        assert!(debug.contains("allowed_team_count: Some(1)"), "{debug}");
+        assert!(debug.contains("allow_private_connections: false"));
+        for secret in [
+            app_token.as_str(),
+            "U_SECRET_1",
+            "U_SECRET_2",
+            "C_SECRET",
+            "T_SECRET",
+        ] {
+            assert!(!debug.contains(secret), "debug output leaked {secret}");
+        }
+
+        secrets.set("SLACK_ALLOWED_CHANNELS", "").unwrap();
+        secrets.set("SLACK_ALLOWED_TEAMS", ", ,").unwrap();
+        let allowlist = commands::build_slack_clicker_allowlist(&secrets).unwrap();
+        assert!(
+            allowlist
+                .allowed_channels
+                .as_ref()
+                .is_some_and(std::collections::BTreeSet::is_empty)
+        );
+        assert!(
+            allowlist
+                .allowed_teams
+                .as_ref()
+                .is_some_and(std::collections::BTreeSet::is_empty)
+        );
+    }
+
+    #[test]
     fn mad_router_maps_to_openai_compatible_provider_and_scoped_key() {
         let mut config = HermesConfig::default();
         let mut secrets = SecretScope::in_memory();

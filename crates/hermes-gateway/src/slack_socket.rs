@@ -8,14 +8,20 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::Arc;
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{ApprovalChoice, HermesError, HermesResult};
+use hermes_security::SsrfPolicy;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{Connector, client_async_tls_with_config};
 
 use crate::telegram_media::sanitize_telegram_inline_text;
 
@@ -1068,6 +1074,450 @@ fn slack_socket_transport_error(_error: &tokio_tungstenite::tungstenite::Error) 
     HermesError::Protocol("Slack Socket Mode WebSocket transport failure".to_owned())
 }
 
+/// Slack Web API endpoint used to obtain a fresh Socket Mode URL.
+pub const SLACK_APPS_CONNECTIONS_OPEN_URL: &str = "https://slack.com/api/apps.connections.open";
+/// Maximum accepted response from `apps.connections.open`.
+pub const MAX_SLACK_CONNECTIONS_OPEN_RESPONSE_BYTES: usize = 64 * 1024;
+
+const MAX_SLACK_SOCKET_URL_BYTES: usize = 16 * 1024;
+const SLACK_DNS_TIMEOUT: Duration = Duration::from_secs(10);
+const SLACK_OPEN_TIMEOUT: Duration = Duration::from_secs(20);
+const SLACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const DEFAULT_SLACK_RECONNECT_DELAY: Duration = Duration::from_secs(1);
+const MAX_SLACK_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+
+/// Maps Socket Mode approval buttons to the shared gateway approval broker.
+pub struct SlackApprovalActionHandler {
+    broker: Arc<crate::server::GatewayApprovalBroker>,
+}
+
+impl SlackApprovalActionHandler {
+    /// Create an approval action handler backed by `broker`.
+    pub fn new(broker: Arc<crate::server::GatewayApprovalBroker>) -> Self {
+        Self { broker }
+    }
+}
+
+#[async_trait::async_trait]
+impl SlackActionHandler for SlackApprovalActionHandler {
+    async fn handle_action(
+        &self,
+        event: &SlackInteractiveEvent,
+        action: &SlackInteractiveAction,
+    ) -> HermesResult<Option<Value>> {
+        if event.callback_type != "block_actions"
+            || event.actions.len() != 1
+            || action.action_type != "button"
+        {
+            return Err(HermesError::Validation(
+                "Slack approval requires exactly one block_actions button".to_owned(),
+            ));
+        }
+        let choice = match action.action_id.as_str() {
+            "approve" => ApprovalChoice::ApproveOnce,
+            "approve_session" => ApprovalChoice::ApproveSession,
+            "deny" => ApprovalChoice::Deny,
+            _ => {
+                return Err(HermesError::Validation(
+                    "unsupported Slack approval action".to_owned(),
+                ));
+            }
+        };
+        let approval_id = action.value.trim();
+        if approval_id.is_empty() || approval_id.eq_ignore_ascii_case("current") {
+            return Err(HermesError::Validation(
+                "Slack approval requires a registered call ID".to_owned(),
+            ));
+        }
+        let accepted = self.broker.respond_by_call_id(approval_id, choice);
+        tracing::info!(
+            target: "hermes::audit::approval",
+            platform = "slack",
+            actor_id = crate::server::sanitize_audit_identifier(&event.user_id),
+            team_id = crate::server::sanitize_audit_identifier(&event.team_id),
+            channel_id = crate::server::sanitize_audit_identifier(&event.channel_id),
+            decision = ?choice,
+            accepted,
+            "Slack approval action resolved"
+        );
+        if !accepted {
+            return Err(HermesError::Validation(
+                "Slack approval action has no matching pending approval".to_owned(),
+            ));
+        }
+        Ok(Some(serde_json::json!({"ok": true})))
+    }
+}
+
+/// Production Slack Socket Mode reconnect runner.
+pub struct SlackSocketRunner {
+    app_token: SecretString,
+    dispatcher: Arc<SlackSocketDispatcher>,
+    connections_open_url: reqwest::Url,
+    allow_private_connections: bool,
+    open_timeout: Duration,
+    connect_timeout: Duration,
+    initial_reconnect_delay: Duration,
+    max_reconnect_delay: Duration,
+}
+
+impl SlackSocketRunner {
+    /// Construct a production runner with an app-level token and dispatcher.
+    ///
+    /// `SLACK_BOT_TOKEN` is deliberately not required: `apps.connections.open`
+    /// authenticates with the `xapp-` app-level token alone.
+    pub fn new(
+        app_token: SecretString,
+        dispatcher: Arc<SlackSocketDispatcher>,
+    ) -> HermesResult<Self> {
+        validate_slack_app_token(&app_token)?;
+        let connections_open_url = reqwest::Url::parse(SLACK_APPS_CONNECTIONS_OPEN_URL)
+            .map_err(|_| slack_protocol_error("invalid Slack connections-open endpoint"))?;
+        Ok(Self {
+            app_token,
+            dispatcher,
+            connections_open_url,
+            allow_private_connections: false,
+            open_timeout: SLACK_OPEN_TIMEOUT,
+            connect_timeout: SLACK_CONNECT_TIMEOUT,
+            initial_reconnect_delay: DEFAULT_SLACK_RECONNECT_DELAY,
+            max_reconnect_delay: MAX_SLACK_RECONNECT_DELAY,
+        })
+    }
+
+    /// Access the allowlist-guarded, retry-deduplicating dispatcher.
+    pub fn dispatcher(&self) -> &Arc<SlackSocketDispatcher> {
+        &self.dispatcher
+    }
+
+    /// Run until shutdown, refreshing the Socket Mode URL on every reconnect.
+    pub async fn run(&self, mut shutdown: watch::Receiver<bool>) -> HermesResult<()> {
+        let mut reconnect_delay = self.initial_reconnect_delay;
+        loop {
+            let attempt_shutdown = shutdown.clone();
+            let outcome = {
+                let attempt = async {
+                    let socket_url = self.open_connection().await?;
+                    self.run_connection(&socket_url, attempt_shutdown).await
+                };
+                let mut shutdown_wait =
+                    std::pin::pin!(wait_for_slack_socket_shutdown(&mut shutdown));
+                tokio::select! {
+                    biased;
+                    () = &mut shutdown_wait => return Ok(()),
+                    outcome = attempt => outcome,
+                }
+            };
+            match outcome {
+                Ok(SlackSocketStopReason::Shutdown) => return Ok(()),
+                Ok(reason) => {
+                    reconnect_delay = self.initial_reconnect_delay;
+                    tracing::warn!(?reason, "Slack Socket Mode session ended; reconnecting");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Slack Socket Mode connection failed; reconnecting");
+                }
+            }
+            {
+                let sleep = tokio::time::sleep(reconnect_delay);
+                let mut shutdown_wait =
+                    std::pin::pin!(wait_for_slack_socket_shutdown(&mut shutdown));
+                tokio::select! {
+                    biased;
+                    () = &mut shutdown_wait => return Ok(()),
+                    () = sleep => {}
+                }
+            }
+            reconnect_delay = reconnect_delay
+                .checked_mul(2)
+                .unwrap_or(self.max_reconnect_delay)
+                .min(self.max_reconnect_delay);
+        }
+    }
+
+    async fn open_connection(&self) -> HermesResult<reqwest::Url> {
+        let addresses =
+            resolve_slack_addresses(&self.connections_open_url, self.allow_private_connections)
+                .await?;
+        let client =
+            build_slack_http_client(&self.connections_open_url, &addresses, self.open_timeout)?;
+        let response = client
+            .post(self.connections_open_url.clone())
+            .bearer_auth(self.app_token.expose_secret())
+            .send()
+            .await
+            .map_err(|_| slack_provider_error("Slack apps.connections.open transport failure"))?;
+        let body = read_slack_response_body(response).await?;
+        parse_slack_connections_open_response(&body, self.allow_private_connections)
+    }
+
+    async fn run_connection(
+        &self,
+        socket_url: &reqwest::Url,
+        shutdown: watch::Receiver<bool>,
+    ) -> HermesResult<SlackSocketStopReason> {
+        let addresses = resolve_slack_addresses(socket_url, self.allow_private_connections).await?;
+        let connect = async {
+            let stream = tokio::net::TcpStream::connect(addresses.as_slice())
+                .await
+                .map_err(|_| slack_provider_error("Slack Socket Mode TCP connection failed"))?;
+            let config = WebSocketConfig::default()
+                .max_message_size(Some(MAX_SLACK_ENVELOPE_BYTES))
+                .max_frame_size(Some(MAX_SLACK_ENVELOPE_BYTES));
+            let connector = if socket_url.scheme() == "ws" {
+                Some(Connector::Plain)
+            } else {
+                None
+            };
+            let (socket, _) =
+                client_async_tls_with_config(socket_url.as_str(), stream, Some(config), connector)
+                    .await
+                    .map_err(|_| {
+                        slack_protocol_error("Slack Socket Mode WebSocket handshake failed")
+                    })?;
+            Ok::<_, HermesError>(socket)
+        };
+        let socket = tokio::time::timeout(self.connect_timeout, connect)
+            .await
+            .map_err(|_| HermesError::Timeout("Slack Socket Mode connection".to_owned()))??;
+        self.dispatcher
+            .run_slack_socket_session(socket, shutdown)
+            .await
+    }
+}
+
+impl fmt::Debug for SlackSocketRunner {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SlackSocketRunner")
+            .field("app_token", &"[REDACTED]")
+            .field("dispatcher", &self.dispatcher)
+            .field("connections_open_url", &"[REDACTED]")
+            .field("allow_private_connections", &self.allow_private_connections)
+            .field("open_timeout", &self.open_timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("initial_reconnect_delay", &self.initial_reconnect_delay)
+            .field("max_reconnect_delay", &self.max_reconnect_delay)
+            .finish()
+    }
+}
+
+fn validate_slack_app_token(token: &SecretString) -> HermesResult<()> {
+    let token = token.expose_secret();
+    let valid = token
+        .strip_prefix("xapp-")
+        .is_some_and(|suffix| !suffix.is_empty())
+        && token.len() <= 512
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    if valid {
+        Ok(())
+    } else {
+        Err(HermesError::Config(
+            "SLACK_APP_TOKEN must be a valid xapp- app-level token".to_owned(),
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+struct SlackConnectionsOpenResponse {
+    ok: bool,
+    url: Option<String>,
+}
+
+fn parse_slack_connections_open_response(
+    body: &[u8],
+    allow_loopback: bool,
+) -> HermesResult<reqwest::Url> {
+    if body.len() > MAX_SLACK_CONNECTIONS_OPEN_RESPONSE_BYTES {
+        return Err(slack_protocol_error(
+            "Slack apps.connections.open response exceeded the size limit",
+        ));
+    }
+    let response: SlackConnectionsOpenResponse = serde_json::from_slice(body)
+        .map_err(|_| slack_protocol_error("Slack apps.connections.open returned malformed JSON"))?;
+    if !response.ok {
+        return Err(slack_provider_error(
+            "Slack apps.connections.open rejected the request",
+        ));
+    }
+    let socket_url = response
+        .url
+        .ok_or_else(|| slack_protocol_error("Slack apps.connections.open omitted a URL"))?;
+    validate_slack_socket_url_with_policy(&socket_url, allow_loopback)
+}
+
+/// Validate a Slack-issued Socket Mode WebSocket URL for production use.
+///
+/// Only credential-free `wss://` URLs on a `*.slack.com` subdomain are accepted.
+/// The raw URL is never echoed into errors because its query contains a ticket.
+pub fn validate_slack_socket_url(raw: &str) -> HermesResult<reqwest::Url> {
+    validate_slack_socket_url_with_policy(raw, false)
+}
+
+fn validate_slack_socket_url_with_policy(
+    raw: &str,
+    allow_loopback: bool,
+) -> HermesResult<reqwest::Url> {
+    let malformed = || {
+        HermesError::Security(
+            "Slack Socket Mode URL failed scheme, host, credential, or fragment validation"
+                .to_owned(),
+        )
+    };
+    if raw.is_empty() || raw.len() > MAX_SLACK_SOCKET_URL_BYTES || raw.trim() != raw {
+        return Err(malformed());
+    }
+    let raw_authority_contains_at = raw.split_once("://").is_some_and(|(_, remainder)| {
+        remainder
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    });
+    if raw_authority_contains_at {
+        return Err(malformed());
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| malformed())?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err(malformed());
+    }
+    if allow_loopback {
+        let loopback = url.host_str().is_some_and(|host| {
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+        });
+        if !loopback || !matches!(url.scheme(), "ws" | "wss") {
+            return Err(malformed());
+        }
+        return Ok(url);
+    }
+    let slack_host = url
+        .domain()
+        .is_some_and(|domain| domain.ends_with(".slack.com"));
+    if url.scheme() != "wss" || !slack_host || url.port().is_some_and(|port| port != 443) {
+        return Err(malformed());
+    }
+    Ok(url)
+}
+
+fn slack_dns_target(url: &reqwest::Url) -> HermesResult<String> {
+    let mut validation_url = url.clone();
+    let scheme_valid = match url.scheme() {
+        "ws" => validation_url.set_scheme("http").is_ok(),
+        "wss" => validation_url.set_scheme("https").is_ok(),
+        "http" | "https" => true,
+        _ => false,
+    };
+    if !scheme_valid
+        || validation_url.set_username("").is_err()
+        || validation_url.set_password(None).is_err()
+    {
+        return Err(slack_protocol_error(
+            "invalid Slack URL for address validation",
+        ));
+    }
+    validation_url.set_path("");
+    validation_url.set_query(None);
+    validation_url.set_fragment(None);
+    Ok(validation_url.as_str().to_owned())
+}
+
+const MAX_CONCURRENT_SLACK_DNS_LOOKUPS: usize = 16;
+
+static SLACK_DNS_LOOKUP_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
+    Arc::new(tokio::sync::Semaphore::new(
+        MAX_CONCURRENT_SLACK_DNS_LOOKUPS,
+    ))
+});
+
+async fn resolve_slack_addresses(
+    url: &reqwest::Url,
+    allow_private: bool,
+) -> HermesResult<Vec<SocketAddr>> {
+    let raw = slack_dns_target(url)?;
+    let deadline = tokio::time::Instant::now()
+        .checked_add(SLACK_DNS_TIMEOUT)
+        .ok_or_else(|| HermesError::Timeout("Slack DNS resolution clock overflow".to_owned()))?;
+    let permit = tokio::time::timeout_at(
+        deadline,
+        Arc::clone(&SLACK_DNS_LOOKUP_SEMAPHORE).acquire_owned(),
+    )
+    .await
+    .map_err(|_| {
+        HermesError::Timeout("Slack DNS resolution timed out waiting for a lookup slot".to_owned())
+    })?
+    .map_err(|_| slack_protocol_error("Slack DNS semaphore closed unexpectedly"))?;
+    let lookup = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        SsrfPolicy::resolve_and_validate_url(&raw, allow_private)
+    });
+    let (_, addresses) = tokio::time::timeout_at(deadline, lookup)
+        .await
+        .map_err(|_| HermesError::Timeout("Slack DNS resolution".to_owned()))?
+        .map_err(|_| slack_protocol_error("Slack DNS task failed"))?
+        .map_err(|_| HermesError::Security("Slack endpoint failed SSRF validation".to_owned()))?;
+    Ok(addresses)
+}
+
+fn build_slack_http_client(
+    url: &reqwest::Url,
+    addresses: &[SocketAddr],
+    timeout: Duration,
+) -> HermesResult<reqwest::Client> {
+    let mut builder = hermes_security::reqwest_client_builder_with_extra_ca()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(timeout);
+    if let Some(domain) = url.domain() {
+        builder = builder.resolve_to_addrs(domain, addresses);
+    }
+    builder
+        .build()
+        .map_err(|_| slack_provider_error("failed to build Slack HTTP client"))
+}
+
+async fn read_slack_response_body(mut response: reqwest::Response) -> HermesResult<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_SLACK_CONNECTIONS_OPEN_RESPONSE_BYTES as u64)
+    {
+        return Err(slack_protocol_error(
+            "Slack apps.connections.open response exceeded the size limit",
+        ));
+    }
+    let status = response.status();
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| slack_provider_error("Slack response body read failed"))?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_SLACK_CONNECTIONS_OPEN_RESPONSE_BYTES {
+            return Err(slack_protocol_error(
+                "Slack apps.connections.open response exceeded the size limit",
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        return Err(slack_provider_error(
+            "Slack apps.connections.open returned an HTTP error",
+        ));
+    }
+    Ok(body)
+}
+
+fn slack_protocol_error(message: &str) -> HermesError {
+    HermesError::Protocol(message.to_owned())
+}
+
+fn slack_provider_error(message: &str) -> HermesError {
+    HermesError::Provider(message.to_owned())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -1076,6 +1526,7 @@ mod tests {
     use std::time::Duration;
 
     use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::time::timeout;
     use tokio_tungstenite::{accept_async, connect_async};
@@ -1227,6 +1678,70 @@ mod tests {
         )
         .unwrap();
         parse_slack_interactive_event(&envelope).unwrap()
+    }
+
+    fn approval_action(approval_id: &str) -> (SlackInteractiveEvent, SlackInteractiveAction) {
+        let mut event = parse_event("U1", "T1", "C1");
+        event.actions[0].value = approval_id.to_owned();
+        let action = event.actions[0].clone();
+        (event, action)
+    }
+
+    #[tokio::test]
+    async fn slack_approval_rejects_current_raw_session_and_unregistered_ids() {
+        let broker = Arc::new(crate::server::GatewayApprovalBroker::new());
+        let handler = SlackApprovalActionHandler::new(Arc::clone(&broker));
+        let _pending = broker.register("raw-session-key");
+
+        for approval_id in ["current", "CURRENT", "raw-session-key", "unregistered-call"] {
+            let (event, action) = approval_action(approval_id);
+            assert!(
+                handler.handle_action(&event, &action).await.is_err(),
+                "accepted {approval_id}"
+            );
+        }
+        assert_eq!(broker.pending_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn slack_approval_rejects_wrong_callback_action_type_and_multiple_actions() {
+        let broker = Arc::new(crate::server::GatewayApprovalBroker::new());
+        let handler = SlackApprovalActionHandler::new(Arc::clone(&broker));
+        let _pending = broker.register("slack-session");
+        broker.associate_call_id("slack-call", "slack-session");
+
+        let (mut event, action) = approval_action("slack-call");
+        event.callback_type = "view_submission".to_owned();
+        assert!(handler.handle_action(&event, &action).await.is_err());
+
+        let (mut event, mut action) = approval_action("slack-call");
+        action.action_type = "overflow".to_owned();
+        event.actions[0].action_type = action.action_type.clone();
+        assert!(handler.handle_action(&event, &action).await.is_err());
+
+        let (mut event, action) = approval_action("slack-call");
+        event.actions.push(action.clone());
+        assert!(handler.handle_action(&event, &action).await.is_err());
+        assert_eq!(broker.pending_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn slack_approval_approves_a_registered_call_id_once() {
+        let broker = Arc::new(crate::server::GatewayApprovalBroker::new());
+        let handler = SlackApprovalActionHandler::new(Arc::clone(&broker));
+        let pending = broker.register("slack-session");
+        broker.associate_call_id("slack-call", "slack-session");
+        let (event, action) = approval_action("slack-call");
+
+        let response = handler
+            .handle_action(&event, &action)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response, json!({"ok": true}));
+        assert_eq!(pending.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert!(handler.handle_action(&event, &action).await.is_err());
+        assert_eq!(broker.pending_count(), 0);
     }
 
     #[test]
@@ -2019,6 +2534,263 @@ mod tests {
     }
 
     #[test]
+    fn connections_open_response_strictly_validates_json_url_and_size() {
+        let valid = json!({
+            "ok": true,
+            "url": "wss://wss-primary.slack.com/link?ticket=private-ticket"
+        });
+        let parsed =
+            parse_slack_connections_open_response(&valid.to_string().into_bytes(), false).unwrap();
+        assert_eq!(parsed.scheme(), "wss");
+        assert_eq!(parsed.domain(), Some("wss-primary.slack.com"));
+
+        for invalid_url in [
+            "http://wss-primary.slack.com/link?ticket=private-ticket",
+            "ws://wss-primary.slack.com/link?ticket=private-ticket",
+            "wss://socket.example.invalid/link?ticket=private-ticket",
+            "wss://user:password@wss-primary.slack.com/link?ticket=private-ticket",
+            "wss://wss-primary.slack.com.evil.invalid/link?ticket=private-ticket",
+            "wss://slack.com/link?ticket=private-ticket",
+            "wss://wss-primary.slack.com/link?ticket=private-ticket#fragment",
+        ] {
+            let body = json!({"ok": true, "url": invalid_url})
+                .to_string()
+                .into_bytes();
+            let error = parse_slack_connections_open_response(&body, false).unwrap_err();
+            assert!(
+                !error.to_string().contains("private-ticket"),
+                "error leaked Socket Mode ticket: {error}"
+            );
+        }
+        for body in [
+            b"{".as_slice(),
+            br#"{"ok":false,"error":"invalid_auth"}"#.as_slice(),
+            br#"{"ok":true}"#.as_slice(),
+            br"[]".as_slice(),
+        ] {
+            assert!(parse_slack_connections_open_response(body, false).is_err());
+        }
+        let oversized = vec![b' '; MAX_SLACK_CONNECTIONS_OPEN_RESPONSE_BYTES + 1];
+        assert!(parse_slack_connections_open_response(&oversized, false).is_err());
+    }
+
+    #[test]
+    fn rejects_raw_at_sign_in_socket_url_authority_without_leaking_ticket() {
+        let error =
+            validate_slack_socket_url("wss://@wss-primary.slack.com/link?ticket=private-ticket")
+                .unwrap_err();
+        assert!(!error.to_string().contains("private-ticket"));
+    }
+
+    #[test]
+    fn slack_dns_target_contains_only_the_sanitized_origin() {
+        let url =
+            reqwest::Url::parse("ws://127.0.0.1:8443/link?ticket=private-loopback-ticket#fragment")
+                .unwrap();
+        let target = slack_dns_target(&url).unwrap();
+        assert_eq!(target, "http://127.0.0.1:8443/");
+        for secret in ["private-loopback-ticket", "link", "fragment"] {
+            assert!(!target.contains(secret));
+        }
+    }
+
+    fn loopback_runner(
+        dispatcher: Arc<SlackSocketDispatcher>,
+        connections_open_url: reqwest::Url,
+    ) -> SlackSocketRunner {
+        SlackSocketRunner {
+            app_token: SecretString::from(["xapp", "loopback", "token"].join("-")),
+            dispatcher,
+            connections_open_url,
+            allow_private_connections: true,
+            open_timeout: Duration::from_secs(2),
+            connect_timeout: Duration::from_secs(2),
+            initial_reconnect_delay: Duration::from_millis(1),
+            max_reconnect_delay: Duration::from_millis(4),
+        }
+    }
+
+    async fn read_loopback_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        loop {
+            let mut buffer = [0_u8; 1024];
+            let read = timeout(Duration::from_secs(5), stream.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(read > 0, "HTTP request closed before its headers");
+            request.extend_from_slice(&buffer[..read]);
+            assert!(request.len() <= 16 * 1024, "unbounded test HTTP request");
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                return String::from_utf8(request).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn runner_refreshes_connections_open_after_disconnect_and_stops_on_shutdown() {
+        let connections_listener =
+            timeout(Duration::from_secs(5), TcpListener::bind("127.0.0.1:0"))
+                .await
+                .unwrap()
+                .unwrap();
+        let connections_address = connections_listener.local_addr().unwrap();
+        let websocket_listener = timeout(Duration::from_secs(5), TcpListener::bind("127.0.0.1:0"))
+            .await
+            .unwrap()
+            .unwrap();
+        let websocket_address = websocket_listener.local_addr().unwrap();
+        let connections_open_calls = Arc::new(AtomicUsize::new(0));
+        let socket_url = format!("ws://{websocket_address}/link?ticket=private-loopback-ticket");
+        let connections_server = tokio::spawn({
+            let connections_open_calls = Arc::clone(&connections_open_calls);
+            let socket_url = socket_url.clone();
+            async move {
+                for _ in 0..2 {
+                    let (mut stream, _) =
+                        timeout(Duration::from_secs(5), connections_listener.accept())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    let request = read_loopback_http_request(&mut stream).await;
+                    assert!(request.starts_with("POST /api/apps.connections.open HTTP/1.1\r\n"));
+                    assert!(
+                        request.to_ascii_lowercase().contains(
+                            format!(
+                                "authorization: bearer {}\r\n",
+                                ["xapp", "loopback", "token"].join("-")
+                            )
+                            .as_str(),
+                        )
+                    );
+                    let body = json!({"ok": true, "url": socket_url}).to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len(),
+                    );
+                    timeout(
+                        Duration::from_secs(5),
+                        stream.write_all(response.as_bytes()),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    timeout(Duration::from_secs(5), stream.shutdown())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    connections_open_calls.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        let (second_connection_tx, second_connection_rx) = tokio::sync::oneshot::channel();
+        let websocket_server = tokio::spawn(async move {
+            let (stream, _) = timeout(Duration::from_secs(5), websocket_listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut first = timeout(Duration::from_secs(5), accept_async(stream))
+                .await
+                .unwrap()
+                .unwrap();
+            timeout(
+                Duration::from_secs(5),
+                first.send(Message::text(interactive_raw(
+                    "event-reconnect",
+                    "U1",
+                    "T1",
+                    "C1",
+                    "approve",
+                ))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let acknowledgement = timeout(Duration::from_secs(5), first.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let acknowledgement: Value =
+                serde_json::from_str(acknowledgement.to_text().unwrap()).unwrap();
+            assert_eq!(acknowledgement["envelope_id"], "event-reconnect");
+            assert_eq!(acknowledgement["payload"]["handled"], true);
+            timeout(
+                Duration::from_secs(5),
+                first.send(Message::text(
+                    r#"{"type":"disconnect","envelope_id":"disconnect-reconnect"}"#,
+                )),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            let (stream, _) = timeout(Duration::from_secs(5), websocket_listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut second = timeout(Duration::from_secs(5), accept_async(stream))
+                .await
+                .unwrap()
+                .unwrap();
+            second_connection_tx.send(()).unwrap();
+            loop {
+                let message = timeout(Duration::from_secs(5), second.next())
+                    .await
+                    .unwrap();
+                match message {
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        });
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler = Arc::new(TestHandler::new(
+            Arc::clone(&calls),
+            Some(json!({"handled": true})),
+        ));
+        let dispatcher = Arc::new(SlackSocketDispatcher::new(
+            SlackClickerAllowlist::new(["U1"]),
+            handler_map("approve", handler),
+            DEFAULT_MAX_SLACK_SEEN_ENVELOPES,
+        ));
+        let runner = Arc::new(loopback_runner(
+            dispatcher,
+            reqwest::Url::parse(&format!(
+                "http://{connections_address}/api/apps.connections.open"
+            ))
+            .unwrap(),
+        ));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let runner_task = tokio::spawn({
+            let runner = Arc::clone(&runner);
+            async move { runner.run(shutdown_rx).await }
+        });
+        timeout(Duration::from_secs(5), second_connection_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        shutdown_tx.send(true).unwrap();
+        timeout(Duration::from_secs(5), runner_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        timeout(Duration::from_secs(5), connections_server)
+            .await
+            .unwrap()
+            .unwrap();
+        timeout(Duration::from_secs(5), websocket_server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(connections_open_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn public_socket_types_are_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<SlackSocketEnvelope>();
@@ -2028,6 +2800,8 @@ mod tests {
         assert_send_sync::<SlackInteractiveEvent>();
         assert_send_sync::<SlackClickerAllowlist>();
         assert_send_sync::<SlackSocketDispatcher>();
+        assert_send_sync::<SlackSocketRunner>();
+        assert_send_sync::<SlackApprovalActionHandler>();
         assert_send_sync::<Arc<dyn SlackActionHandler>>();
     }
 }

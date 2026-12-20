@@ -26,6 +26,7 @@ hermes-storage.workspace = true
 hmac.workspace = true
 hex.workspace = true
 reqwest.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

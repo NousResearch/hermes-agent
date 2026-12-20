@@ -469,6 +469,68 @@ impl GatewayApprovalBroker {
         accepted
     }
 
+    /// Deliver `choice` only to an approval registered under a non-empty `call_id` alias.
+    ///
+    /// Unlike [`Self::respond`], this never accepts a direct session key or the
+    /// global `"current"` shorthand. This is intended for connector buttons that
+    /// carry only the `call_id` exposed when the approval was requested.
+    pub fn respond_by_call_id(&self, call_id: &str, choice: ApprovalChoice) -> bool {
+        let safe_call = sanitize_audit_identifier(call_id);
+        if call_id.is_empty() || call_id.eq_ignore_ascii_case("current") || safe_call == "[invalid]"
+        {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = "[unknown]",
+                approval_id = safe_call,
+                decision = ?choice,
+                "Approval decision rejected because the call-ID-only identifier is invalid"
+            );
+            return false;
+        }
+        let (sender, session_key) = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let target = inner.aliases.get(call_id).cloned();
+            let resolved = target.and_then(|target| {
+                inner
+                    .pending
+                    .remove(&target)
+                    .map(|(_, sender)| (target, sender))
+            });
+            if let Some((resolved_key, sender)) = resolved {
+                inner.aliases.retain(|_, key| key != &resolved_key);
+                (Some(sender), Some(resolved_key))
+            } else {
+                inner.aliases.remove(call_id);
+                (None, None)
+            }
+        };
+        let safe_session = session_key
+            .as_deref()
+            .map_or("[unknown]", sanitize_audit_identifier);
+        let accepted = sender.is_some_and(|tx| tx.send(choice).is_ok());
+        if accepted {
+            tracing::info!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_call,
+                decision = ?choice,
+                "Approval decision accepted through a call-ID alias"
+            );
+        } else {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_call,
+                decision = ?choice,
+                "Approval decision rejected because no prompt is pending for the call-ID alias"
+            );
+        }
+        accepted
+    }
+
     /// Fail closed to deny only the approval parked under `session_id`.
     pub fn deny_for_session(&self, session_id: &str) -> bool {
         let sender = {

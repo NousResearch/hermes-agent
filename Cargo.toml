@@ -64,12 +64,13 @@ rustls-pki-types = "1.16"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml_ng = "0.10"
+secrecy = "0.10.3"
 sha2 = "0.10"
 tempfile = "3.27"
 thiserror = "2.0"
 time = { version = "0.3.55", features = ["formatting", "parsing", "serde", "serde-well-known"] }
 tokio = { version = "1.54", features = ["full"] }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }
@@ -118,6 +119,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 clap.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true

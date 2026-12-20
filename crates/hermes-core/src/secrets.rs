@@ -61,6 +61,7 @@ const KNOWN_ENV_SECRET_KEYS: &[&str] = &[
     "TELEGRAM_BOT_TOKEN",
     "DISCORD_BOT_TOKEN",
     "SLACK_BOT_TOKEN",
+    "SLACK_APP_TOKEN",
     "MAD_ROUTER_API_KEY",
     "RS_WORCH_TOKEN",
     "TELEGRAM_ALLOWED_USERS",
@@ -92,6 +93,7 @@ pub const FILE_BACKED_ENV_KEYS: &[&str] = &[
     "LMSTUDIO_API_KEY",
     "MAD_ROUTER_API_KEY",
     "TELEGRAM_BOT_TOKEN",
+    "SLACK_APP_TOKEN",
     "TELEGRAM_ALLOWED_USERS",
     "TELEGRAM_ALLOWED_CHATS",
     "HERMES_GATEWAY_WEBHOOK_SECRET",
@@ -361,6 +363,20 @@ impl SecretScope {
             && !val.is_empty()
         {
             return Some(Zeroizing::new(val));
+        }
+        None
+    }
+
+    /// Retrieve a value while preserving an explicitly configured empty string.
+    ///
+    /// An entry present in this scope always wins, including an empty entry.
+    /// Process-environment fallback is consulted only when the key is absent.
+    pub fn get_respecting_empty(&self, key: &str) -> Option<Zeroizing<String>> {
+        if let Some(value) = self.entries.get(key) {
+            return Some(value.clone());
+        }
+        if self.fallback_process_env {
+            return std::env::var(key).ok().map(Zeroizing::new);
         }
         None
     }
@@ -1209,6 +1225,103 @@ mod tests {
             assert!(error.is_some_and(|error| error.to_string().contains("owner-readable")));
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    #[test]
+    fn explicit_empty_slack_entries_override_conflicting_process_environment() {
+        const CHILD: &str = "HERMES_TEST_SLACK_EMPTY_ENV_CHILD";
+        const ENV_PATH: &str = "HERMES_TEST_SLACK_EMPTY_ENV_PATH";
+
+        if std::env::var_os(CHILD).is_some() {
+            let path = std::path::PathBuf::from(std::env::var_os(ENV_PATH).unwrap());
+            let scope = super::SecretScope::load(&path, true).unwrap();
+            assert_eq!(
+                scope
+                    .get_respecting_empty("SLACK_ALLOWED_USERS")
+                    .unwrap()
+                    .as_str(),
+                "U-from-dotenv"
+            );
+            for key in [
+                "SLACK_APP_TOKEN",
+                "SLACK_ALLOWED_CHANNELS",
+                "SLACK_ALLOWED_TEAMS",
+            ] {
+                assert!(
+                    scope
+                        .get_respecting_empty(key)
+                        .is_some_and(|value| value.is_empty()),
+                    "{key} did not preserve its explicit empty value"
+                );
+            }
+            assert_eq!(
+                scope
+                    .get_respecting_empty("SLACK_TEST_PROCESS_ONLY")
+                    .unwrap()
+                    .as_str(),
+                "process-fallback"
+            );
+            let process_token = std::env::var("SLACK_APP_TOKEN").unwrap();
+            assert_eq!(
+                scope.redact(&format!("token={process_token}")),
+                "token=[REDACTED]"
+            );
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".env");
+        write_test_env(
+            &path,
+            concat!(
+                "SLACK_APP_TOKEN=\n",
+                "SLACK_ALLOWED_USERS=U-from-dotenv\n",
+                "SLACK_ALLOWED_CHANNELS=\n",
+                "SLACK_ALLOWED_TEAMS=\n",
+            ),
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("secrets::tests::explicit_empty_slack_entries_override_conflicting_process_environment")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env(CHILD, "1")
+            .env(ENV_PATH, &path)
+            .env(
+                "SLACK_APP_TOKEN",
+                ["xapp", "process", "secret", "123456"].join("-"),
+            )
+            .env("SLACK_ALLOWED_USERS", "U-from-process")
+            .env("SLACK_ALLOWED_CHANNELS", "C-from-process")
+            .env("SLACK_ALLOWED_TEAMS", "T-from-process")
+            .env("SLACK_TEST_PROCESS_ONLY", "process-fallback")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn slack_app_token_file_is_loaded_and_redacted() {
+        let directory = tempfile::tempdir().unwrap();
+        let token_path = directory.path().join("slack-app-token");
+        let token = ["xapp", "file", "fixture", "123456"].join("-");
+        std::fs::write(&token_path, format!("{token}\r\n")).unwrap();
+        let env_path = directory.path().join(".env");
+        let scope = super::SecretScope::load_with_file_env(&env_path, true, |key| {
+            (key == "SLACK_APP_TOKEN_FILE").then(|| token_path.as_os_str().to_os_string())
+        })
+        .unwrap();
+
+        assert!(KNOWN_ENV_SECRET_KEYS.contains(&"SLACK_APP_TOKEN"));
+        assert!(super::FILE_BACKED_ENV_KEYS.contains(&"SLACK_APP_TOKEN"));
+        assert_eq!(scope.get("SLACK_APP_TOKEN").unwrap().as_str(), token);
+        assert_eq!(scope.redact(&format!("token={token}")), "token=[REDACTED]");
     }
 
     #[test]

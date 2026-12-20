@@ -33,10 +33,12 @@ pub use protocol::*;
 pub use server::*;
 pub use slack_socket::{
     DEFAULT_MAX_SLACK_SEEN_ENVELOPES, MAX_SLACK_ACK_PAYLOAD_BYTES, MAX_SLACK_ACTIONS,
-    MAX_SLACK_ENVELOPE_BYTES, MAX_SLACK_ENVELOPE_ID_BYTES, SlackActionHandler,
-    SlackClickerAllowlist, SlackEnvelopeKind, SlackInteractiveAction, SlackInteractiveEvent,
-    SlackSocketAck, SlackSocketDispatcher, SlackSocketEnvelope, SlackSocketStopReason,
-    build_slack_socket_ack, parse_slack_interactive_event, parse_slack_socket_envelope,
+    MAX_SLACK_CONNECTIONS_OPEN_RESPONSE_BYTES, MAX_SLACK_ENVELOPE_BYTES,
+    MAX_SLACK_ENVELOPE_ID_BYTES, SLACK_APPS_CONNECTIONS_OPEN_URL, SlackActionHandler,
+    SlackApprovalActionHandler, SlackClickerAllowlist, SlackEnvelopeKind, SlackInteractiveAction,
+    SlackInteractiveEvent, SlackSocketAck, SlackSocketDispatcher, SlackSocketEnvelope,
+    SlackSocketRunner, SlackSocketStopReason, build_slack_socket_ack,
+    parse_slack_interactive_event, parse_slack_socket_envelope, validate_slack_socket_url,
 };
 pub use stream::*;
 #[cfg(feature = "media-stt")]

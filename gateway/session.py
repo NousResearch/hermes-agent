@@ -226,20 +226,46 @@ def _should_redact_pii(platform: Platform, enabled: bool) -> bool:
         return False
 
 
-def _slack_tools_loaded() -> bool:
-    """True iff the agent will actually have Slack tools this session.
+def _has_slack_mcp_tools(enabled: set[str]) -> bool:
+    from tools.mcp.manager import get_registered_mcp_server_names
+    from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, sanitize_mcp_name_component
+    from tools.registry import registry
 
-    Either the native `slack` toolset is enabled AND `SLACK_BOT_TOKEN` is set (the tool's
-    `check_fn` gates on it), or an MCP server whose name suggests Slack has ACTUALLY registered
-    tools (configured-but-unconnected does not count; MCP servers are process-wide, so this is
-    intentionally not per-session). False on any error so a bad config never promises tools.
-    """
+    servers = enabled & get_registered_mcp_server_names()
+    if not servers:
+        return False
+
+    # Dedicated servers may name tools simply post_message. For shared servers
+    # match a leading Slack namespace (slack_search, slack___chatPostMessage),
+    # not a mention elsewhere in a tool name such as docs_search_slack.
+    prefixes = {
+        f"mcp-{server}": f"{MCP_TOOL_NAME_PREFIX}{sanitize_mcp_name_component(server)}__slack_".lower()
+        for server in servers
+    }
+    candidates = set()
+    for entry in registry.get_all_entries():
+        prefix = prefixes.get(entry.toolset)
+        if prefix and ("slack" in entry.toolset.lower() or entry.name.lower().startswith(prefix)):
+            candidates.add(entry.name)
+    # Apply the same availability checks as tool discovery.
+    return bool(candidates and registry.get_definitions(candidates, quiet=True))
+
+
+def _slack_tools_loaded() -> bool:
+    """Check native Slack credentials or available MCP tools on this platform."""
     try:
-        from tools.mcp.manager import get_registered_mcp_server_names
-        if any("slack" in name.lower() for name in get_registered_mcp_server_names()):
+        from hermes_cli.config import load_config_readonly
+        from tools.toolsets import _get_platform_tools
+
+        enabled = _get_platform_tools(load_config_readonly(), "slack")
+    except Exception:
+        logger.debug("Cannot resolve Slack toolsets", exc_info=True)
+        return False
+    try:
+        if _has_slack_mcp_tools(enabled):
             return True
     except Exception:
-        pass
+        logger.debug("Slack MCP probe failed; checking native tools", exc_info=True)
 
     # Profile secret scope, not bare env: under multiplex the env may hold another
     # profile's token. Only the unscoped default-profile path (UnscopedSecretError)
@@ -253,17 +279,7 @@ def _slack_tools_loaded() -> bool:
             token = os.environ.get("SLACK_BOT_TOKEN") or ""
     except Exception:
         return False
-    if not token.strip():
-        return False
-    try:
-        # Read-only loader: this runs per turn via _ephemeral_change_key, and _get_platform_tools
-        # only reads the config. load_config()'s defensive deepcopy is ~half this probe's cost.
-        from hermes_cli.config import load_config_readonly
-        from tools.toolsets import _get_platform_tools
-        # include_default_mcp_servers defaults True so a default-enabled Slack MCP counts too.
-        return "slack" in _get_platform_tools(load_config_readonly(), "slack")
-    except Exception:
-        return False
+    return bool(token.strip()) and "slack" in enabled
 
 
 def _discord_tools_loaded() -> bool:

@@ -124,46 +124,52 @@ class TestBuildSessionContextPrompt:
         ss.set_multiplex_active(True)
         token = ss.set_secret_scope(_ExplodingScope())
         try:
-            with patch("tools.mcp.manager.get_registered_mcp_server_names", return_value=[]), \
+            with patch("tools.mcp.manager.get_registered_mcp_server_names", return_value=set()), \
                     patch("hermes_cli.config.load_config", return_value={}), \
-                    patch("tools.toolsets._get_platform_tools", return_value=["slack"]):
+                    patch("tools.toolsets._get_platform_tools", return_value={"slack"}):
                 assert _slack_tools_loaded() is False
         finally:
             ss.reset_secret_scope(token)
             ss.set_multiplex_active(False)
 
-    def test_slack_tools_loaded_detects_real_mcp_registration(self):
-        """Regression (review of #63234): a connected MCP server whose tools
-        are ACTUALLY registered in the live registry must be detected as
-        Slack capability, without mocking _slack_tools_loaded itself -- this
-        exercises the real tools.mcp.client registration signal the earlier
-        (mocked-wholesale) tests didn't reach. Native SLACK_BOT_TOKEN/toolset
-        config is intentionally left unset so only the MCP path can pass."""
-        import os as _os
-        from unittest.mock import patch
+    @pytest.mark.parametrize(("server", "tool", "connected", "allowed", "expected"), [
+        ("company-slack", "post_message", True, True, True),
+        ("company-slack", "post_message", True, False, False),
+        ("office-hub", "slack___chatPostMessage", True, True, True),
+        ("office-hub", "slack_search", True, True, True),
+        ("office-hub", "docs_search_slack", True, True, False),
+        ("office-hub", "slack___chatPostMessage", False, True, False),
+        ("office-hub", "slack___chatPostMessage", True, False, False),
+    ])
+    def test_slack_mcp_hub(self, monkeypatch, server, tool, connected, allowed, expected):
         from gateway.session import _slack_tools_loaded
-        from tools.mcp import handlers as _mcp_registration
+        from tools.mcp import handlers
+        from tools.mcp.schema import mcp_prefixed_tool_name
+        from tools.registry import registry
 
-        # No native slack toolset / token configured.
-        with patch.dict(_os.environ, {}, clear=False):
-            _os.environ.pop("SLACK_BOT_TOKEN", None)
+        monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+        config = {
+            "mcp_servers": {server: {"command": "example"}},
+            "platform_toolsets": {"slack": [server if allowed else "no_mcp"]},
+        }
+        monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: config)
+        name = mcp_prefixed_tool_name(server, tool)
+        registry.register(name, f"mcp-{server}", {"name": name}, lambda args: None,
+                          check_fn=lambda: connected)
+        handlers._track_mcp_tool_server(name, server)
+        try:
+            assert _slack_tools_loaded() is expected
+        finally:
+            handlers._forget_mcp_tool_server(name)
+            registry.deregister(name)
 
-            # Simulate a connected MCP server ("company-slack") that has
-            # registered a real tool, via the actual tracking function used
-            # by the live registration path (tools/mcp/client.py:_track_mcp_tool_server),
-            # not a mock of the capability check.
-            _mcp_registration._track_mcp_tool_server("mcp-company-slack_post_message", "company-slack")
-            try:
-                assert _slack_tools_loaded() is True, (
-                    "A connected MCP server with 'slack' in its name and "
-                    "registered tools must be detected as Slack capability"
-                )
-            finally:
-                _mcp_registration._forget_mcp_tool_server("mcp-company-slack_post_message")
+    def test_native_slack_without_mcp(self, monkeypatch):
+        from gateway.session import _slack_tools_loaded
 
-
-
-
+        config = {"platform_toolsets": {"slack": ["slack", "no_mcp"]}}
+        monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: config)
+        monkeypatch.setattr("agent.secret_scope.get_secret", lambda key: "test-token")
+        assert _slack_tools_loaded()
 
     def test_local_delivery_path_uses_display_hermes_home(self):
         config = GatewayConfig()

@@ -14,7 +14,7 @@ def test_not_connected_ignores_stale_park_reason_when_session_is_live(monkeypatc
         old_servers = dict(manager._store.servers)
         old_errors = dict(manager._store.connect_errors)
         manager._store.servers[key] = live_server
-        manager._store.connect_errors.pop(key, None)
+        manager._store.connect_errors[key] = "previous connect error"
     try:
         assert manager._not_connected({"oauth-srv"}, scope) == set()
     finally:

@@ -282,6 +282,16 @@ class TestReplaceAll:
 class TestUnicodeNormalized:
     """Tests for the unicode_normalized strategy (Bug 5)."""
 
+    @pytest.mark.parametrize("tail", ["", " " * 240], ids=["short", "padded"])
+    def test_tied_quote_match_keeps_the_quote_at_its_position(self, tail):
+        # Both quotes normalize to an apostrophe. Only the first one is edited.
+        result, count, _, error = fuzzy_find_and_replace(
+            "‘’" + tail, "''" + tail, "x'" + tail
+        )
+        assert error is None
+        assert count == 1
+        assert result == "x’" + tail
+
     @pytest.mark.parametrize("original, old, new, before, after", [
         ("old", "old", "new", "", ""),
         ("old", "old", "new", " END", " FIN"),

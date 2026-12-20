@@ -763,12 +763,12 @@ def _unicode_edit_plan(old_string: str, new_string: str) -> tuple[str, list]:
     a replace_all computes it once for every match."""
     norm_old = _unicode_normalize(old_string)
     opcodes = SequenceMatcher(None, norm_old, new_string).get_opcodes()
-    # From 200 characters on, autojunk can hide unchanged runs of repeated
-    # text. As for line endings, prefer positions if they keep more text.
-    if len(norm_old) == len(new_string) >= 200:
+    # Even short repeats can pair a surviving quote with the one being
+    # replaced. As for line endings, prefer positions on a tie.
+    if len(norm_old) == len(new_string):
         matched = sum(i2 - i1 for tag, i1, i2, _, _ in opcodes if tag == "equal")
         in_place = sum(a == b for a, b in zip(norm_old, new_string))
-        if in_place > matched:
+        if in_place >= matched:
             opcodes = [("aligned", 0, len(norm_old), 0, len(new_string))]
     return norm_old, opcodes
 

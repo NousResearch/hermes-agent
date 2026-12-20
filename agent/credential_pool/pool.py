@@ -875,7 +875,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         not claude_code and synced.access_token != entry.access_token)
                 if adopt:
                     return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                if not allow_post:
+                    return None
+                # Claude Code can renew just the bearer before the locked sync. The
+                # synced row then holds the replacement, not the key that failed.
+                previous_key = (failed_key or entry.access_token) if claude_code else None
+                return self._refresh_entry_impl(synced, force=force, failed_key=previous_key)
 
     def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
         """``synced`` holds a bearer other than the failed one that is not DEAD/EXHAUSTED, due, or a spent rotation."""
@@ -983,7 +988,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # re-POST recovery path — there is nothing left to retry with.
             raise _RefreshDone(self._fail_closed_unpersisted_rotation(entry, wexc, store=store))
 
-    def _refresh_anthropic(self, entry: PooledCredential) -> PooledCredential:
+    def _refresh_anthropic(self, entry: PooledCredential, *, failed_key: Optional[str] = None) -> PooledCredential:
         """POST the Anthropic refresh, commit to the singleton, return the rotated (unpersisted) entry."""
         from agent.anthropic_credentials import (
             ClaudeCodeKeychainTooLarge, entry_rotation_is_spent, refresh_anthropic_oauth_pure,
@@ -1009,7 +1014,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # No POST took place. Never retry a fresh grant or bench a local size refusal.
             if entry.source != "claude_code":
                 raise _RefreshDone(None) from None
-            if renewed := renewed_claude_code_login(blocked, entry.access_token):
+            if renewed := renewed_claude_code_login(blocked, failed_key or entry.access_token):
                 # The owner already committed the renewal. Never pair a bearer-only
                 # replacement with the old grant or write it back to either store.
                 synced = self._adopt(entry, persist=False, access_token=renewed["accessToken"],
@@ -1043,7 +1048,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # is rebound to the synced row so the failure path below recovers against the pair we POSTed.
         try:
             if self.provider == "anthropic":
-                updated = self._refresh_anthropic(entry)
+                updated = self._refresh_anthropic(entry, failed_key=failed_key)
             elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
                 entry = self._sync_entry_from_auth_store(entry)
                 updated = self._post_tokens_refresh(entry)

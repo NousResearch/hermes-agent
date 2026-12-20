@@ -236,6 +236,40 @@ def test_rotation_during_oversize_preflight(monkeypatch, claude_dir, token_endpo
 
 
 @pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("source", ["keychain", "file"])
+@pytest.mark.parametrize("with_hint", [True, False])
+def test_oversize_preflight_after_locked_bearer_sync(monkeypatch, claude_dir, token_endpoint, source, with_hint):
+    """The owner renewed just before sync, not during preflight. Never retry the rejected bearer."""
+    from agent.credential_pool import load_pool
+
+    home = claude_dir.parent / "hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("model:\n  provider: anthropic\n  default: claude-sonnet-4-6\n")
+    now = int(time.time() * 1000)
+    old = {"accessToken": "A0", "refreshToken": "R0", "accountUuid": "acct-A",
+           "expiresAt": 1 if source == "keychain" else now + 1800000}
+    item = ("example", {"claudeAiOauth": old, "mcpOAuth": {"padding": "x" * 4096}})
+    mirror = _keychain(monkeypatch, item)
+    pool = load_pool("anthropic")
+    row_id = pool.entry_id_for_api_key("A0")
+    assert row_id
+
+    fresh = {**old, "accessToken": "A1", "expiresAt": now + 3600000}
+    if source == "keychain":
+        item[1]["claudeAiOauth"] = fresh
+    else:
+        # A0 still looks valid in Keychain even though the provider rejected it.
+        _write_creds(claude_dir, fresh)
+
+    selected = pool.try_refresh_matching(credential_id=row_id, api_key_hint="A0" if with_hint else None)
+    assert token_endpoint["posts"] == 0
+    mirror.assert_not_called()
+    assert selected is not None
+    assert (selected.id, selected.access_token, selected.refresh_token) == (row_id, "A1", "R0")
+
+
+@pytest.mark.allow_macos_keychain
 def test_oversize_preflight_does_not_follow_a_login_switch_under_lock(monkeypatch, claude_dir, token_endpoint):
     """The selected grant, not just the two later Keychain reads, must match."""
     selected = {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1}

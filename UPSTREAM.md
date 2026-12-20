@@ -2,9 +2,21 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `1a58f0916756f0d91688f363e3fba24e8f45ae8e`
+Pinned commit: `816fd70dded955eb797c3c5f7e07e1df6f7a37c2`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `816fd70dded`
+
+The interval `1a58f0916756f0d91688f363e3fba24e8f45ae8e..816fd70dded955eb797c3c5f7e07e1df6f7a37c2` contains **6 commits** (**6 non-merge commits** and **0 merge commits**). Net tree delta: **4 files**, **`+251/-3`** (**net `+248`**). Changed paths are confined to the Electron Desktop prepared-submission hook and its unit tests plus one contributor metadata file. No upstream `.rs`, `crates/`, `src/`, root `Cargo.toml`, `Cargo.lock`, `*.tui.yaml`, `skills/`, `optional-skills/`, Python runtime, CLI, tools, gateway, config, or locale path changed.
+
+| Upstream group | Commits | Disposition | Rust accounting |
+|---|---:|---|---|
+| Desktop prepared-submission Web Lock name bounding and existing-tab ownership retention (`b75e8bc26de`, `8fa90c75594` — `apps/desktop/src/app/session/hooks/use-prompt-actions/prepared-submissions.ts`) | 2 | N/A | The workspace ships an independent `web/` dashboard with no Electron Desktop prepared-submission registry and no `navigator.locks` usage; nothing binds a lock name or reuses an existing tab's lock. |
+| Desktop prepared-submission Vitest coverage of long-prompt send, refused-lock errors, browser-storage lock runs, and both sides of the WebKit name limit (`05189ff1e53`, `7fdedca69a3`, `816fd70dded` — `apps/desktop/src/app/session/hooks/use-prompt-actions/*.test.ts`, `*.test.tsx`) | 3 | N/A | No Rust counterpart for the Electron Desktop submit hook or its browser-storage test harness exists to extend. |
+| Contributor email mapping (`08b0a038657` — one file under `contributors/emails/`) | 1 | N/A | The workspace has no `contributors/` tree; commit attribution is fixed by the local Git identity. |
+
+The lock change retries only WebKit's oversized-name refusal, keying the retry by a SHA-256 digest of the original key so older tabs keep the same lock; a busy lock still returns an unavailable grant rather than an error. The three test commits add and extend coverage for that retry and for the submit hook's long-prompt send and refused-lock error paths. No Rust source or regression coverage changed for this interval.
 
 ## Synchronization through `1a58f091675`
 

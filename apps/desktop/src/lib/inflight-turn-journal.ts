@@ -1404,38 +1404,54 @@ function matchesSealedSegment(segment: ChatMessage, saved: ChatMessage[], row: C
   )
 }
 
+// Hydration can split one interval into stored tool rounds and a final
+// projection. Keep each stored call in server order, even if its preceding
+// prose is still projected. Only the uncovered parts go on the last row.
+function overlaySealedInterval(stored: ChatMessage[], segment: ChatMessage, saved: ChatMessage[]) {
+  if (!stored.every(message => message.durableComplete === false)) { return null }
+  const calls = saved.flatMap(message => message.parts.filter(part => part.type === 'tool-call'))
+  const placed = new Set<ChatMessagePart>()
+  const prefix = stored.map(message => {
+    const parts = calls.filter(call => message.parts.some(other => sameToolCall(call, other)))
+    for (const call of parts) { placed.add(call) }
+    return mergeProgress(message, { ...message, parts })
+  })
+  const remainder = withoutCoveredAssistantPrefix(stored, saved)
+  const row = { ...saved[0], parts: remainder.flatMap(message => message.parts).filter(part => !placed.has(part)) }
+  if (!matchesSealedSegment(segment, saved, row)) { return null }
+
+  // Owner prose after a correction offset is answer text even when the
+  // journal only recorded tools. Prefer durable part order and provenance.
+  const overlay = overlayProjectionRow(segment, row, !chatMessageText(row).trim())
+  const merged = mergeProgress(overlay, segment)
+  const last = segment.durableComplete === false && chatMessageText(segment) === chatMessageText(merged)
+    ? mergeProgress({ ...merged, parts: segment.parts }, merged)
+    : merged
+  return [...prefix, last]
+}
+
 // A correction can seal the journal's last reply while the renderer is away.
 // Pair intervals from the opener, never by prose alone across a user boundary.
 function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMessage[]) {
   let messages = base
   let saved = 1
   for (let i = start + 1; i < base.length && saved < tail.length; i++) {
-    const segment = base[i]
-    if (segment.role === 'user') {
-      if (tail[saved].role !== 'user' || findPromptIndex([segment], tail[saved]) !== 0) { break }
+    if (base[i].role === 'user') {
+      if (tail[saved].role !== 'user' || findPromptIndex([base[i]], tail[saved]) !== 0) { break }
       saved++
       continue
     }
-    if (base[i + 1]?.role !== 'user') {
-      break
-    }
+    const first = i
+    while (base[i + 1]?.role === 'assistant') { i++ }
+    if (base[i + 1]?.role !== 'user') { break }
 
     const from = saved
     while (saved < tail.length && tail[saved].role === 'assistant') { saved++ }
     if (from === saved) { break }
-    const interval = tail.slice(from, saved)
-    const row = { ...tail[from], parts: interval.flatMap(message => message.parts) }
-    if (!matchesSealedSegment(segment, interval, row)) { break }
+    const interval = overlaySealedInterval(base.slice(first, i), base[i], tail.slice(from, saved))
+    if (!interval) { break }
     if (messages === base) { messages = [...base] }
-    // A sealed interval is already split at its correction. Its owner text is
-    // answer prose even if the last journal write held only tool progress.
-    const overlay = overlayProjectionRow(segment, row, !chatMessageText(row).trim())
-    const merged = mergeProgress(overlay, segment)
-    // Hydration knows the original part order and text provenance. Keep it
-    // when the durable row already has the full prose, adding missing calls.
-    messages[i] = segment.durableComplete === false && chatMessageText(segment) === chatMessageText(merged)
-      ? mergeProgress({ ...merged, parts: segment.parts }, merged)
-      : merged
+    interval.forEach((row, index) => { messages[first + index] = row })
 
     // The owner has advanced beyond this snapshot. Only its open reply, not
     // the matched interim row, may receive the next delta or completion.

@@ -1,5 +1,6 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rescopeConnectionScopedStores } from '@/lib/connection-scoped'
@@ -264,8 +265,12 @@ describe('list post-settle restore vs composer-only resize', () => {
     await settleScroll()
     expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
 
-    // The view sits off the bottom without any cancel gesture having fired.
-    vp.scrollTop = 1000
+    // The reader scrolled off the bottom (#171390: only reader input holds the view).
+    act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
+      vp.scrollTop = 1000
+      vp.dispatchEvent(new Event('scroll'))
+    })
 
     viewportScrollHeight = SCROLL_H + 80
     viewportClientHeight = CLIENT_H - 80
@@ -274,9 +279,20 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     expect(vp.scrollTop).toBe(1000)
 
-    // CONTROL: real transcript growth re-pins the bottom target.
+    // A reply arriving during the draft must not undo the hold.
+    viewportScrollHeight += 100
+    fireContentResizes()
+    expect(vp.scrollTop).toBe(1000)
+
+    // CONTROL: real transcript growth follows again after catching up.
+    act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 })) // the reader's own scroll (#171390)
+      vp.scrollTop = viewportScrollHeight - viewportClientHeight
+      vp.dispatchEvent(new Event('scroll'))
+    })
     viewportScrollHeight = SCROLL_H + 80 + 600
     fireContentResizes()
+    await settleScroll(3, 20) // a following view re-pins on the next frame (#171390)
 
     expect(vp.scrollTop).toBe(viewportScrollHeight - viewportClientHeight)
   })
@@ -351,6 +367,7 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     // CONTROL: a genuine manual scroll-up still escapes the lock.
     act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
       vp.scrollTop = 1000
       vp.dispatchEvent(new Event('scroll'))
     })
@@ -409,6 +426,7 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     const scrolledUpTop = viewportScrollHeight - viewportClientHeight - 16
     act(() => {
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -40 })) // the reader's own scroll (#171390)
       vp.scrollTop = scrolledUpTop
       vp.dispatchEvent(new Event('scroll'))
     })
@@ -465,6 +483,8 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     // CONTROL: a real user scroll to a different scrollTop still cancels synchronous pinning.
     act(() => {
+      // A real scroll arrives with its gesture (#171390: a bare drop mid-run is layout).
+      vp.dispatchEvent(new Event('pointerdown'))
       vp.scrollTop = 1000
       vp.dispatchEvent(new Event('scroll'))
     })
@@ -472,5 +492,312 @@ describe('list post-settle restore vs composer-only resize', () => {
     fireResizeOf(content, viewportScrollHeight)
 
     expect(vp.scrollTop).toBe(1000)
+  })
+
+  it('reads the viewport box once per post-settle restore resize, even when it re-pins', async () => {
+    const { container } = render(
+      <ScrollHarness messages={sessionMessages('restore-read-count')} sessionKey="restore-read-count" />
+    )
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+
+    await settleScroll(3, 5)
+
+    // The restore observer is the last one created for the transcript alone; the stick library
+    // registers its own content observer before this component's layout effect runs.
+    const restoreObserver = [...observers]
+      .filter(observer => observer.targets.has(content) && !observer.targets.has(vp))
+      .at(-1)
+    expect(restoreObserver).toBeTruthy()
+
+    let clientHeightReads = 0
+    let scrollHeightReads = 0
+
+    Object.defineProperty(vp, 'clientHeight', {
+      configurable: true,
+      get: () => {
+        clientHeightReads += 1
+
+        return viewportClientHeight
+      }
+    })
+    Object.defineProperty(vp, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        scrollHeightReads += 1
+
+        return viewportScrollHeight
+      }
+    })
+
+    viewportScrollHeight = SCROLL_H + 600
+
+    act(() => restoreObserver!.fire(content, viewportScrollHeight))
+
+    expect(vp.scrollTop).toBe(SCROLL_H + 600 - viewportClientHeight)
+    // One read for the new metrics; applyTarget takes them instead of re-reading, and the live
+    // state is classified from the same numbers rather than a third layout.
+    expect(clientHeightReads).toBe(1)
+    expect(scrollHeightReads).toBe(1)
+  })
+})
+
+describe('only reader input changes follow (#171390)', () => {
+  // One property over generated interleavings instead of one case per shape: layout (composer
+  // growth/shrink, new rows, viewport resizes, anchoring drift, a scroll event delivered after its
+  // resize) and stray input (a click on text, Enter outside the timeline) never stop the follow;
+  // only reader input that moved the view up does (a no-op wheel down or a stationary scrollbar
+  // click then a clamp is not), and a scrollbar drag back to the end, however slow, follows again.
+  type Op =
+    | 'grow'
+    | 'shrink'
+    | 'row'
+    | 'resize'
+    | 'late-scroll'
+    | 'drift'
+    | 'stray'
+    | 'wheel-down-clamp'
+    | 'thumb-click-clamp'
+    | 'slow-drag'
+    | 'tick-jump'
+    | 'reader'
+  const OPS: Op[] = [
+    'grow',
+    'shrink',
+    'row',
+    'resize',
+    'late-scroll',
+    'drift',
+    'stray',
+    'wheel-down-clamp',
+    'thumb-click-clamp',
+    'slow-drag',
+    'tick-jump',
+    'reader'
+  ]
+
+  function rng(seed: number) {
+    let state = seed >>> 0
+
+    return () => {
+      state = (state * 1664525 + 1013904223) >>> 0
+
+      return state / 2 ** 32
+    }
+  }
+
+  it('follow is lost iff a reader gesture moved the view up; otherwise the end stays in view', async () => {
+    const failures: string[] = []
+    // A paused drag outlives any intent window: advance the clock without waiting.
+    let skew = 0
+    const realNow = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skew)
+
+    for (let seed = 1; seed <= 24; seed += 1) {
+      const next = rng(seed * 7919)
+      next()
+      next()
+      const plan = Array.from({ length: 8 }, () => OPS[Math.floor(next() * (OPS.length - (seed % 3 ? 1 : 0)))])
+      viewportScrollHeight = SCROLL_H
+      viewportClientHeight = CLIENT_H
+      clearanceHeight = 120
+      const key = `prop-${seed}`
+      const { container, unmount } = render(
+        <ScrollHarness isRunning messages={sessionMessages(key)} sessionKey={key} />
+      )
+      const vp = viewportEl(container)
+      const content = contentEl(container)
+      await settleScroll(3, 5)
+      let readerMoved = false
+      const clamp = () => {
+        vp.scrollTop = Math.min(vp.scrollTop, viewportScrollHeight - viewportClientHeight)
+      }
+      const scroll = () => act(() => void vp.dispatchEvent(new Event('scroll')))
+
+      const step: Record<Op, () => Promise<void> | void> = {
+        grow: () => {
+          clearanceHeight += 24
+          viewportScrollHeight += 24
+          fireResizeOf(content, viewportScrollHeight)
+        },
+        shrink: () => {
+          if (clearanceHeight <= 120) {
+            return
+          }
+
+          clearanceHeight -= 24
+          viewportScrollHeight -= 24
+          clamp()
+          fireResizeOf(content, viewportScrollHeight)
+          scroll()
+        },
+        row: () => {
+          viewportScrollHeight += 50
+          fireResizeOf(content, viewportScrollHeight)
+        },
+        resize: () => {
+          viewportClientHeight = viewportClientHeight === CLIENT_H ? CLIENT_H - 32 : CLIENT_H
+          clamp()
+          fireResizeOf(vp, viewportClientHeight)
+        },
+        'late-scroll': async () => {
+          viewportScrollHeight += 50
+          fireResizeOf(content, viewportScrollHeight)
+          await settleScroll(1, 2)
+          scroll()
+        },
+        drift: () => {
+          act(() => {
+            vp.scrollTop = Math.max(0, vp.scrollTop - 40)
+            vp.dispatchEvent(new Event('scroll'))
+          })
+        },
+        stray: () => {
+          const button = vp.ownerDocument.createElement('button')
+          container.appendChild(button)
+          act(() => {
+            content.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+            button.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+          })
+          button.remove()
+        },
+        'wheel-down-clamp': () => {
+          // clamp.py: a no-op wheel down at the end, then the viewport grows and shrinks back in one
+          // frame and the browser clamps scrollTop up. A downward gesture never authorizes that.
+          act(() => {
+            vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 120 }))
+          })
+          viewportClientHeight += 115
+          clamp()
+          fireResizeOf(vp, viewportClientHeight)
+          viewportClientHeight -= 115
+          fireResizeOf(vp, viewportClientHeight)
+          scroll()
+        },
+        'thumb-click-clamp': () => {
+          // thumb.py: a stationary press and release on the scrollbar at the end, then a same-frame
+          // viewport grow/shrink clamp. The press ended without moving anything, so nothing stays armed.
+          act(() => {
+            vp.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+            vp.dispatchEvent(new Event('pointerup', { bubbles: true }))
+          })
+          viewportClientHeight += 115
+          clamp()
+          fireResizeOf(vp, viewportClientHeight)
+          viewportClientHeight -= 115
+          fireResizeOf(vp, viewportClientHeight)
+          scroll()
+        },
+        'slow-drag': () => {
+          // longdrag.py: drag the scrollbar up, pause longer than any intent window, drag back to the
+          // exact end and release. The press is active throughout, and the release at the end follows.
+          act(() => void vp.dispatchEvent(new Event('pointerdown', { bubbles: true })))
+          act(() => {
+            vp.scrollTop = Math.max(0, vp.scrollTop - 172)
+            vp.dispatchEvent(new Event('scroll'))
+          })
+          skew += 1400
+          act(() => {
+            vp.scrollTop = viewportScrollHeight - viewportClientHeight
+            vp.dispatchEvent(new Event('scroll'))
+          })
+          act(() => void vp.dispatchEvent(new Event('pointerup', { bubbles: true })))
+          readerMoved = false
+        },
+        'tick-jump': async () => {
+          // rail.py / rail2.py: click an earlier timeline tick. The press ends before the reveal
+          // starts; the reveal then animates up over several frames (timeline.tsx marks the viewport
+          // data-timeline-jumping through one frame after its last write) while the reply streams.
+          const tick = vp.ownerDocument.createElement('div')
+          tick.setAttribute('data-slot', 'thread-timeline-ticks')
+          container.appendChild(tick)
+          act(() => {
+            tick.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+            tick.dispatchEvent(new Event('pointerup', { bubbles: true }))
+          })
+          tick.remove()
+          vp.setAttribute('data-timeline-jumping', 'true')
+          const start = vp.scrollTop
+
+          for (const progress of [0.4, 0.8, 1]) {
+            viewportScrollHeight += 25
+            fireResizeOf(content, viewportScrollHeight)
+            act(() => {
+              vp.scrollTop = Math.round(start * (1 - progress))
+              vp.dispatchEvent(new Event('scroll'))
+            })
+            await settleScroll(1, 2)
+          }
+
+          vp.removeAttribute('data-timeline-jumping')
+          readerMoved = readerMoved || start > 1
+        },
+        reader: () => {
+          act(() => {
+            vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
+            vp.scrollTop = Math.max(0, vp.scrollTop - 300)
+            vp.dispatchEvent(new Event('scroll'))
+          })
+          readerMoved = true
+        }
+      }
+
+      for (const op of plan) {
+        await step[op]()
+        await settleScroll(1, 2)
+      }
+
+      await settleScroll(3, 20)
+      const gap = viewportScrollHeight - viewportClientHeight - vp.scrollTop
+      const following = vp.getAttribute('data-following') === 'true'
+
+      if (following === readerMoved || (!readerMoved && gap > 1)) {
+        failures.push(`seed ${seed} [${plan.join(' ')}]: following=${following} gap=${gap}`)
+      }
+
+      unmount()
+    }
+
+    clock.mockRestore()
+    expect(failures).toEqual([])
+  })
+
+  it('never re-pins an open inline editor, in StrictMode (the real UserEditComposer)', async () => {
+    function EditHarness() {
+      const runtime = useExternalStoreRuntime<ThreadMessage>({
+        isRunning: true,
+        messages: sessionMessages('edit'),
+        onEdit: async () => {},
+        onNew: async () => {}
+      })
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <Thread clampToComposer sessionKey="edit" />
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container } = render(
+      <StrictMode>
+        <EditHarness />
+      </StrictMode>
+    )
+
+    const vp = viewportEl(container)
+    await settleScroll(3, 5)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!)
+    await screen.findByRole('textbox', { name: 'Edit message' })
+    await settleScroll(3, 5)
+    const top = vp.scrollTop
+
+    // The window shrinks while the editor is open (inline.py): layout, but the editor stays put.
+    viewportClientHeight = CLIENT_H - 84
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => void vp.dispatchEvent(new Event('scroll')))
+    await settleScroll(3, 20)
+
+    expect(container.querySelector('[data-slot="aui_edit-composer-root"]')).toBeTruthy()
+    expect(vp.scrollTop).toBe(top)
   })
 })

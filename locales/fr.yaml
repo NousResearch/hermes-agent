@@ -348,6 +348,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp annulé. Outils MCP inchangés."
     always_followup: "ℹ️ Les prochains appels `/reload mcp` s'exécuteront sans confirmation. Réactivez via `approvals.mcp_reload_confirm: true` dans `config.yaml`."
+    always_save_failed: "⚠️ Impossible d’enregistrer cette préférence : `/reload mcp` redemandera la prochaine fois. Pour le désactiver définitivement, définissez `approvals.mcp_reload_confirm: false` dans config.yaml."
     confirm_prompt: "⚠️ **Confirmer /reload mcp**\n\nRecharger les serveurs MCP reconstruit l'ensemble d'outils de cette session et **invalide le cache de prompt du fournisseur** — le prochain message renverra l'intégralité des jetons d'entrée. Sur les modèles à long contexte ou à raisonnement élevé, cela peut être coûteux.\n\nChoisissez :\n• **Approuver une fois** — recharger maintenant\n• **Toujours approuver** — recharger maintenant et masquer cette confirmation définitivement\n• **Annuler** — laisser les outils MCP inchangés\n\n_Alternative texte : répondez `/approve`, `/always` ou `/cancel`._"
     header: "🔄 **Serveurs MCP rechargés**\n"
     reconnected: "♻️ Reconnectés : {names}"
@@ -356,6 +357,7 @@ gateway:
     none_connected: "Aucun serveur MCP connecté."
     tools_available: "\n🔧 {tools} outil(s) disponible(s) sur {servers} serveur(s)"
     failed: "❌ Échec du rechargement MCP : {error}"
+    not_connected: "⚠️ Non connectés : {names}"
   reload_skills:
     header: "🔄 **Skills rechargées**\n"
     no_new: "Aucune nouvelle skill détectée."
@@ -517,6 +519,8 @@ gateway:
     state_yes: "Oui ⚡"
     state_no: "Non"
     queued: "**Suivis en file :** {count}"
+    network_wait: "**Attente réseau enregistrée :** {since} ; échéance initiale : {deadline}."
+    network_wait_interrupted: "**Tour non résolu :** attente réseau enregistrée à {since}."
     platforms: "**Plateformes connectées :** {platforms}"
   discard:
     nothing: "Rien à ignorer : ce chat n'a aucun tour perdu lors d'un redémarrage."
@@ -1741,6 +1745,8 @@ slash:
     model-runtime: "Activer/désactiver le runtime codex app-server pour les modèles OpenAI/Codex"
     status-egress: "Afficher l'état du proxy de sortie Docker"
     help-pages: "Parcourir toutes les commandes et skills (paginé)"
+    reload-mcp: "Recharger les serveurs MCP depuis la configuration"
+    reload-skills: "Réanalyser {home}/skills/ pour détecter les skills ajoutées ou supprimées"
   rewind:
     description: "Rembobiner jusqu'à un prompt précédent pour le modifier et le renvoyer, ou bifurquer à partir de là (Esc Esc)"
   approve:
@@ -2657,7 +2663,6 @@ cli:
     unrecognized_choice: "🟡 Choix non reconnu '{raw}'. /{command} annulé."
     cancelled: "🟡 /{command} annulé. {unchanged}"
     re_enable_hint: "   Réactivez via `approvals.{setting}: true` dans config.yaml."
-    persist_opt_out_failed: "⚠️  Impossible d'enregistrer la désactivation — {once_verb} une seule fois."
     persist_failed_proceeding: "⚠️  Impossible d'enregistrer la désactivation — on continue une seule fois."
     choice_prompt: "Choix [1/2/3] : "
     destructive_title: "⚠️  /{command} — détruit l'état de la conversation"
@@ -3616,8 +3621,6 @@ cli:
     choice_cancel: "Annuler"
     choice_cancel_hint: "laisser les outils MCP inchangés"
     unchanged: "Outils MCP inchangés."
-    always_msg: "🔒 Les prochains appels /reload mcp s'exécuteront sans confirmation."
-    once_verb: "rechargement"
     reloading: "🔄 Rechargement des serveurs MCP..."
     reconnected: "♻️  Reconnectés : {names}"
     added: "➕ Ajoutés : {names}"
@@ -3891,6 +3894,9 @@ explainer:
     compression_closed: "le tour a été arrêté car cette session a été renouvelée par la compression du contexte et sa continuation en cours n'a pas pu être reprise. Le stockage lui-même est sain — actualisez le client (ou démarrez un nouveau tour) pour qu'il récupère le nouvel identifiant de session, puis renvoyez votre message."
     turn_lease: "le tour a été arrêté car un autre processus Hermes a pris le contrôle de cette session. Votre réponse n'a pas été enregistrée — attendez que l'autre processus termine, puis renvoyez votre message."
     session_row_missing: "cette session a été supprimée du stockage alors que la discussion était encore ouverte, et Hermes n'a pas pu la recréer ; ce message n'a donc pas été enregistré. Renvoyez votre message ; si l'échec persiste, lancez `hermes {profile_arg}doctor`."
+    tool_round_busy: "le stockage de la session était occupé. Certains outils ont peut-être déjà été exécutés. Vérifiez ce qui s’est passé avant de répéter une action."
+    tool_round: "Hermes n’a pas pu enregistrer cette série d’appels d’outils. Certains outils ont peut-être déjà été exécutés. Vérifiez ce qui s’est passé avant de répéter une action."
+    tool_round_check: "Certains outils ont peut-être déjà été exécutés. Vérifiez ce qui s’est passé avant de répéter une action."
     locked: "le tour a été arrêté car le stockage de session était occupé (un autre processus Hermes écrivait dans la base d'état). Votre message devrait déjà être enregistré — renvoyez-le dans un instant."
     replaced: "le fichier de base de données des sessions a été remplacé pendant que Hermes tournait, ce message n'a donc pas été enregistré (une copie est conservée dans {home}/sessions/). Arrêtez Hermes (`hermes {profile_arg}gateway stop`), lancez `hermes {profile_arg}doctor` — et non `hermes {profile_arg}doctor --fix`, qui réparerait le mauvais fichier sur place — puis redémarrez-le et renvoyez votre message. Les étapes de récupération avancées figurent dans le journal."
     deleted_wal: "un autre processus Hermes détient encore une ancienne copie du journal d'écriture anticipée (WAL) de la base de données des sessions ; Hermes a donc cessé d'écrire pour préserver le fichier et ce message n'a pas été enregistré (une copie est conservée dans {home}/sessions/). Rien n'est perdu. Quittez tous les processus Hermes de ce profil (application Desktop, `hermes {profile_arg}gateway stop`, tableau de bord, cron), lancez `hermes {profile_arg}doctor` — il indique tout processus qui détient encore le journal — puis redémarrez Hermes et renvoyez votre message. Ne lancez pas `doctor --fix` et ne supprimez aucun fichier state.db tant qu'ils tournent. Guide : {recovery_docs}"

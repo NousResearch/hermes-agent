@@ -75,8 +75,10 @@ _CJK_RANGES = (
     ("\u3400", "\u4dbf"),
     ("\u4e00", "\u9fff"),
     ("\uac00", "\ud7af"),
+    # Twelve unified ideographs in the compatibility block survive NFC unchanged.
+    ("\ufa0e", "\ufa29"),
     ("\uff01", "\uff9f"),
-    ("\U00020000", "\U0003134f"),
+    ("\U00020000", "\U00033479"),  # Through Extension J (Unicode 17.0).
 )
 # Sentence punctuation after NFKC (fullwidth ！？，． fold to ASCII): the ideographic full stop, and ASCII
 # ! ? , or a full stop that ends a sentence (followed by space or the end, so "Node.js" is not one).
@@ -745,9 +747,6 @@ def _persist_session_title(session_db, session_id, title, *, source, dedupe=True
                 return candidate
             logger.debug("Skipping %s title: a higher-authority title already holds session %s", source, session_id)
             return None
-        legacy_fn = getattr(session_db, "set_auto_title_if_empty", None)  # older store without provenance
-        if legacy_fn is not None:
-            return candidate if legacy_fn(session_id, candidate) else None
         if session_db.set_session_title(session_id, candidate) is False:
             raise RuntimeError(f"session {session_id} not found when storing title")
         return candidate

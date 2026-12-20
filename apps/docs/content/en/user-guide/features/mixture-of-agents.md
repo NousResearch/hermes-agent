@@ -175,7 +175,7 @@ moa:
   aggregator still receives the raw advisor text, so answer quality is
   unaffected.
 - `full` — additionally redacts the advisor text injected into the
-  aggregator prompt (and the one-shot `/moa` synthesis input).
+  aggregator prompt.
 
 Credential shapes (API-key prefixes, JWTs, private keys, DB connection
 strings) are masked by Hermes' central secret redactor; the MoA filter adds

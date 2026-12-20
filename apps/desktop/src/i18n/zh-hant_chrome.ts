@@ -199,6 +199,18 @@ export const zhHantChrome = {
         '從 git 中移除（刪除工作樹目錄，但保留分支），或僅從側邊欄隱藏該軌道並將工作樹保留在磁碟上。',
       removeWorktreeDirty: '此工作樹有未提交的變更。強制移除（捨棄這些變更），或僅隱藏軌道並保留在磁碟上。',
       forceRemove: '強制移除',
+      shareAgents: '與代理分享…',
+      shareAgentsTitle: name => `分享「${name}」`,
+      shareAgentsHint: '選擇這台電腦上可以看到此專案的代理。',
+      shareAgentsRequired: '至少保留一個代理連結。',
+      shareAgentsSave: '儲存',
+      sharedWith: agents => `已與 ${agents} 分享`,
+      deleteSharedTitle: name => `刪除「${name}」？`,
+      deleteSharedBody: '此專案與多個代理分享。僅從此代理移除，或為所有代理刪除。',
+      removeFromAgent: agent => `從 ${agent} 移除`,
+      deleteForAllAgents: '為所有代理刪除',
+      createShareAgents: '與代理分享',
+      createShareHint: '選填 — 勾選的代理也會看到此專案。',
       enter: label => `開啟 ${label}`
     },
     newSessionIn: label => `在 ${label} 中新建工作階段`,
@@ -322,12 +334,16 @@ export const zhHantChrome = {
       allowanceRemaining: (percent: string) => `${percent}% 剩餘`,
       modelShares: '各模型用量占比',
       usageUnavailable: '暫時無法取得用量',
+      usageLastKnown: (percent: number, ago: string) => `剩餘 ${percent}%（${ago}的資料）`,
       usageLeft: (percent: number, time: null | string) =>
         time ? `剩餘 ${percent}% · ${time} 重設` : `剩餘 ${percent}%`,
       poolAccounts: (count: number) => `${count} 個帳戶`,
       poolLimited: (limited: number, total: number) => `${limited}/${total} 個帳戶已限額`,
       poolAccount: (number: number) => `帳戶 ${number}`,
       poolUnknown: '用量暫時無法取得',
+      sessionExpired: '工作階段已過期',
+      sessionExpiredDetail: '你的工作階段已過期。請重新連線以繼續。',
+      signInExpired: (provider: string) => (provider ? `${provider} 登入已過期` : '登入已過期'),
       poolUnavailable: '請重新登入',
       usageTip: (provider: string) => `${provider} 即將達到用量上限。`,
       usageWindow: (label: string, percent: number, time: null | string) =>
@@ -348,6 +364,7 @@ export const zhHantChrome = {
       xhigh: '極高',
       max: '最高',
       ultra: '超高',
+      persistent: '持續',
       sendsOnRoute: (level: string) => `此路由實際傳送 ${level}`,
       updateFailed: '模型選項更新失敗',
       fastFailed: '快速模式更新失敗',
@@ -375,6 +392,7 @@ export const zhHantChrome = {
       machineStatus: (machine, status) => `${machine} 狀態：${status}`,
 
       address: '位址',
+      cloudMachine: 'Hermes Cloud 機器',
       deviceActions: device => `${device} 的裝置詳細資料與操作`,
       expandAgentsFor: device => `展開 ${device} 的代理程式`,
       collapseAgentsFor: device => `收合 ${device} 的代理程式`,
@@ -467,6 +485,16 @@ export const zhHantChrome = {
         toggle: '系統資源'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `無法重新整理用量（下次嘗試${when}）`,
+          freshChat: '此方案下的所有對話共用此額度。新對話只會騰出上下文，不會恢復額度。',
+          lastRead: ago => `上次讀取於${ago}，非即時。`,
+          resetsIn: when => `${when}後重設`,
+          throttled: when => `用量讀取受到限流（下次嘗試${when}）`,
+          title: '方案額度',
+          unavailable: '暫時無法取得用量',
+          used: percent => `已用 ${percent}`
+        },
         categories: {
           conversation: '對話',
           mcp: 'MCP',

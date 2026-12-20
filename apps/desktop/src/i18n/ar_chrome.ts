@@ -102,7 +102,7 @@ export const arChrome = {
       'composer.reasoningUp': 'رفع مستوى التفكير',
       'composer.reasoningDown': 'خفض مستوى التفكير',
       'view.toggleSidebar': 'تبديل الشريط الجانبي للجلسات',
-      'view.toggleRightSidebar': 'تبديل متصفح الملفات',
+      'view.toggleRightSidebar': 'تبديل الشريط الأيمن',
       'view.toggleReview': 'تبديل لوحة المراجعة',
       'view.showFiles': 'إظهار متصفح الملفات',
       'view.showBrowser': 'تبديل المتصفح',
@@ -313,6 +313,19 @@ export const arChrome = {
       reorder: label => `إعادة ترتيب ${label}`,
       toggle: (label, open) => `${open ? 'إظهار' : 'إخفاء'} جلسات ${label}`,
       showAllCount: count => `إظهار كل الجلسات (${count})`,
+      shareAgents: 'المشاركة مع الوكلاء…',
+      shareAgentsTitle: name => `مشاركة «${name}»`,
+      shareAgentsHint: 'اختر الوكلاء على هذا الجهاز الذين يمكنهم رؤية هذا المشروع.',
+      shareAgentsRequired: 'أبقِ وكيلًا واحدًا على الأقل مرتبطًا.',
+      shareAgentsSave: 'حفظ',
+      sharedWith: agents => `مشترك مع ${agents}`,
+      deleteSharedTitle: name => `حذف «${name}»؟`,
+      deleteSharedBody:
+        'هذا المشروع مشترك مع أكثر من وكيل. أزله من هذا الوكيل فقط، أو احذفه من كل الوكلاء.',
+      removeFromAgent: agent => `إزالة من ${agent}`,
+      deleteForAllAgents: 'حذف من كل الوكلاء',
+      createShareAgents: 'المشاركة مع الوكلاء',
+      createShareHint: 'اختياري — الوكلاء المحددون يرون هذا المشروع أيضًا.',
       back: 'كل المشاريع'
     },
     newSessionIn: label => `جلسة جديدة في ${label}`,
@@ -425,12 +438,16 @@ export const arChrome = {
       allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
       modelShares: 'نسبة الاستخدام حسب النموذج',
       usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
+      usageLastKnown: (percent: number, ago: string) => `متبقٍ ${percent}% حسب قراءة ${ago}`,
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,
       poolLimited: (limited: number, total: number) => `${limited}/${total} من الحسابات محدودة`,
       poolAccount: (number: number) => `الحساب ${number}`,
       poolUnknown: 'بيانات الاستخدام غير متاحة',
+      sessionExpired: 'انتهت صلاحية الجلسة',
+      sessionExpiredDetail: 'انتهت صلاحية جلستك. أعِد الاتصال للمتابعة.',
+      signInExpired: (provider: string) => (provider ? `انتهت صلاحية تسجيل الدخول إلى ${provider}` : 'انتهت صلاحية تسجيل الدخول'),
       poolUnavailable: 'سجّل الدخول مجددًا',
       usageTip: (provider: string) => `${provider} يقترب من حد الاستخدام.`,
       usageWindow: (label: string, percent: number, time: null | string) =>
@@ -449,6 +466,7 @@ export const arChrome = {
       medium: 'متوسط',
       high: 'عالٍ',
       max: 'أقصى',
+      persistent: 'مستمر',
       sendsOnRoute: (level: string) => `يُرسل ${level} على هذا المسار`,
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
@@ -476,6 +494,7 @@ export const arChrome = {
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
 
       address: 'العنوان',
+      cloudMachine: 'جهاز Hermes Cloud',
       deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
       expandAgentsFor: device => `توسيع وكلاء ${device}`,
       collapseAgentsFor: device => `طي وكلاء ${device}`,
@@ -544,6 +563,16 @@ export const arChrome = {
       contextUsage: 'استخدام السياق',
       compressions: count => `مرات الضغط: ${count}`,
       contextUsagePanel: {
+        allowance: {
+          failed: when => `تعذر تحديث الاستخدام (المحاولة التالية ${when})`,
+          freshChat: 'تشترك فيها كل المحادثات على هذه الخطة. المحادثة الجديدة تُفرغ السياق، لا الحصة.',
+          lastRead: ago => `آخر قراءة ${ago}، ليست مباشرة.`,
+          resetsIn: when => `تُعاد بعد ${when}`,
+          throttled: when => `قراءات الاستخدام محدودة المعدل (المحاولة التالية ${when})`,
+          title: 'حصة الخطة',
+          unavailable: 'الاستخدام غير متاح حاليًا',
+          used: percent => `${percent} مستخدم`
+        },
         compact: {
           action: 'ضغط المحادثة',
           busyHint: 'أكمل الرد الحالي أو أوقفه أولًا',

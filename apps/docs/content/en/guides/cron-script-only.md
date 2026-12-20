@@ -51,7 +51,7 @@ The real win of no-agent mode is that the agent itself can set up the watchdog f
 
 > **You:** ping me on telegram if RAM is over 85% every 5 minutes
 >
-> **Hermes:** *(writes `~/.hermes/scripts/memory-watchdog.sh`, then calls `cronjob(...)` with `no_agent=true`)*
+> **Hermes:** *(writes `~/.hermes/scripts/memory-watchdog.sh`, then calls `cronjob_manage(...)` with `no_agent=true`)*
 >
 > Set up. Runs every 5 min, alerts Telegram only when RAM is over 85%. Script: `memory-watchdog.sh`. Job ID: `abc123`.
 
@@ -71,7 +71,7 @@ fi
 )
 
 # 2. Schedule it — no_agent=True skips the LLM on every tick
-cronjob(
+cronjob_manage(
     action="create",
     schedule="every 5m",
     script="memory-watchdog.sh",
@@ -95,13 +95,13 @@ The agent can pause, resume, edit, and remove jobs the same way it creates them:
 
 > **You:** stop the memory watchdog for tonight
 >
-> **Hermes:** *(calls `cronjob(action='pause', job_id='abc123')`)*
+> **Hermes:** *(calls `cronjob_manage(action='pause', job_id='abc123')`)*
 >
 > Paused. Resume with "turn it back on" or via `hermes cron resume abc123`.
 
 > **You:** change it to every 15 minutes
 >
-> **Hermes:** *(calls `cronjob(action='update', job_id='abc123', schedule='every 15m')`)*
+> **Hermes:** *(calls `cronjob_manage(action='update', job_id='abc123', schedule='every 15m')`)*
 
 The full lifecycle (create / list / update / pause / resume / run-now / remove) is available to the agent without you learning any CLI commands.
 
@@ -181,7 +181,7 @@ hermes cron create "0 8 * * *" \
   --deliver telegram
 ```
 
-Like `--model`, this is a user-owned setting: set it with `hermes cron create/edit`; the agent's `cronjob` tool can't.
+Like `--model`, this is a user-owned setting: set it with `hermes cron create/edit`; the agent's `cronjob_manage` tool can't.
 
 Rules:
 

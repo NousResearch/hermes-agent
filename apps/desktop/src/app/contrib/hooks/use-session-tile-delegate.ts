@@ -78,6 +78,25 @@ import type { GatewayRequester } from '../types'
 
 type SessionStateCache = ReturnType<typeof useSessionStateCache>
 
+function missingTileHistory(required?: boolean, refreshed?: number, resumed?: number) {
+  return required && !refreshed && !resumed
+}
+
+// Concurrent panes can share the resume RPC but finish separate history reads.
+// A late timeout must not fail a pane another reader already populated.
+function populatedTileOrThrow(
+  binding: string | undefined,
+  runtimeId: string,
+  storedSessionId: string,
+  state: ClientSessionState | undefined
+): string {
+  if (binding === runtimeId && state?.storedSessionId === storedSessionId && state.messages.length > 0) {
+    return runtimeId
+  }
+
+  throw new Error(translateNow('desktop.sessionReconnectFailed'))
+}
+
 /** Runtime a stored session is bound to: the primary reverse lookup, else a retained tile. */
 function boundTileRuntimeId(
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef'],
@@ -401,15 +420,14 @@ export function useSessionTileDelegate({
         const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
 
         // The tile can disappear between render and click. Without its live
-        // state we cannot prove the busy flag or the transcript boundary, so
-        // do not manufacture an empty, apparently-idle branch.
+        // state we cannot prove the transcript boundary, so do not manufacture
+        // an empty branch.
         if (!state) {
           return false
         }
 
         // The tile's own machine: its stored id may also exist elsewhere.
         return await branchLoadedSession({
-          busy: state.busy,
           cwd: state.cwd,
           historyRowId,
           messageId,
@@ -423,7 +441,7 @@ export function useSessionTileDelegate({
         await removeSession(storedSessionId)
       },
       executeSlash: async (rawCommand, sessionId, options) => {
-        await executeSlashCommand(rawCommand, { sessionId, ...options })
+        return await executeSlashCommand(rawCommand, { ...options, sessionId })
       },
       // The picker's wire (config.set model), always --session (never the profile default), with a
       // guarded target asked through the ONE shared confirm flow and awaited: true only once the switch
@@ -698,6 +716,13 @@ export function useSessionTileDelegate({
         // publish the older response into the runtime the tile now owns.
         if (currentBinding && currentBinding !== existing && currentBinding !== runtimeId) {
           return currentBinding
+        }
+
+        // A reconnect clears the binding, not the old pane. Never trade that
+        // pane for an empty new runtime if REST timed out and the resume omitted
+        // history. The pane keeps its prior slice and offers its normal Retry.
+        if (missingTileHistory(options?.requireTranscript, refreshedTranscript?.length, resumed.messages?.length)) {
+          return populatedTileOrThrow(currentBinding, runtimeId, storedSessionId, sessionStateByRuntimeIdRef.current.get(runtimeId))
         }
 
         const info = resumed?.info

@@ -141,6 +141,29 @@ def test_search_filters_safe_snapshot_without_renumbering(tmp_path, monkeypatch)
         publish_secret_source_values(tmp_path, {})
 
 
+@pytest.mark.parametrize("inline", [100, 125])
+def test_early_walk_truncation_is_not_a_full_tree_or_a_cap(tmp_path, monkeypatch, inline):
+    from pathlib import Path
+
+    from tools.computer_use.backend import CaptureResult, UIElement
+    from tools.computer_use.tool import _capture_response
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cap = CaptureResult("ax", 800, 600, ax_max_elements=200, ax_truncated=True,
+                        elements=[UIElement(i, "Button", f"b{i}") for i in range(125)])
+    result = json.loads(_capture_response(cap, max_elements=inline))
+    summary = result["summary"]
+    assert "accessibility walk truncated" in summary
+    assert "capped at" not in summary and "full tree" not in summary and "full element tree" not in summary
+    assert result["walk_truncated"] is True
+    assert result.get("truncated_elements", 0) == 125 - inline
+    if inline < 125:
+        spill = json.loads(Path(result["elements_file"]).read_text(encoding="utf-8"))
+        assert spill["walk_truncated"] is True and len(spill["elements"]) == 125
+    else:
+        assert "elements_file" not in result
+
+
 class TestCappedWalkHint:
     """When the driver's walk stopped at the bound, the spill file is not the full tree — say so."""
 

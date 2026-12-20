@@ -150,6 +150,19 @@ def test_old_driver_without_structured_content_is_clean():
     assert res.path is None
 
 
+@pytest.mark.parametrize("code", ["timeout_outcome_unknown", "transport_outcome_unknown"])
+def test_lost_input_reply_requires_observation_before_retry(code):
+    from tools.computer_use.tool import _text_response
+
+    response = {"isError": True, "data": {}, "structuredContent": {"code": code, "next_step": "fresh_state"}}
+    result = _make_backend(_FakeSession(response)).click(element=3)
+    payload = json.loads(_text_response(result))
+    assert not payload["ok"] and payload["code"] == code
+    assert payload["verdict"]["decision"] == "verify_fresh_state"
+    assert "may have" in payload["verdict"]["hint"]
+    assert "recommended" not in payload["verdict"]
+
+
 def test_text_response_surfaces_fields_additively():
     from tools.computer_use.backend import ActionResult
     from tools.computer_use.tool import _text_response

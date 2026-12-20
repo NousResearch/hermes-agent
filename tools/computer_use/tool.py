@@ -1299,6 +1299,9 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     a confirmed effect nor licenses repeating input."""
     if res.effect == "confirmed" or res.verified is True:
         return {"decision": "done"}
+    if res.code in ("timeout_outcome_unknown", "transport_outcome_unknown"):
+        return {"decision": "verify_fresh_state", "hint": ("The reply was lost. The input may have taken effect. "
+                "Check fresh state before retrying. If the outcome is still unclear, do not repeat the input.")}
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}

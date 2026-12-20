@@ -21,8 +21,8 @@ from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
-    reset_envelope, unwrap_error_list, zero_model_allowance,
+    _from_cause_chain, _is_opaque_upstream_error, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source,
+    reset_delay_from_message, reset_envelope, unwrap_error_list, zero_model_allowance,
 )
 
 logger = logging.getLogger(__name__)
@@ -1633,9 +1633,9 @@ def _tail_400(c: _Ctx, size_text: str) -> Verdict:
     # As on 402/429, a usage limit needs a reset or retry signal to count as a periodic quota (#181661).
     if any(p in c.msg for p in _USAGE_LIMIT_PATTERNS) and _has_usage_limit_transient_signal(c.msg, c.body, c.headers):
         return _V_RATE_LIMIT
-    if "upstream_error" in (c.code, str(_error_payload(c.body).get("type") or "").strip().lower()):
-        return _V_SERVER_ERROR
     bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
+    if _is_opaque_upstream_error(c.code, _error_payload(c.body), bare):
+        return _V_SERVER_ERROR
     generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (
         size_text == c.msg or not (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg))
     return _V_CONTEXT_OVERFLOW if generic else _V_FORMAT_ERROR

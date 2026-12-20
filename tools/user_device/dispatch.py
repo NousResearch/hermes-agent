@@ -162,7 +162,7 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         if fresh_once:
             renewed.append(fresh)
         return fresh
-    held = CallGrant(grant, reauthorize)
+    held = CallGrant(grant, reauthorize, route)
     token = current_call.set(held)
     running_before = process_registry.snapshot_running_ids(env_task)
     try:

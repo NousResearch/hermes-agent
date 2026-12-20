@@ -52,6 +52,8 @@ export interface ApprovalBoundaryCopy {
   filesLabel: string
   files: Record<'host' | 'device' | 'unknown', string>
   filesNone: string
+  /** The listed mounts past the ones the card draws. */
+  filesMore: (count: number) => string
   hostAccess: string
   networkLabel: string
   network: Record<'unrestricted' | 'on' | 'off' | 'unknown', string>

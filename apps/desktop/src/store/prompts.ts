@@ -133,6 +133,9 @@ export interface ApprovalBoundary {
   host: 'tool_host' | 'device'
   mounts: {
     hostAccess?: boolean
+    /** Listed mounts past the ones `paths` keeps (the card's cap, or entries it could not draw). */
+    moreCount?: number
+    /** Absent when the backend sent no readable list: the card then says the files are not reported. */
     paths?: string[]
     scope: 'host' | 'device' | 'listed' | 'unknown'
     source: ApprovalFactSource
@@ -188,6 +191,7 @@ const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | und
   allowed.includes(value as T) ? (value as T) : undefined
 
 const SOURCES = ['verified', 'configured', 'unknown'] as const
+const MOUNT_PATH_CAP = 12
 
 /** The boundary facts, or undefined when any required fact is missing or not one the card knows:
  *  a half-read boundary must never look verified. */
@@ -210,12 +214,11 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
     return undefined
   }
 
-  const paths = Array.isArray(mounts.paths)
-    ? mounts.paths
-        .map(nameText)
-        .filter((p): p is string => !!p)
-        .slice(0, 12)
-    : undefined
+  // Only an explicitly empty list means nothing is mounted; a list with nothing drawable is unknown.
+  const listed = Array.isArray(mounts.paths) ? mounts.paths : undefined
+  const readable = listed?.map(nameText).filter((p): p is string => !!p)
+  const paths = listed && (listed.length === 0 || readable?.length) ? readable?.slice(0, MOUNT_PATH_CAP) : undefined
+  const moreCount = listed && paths?.length ? listed.length - paths.length : 0
 
   return {
     availability,
@@ -224,6 +227,7 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
       scope,
       source: mountSource,
       ...(paths ? { paths } : {}),
+      ...(moreCount > 0 ? { moreCount } : {}),
       ...(mounts.host_access === true ? { hostAccess: true } : {})
     },
     network: { policy, source: networkSource }

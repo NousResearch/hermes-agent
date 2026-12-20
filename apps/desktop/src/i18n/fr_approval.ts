@@ -62,6 +62,7 @@ export const frApproval: Partial<ApprovalCopy> = {
     filesLabel: 'Fichiers',
     files: { host: 'Toute cette machine', device: 'Tout votre ordinateur', unknown: 'Non indiqué' },
     filesNone: 'Aucun dossier monté',
+    filesMore: count => `+${count} autres`,
     hostAccess: 'accès à l’hôte activé',
     networkLabel: 'Réseau',
     network: { unrestricted: 'Aucune limite de sandbox', on: 'Activé', off: 'Désactivé', unknown: 'Non indiqué' },

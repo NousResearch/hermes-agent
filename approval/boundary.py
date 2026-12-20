@@ -8,9 +8,12 @@ knows, and labels each fact by how it knows it:
 * ``verified``: checked live for this call (the Desktop device route is connected; the local
   backend is this very process). Only availability is ever checked live.
 * ``configured``: read from the terminal configuration or implied by the backend, not probed (a
-  Docker volume list, ``docker_network`` / a ``--network`` in ``docker_extra_args``, a local or
-  device command having no sandbox limit, a remote sandbox that has not been contacted yet).
-* ``unknown``: Hermes has no fact to show (a plugin backend's mounts or network policy).
+  Docker volume list and the ``-v`` / ``--mount`` binds in ``docker_extra_args``,
+  ``docker_network`` / a ``--network`` there, a local or device command having no sandbox limit, a
+  remote sandbox that has not been contacted yet).
+* ``unknown``: Hermes has no fact to show (a plugin backend's mounts or network policy, an
+  unreadable terminal configuration, a ``--privileged`` or other ``docker_extra_args`` flag whose
+  reach the card cannot list).
 
 ``unavailable`` is reserved for a backend the call asked for that is not reachable right now (the
 user's computer is not connected). The card then says so; nothing falls back to another backend.
@@ -19,6 +22,7 @@ from __future__ import annotations
 
 import contextvars
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 _REMOTE_SANDBOX = frozenset({"modal", "managed_modal", "daytona", "vercel_sandbox"})
 
@@ -37,41 +41,132 @@ def availability(state: str | None):
         _availability_override.reset(token)
 
 
-def _docker_mounts(config: dict) -> list[str]:
+@dataclass(frozen=True)
+class _ExtraArgs:
+    """What ``docker_extra_args`` adds to the card: container-side mount targets, the requested
+    network policy, and whether either fact is complete (a flag the card cannot read makes it not)."""
+    mounts: tuple[str, ...] = ()
+    mounts_known: bool = True
+    network: str | None = None  # a card policy, or None when no network flag was given
+    network_known: bool = True
+
+
+# Flags that hand the container host files or devices no bind lists (or a bind the card cannot read).
+_UNLISTED_ACCESS_FLAGS = frozenset({"--privileged", "--volumes-from", "--device", "--pid"})
+_MOUNT_FLAGS = frozenset({"-v", "--volume", "--mount"})
+_NETWORK_FLAGS = frozenset({"--network", "--net"})
+_NETWORK_POLICY = {"none": "off", "host": "unrestricted", "bridge": "on", "default": "on"}
+
+
+def _flag_values(args: list) -> list[tuple[str, str | None]]:
+    """``(flag, value)`` for every ``--flag value`` / ``--flag=value`` among *args* that the card reads."""
+    args = [a for a in args if isinstance(a, str)]  # the backend drops non-string entries too
+    pairs: list[tuple[str, str | None]] = []
+    for i, arg in enumerate(args):
+        flag, eq, value = arg.partition("=")
+        if arg.startswith("-v") and not arg.startswith("-v=") and len(arg) > 2:  # -v/src:/dst
+            flag, eq, value = "-v", "=", arg[2:]
+        if flag in _UNLISTED_ACCESS_FLAGS:
+            pairs.append((flag, value if eq else None))
+        elif flag in _MOUNT_FLAGS or flag in _NETWORK_FLAGS:
+            pairs.append((flag, value if eq else (args[i + 1] if i + 1 < len(args) else None)))
+    return pairs
+
+
+def _mount_target(flag: str, value: str | None) -> str | None:
+    """The container-side target of one ``-v`` / ``--volume`` / ``--mount`` (marked read-only), ``""`` for a
+    tmpfs (no host files), or None when the card cannot read it."""
+    # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
+    from terminal_backends.docker import _volume_spec_parts
+    if not value:
+        return None
+    if flag != "--mount":
+        parts = _volume_spec_parts(value)
+        return parts[1] + (" (read-only)" if "ro" in parts[2].split(",") else "") if parts else None
+    fields = dict(f.partition("=")[::2] for f in value.split(","))
+    if fields.get("type") == "tmpfs":
+        return ""
+    target = fields.get("target") or fields.get("dst") or fields.get("destination")
+    if not target or not target.startswith("/"):
+        return None
+    read_only = any(fields.get(key, "false") in ("", "1", "true") for key in ("readonly", "ro"))
+    return target + (" (read-only)" if read_only else "")
+
+
+def _extra_args(config: dict) -> _ExtraArgs:
+    mounts: list[str] = []
+    mounts_known, network, network_known = True, None, True
+    for flag, value in _flag_values(config.get("docker_extra_args") or []):
+        if flag in _NETWORK_FLAGS:
+            if network is None and network_known:  # docker refuses a repeated --network outright
+                network = _NETWORK_POLICY.get(value or "", "on" if value and ":" not in value else None)
+                network_known = network is not None
+        elif flag in _MOUNT_FLAGS and (target := _mount_target(flag, value)) is not None:
+            mounts += [target] if target else []
+        else:  # an unreadable bind, or access no bind lists (--privileged, --device, ...)
+            mounts_known = False
+    return _ExtraArgs(tuple(mounts), mounts_known, network, network_known)
+
+
+def _docker_mounts(config: dict, extra: _ExtraArgs) -> list[str]:
     """Container-side targets only (host paths are the user's; the card needs the scope), in the
-    order DockerEnvironment binds them: the cwd, ``docker_volumes``, then the persistent sandbox's
-    ``/root`` and ``/workspace`` (``container_persistent``, on by default)."""
+    order DockerEnvironment binds them: the cwd, ``docker_volumes``, the ``docker_extra_args``
+    binds, then the persistent sandbox's ``/root`` and ``/workspace`` (``container_persistent``, on
+    by default)."""
     # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
     from terminal_backends.docker import _volume_spec_parts
     volumes = [p for p in map(_volume_spec_parts, config.get("docker_volumes") or []) if p]
     taken = {container.rstrip("/") for _, container, _ in volumes}
+    taken.update(t.removesuffix(" (read-only)").rstrip("/") for t in extra.mounts)
     targets: list[str] = []
     if config.get("docker_mount_cwd_to_workspace"):
         targets.append("/host-cwd" if "/workspace" in taken else "/workspace")
     targets += [container + (" (read-only)" if "ro" in mode.split(",") else "") for _, container, mode in volumes]
+    targets += extra.mounts
     if config.get("container_persistent", True):
         taken.update(targets)
         targets += [d for d in ("/root", "/workspace") if d not in taken]
     return targets
 
 
-def _docker_network(config: dict) -> str:
-    """``off`` under ``docker_network: false`` or a ``--network none`` in ``docker_extra_args`` (the
-    backend refuses any other mode with the former), else ``on``."""
-    # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a docker card
-    from terminal_backends.docker import _extra_args_network_mode
+def _docker_network(config: dict, extra: _ExtraArgs) -> dict:
+    """``off`` under ``docker_network: false`` (the backend refuses any other mode with it), else what a
+    ``--network`` in ``docker_extra_args`` asks for (``none`` off, ``host`` no sandbox limit, a
+    ``container:`` mode unknown), else ``on``."""
     if not config.get("docker_network", True):
-        return "off"
-    return "off" if _extra_args_network_mode(config.get("docker_extra_args") or []) == "none" else "on"
+        return {"policy": "off", "source": "configured"}
+    if not extra.network_known:
+        return {"policy": "unknown", "source": "unknown"}
+    return {"policy": extra.network or "on", "source": "configured"}
 
 
-def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access: bool = False) -> dict:
-    """The facts an approval card shows about where *env_type* runs (see the module docstring)."""
-    config = config or {}
-    pinned = _availability_override.get()
+_UNKNOWN_MOUNTS = {"scope": "unknown", "source": "unknown"}
+_UNKNOWN_NETWORK = {"policy": "unknown", "source": "unknown"}
+
+
+def _docker_facts(config: dict | None, has_host_access: bool) -> dict:
+    """Mounts and network from the docker_* keys; both unknown when the configuration could not be read."""
+    if config is None:
+        mounts, network = dict(_UNKNOWN_MOUNTS), dict(_UNKNOWN_NETWORK)
+    else:
+        extra = _extra_args(config)
+        mounts = ({"scope": "listed", "source": "configured", "paths": _docker_mounts(config, extra)}
+                  if extra.mounts_known else dict(_UNKNOWN_MOUNTS))
+        network = _docker_network(config, extra)
+    if has_host_access:
+        mounts["host_access"] = True
+    return {"mounts": mounts, "network": network}
+
+
+def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access: bool = False,
+                   live: str | None = None) -> dict:
+    """The facts an approval card shows about where *env_type* runs (see the module docstring).
+    *config* None means the terminal configuration could not be read (a container's files and
+    network are then unknown); *live* is the availability the caller just checked."""
+    pinned = _availability_override.get() or live
     if env_type == "device":
-        # Reached only through tools.user_device.dispatch, which refuses unless the route is
-        # connected, so a guard running here has just seen it live.
+        # The caller checks the route live (gate._boundary_for, the terminal batch); without a
+        # check this is only reached through tools.user_device.dispatch, which refused otherwise.
         # Its files and network are what having no sandbox implies, not something checked.
         return {"host": "device", "availability": pinned or "verified",
                 "mounts": {"scope": "device", "source": "configured"},
@@ -83,11 +178,7 @@ def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access
                      network={"policy": "unrestricted", "source": "configured"})
     elif env_type == "docker":
         # The docker_* keys describe this backend only; podman/singularity plugins fall to unknown.
-        mounts: dict = {"scope": "listed", "source": "configured", "paths": _docker_mounts(config)}
-        if has_host_access:
-            mounts["host_access"] = True
-        facts.update(availability=pinned or "configured", mounts=mounts,
-                     network={"policy": _docker_network(config), "source": "configured"})
+        facts.update(availability=pinned or "configured", **_docker_facts(config, has_host_access))
     elif env_type == "ssh":
         facts.update(availability=pinned or "configured",
                      mounts={"scope": "host", "source": "configured"},
@@ -95,6 +186,5 @@ def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access
     else:
         # Remote sandboxes and plugin backends: Hermes does not read their mounts or egress rules.
         facts.update(availability=pinned or ("configured" if env_type in _REMOTE_SANDBOX else "unknown"),
-                     mounts={"scope": "unknown", "source": "unknown"},
-                     network={"policy": "unknown", "source": "unknown"})
+                     mounts=dict(_UNKNOWN_MOUNTS), network=dict(_UNKNOWN_NETWORK))
     return facts

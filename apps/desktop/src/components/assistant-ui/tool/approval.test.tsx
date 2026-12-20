@@ -196,6 +196,25 @@ describe('PendingApprovalStack', () => {
 
     // A boundary with a fact the card does not know is dropped whole, never half-drawn as verified.
     expect(facts('docker', { availability: 'verified', host: 'tool_host', mounts: {}, network: {} }).list).toBeNull()
+
+    // Listed mounts past the cap are counted, never silently dropped; only an explicitly empty list
+    // means no folders, a missing or unreadable one is not reported.
+    const files = (paths: unknown) =>
+      facts('docker', {
+        availability: 'configured',
+        host: 'tool_host',
+        mounts: { paths, scope: 'listed', source: 'configured' },
+        network: { policy: 'on', source: 'configured' }
+      }).list?.querySelector('[data-fact="files"] dd')?.textContent
+
+    const many = Array.from({ length: 14 }, (_, i) => `/m${i + 1}`)
+    expect(files(many)).toBe(`${many.slice(0, 12).join(', ')}, +2 more · configured`)
+    expect(files(['/a', '', 7])).toBe('/a, +2 more · configured')
+    expect(files([])).toBe('No folders mounted · configured')
+
+    for (const unreadable of [null, undefined, 'x', ['', '']]) {
+      expect(files(unreadable)).toBe('Not reported · configured')
+    }
   })
 
   it('keeps showing the real command for ordinary dangerous-command approvals', () => {

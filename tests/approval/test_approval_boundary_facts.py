@@ -45,8 +45,70 @@ def test_windows_drive_letter_volume_keeps_its_target_and_read_only_mode():
 def test_extra_args_network_none_reports_network_off():
     for extra in (["--network=none"], ["--network", "none"], ["--net=none"]):
         assert boundary_facts("docker", {"docker_extra_args": extra})["network"]["policy"] == "off"
-    assert boundary_facts("docker", {"docker_extra_args": ["--network=host"]})["network"]["policy"] == "on"
     assert boundary_facts("docker", {})["network"]["policy"] == "on"
+
+
+def test_extra_args_binds_are_listed_and_host_network_is_not_bridged():
+    facts = boundary_facts("docker", {"container_persistent": False, "docker_extra_args": [
+        "-v", "/:/host", "--volume=/home/u/ro:/ro:ro", "-v/srv:/srv",
+        "--mount", "type=bind,source=/home/u/m,target=/m,readonly", "--mount=type=tmpfs,target=/scratch"]})
+    assert facts["mounts"] == {"scope": "listed", "source": "configured", "paths": ["/host", "/ro (read-only)", "/srv",
+                                                                                    "/m (read-only)"]}
+    assert "/home/u" not in repr(facts)
+    # A bind at /workspace keeps the persistent sandbox's own dir from being listed twice.
+    claimed = boundary_facts("docker", {"docker_extra_args": ["-v", "/srv:/workspace"]})
+    assert claimed["mounts"]["paths"] == ["/workspace", "/root"]
+    for extra in (["--net", "host"], ["--network=host"]):
+        assert boundary_facts("docker", {"docker_extra_args": extra})["network"] == {
+            "policy": "unrestricted", "source": "configured"}
+    assert boundary_facts("docker", {"docker_extra_args": ["--network", "mynet"]})["network"]["policy"] == "on"
+
+
+def test_extra_args_the_card_cannot_list_make_that_fact_unknown():
+    for extra in (["--privileged"], ["--volumes-from", "other"], ["--device", "/dev/sda"], ["-v", "anon"],
+                  ["--mount", "type=bind,source=/x"]):
+        facts = boundary_facts("docker", {"docker_extra_args": extra})
+        assert facts["mounts"] == {"scope": "unknown", "source": "unknown"}, extra
+        assert facts["network"] == {"policy": "on", "source": "configured"}, extra
+    for extra in (["--network", "container:db"], ["--network"]):
+        facts = boundary_facts("docker", {"docker_extra_args": extra})
+        assert facts["network"] == {"policy": "unknown", "source": "unknown"}, extra
+        assert facts["mounts"]["source"] == "configured", extra
+
+
+def test_unreadable_config_reports_unknown_instead_of_defaults(monkeypatch):
+    unread = boundary_facts("docker", None, has_host_access=True)
+    assert unread["mounts"] == {"scope": "unknown", "source": "unknown", "host_access": True}
+    assert unread["network"] == {"policy": "unknown", "source": "unknown"}
+    from tools import terminal_tool
+
+    def broken():
+        raise ValueError("bad terminal config")
+    monkeypatch.setattr(terminal_tool, "_get_env_config", broken)
+    facts = gate._boundary_for("docker", False)
+    assert facts["mounts"] == {"scope": "unknown", "source": "unknown"}
+    assert facts["network"] == {"policy": "unknown", "source": "unknown"}
+
+
+class _Route:
+    def __init__(self, connected: bool, withdrawn: bool = False):
+        self.withdrawn, self._connected = withdrawn, connected
+
+    def connected(self) -> bool:
+        return self._connected
+
+
+def test_device_card_checks_the_call_route_live():
+    """The dispatch checks the route before an authorize that may wait minutes: the card re-checks it."""
+    from tools.user_device.routes import CallGrant, current_call
+    assert gate._boundary_for("device", False)["availability"] == "unknown"  # no device call at all
+    for route, expected in ((_Route(True), "verified"), (_Route(False), "unavailable"),
+                            (_Route(True, withdrawn=True), "unavailable")):
+        token = current_call.set(CallGrant("g", route=route))
+        try:
+            assert gate._boundary_for("device", False)["availability"] == expected
+        finally:
+            current_call.reset(token)
 
 
 def test_persistent_sandbox_dirs_are_listed_instead_of_no_folders():
@@ -102,3 +164,26 @@ def test_managed_worker_forwards_boundary_and_owner_admits_it(monkeypatch):
     assert _prompt_frame(authority, SimpleNamespace(session_id="s"), {"generation": 1},
                          SimpleNamespace(respond=None), frame)
     assert registered[0]["boundary"] == boundary
+
+
+def test_gateway_card_for_a_dropped_device_route_says_unavailable(monkeypatch):
+    """The real command gate draws the card after the dispatch's check: a route gone since then is not verified."""
+    from tools.user_device.routes import CallGrant, current_call
+    for k in ("HERMES_CRON_SESSION", "HERMES_YOLO_MODE", "HERMES_INTERACTIVE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_KEY", "boundary-device")
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual", "timeout": 60})
+    monkeypatch.setitem(gate._gateway_notify_cbs, "boundary-device", lambda data: None)
+    cards = []
+    monkeypatch.setattr(gate, "_await_gateway_decision", lambda key, cb, data, **kw: cards.append(data) or {
+        "choice": "deny", "resolved": True})
+    token = current_call.set(CallGrant("g", route=_Route(False)))
+    try:
+        result = gate.check_dangerous_command("rm -rf ./build", "device")
+    finally:
+        current_call.reset(token)
+    assert result["approved"] is False
+    [card] = cards
+    assert card["runs_on"] == "device" and card["boundary"]["availability"] == "unavailable"

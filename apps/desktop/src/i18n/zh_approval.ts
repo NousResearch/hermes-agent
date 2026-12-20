@@ -56,6 +56,7 @@ export const zhApproval: Partial<ApprovalCopy> = {
     filesLabel: '文件',
     files: { host: '那台机器的全部', device: '你的整台电脑', unknown: '未报告' },
     filesNone: '未挂载文件夹',
+    filesMore: count => `另有 ${count} 个`,
     hostAccess: '已启用主机访问',
     networkLabel: '网络',
     network: { unrestricted: '无沙盒限制', on: '开启', off: '关闭', unknown: '未报告' },

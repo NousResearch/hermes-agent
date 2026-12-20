@@ -1563,16 +1563,31 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
 
 
 def _boundary_for(env_type: str, has_host_access: bool) -> dict:
-    """The card's boundary facts; the terminal config is read only where it holds them (containers)."""
+    """The card's boundary facts; the terminal config is read only where it holds them (containers),
+    and a user-device route is checked live (the dispatch's own check can be minutes old by now)."""
+    if env_type == "device":
+        return boundary_facts(env_type, live=_device_availability())
     config = None
     if env_type == "docker":
         # health: allow PLC0415 -- tools.terminal_tool imports approval.gate at module scope
         from tools.terminal_tool import _get_env_config
         try:
             config = _get_env_config()
-        except (ValueError, OSError):  # a bad config leaves the listed facts empty, never blocks the card
+        except (ValueError, OSError):  # a bad config makes the listed facts unknown, never blocks the card
             logger.debug("approval: terminal config unreadable for boundary facts", exc_info=True)
     return boundary_facts(env_type, config, has_host_access=has_host_access)
+
+
+def _device_availability() -> str:
+    """``verified`` while the route of the ``device="user"`` call being guarded is connected and on,
+    ``unavailable`` once it dropped or was withdrawn, ``unknown`` outside such a call."""
+    # health: allow PLC0415 -- tools.user_device pulls in the tool registry; read only for a device card
+    from tools.user_device.routes import current_call
+    held = current_call.get()
+    route = held.route if held is not None else None
+    if route is None:
+        return "unknown"
+    return "verified" if not route.withdrawn and route.connected() else "unavailable"
 
 
 _EXECUTE_CODE_DESCRIPTION = (

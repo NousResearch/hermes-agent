@@ -22,12 +22,13 @@ _slot: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_s
 
 
 def _device_availability(task_id, config) -> str | None:
-    """``unavailable`` for a user-device call whose Desktop route is gone; None defers to the facts."""
+    """``unavailable`` for a user-device call whose Desktop route is gone, ``verified`` while it is
+    connected (the call's own route is not bound yet, so the gate could not check it); None off-device."""
     if config.get("env_type") != "device":
         return None
     from tools.user_device.binding import route_for_task
     route = route_for_task(task_id)
-    return None if route is not None and not route.withdrawn and route.connected() else "unavailable"
+    return "verified" if route is not None and not route.withdrawn and route.connected() else "unavailable"
 
 
 class _CancelledPreparation(Exception):

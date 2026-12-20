@@ -63,6 +63,7 @@ export const enApproval: ApprovalCopy = {
     filesLabel: 'Files',
     files: { host: 'That entire host', device: 'Your whole computer', unknown: 'Not reported' },
     filesNone: 'No folders mounted',
+    filesMore: count => `+${count} more`,
     hostAccess: 'host access enabled',
     networkLabel: 'Network',
     network: { unrestricted: 'No sandbox limit', on: 'On', off: 'Off', unknown: 'Not reported' },

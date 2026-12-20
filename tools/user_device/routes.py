@@ -106,9 +106,11 @@ class CallGrant:
     work runs on the route's standing grant instead."""
 
     def __init__(self, grant: str,
-                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None) -> None:
+                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None,
+                 route: Optional[DeviceRoute] = None) -> None:
         self.grant = grant
         self.active = True
+        self.route = route  # what an approval card checks live (approval.gate._device_availability)
         self._reauthorize = reauthorize
 
     def current(self) -> Optional[str]:

@@ -64,6 +64,7 @@ export const deApproval: Partial<ApprovalCopy> = {
     filesLabel: 'Dateien',
     files: { host: 'Der ganze Rechner', device: 'Dein ganzer Computer', unknown: 'Nicht gemeldet' },
     filesNone: 'Keine Ordner eingebunden',
+    filesMore: count => `+${count} weitere`,
     hostAccess: 'Host-Zugriff aktiv',
     networkLabel: 'Netzwerk',
     network: { unrestricted: 'Keine Sandbox-Grenze', on: 'An', off: 'Aus', unknown: 'Nicht gemeldet' },

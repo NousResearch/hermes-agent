@@ -827,13 +827,17 @@ def _quotes_mcp_boundary(text: str, *, archive_width: int = 0) -> bool:
     body = "\n".join(lines[:-1])
     marker = f"\n\n{_ENVELOPE_METADATA_TAG}\n"
     pos = body.rfind(marker)
-    # A copied archive row may break anywhere, even inside a JSON escape.
-    # In that display only, a full-width field row makes parsing inconclusive.
-    # Keep the original file untouched and label the ambiguous projection.
+    # Copied display rows can split even a JSON escape. Rejoin possible
+    # soft breaks in the suffix only and still require a complete field
+    # object. A full-width XML child alone is not evidence of metadata.
     if archive_width and pos >= 0 and body.endswith("}"):
-        suffix = body[pos + len(marker):]
-        if suffix.startswith("{") and any(len(row) == archive_width for row in suffix.split("\n")):
-            return True
+        start = pos + len(marker)
+        suffix = body[start:]
+        if suffix.startswith("{"):
+            body = body[:start] + "".join(
+                row.removesuffix("\n") if len(row) == archive_width + 1 else row
+                for row in suffix.splitlines(keepends=True)
+            )
     while pos >= 0:
         start = pos + len(marker)
         if body.startswith("{", start):

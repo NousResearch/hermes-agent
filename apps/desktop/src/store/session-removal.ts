@@ -135,6 +135,16 @@ export function tombstoneRowIds(session: {
   return [session.id, ...(session._lineage_root_id ? [session._lineage_root_id] : []), ...(session._lineage_ids ?? [])]
 }
 
+/** Shared by project fetches and the two independently cached sidebar views.
+ *  The live set covers optimistic hides; the snapshot outlives tree pruning. */
+export function removedFromProjectSnapshot(
+  session: Parameters<typeof tombstoneRowIds>[0],
+  snapshot: SessionTombstoneGenerationSnapshot,
+  removed: ReadonlySet<string>
+): boolean {
+  return tombstoneRowIds(session).some(id => removed.has(id) || sessionRemovalIntersected(snapshot, id))
+}
+
 /** The agent whose chat a tombstone removed, read off the removed row's owner tags (the same
  *  `connection_id` / `profile` the Portal caches stamp on their rows). */
 export interface SessionRemovalOwner {
@@ -317,7 +327,7 @@ export function releaseOwnedTombstones(
 ): void {
   const owner = removalOwner(source)
 
-  const owned = ids.filter((id) => {
+  const owned = ids.filter(id => {
     const trimmed = id?.trim()
 
     if (

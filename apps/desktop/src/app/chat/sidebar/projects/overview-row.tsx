@@ -14,9 +14,8 @@ import { fetchProjectSessions, projectProfile } from '@/store/projects'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
-  sessionRemovalIntersected,
-  type SessionTombstoneGenerationSnapshot,
-  tombstoneRowIds
+  removedFromProjectSnapshot,
+  type SessionTombstoneGenerationSnapshot
 } from '@/store/session-removal'
 
 import {
@@ -249,10 +248,7 @@ export function ProjectOverviewRow({
     ? excludeProjectSessions(
         expansion.tree,
         session =>
-          Boolean(isSessionHidden?.(session)) ||
-          tombstoneRowIds(session).some(
-            id => removed.has(id) || sessionRemovalIntersected(expansion.removalSnapshot, id)
-          )
+          Boolean(isSessionHidden?.(session)) || removedFromProjectSnapshot(session, expansion.removalSnapshot, removed)
       )
     : null
 

@@ -2706,6 +2706,33 @@ class TestReactions:
 
 
     @pytest.mark.asyncio
+    async def test_loop_guard_drop_clears_eyes_without_success(self, adapter):
+        from gateway.bot_loop_guard import BotLoopGuard, BotLoopGuardSettings
+        from gateway.config import Platform
+        from gateway.platforms.base import SessionSource
+        from gateway.run import GatewayRunner
+
+        runner = object.__new__(GatewayRunner)
+        runner._bot_loop_guard = BotLoopGuard(settings=lambda: BotLoopGuardSettings())
+        runner._is_user_authorized_for_source = lambda source: True
+        runner._hm_pre_gateway_dispatch_hook = AsyncMock(side_effect=lambda event, source: event)
+        runner._scale_to_zero_note_real_inbound = lambda: None
+        source = SessionSource(platform=Platform.SLACK, chat_id="D123", chat_type="dm", user_id="U1", is_bot=True)
+        first = MessageEvent(text="same question", source=source, message_id="1.0")
+        assert await runner._hm_admit_event(first) is not None
+
+        duplicate = MessageEvent(text=first.text, source=source, message_id="2.0")
+        adapter._reacting_message_ids.add(duplicate.message_id)
+        adapter._message_handler = AsyncMock(side_effect=runner._hm_admit_event)
+        await adapter._process_message_background(duplicate, "slack-dm")
+
+        adapter._message_handler.assert_awaited_once_with(duplicate)
+        client = adapter._app.client
+        assert [call.kwargs["name"] for call in client.reactions_add.await_args_list] == ["eyes"]
+        assert [call.kwargs["name"] for call in client.reactions_remove.await_args_list] == ["eyes"]
+        assert duplicate.message_id not in adapter._reacting_message_ids
+
+    @pytest.mark.asyncio
     async def test_reactions_in_message_flow(self, adapter):
         """Reactions should be bracketed around actual processing via hooks."""
         adapter._app.client.reactions_add = AsyncMock()

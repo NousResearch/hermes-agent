@@ -255,6 +255,8 @@ class GatewayInboundMixin(
             # The busy path charged this event on arrival; a drained follow-up must not pay twice.
             if not getattr(event, "_bot_loop_admitted", False) and not (
                     self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
+                # The adapter otherwise treats a silent return as a successful turn.
+                event._bot_loop_dropped = True
                 return None
             return event, source, False
 

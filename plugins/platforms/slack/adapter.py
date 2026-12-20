@@ -3224,7 +3224,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return
         await self._react(channel_id, ts, "eyes", team_id, remove=True)
         final = {ProcessingOutcome.SUCCESS: "white_check_mark", ProcessingOutcome.FAILURE: "x"}
-        if outcome in final:
+        if outcome in final and not getattr(event, "_bot_loop_dropped", False):
             await self._react(channel_id, ts, final[outcome], team_id, remove=False)
 
     # ----- User identity resolution -----

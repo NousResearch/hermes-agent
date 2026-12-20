@@ -1132,6 +1132,9 @@ export const frOverrides = {
       sessionDensityCompact: 'Compacte',
       sessionDensityComfortable: 'Confortable',
       sessionDensityDetailed: 'Détaillée',
+      sidebarChatTabsTitle: 'Ouvrir les discussions de la barre latérale dans de nouveaux onglets',
+      sidebarChatTabsDesc:
+        'En mode avancé, un clic ouvre un onglet ou active celui déjà ouvert. Ctrl/Cmd + clic réutilise l’onglet principal.',
       tabStripTitle: "Barre d'onglets",
       tabStripDesc:
         "Affiche les onglets au-dessus d'une zone. Le mode automatique les masque lorsqu'une zone ne contient qu'un seul panneau.",

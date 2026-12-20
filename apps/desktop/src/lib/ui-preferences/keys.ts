@@ -74,6 +74,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.keybinds',
   'hermes.desktop.layoutPresets.v2',
   'hermes.desktop.panesFlipped',
+  'hermes.desktop.sidebarChatTabs',
   'hermes.desktop.tabStripDefault',
   'hermes.desktop.titlebarAppActions',
   // Guidance: what the user already skipped, saw or dismissed does not come

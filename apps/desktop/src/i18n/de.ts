@@ -1125,6 +1125,9 @@ export const deOverrides = {
       sessionDensityCompact: 'Kompakt',
       sessionDensityComfortable: 'Komfortabel',
       sessionDensityDetailed: 'Detailreich',
+      sidebarChatTabsTitle: 'Chats der Seitenleiste in neuen Tabs öffnen',
+      sidebarChatTabsDesc:
+        'Im erweiterten Modus öffnet ein Klick einen neuen Tab oder wechselt zum vorhandenen Tab. Strg-/Cmd-Klick nutzt den Haupttab.',
       tabStripTitle: 'Tab-Leiste',
       tabStripDesc:
         'Zeigt Tabs über einer Zone. Blendet sie automatisch aus, wenn eine Zone nur einen einzelnen Bereich enthält.',

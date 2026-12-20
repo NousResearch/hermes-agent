@@ -54,6 +54,7 @@ import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
+import { sidebarChatTabsEnabled } from '@/store/sidebar-chat-tabs'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
@@ -318,7 +319,9 @@ function activateSessionRow(input: {
   surface: ListSurface
 }): void {
   // The window intent already falls back to a tab without a standalone window bridge.
-  const action = input.row.provisional ? 'resume' : resolveSessionRowClick(input.event, { canOpenWindow: true })
+  const action = input.row.provisional
+    ? 'resume'
+    : resolveSessionRowClick(input.event, { canOpenWindow: true, newTabByDefault: sidebarChatTabsEnabled() })
 
   if (action === 'pin' || action === 'archive') {
     input.event.preventDefault()

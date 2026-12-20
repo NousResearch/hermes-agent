@@ -611,6 +611,9 @@ export const ruOverrides = {
       sessionDensityCompact: 'Компактно',
       sessionDensityComfortable: 'Комфортно',
       sessionDensityDetailed: 'Подробно',
+      sidebarChatTabsTitle: 'Открывать чаты с боковой панели в новых вкладках',
+      sidebarChatTabsDesc:
+        'В расширенном режиме щелчок открывает новую вкладку или переключает на существующую. Ctrl/Cmd + щелчок использует основную вкладку.',
       tabStripTitle: 'Панель вкладок',
       tabStripDesc:
         'Показывать вкладки над зоной. Автоматически скрываются для одной панели, если не открыта другая зона чата или плитки.',

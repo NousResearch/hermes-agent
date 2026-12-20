@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { $commandPaletteOpen, $commandPalettePage, $commandPaletteSeed } from '@/store/command-palette'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $shellChoice } from '@/store/shell-variant'
+import { sidebarChatTabsEnabled } from '@/store/sidebar-chat-tabs'
 import { ThemeProvider } from '@/themes/context'
 
 import { appearanceSearchEntries } from './appearance-search'
@@ -134,6 +136,28 @@ describe('Appearance page search', () => {
 
     expect(classicIds).not.toContain('setting:appearance.reading-width')
     expect(redesignIds).toContain('setting:appearance.reading-width')
+  })
+
+  it('keeps the sidebar tab preference across settings remounts', () => {
+    const toggle = () => screen.getByRole('switch', { name: /Open sidebar chats in new tabs/i })
+    renderPage('window-layout')
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle())
+    cleanup()
+    $shellChoice.set(false)
+    renderPage('window-layout')
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    cleanup()
+    try {
+      previewInterfaceMode('simple')
+      expect(sidebarChatTabsEnabled()).toBe(false)
+      previewInterfaceMode('advanced')
+      expect(sidebarChatTabsEnabled()).toBe(true)
+    } finally {
+      previewInterfaceMode(null)
+      renderPage('window-layout')
+      fireEvent.click(toggle())
+    }
   })
 
   it('hides the dead Tab Strip row in Portal while keeping it in Classic', () => {

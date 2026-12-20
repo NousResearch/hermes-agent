@@ -863,6 +863,8 @@ export const zhOverrides = {
       sessionDensityCompact: '紧凑',
       sessionDensityComfortable: '舒适',
       sessionDensityDetailed: '详细',
+      sidebarChatTabsTitle: '在新标签页中打开侧栏对话',
+      sidebarChatTabsDesc: '高级模式下，单击对话会新开标签页，已打开的则直接切换。按住 Ctrl 或 ⌘ 单击可复用主标签页。',
       tabStripTitle: '标签栏',
       tabStripDesc: '在分区上方显示标签。自动模式会在分区只有一个面板时隐藏标签，除非还开着其他聊天或磁贴分区。',
       tabStripAuto: '自动',

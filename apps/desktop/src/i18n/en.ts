@@ -1066,6 +1066,9 @@ export const en: Translations = {
       sessionDensityCompact: 'Compact',
       sessionDensityComfortable: 'Comfortable',
       sessionDensityDetailed: 'Detailed',
+      sidebarChatTabsTitle: 'Open sidebar chats in new tabs',
+      sidebarChatTabsDesc:
+        'In Advanced mode, click to open a chat in a new tab or switch to its existing tab. Ctrl/Cmd-click reuses the main tab.',
       tabStripTitle: 'Tab Strip',
       tabStripDesc:
         'Show tabs above a zone. Auto hides them for a single pane unless another chat or tile zone is open.',

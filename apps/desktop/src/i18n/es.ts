@@ -1129,6 +1129,9 @@ export const esOverrides = {
       sessionDensityCompact: 'Compacta',
       sessionDensityComfortable: 'Cómoda',
       sessionDensityDetailed: 'Detallada',
+      sidebarChatTabsTitle: 'Abrir chats de la barra lateral en pestañas nuevas',
+      sidebarChatTabsDesc:
+        'En modo avanzado, un clic abre una pestaña nueva o activa la existente. Ctrl/Cmd + clic reutiliza la pestaña principal.',
       tabStripTitle: 'Barra de pestañas',
       tabStripDesc:
         'Muestra pestañas encima de una zona. Auto las oculta si hay un solo panel, salvo que haya otra zona de chat o de mosaico abierta.',

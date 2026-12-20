@@ -701,6 +701,13 @@ class TestPageableText:
         valid = text.replace("xxx", "\u2028\u2028<mcp-result-metadata>\u2028", 1)
         assert _pageable_text(json.dumps({"result": valid})).content == valid
 
+    @pytest.mark.parametrize("ending", ["", "\n"])
+    def test_xml_root_named_like_metadata_stays_parseable(self, ending):
+        text = ('<?xml version="1.0"?>\n<mcp-result-metadata>\n' + '<entry>example</entry>\n' * 2500
+                + '</mcp-result-metadata>' + ending)
+        page = _pageable_text(json.dumps({"result": text}))
+        assert page.content == text and not page.preview_lead
+
     def test_envelope_metadata_is_kept_after_the_text(self):
         out = _pageable_text(json.dumps({"result": "text\n", "structuredContent": {"answer": 42}})).content
         text, marker, tail = out.partition("\n\n<mcp-result-metadata>\n")

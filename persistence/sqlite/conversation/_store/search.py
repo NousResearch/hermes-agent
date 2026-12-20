@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
+from persistence.conversation.search import SenderScope
 from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
@@ -196,7 +197,7 @@ def _search_filter_clauses(
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
     after_ts: Optional[int] = None, before_ts: Optional[int] = None,
     session_ids: Optional[list[str]] = None, compacted_in_session: Optional[str] = None,
-    sender_scope: Any = None) -> None:
+    sender_scope: Optional[SenderScope] = None) -> None:
     """Append the visibility/source/role/session-start predicates every search route shares. Live
     rows (active=1) AND compaction-archived rows (compacted=1) are discoverable; only
     rewind/undo rows (active=0, compacted=0) are hidden. ``after_ts``/``before_ts`` bound
@@ -698,7 +699,7 @@ def search_messages(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None, sender_scope: Any = None,
+    compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -747,7 +748,7 @@ class _SearchFilters(TypedDict):
     before_ts: Optional[int]
     session_ids: Optional[list[str]]
     compacted_in_session: Optional[str]
-    sender_scope: Any
+    sender_scope: Optional[SenderScope]
 
 
 class _SearchRoute(_SearchFilters):
@@ -761,7 +762,7 @@ def _search_messages_impl(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None, sender_scope: Any = None,
+    compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a

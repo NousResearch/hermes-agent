@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtim
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
 from ..core.identity import JsonValue, SessionId
+from .search import SenderScope
 
 __all__ = [
     "ACTIVITY_DESCRIPTION_MAX",
@@ -739,7 +740,7 @@ class RecentBrowseQuery:
     candidate_limit: Optional[int] = None
     lineage_limit: Optional[int] = None
     #: Only sessions this :class:`~persistence.conversation.search.SenderScope` admits; ``None`` = no limit.
-    sender_scope: Optional[Any] = None
+    sender_scope: Optional[SenderScope] = None
 
     def __post_init__(self) -> None:
         limit = max(1, int(self.limit))

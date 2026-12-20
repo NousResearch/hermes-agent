@@ -600,16 +600,19 @@ class SessionListingMixin:
                     ranked.append((last_active, table[root_id], table[tip]))
         ranked.sort(key=lambda item: (*recency_key(item[0]), item[1]["started_at"], item[2]["session_id"]), reverse=True)
         check_deadline()
-        return tuple(self._recent_entry(scope, *item) for item in ranked[: query.limit])
+        return tuple(self._recent_entry(scope, query, *item) for item in ranked[: query.limit])
 
-    def _recent_entry(self, scope: ProfileScope, last_active: Optional[float], root: Mapping[str, Any], tip: Mapping[str, Any]) -> RecentSessionEntry:
+    def _recent_entry(self, scope: ProfileScope, query: RecentBrowseQuery, last_active: Optional[float], root: Mapping[str, Any],
+                      tip: Mapping[str, Any]) -> RecentSessionEntry:
         record = self._listed_record(scope, tip)
+        root_in_scope = _scoped(query, root)
         return RecentSessionEntry(
             session_id=record.session_id,
             source=record.source,
             model=record.model,
-            title=record.title if record.title is not None else root["title"],
-            started_at=root["started_at"].timestamp(),
+            # The root lends its title and start only when the browse's sender scope admits it too.
+            title=record.title if record.title is not None or not root_in_scope else root["title"],
+            started_at=(root if root_in_scope else tip)["started_at"].timestamp(),
             ended_at=record.ended_at,
             end_reason=record.end_reason,
             message_count=record.message_count,

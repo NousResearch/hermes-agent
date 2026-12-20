@@ -24,6 +24,7 @@ from persistence.conversation.search import (
     SearchHit,
     SearchIndexRebuildStatus,
     SearchSort,
+    SenderScope,
 )
 
 from ..backend import InMemoryBackend, register_repository
@@ -551,7 +552,7 @@ class InMemorySessionSearch:
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
                         before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
-                        compacted_in_session: Optional[str] = None, sender_scope: Any = None) -> tuple[SearchHit, ...]:
+                        compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
         scope = self._backend.scope
         projection = _search_fields(fields)
         if not query or not query.strip():
@@ -589,7 +590,7 @@ class InMemorySessionSearch:
 
 def _eligible(row: _Row, *, include_inactive: bool, source_filter: Optional[Sequence[str]], exclude_sources: Optional[Sequence[str]],
               role_filter: Optional[Sequence[str]], after_ts: Optional[int], before_ts: Optional[int],
-              session_ids: Optional[Sequence[str]] = None, sender_scope: Any = None) -> bool:
+              session_ids: Optional[Sequence[str]] = None, sender_scope: Optional[SenderScope] = None) -> bool:
     """The filters every route shares (``_search_filter_clauses``); SQL NULL comparisons exclude a session without a source or start."""
     session = row.session
     checks = (

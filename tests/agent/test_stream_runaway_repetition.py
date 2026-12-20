@@ -208,7 +208,10 @@ def test_looping_stream_is_cut_without_a_stream_callback(endpoint, api_mode, cha
 
     assert (result["completed"], result["failure_reason"]) == (False, "truncated")
     assert "Repetition Detected" in result["final_response"]
-    assert server.requests == 1  # cut once; never continued or retried into the same loop
+    # 1 initial cut + 3 fresh-sampling retries (#runaway-repetition retry): a model that loops on
+    # every attempt is cut after the bounded retries with the clear error, instead of churning the
+    # nested api/stream/continuation loops or resending on every loop (~30 cuts in one session).
+    assert server.requests == 4
     unit = loop.strip()[:40]
     assert not any(unit in json.dumps(m, ensure_ascii=False) for m in result["messages"])
 

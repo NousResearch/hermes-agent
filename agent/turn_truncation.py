@@ -10,6 +10,7 @@ the final roll-back. Nothing here imports ``agent.conversation_loop`` at module 
 from __future__ import annotations
 
 import logging
+import random
 import re
 from contextlib import suppress
 from dataclasses import dataclass
@@ -474,7 +475,29 @@ def recover_from_truncation(
     )
     if getattr(response, "_runaway_repetition", False):
         # The streaming call cut a live repetition loop: a continuation would only re-enter it,
-        # whatever the partial or its tool calls look like.
+        # whatever the partial or its tool calls look like. A loop is a SAMPLING degeneracy, not
+        # a property of the prompt, so a fresh attempt (new sampling) usually does not loop —
+        # retry a few times before giving up. The looped partial is deliberately NOT appended to
+        # messages (replaying it re-seeds the loop on the next request, #112764); the outer loop
+        # re-issues the call against the same messages via restart_with_rebuilt_messages.
+        # length_continue_retries is a persistent _LoopState field, so the fresh retry is bounded
+        # to three; a model that loops on every attempt still ends the turn with the clear error
+        # instead of churning through the nested api/stream/continuation retry loops.
+        if st.length_continue_retries < 3:
+            st.length_continue_retries += 1
+            # Nudge the sampling so the re-issue draws a genuinely fresh sample: a fixed seed or
+            # temperature 0 would otherwise reproduce the same loop. The looped partial is not
+            # appended, so the messages are identical — only the sampling changes.
+            if isinstance(api_kwargs, dict):
+                api_kwargs["seed"] = random.randrange(2**31)
+            agent._vprint(
+                f"{agent.log_prefix}🔁 Repetition loop cut — retrying with fresh sampling "
+                f"({st.length_continue_retries}/3)...",
+                force=True, diagnostic=True,
+            )
+            _retry.primary_recovery_attempted = False
+            _retry.restart_with_rebuilt_messages = True
+            return st.done("break")
         line, user_response, error = _REPETITION_STREAM_CUT
         agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
         return st.end_turn(user_response, error)

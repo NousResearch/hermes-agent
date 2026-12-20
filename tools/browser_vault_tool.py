@@ -247,17 +247,19 @@ def _eval_js(task_id: str, expression: str) -> dict[str, Any]:
 def _ensure_supervisor(task_id: str):
     """The supervisor for ``task_id`` (browser_exec attaches one on every call), attaching one on demand to
     the task's session CDP endpoint when none is running. None when no endpoint is known; a fill then
-    refuses rather than touching argv."""
+    refuses rather than touching argv. An endpoint this host cannot dial as CDP (``is_cdp_endpoint``
+    is False: a backend's own scheme) is refused the same way, without a doomed connect attempt."""
     from browser.supervisor import SUPERVISOR_REGISTRY
 
     supervisor = SUPERVISOR_REGISTRY.get(task_id)
     if supervisor is not None:
         return supervisor
     from browser.session import session_for_task
-    from browser.session_cdp import get_dialog_policy_config, resolve_cdp_override
+    # health: allow PLC0415 -- browser.session_cdp is the session layer's own endpoint resolver
+    from browser.session_cdp import get_dialog_policy_config, is_cdp_endpoint, resolve_cdp_override
 
     cdp_url = str(session_for_task(task_id).get("cdp_url") or "")
-    if not cdp_url:
+    if not cdp_url or not is_cdp_endpoint(cdp_url):
         return None
     policy, timeout_s = get_dialog_policy_config()
     try:

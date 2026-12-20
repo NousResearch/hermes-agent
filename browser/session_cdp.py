@@ -21,15 +21,35 @@ _live_overrides_lock = threading.Lock()
 _live_generations: dict[str, int] = {}
 
 
+def is_cdp_endpoint(cdp_url: str) -> bool:
+    """True when ``cdp_url`` is an endpoint THIS host can dial as CDP: a ``ws(s)://`` WebSocket, an
+    ``http(s)://`` discovery root, or a bare ``host:port`` (which discovery resolves).
+
+    A provider normally publishes a real endpoint (a cloud browser's WebSocket, or a host's own CDP
+    root). A backend may instead publish its OWN scheme (``unix://<path>``, ``pipe://<name>``, …); no
+    CDP socket hangs off such a value, so discovery and a supervisor attach can only fail: callers
+    skip it instead of spending a doomed request (and a log warning) on every call that resolves
+    that session.
+    """
+    raw = (cdp_url or "").strip().lower()
+    if not raw:
+        return False
+    return raw.startswith(("ws://", "wss://", "http://", "https://")) or "://" not in raw
+
+
 def resolve_cdp_override(cdp_url: str) -> str:
     """Normalize a CDP endpoint into a concrete websocket URL.
 
     Full ``ws://.../devtools/browser/...`` endpoints pass through; HTTP discovery roots and bare
     ``ws://host:port`` resolve via ``/json/version`` → ``webSocketDebuggerUrl`` (falls back to the raw value).
+    A value that is not a CDP endpoint at all (``is_cdp_endpoint`` is False: a backend's own scheme)
+    is returned untouched, with no discovery request attempted.
     """
     raw = (cdp_url or "").strip()
     if not raw:
         return ""
+    if not is_cdp_endpoint(raw):
+        return raw
     lowered = raw.lower()
     if "/devtools/browser/" in lowered:
         return raw
@@ -132,13 +152,14 @@ def get_dialog_policy_config() -> tuple[str, float]:
 def ensure_cdp_supervisor(task_id: str) -> None:
     """Start the CDP supervisor for ``task_id`` when an endpoint is reachable (idempotent; restarts on a
     URL change). URL precedence: the CDP override, then the session's own ``cdp_url``. A failed attach
-    never breaks the session."""
+    never breaks the session. An endpoint this host cannot dial as CDP (a backend's own scheme, see
+    ``is_cdp_endpoint``) attaches nothing: no doomed connect attempt."""
     cdp_url = get_cdp_override()
     if not cdp_url:
         from browser import session as _bs
         with _bs._cleanup_lock:
             session_cdp = str((_bs._active_sessions.get(task_id) or {}).get("cdp_url") or "")
-        cdp_url = resolve_cdp_override(session_cdp) if session_cdp else ""
+        cdp_url = resolve_cdp_override(session_cdp) if is_cdp_endpoint(session_cdp) else ""
     if not cdp_url:
         return
     try:

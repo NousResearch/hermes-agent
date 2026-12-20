@@ -22,6 +22,19 @@ REMOTE_WRITES = [
     "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
     "gh api repos/o/r/issues -f title=x",
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
+    # GraphQL queries loaded from a file or stdin cannot be inspected for mutations (#173837).
+    "gh api graphql --input reply.json",
+    "gh api graphql --input=reply.json",
+    "gh api graphql --input - < reply.json",
+    "gh api --input reply.json graphql",
+    "gh api 'graphql' --input reply.json",
+    "gh api graphql -F query=@reply.graphql",
+    "gh api graphql -F query=@-",
+    "gh api graphql -Fquery=@reply.graphql",
+    "gh api graphql -F 'query=@reply.graphql'",
+    "gh api graphql --field query=@reply.graphql",
+    "gh api graphql --field=query=@reply.graphql",
+    "gh api -F query=@reply.graphql graphql",
     "git push origin main", "git push -u origin HEAD:main", "git push origin :master", "git push origin --delete main",
     "git -C /repo push origin refs/heads/main", "git push --all origin", "git push --mirror",
     # Text that only looks like an exception: a field value, a comment, a push option's value.
@@ -37,7 +50,11 @@ NOT_REMOTE_WRITES = [
     "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
     "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",
     # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.
-    "gh api 'graphql' -f query='query { viewer { login } }'", "git push main feature-x",
+    "gh api 'graphql' -f query='query { viewer { login } }'",
+    "gh api graphql -F pr=42 -f query='query($pr: Int!) { viewer { login } }'",
+    "gh api graphql --field owner=o -f query='query { viewer { login } }'",
+    "gh api graphql -f query='query { search(query: \"--input x -F query=@y\") { issueCount } }'",
+    "git push main feature-x",
     "git push --push-option main origin feature-x", "git push origin -o main feature-x",
 ]
 
@@ -192,3 +209,26 @@ def test_a_long_run_of_redirections_reads_in_one_pass():
     from approval.detection.remote_vcs import detect_remote_writes
     assert detect_remote_writes("git push " + "2>x " * 200 + "origin feature-x") == []
     assert detect_remote_writes("git push " + "2>x " * 200 + "origin main")
+
+
+def test_cron_refuses_file_and_stdin_graphql_queries(monkeypatch):
+    """Unattended deny refuses opaque GraphQL file/stdin inputs while still allowing inline reads (#173837)."""
+    for name in ("HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK",
+                 "HERMES_INTERACTIVE", "HERMES_SESSION_PLATFORM", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
+    tokens = set_session_vars(cron_session="1")
+    try:
+        for cmd in (
+            "gh api graphql --input reply.json",
+            "gh api graphql -F query=@reply.graphql",
+            "gh api graphql --input - < reply.json",
+        ):
+            res = check_all_command_guards(cmd, "local")
+            assert res["approved"] is False, cmd
+        assert check_all_command_guards(
+            "gh api graphql -f query='query { viewer { login } }'", "local"
+        )["approved"] is True
+    finally:
+        clear_session_vars(tokens)

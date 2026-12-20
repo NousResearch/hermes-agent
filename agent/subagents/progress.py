@@ -139,7 +139,7 @@ def _normalize_event(event_type: Any) -> Any:
         return None
 
 _CONTEXT_FILES_INTRO = (
-    "\nThe workspace's project context files are reproduced below. Their conventions and invariants are binding for "
+    "\nThe workspace's project context files are reproduced below. Follow their conventions and invariants for "
     "your work in this workspace.\n\n"
 )
 _COMPLETION_INSTRUCTIONS = (

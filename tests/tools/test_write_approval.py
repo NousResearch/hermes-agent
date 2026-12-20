@@ -183,7 +183,15 @@ def test_pending_destination_names(hermes_home):
         assert wa.discard_pending(wa.SKILLS, record["id"])
     create = {"action": "create", "name": "new-guide", "content": "---\nname: guide\n---\nBody"}
     record = wa.stage_write(wa.SKILLS, create, summary="test", origin="foreground")
-    assert commands._pending_destination_write("guide", "other") == record["id"]
+    assert commands._pending_destination_write("guide", "other") is None  # directory wins
+    assert wa.discard_pending(wa.SKILLS, record["id"])
+    for alias in ("handbook/", "work\\book"):
+        (skill / "SKILL.md").write_text(f"---\nname: '{alias}'\n---\nBody", encoding="utf-8")
+        for name, dest in [(alias, "personal/guide"), ("personal/guide", alias)]:
+            record = wa.stage_write(wa.SKILLS, {"action": "patch", "name": name},
+                                    summary="test", origin="foreground")
+            assert commands._pending_destination_write(dest, "other") == record["id"]
+            assert wa.discard_pending(wa.SKILLS, record["id"])
 
 
 def test_handle_approve_all(hermes_home):

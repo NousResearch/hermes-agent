@@ -133,8 +133,19 @@ def _pending_destination_write(destination: str, current_id: str) -> Optional[st
     def normalize(name):
         return name.strip().replace("\\", "/").rstrip("/")
 
-    destination = normalize(destination)
+    # The replay resolver accepts literal display names, including slashes.
+    # Do not rewrite a valid alias into the name of a different skill.
     target = _find_skill(destination)
+    if not target:
+        destination = normalize(destination)
+        target = _find_skill(destination)
+    directory_match = False
+    if target:
+        from tools.skills_tool import _skills_dir
+        path = target["path"]
+        directory_match = path.name == destination or (
+            path.is_relative_to(_skills_dir()) and path.relative_to(_skills_dir()).as_posix() == destination
+        )
     for record in wa.list_pending(wa.SKILLS):
         if record["id"] == current_id:
             continue
@@ -145,15 +156,19 @@ def _pending_destination_write(destination: str, current_id: str) -> Optional[st
                 continue
             # Resolve display-name aliases and distinguish same-named skills
             # in different categories. A pending create may not resolve yet.
-            name = normalize(name)
             if op.get("action") == "create":
                 if category := op.get("category"):
-                    name = f"{normalize(category)}/{name}"
-                if parse_frontmatter((op.get("content") or "")[:4000])[0].get("name") == destination:
-                    return record["id"]
+                    name = f"{category}/{name}"
+                if not directory_match:
+                    metadata, _ = parse_frontmatter((op.get("content") or "")[:4000])
+                    if metadata.get("name") == destination:
+                        return record["id"]
+            found = _find_skill(name)
+            if not found:
+                name = normalize(name)
+                found = _find_skill(name)
             if name == destination:
                 return record["id"]
-            found = _find_skill(name)
             if target and found:
                 if target["path"].resolve() == found["path"].resolve():
                     return record["id"]

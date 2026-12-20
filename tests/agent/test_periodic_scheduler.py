@@ -186,3 +186,63 @@ def test_schedule_does_not_hold_cond_while_starting_thread(monkeypatch):
     release_start.set()
     t1.join(2.0)
     t2.join(2.0)
+
+
+def test_dispatch_does_not_hold_cond_while_starting_callback_worker(monkeypatch):
+    sched = PeriodicScheduler()
+    worker_start_entered = threading.Event()
+    release_worker_start = threading.Event()
+    orig_start = threading.Thread.start
+
+    def slow_worker_start(self):
+        if self.name.startswith(periodic_scheduler._CALLBACK_THREAD_PREFIX):
+            worker_start_entered.set()
+            release_worker_start.wait(2.0)
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", slow_worker_start)
+
+    h1 = sched.schedule(lambda: None, 0.01)
+    assert worker_start_entered.wait(2.0)
+
+    done = threading.Event()
+
+    def concurrent():
+        h2 = sched.schedule(lambda: None, 0.05)
+        h2.cancel()
+        done.set()
+
+    t = threading.Thread(target=concurrent)
+    t.start()
+    assert done.wait(1.0), "concurrent schedule()/cancel() deadlocked on _cond during callback runner.start()"
+    release_worker_start.set()
+    t.join(2.0)
+    h1.cancel(wait=1.0)
+
+
+def test_failed_schedule_thread_start_retires_handle(monkeypatch):
+    import pytest
+
+    sched = PeriodicScheduler()
+    first_fired = []
+    second_fired = []
+    orig_start = threading.Thread.start
+    fail_once = {"done": False}
+
+    def flaky_timer_start(self):
+        if self.name == periodic_scheduler._THREAD_NAME and not fail_once["done"]:
+            fail_once["done"] = True
+            raise RuntimeError("can't start scheduler thread")
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky_timer_start)
+
+    with pytest.raises(RuntimeError, match="can't start scheduler thread"):
+        sched.schedule(lambda: first_fired.append(1), 0.01)
+
+    h2 = sched.schedule(lambda: second_fired.append(1), 0.01)
+    try:
+        assert _wait_until(lambda: len(second_fired) >= 3, timeout=2.0)
+        assert first_fired == [], "orphaned handle from failed schedule() still fired"
+    finally:
+        h2.cancel(wait=1.0)

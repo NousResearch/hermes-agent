@@ -38,7 +38,7 @@ _CALLBACK_THREAD_PREFIX = "hermes-periodic-callback"
 class ScheduledHandle:
     """Cancel token for one scheduled periodic callback."""
 
-    __slots__ = ("_cancelled", "_context", "_fn", "_interval", "_runner", "_scheduler")
+    __slots__ = ("_cancelled", "_context", "_fn", "_interval", "_runner", "_runner_started", "_scheduler")
 
     def __init__(self, scheduler: PeriodicScheduler, fn: Callable[[], object], interval: float):
         self._scheduler = scheduler
@@ -46,6 +46,7 @@ class ScheduledHandle:
         self._interval = interval
         self._cancelled = False
         self._runner: Optional[threading.Thread] = None
+        self._runner_started: Optional[threading.Event] = None
         # Safe to reuse because this scheduler never overlaps runs of one handle.
         self._context: Optional[Context] = copy_context()
 
@@ -83,6 +84,7 @@ class PeriodicScheduler:
                 thread_to_start.start()
             except Exception:
                 with self._cond:
+                    self._retire(handle)
                     if self._thread is thread_to_start:
                         self._thread = None
                     self._starting = False
@@ -98,12 +100,17 @@ class PeriodicScheduler:
             self._retire(handle)
             self._cond.notify()
             runner = handle._runner
+            started = handle._runner_started
         if wait and runner is not None and threading.current_thread() is not runner:
-            runner.join(wait)
+            if started is None or started.wait(wait):
+                try:
+                    runner.join(wait)
+                except RuntimeError:
+                    pass
 
-    def _dispatch(self, handle: ScheduledHandle) -> None:
-        """Start ``handle``'s body on its own worker.  Called with ``_cond`` held
-        so ``cancel`` can never observe a half-set runner."""
+    def _prepare_dispatch(self, handle: ScheduledHandle) -> tuple[threading.Thread, threading.Event]:
+        """Create ``handle``'s worker under ``_cond`` so ``cancel`` can track it before ``start()``."""
+        started = threading.Event()
         runner = threading.Thread(
             target=self._run_callback,
             args=(handle, handle._fn, handle._context),
@@ -111,19 +118,29 @@ class PeriodicScheduler:
             daemon=True,
         )
         handle._runner = runner
+        handle._runner_started = started
+        return runner, started
+
+    def _start_runner(self, handle: ScheduledHandle, runner: threading.Thread, started: threading.Event) -> None:
+        """Start ``runner`` outside ``_cond`` so thread startup never holds the scheduler lock."""
         try:
             runner.start()
         except Exception:
-            handle._runner = None
-            logger.warning(
-                "failed to start periodic callback worker %r; retrying in %s s",
-                handle._fn,
-                handle._interval,
-                exc_info=True,
-            )
-            if not handle._cancelled:
-                self._requeue(handle)
-                self._cond.notify()
+            with self._cond:
+                if handle._runner is runner:
+                    handle._runner = None
+                    handle._runner_started = None
+                logger.warning(
+                    "failed to start periodic callback worker %r; retrying in %s s",
+                    handle._fn,
+                    handle._interval,
+                    exc_info=True,
+                )
+                if not handle._cancelled:
+                    self._requeue(handle)
+                    self._cond.notify()
+        finally:
+            started.set()
 
     @staticmethod
     def _retire(handle: ScheduledHandle) -> None:
@@ -146,6 +163,7 @@ class PeriodicScheduler:
         finally:
             with self._cond:
                 handle._runner = None
+                handle._runner_started = None
                 if stop:
                     self._retire(handle)
                 elif not handle._cancelled:
@@ -168,8 +186,9 @@ class PeriodicScheduler:
                         self._cond.wait(delay)
                         continue
                     heapq.heappop(self._heap)
-                    self._dispatch(handle)
+                    runner, started = self._prepare_dispatch(handle)
                     break
+            self._start_runner(handle, runner, started)
 
 
 _DEFAULT = PeriodicScheduler()

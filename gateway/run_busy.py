@@ -513,6 +513,8 @@ class GatewayBusySessionMixin:
     @staticmethod
     def _is_goal_continuation_event(event_or_text: Any) -> bool:
         """True for synthetic /goal continuation turns (so pause/clear can spare real /queue items)."""
+        if getattr(event_or_text, "_goal_round", None):
+            return True
         text = getattr(event_or_text, "text", event_or_text) or ""
         return str(text).startswith("[Continuing toward your standing goal]\nGoal:")
 
@@ -533,13 +535,17 @@ class GatewayBusySessionMixin:
             self._peek_session_state(session_key).conversation.queued_events = kept
         return removed
 
-    def _goal_still_active_for_session(self, session_id: str) -> bool:
-        """Best-effort fresh DB check before running a queued continuation."""
+    def _goal_still_active_for_session(self, session_id: str, round_key: str | None = None) -> bool:
+        """Best-effort fresh DB check before running a queued continuation: not while a delegation
+        of the session is live (its completion wakes the parent, whose judgment queues the next)."""
         if not session_id:
             return False
         try:
-            from hermes_cli.goals import GoalManager
-            return GoalManager(session_id=session_id).is_active()
+            from hermes_cli.goals import GoalManager, count_active_delegations
+            from gateway.run_goals import goal_round_key
+            mgr = GoalManager(session_id=session_id)
+            return (mgr.is_active() and (not round_key or goal_round_key(mgr.state) == round_key)
+                    and not mgr.is_waiting() and not count_active_delegations(session_id))
         except Exception as exc:
             logger.debug("goal continuation: active-state recheck failed: %s", exc)
             return False

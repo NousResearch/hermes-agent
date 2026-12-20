@@ -283,6 +283,14 @@ class ProviderProfile:
     # Read from the catalog Hermes already fetches; when it is unreachable the built-in policy applies.
     prompt_cache_markers_from_catalog: bool = field(default=False, kw_only=True)
 
+    # The prompt-cache spec ("anthropic_spec" | "openai_spec") of a route whose own runtime places the
+    # cache markers, so Hermes' payload carries none: Claude Code behind an external-process provider
+    # asks Anthropic for its own 5m/1h tiers. The prompt-cache clock applies that spec to the route's
+    # marker-less requests, and keeps it on that spec's clock although a ``process://<name>`` base URL
+    # reads as a local host. None: markers on the wire mean Anthropic spec, none OpenAI spec, and a
+    # local URL has no clock expiry. Declare it from the upstream's cache contract, not the model name.
+    prompt_cache_spec: str | None = field(default=None, kw_only=True)
+
     # Private replay carriers use a namespaced '<provider>.native_assistant' type
     # in reasoning_details. Only this profile may receive its matching carrier;
     # other providers (including an unregistered fallback) get ordinary details only.

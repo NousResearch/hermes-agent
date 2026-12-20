@@ -261,8 +261,12 @@ class _LineClient:
             logger.debug("LINE loading indicator failed: %s", exc)
 
     async def fetch_content(self, message_id: str) -> bytes:
+        # LINE message ids are numeric; anything else would rewrite the authenticated URL path.
+        if not (isinstance(message_id, str) and message_id.isascii() and message_id.isdigit()
+                and str(int(message_id)) == message_id):
+            raise ValueError("LINE content: invalid message id")
         async with self._session(30.0) as session:
-            url = LINE_CONTENT_URL_FMT.format(message_id=message_id)
+            url = LINE_CONTENT_URL_FMT.format(message_id=int(message_id))
             async with session.get(url, headers={"Authorization": f"Bearer {self._token}"}) as resp:
                 if resp.status >= 400:
                     raise RuntimeError(f"LINE content {resp.status}")

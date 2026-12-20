@@ -70,8 +70,13 @@ async def _commit(authority, ref, entry, operation):
     except AuthorityRefusal as exc:
         if exc.reason == 'session_busy':
             return None
-        return {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason,
-                **({'detail': exc.detail} if exc.field == 'payload.effort' and exc.detail else {})}
+        result = {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason}
+        if exc.reason == 'provider_reauth_required' and exc.field:
+            result['field'] = exc.field
+        if exc.detail and (exc.field == 'payload.effort' or exc.reason in {
+                'provider_reauth_required', 'model_resolution_failed'}):
+            result['detail'] = exc.detail
+        return result
     except Exception:
         # Resolving the pick failed (provider auth, catalog, resolver crash). This runs before the
         # claim, so letting it escape would kill or wedge the drain on the same pick forever.

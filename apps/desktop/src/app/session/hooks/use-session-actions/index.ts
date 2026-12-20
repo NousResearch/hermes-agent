@@ -30,7 +30,6 @@ import {
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
-import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
@@ -119,7 +118,7 @@ import {
   type TileDock
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
-import { restoreSessionTodosFromSnapshot } from '@/store/todos'
+import { restoreSessionTodosFromHistory, restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
 import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResult, UsageStats } from '@/types/hermes'
@@ -1705,11 +1704,7 @@ export function useSessionActions({
               ])
 
               if (!running) {
-                restoreSessionTodosFromSnapshot(
-                  cachedRuntimeId,
-                  latestSessionTodoSnapshot(visibleActivatedMessages),
-                  false
-                )
+                restoreSessionTodosFromHistory(cachedRuntimeId, visibleActivatedMessages)
               }
 
               releaseTranscriptView()
@@ -2060,11 +2055,7 @@ export function useSessionActions({
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
 
         if (!resumedRunning && prefetchApplied && prefetchMatchesResumedSession && prefetchedTranscriptMessages) {
-          restoreSessionTodosFromSnapshot(
-            resumed.session_id,
-            latestSessionTodoSnapshot(prefetchedTranscriptMessages),
-            false
-          )
+          restoreSessionTodosFromHistory(resumed.session_id, prefetchedTranscriptMessages)
         }
 
         // Crash-survivable turn progress: fold a journaled in-flight tail (persisted while the turn streamed;
@@ -2717,7 +2708,6 @@ export function useSessionActions({
   // is resolved against the exact message array that rendered the action bar.
   const branchLoadedSession = useCallback(
     async ({
-      busy,
       contextDrift,
       cwd,
       historyRowId,
@@ -2729,12 +2719,6 @@ export function useSessionActions({
     }: BranchLoadedSessionOptions) => {
       if (!runtimeId) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNeedsChat })
-
-        return false
-      }
-
-      if (busy) {
-        notify({ kind: 'warning', title: copy.sessionBusy, message: copy.branchStopCurrent })
 
         return false
       }
@@ -2823,7 +2807,6 @@ export function useSessionActions({
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
         return branchLoadedSession({
-          busy: state?.busy ?? false,
           cwd: state?.cwd,
           historyRowId,
           messageId,
@@ -2839,7 +2822,6 @@ export function useSessionActions({
       const routeToken = getRouteToken()
 
       return branchLoadedSession({
-        busy: busyRef.current,
         contextDrift: () => {
           const drift = sessionContextDrift({
             startRouteToken: routeToken,
@@ -2865,7 +2847,6 @@ export function useSessionActions({
     [
       activeSessionIdRef,
       branchLoadedSession,
-      busyRef,
       getRouteToken,
       selectedStoredSessionIdRef,
       sessionStateByRuntimeIdRef

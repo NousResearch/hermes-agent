@@ -58,11 +58,12 @@
     calc(var(--portal-sidebar-head-bottom) - var(--portal-sidebar-actions-gap));
 }
 
-/* Desktop only: the sidebar becomes a sheet drawer below 640px, where the band above it already
-   carries the window controls and a drag region inside the sheet would be wrong. */
+/* Desktop widths (wide docked sidebar and medium >= 640px sheet): below 640px the compact top
+   band carries the window controls and the sidebar lives inside a mobile drawer. */
 @media (min-width: 640px) {
-  :root[data-shell='portal']:not([data-portal-sheet='sessions']) .portal-sidebar-head {
+  :root[data-shell='portal'] .portal-sidebar-head {
     -webkit-app-region: drag;
+    user-select: none;
   }
 }
 

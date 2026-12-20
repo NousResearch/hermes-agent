@@ -679,7 +679,8 @@ class AuthorityConnection:
                 'authority_epoch': self.authority.epoch,
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
-                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1'],
+                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1',
+                                 'slash-exec-attachments-v1'],
                 'session_create': {'sources': sorted(SURFACES),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -903,7 +904,7 @@ class AuthorityConnection:
         task.add_done_callback(tasks.discard)
 
     async def detach(self, ref, params):
-        if set(params) - {'end_reason'} != {'session_id', 'subscription_id'}:
+        if set(params) - {'end_reason', 'reset_to_session_id'} != {'session_id', 'subscription_id'}:
             raise AuthorityRefusal('invalid_params')
         session_id = params['session_id']
         subscription_id = params['subscription_id']
@@ -916,11 +917,17 @@ class AuthorityConnection:
                 or (end_reason is not None
                     and not (isinstance(end_reason, str) and _END_REASON.fullmatch(end_reason)))):
             raise AuthorityRefusal('invalid_params')
+        # ``reset_to_session_id``: an explicit /new names the replacement it opened first. Only a
+        # closing detach may carry one, and only toward a different session this connection holds.
+        reset_to = params.get('reset_to_session_id')
+        if reset_to is not None and (not end_reason or not isinstance(reset_to, str) or not reset_to
+                                     or reset_to == session_id or reset_to not in self.subscriptions):
+            raise AuthorityRefusal('invalid_params')
         result = {'session_id': session_id, 'subscription_id': subscription_id,
                   'detached': False}
         if self.subscriptions.get(session_id) != subscription_id:
             return result
-        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason)
+        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason, reset_to=reset_to)
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
         self.staged_images.pop(session_id, None)
@@ -954,7 +961,13 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
-        submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        from dataclasses import replace
+        target = params.get('interrupt_admission_id')
+        submission = self.submission(ref, {k: v for k, v in params.items() if k != 'interrupt_admission_id'})
+        if target is not None:
+            if not isinstance(target, str) or not target or params.get('queued'):
+                raise AuthorityRefusal('invalid_params')
+            submission = replace(submission, interrupt_admission_id=target)
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
         # A plain send's first success records its attachment choice (even none), so its retry

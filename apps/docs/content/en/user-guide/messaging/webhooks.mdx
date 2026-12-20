@@ -683,6 +683,7 @@ This is the same trust model that applies to everything the agent reads: web pag
 - **Sandbox the runtime.** Run the gateway with the Docker or SSH terminal backend (or in a VM) when exposed to the internet, so a hijacked turn cannot touch the host.
 - **Scope the toolset.** Disable `terminal`, `file`, and outbound-action tools on webhook-triggered sessions if the route only needs to read and summarize. Fewer capabilities means a smaller blast radius if a payload field carries injected instructions.
 - **Keep approvals on** for any destructive or outbound operation, so an injected instruction cannot act unattended.
+- **Mind what the agent remembers.** An agent-run route has the agent's built-in memory (`MEMORY.md` and `USER.md`) in its system prompt, so a reply can repeat it. For a route that replies publicly (such as `github_comment`), run it as a dedicated agent with no personal memory (the route's `profile` with `gateway.multiplex_profiles` on, served at `/p/<agent>/webhooks/<route>`), or set `memory.memory_enabled` and `memory.user_profile_enabled` to `false` for the agent that runs it (see [Persistent Memory](../features/memory.md#configuration)).
 - **Template narrowly.** Prefer a specific `prompt` with named fields (`{pull_request.title}`) over `{__raw__}` or an empty template that dumps the whole payload, so only the fields you intend reach the prompt.
 
 A rendered prompt is always conversation text: one that starts with `/` (an issue comment such as `/marker-text`) reaches the agent as text and never runs a gateway slash command.

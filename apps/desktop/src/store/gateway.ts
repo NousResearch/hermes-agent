@@ -590,7 +590,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       // reconnectSecondary classifies failures by message ("No connection
       // with id", "no longer exists") to fail-stop permanent conditions, and
       // wrapping here would break that. Callers decide surfacing (#81094).
-      console.error(`[gateway] dial failed for scope="${entry.scope}" profile="${entry.profile}":`, error)
+      console.error('[gateway] dial failed for', `scope="${entry.scope}"`, `profile="${entry.profile}":`, error)
       throw error
     }
 
@@ -765,7 +765,7 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
     // Permanent refusals stay parked until an explicit open, recovery signal or connection edit.
     if (isPermanentLocalGatewayEnsureError(error)) {
-      console.warn(`[gateway] parking scope="${entry.scope}": local gateway ensure refused permanently`, error)
+      console.warn('[gateway] parking scope="%s": local gateway ensure refused permanently', entry.scope, error)
       resetDialBudget(entry, false)
     } else if (isStalledDialError(error)) {
       // Fast failures between stalls must not refill the budget.

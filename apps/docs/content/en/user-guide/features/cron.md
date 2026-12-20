@@ -445,6 +445,10 @@ cron:
   allow_agent_scheduling: true   # default: false
 ```
 
+Cron applies managed settings even when the profile has no `config.yaml`.
+The exception is `cron.allow_agent_scheduling`: follow-up scheduling stays off
+until the file exists. An empty mapping (`{}`) is enough to use the managed value.
+
 When enabled, a scheduled agent can manage the cron table like any chat
 session: schedule follow-up one-shots from within scheduled work, tune its own
 cadence, or run a "cron librarian" job that reconciles the whole table

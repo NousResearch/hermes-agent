@@ -13,6 +13,7 @@ import type { ComposerAttachment } from '@/store/composer'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
+import type { SlashAttachmentSync } from './slash-message'
 import type { SubmissionDestination } from './submission-destination'
 
 export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
@@ -855,6 +856,12 @@ export function visibleUserIndexAtOrdinal(messages: readonly ChatMessage[], targ
 }
 
 export interface SubmitTextOptions {
+  /** A split pane stages and submits through its own session, never the foreground composer. */
+  submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
+  syncSlashAttachments?: SlashAttachmentSync
+  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
+   *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
+  onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */
@@ -899,6 +906,7 @@ export interface SubmitTextOptions {
    *  words, flagged; the backend frames them for the model. */
   voiceAside?: VoiceAside
   fromQueue?: boolean
+  interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the
    *  prompt into — the live runtime id after any stale-runtime recovery, plus
    *  the durable stored id when the caller knows it. A caller that must prove

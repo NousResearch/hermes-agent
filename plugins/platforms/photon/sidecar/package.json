@@ -10,12 +10,13 @@
     "postinstall": "node patch-spectrum-mixed-attachments.mjs"
   },
   "engines": {
-    "node": ">=18.17"
+    "node": ">=24"
   },
   "dependencies": {
     "spectrum-ts": "12.10.1"
   },
   "overrides": {
+    "css-what": "8.1.0",
     "undici": "7.30.1",
     "protobufjs": "8.8.0",
     "@opentelemetry/otlp-transformer": "0.223.0",

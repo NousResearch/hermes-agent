@@ -41,8 +41,8 @@ def _apply_reasoning(runner, live, effort):
 async def _pick_model(authority, owner, live, payload, row):
     """The chat's ``/model <name> [--provider p]`` resolution, guarded like a LOCAL pick, then committed
     as its session override. Returns the receipt fields, or the guard's confirmation request."""
-    from gateway.session_mutation_model import _Route, _selection_guard_refusal, is_model_reset
-    from gateway.slash_commands_model import _ModelSwitchContext
+    from gateway.session_mutation_model import _Route, _selection_guard_refusal, is_model_reset, resolve_model_pick
+    from gateway.slash_commands_model import _ModelSwitchContext, _model_switch_skew_guard
     from hermes_constants import get_hermes_home
     runner = authority.runner
     ctx = _ModelSwitchContext(session_key=live.route, source=live.source,
@@ -55,9 +55,13 @@ async def _pick_model(authority, owner, live, payload, row):
     # config.yaml's provider, or the record step overwrites it (as run_turn_prepare rehydrates).
     runner._rehydrate_session_model_override(live.route)
     ctx.apply_override(runner._session_model_override(live.route) or {})
-    result, error = await runner._perform_model_switch(ctx, payload['model'], payload.get('provider', ''), live.source)
-    if error is not None:
+    # The slash-command wrapper formats failures as text and drops the resolved provider.
+    if error := _model_switch_skew_guard():
         raise AuthorityRefusal('model_resolution_failed', detail=error)
+    result = await asyncio.to_thread(resolve_model_pick, raw_input=payload['model'],
+        current_provider=ctx.current_provider, current_model=ctx.current_model, current_base_url=ctx.current_base_url,
+        current_api_key=ctx.current_api_key, explicit_provider=payload.get('provider', ''), is_global=False,
+        user_providers=ctx.user_provs, custom_providers=ctx.custom_provs)
     if payload.get('reasoning') == 'persistent':
         from gateway.session_mutation_model import refuse_persistent
         refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,

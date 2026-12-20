@@ -1191,11 +1191,9 @@ def get_next_probe_tier(current_length: int) -> Optional[int]:
 
 def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
     """Context limit quoted in a provider error ("maximum context length is 32768 tokens"), if any.
-
-    A message about only an OUTPUT cap ("... model output limit of 16384") never says "context";
-    bail out so the generic "limit ... of N" pattern can't cache the output cap as the window."""
+    Bails out on output-cap or TPM wording without "context" so neither is cached as the window."""
     error_lower = error_msg.lower()
-    if ("output limit" in error_lower or "output tokens" in error_lower or "output token" in error_lower) and "context" not in error_lower:
+    if any(p in error_lower for p in ("output limit", "output tokens", "output token", "tokens per minute", "(tpm)", "tokens/min")) and "context" not in error_lower:
         return None
     patterns = (
         r'max_model_len\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM: "max_model_len 32768", "=32768", ": 32768", "(32768)", "is 32768"

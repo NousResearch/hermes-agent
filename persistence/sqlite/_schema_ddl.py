@@ -335,6 +335,9 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     outcome TEXT,
     owner_epoch INTEGER,
     generation INTEGER,
+    -- The transcript high-water mark the claim snapshotted: ``messages.id`` at the instant the turn
+    -- became ``started``, so every row this turn writes is above it (``branch``'s active-turn boundary).
+    transcript_mark INTEGER,
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );

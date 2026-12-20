@@ -53,6 +53,9 @@ export interface PaneMirror<T> {
    *  self-subscribing component (e.g. a session's status dot) so the strip needn't
    *  re-sync on status/color change — only `title` drives re-registration. */
   tabLead?: (key: string) => ReactNode
+  /** The SPOKEN twin of `tabLead` (see PaneChrome.tabDescription): the strip
+   *  points the tab's `aria-describedby` at it, so it self-subscribes too. */
+  tabDescription?: (key: string) => ReactNode
   /** Custom label NODE for the tile's tab, self-subscribing for the same reason
    *  as `tabLead` — a name that moves faster than re-registration (see
    *  PaneChrome.tabTitle). Falls back to `title`. */
@@ -127,6 +130,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     tabDrag: cfg.tabDrag
       ? (event: ReactPointerEvent<HTMLElement>, onTap: () => void) => cfg.tabDrag!(key, event, onTap)
       : undefined,
+    tabDescription: cfg.tabDescription ? () => cfg.tabDescription!(key) : undefined,
     tabLead: cfg.tabLead ? () => cfg.tabLead!(key) : undefined,
     tabTitle: cfg.tabTitle ? () => cfg.tabTitle!(key) : undefined,
     tabTitleText: cfg.tabTitleText ? () => cfg.tabTitleText!(key) : undefined,

@@ -79,15 +79,15 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
       try {
         const [config, defaults] = await Promise.all([getHermesConfig(), getHermesConfigDefaults().catch(() => ({}))])
 
-        // Keyed by owner, so it is right even when this refresh no longer publishes: a take
-        // from this owner starts on the cap even if its own config read fails.
-        rememberVoiceMaxRecordingSeconds(owner, config)
-
         const canPublish = () => profileRefreshEpochRef.current === profileRefreshEpoch && shouldPublish()
 
         if (!canPublish()) {
           return
         }
+
+        // A take from this owner starts on the cap even if its own config read fails. Only
+        // the publishing attempt writes it: a superseded one holds an older config.
+        rememberVoiceMaxRecordingSeconds(owner, config)
 
         const personality = normalizePersonalityValue(
           typeof config.display?.personality === 'string' ? config.display.personality : ''

@@ -18,6 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -84,6 +85,9 @@ def perform_api_call(
             interrupted=interrupted,
         )
 
+    # Read here: the wires stamp their first output (``note_first_output``) on worker threads.
+    agent._api_turn_trace = bind_turn_trace(agent)  # None for a child conversation
+
     def _stop_spinner():
         nonlocal thinking_spinner
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
@@ -113,13 +117,7 @@ def perform_api_call(
             metadata={
                 "api_mode": agent.api_mode,
                 "api_request_id": api_request_id,
-                "call_role": (
-                    "delegated"
-                    if getattr(agent, "is_subagent", False)
-                    else "fallback"
-                    if int(getattr(agent, "_fallback_index", 0) or 0) > 0
-                    else "primary"
-                ),
+                "call_role": relay_llm.model_call_role(agent),
                 "retry_count": retry_count,
             },
             defer_logical_completion=True,

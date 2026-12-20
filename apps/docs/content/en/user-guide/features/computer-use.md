@@ -103,7 +103,7 @@ platform-appropriate prereqs:
 
 | Platform | Prereqs |
 |---|---|
-| **macOS** | System Settings → Privacy & Security → **Accessibility** + **Screen Recording**. Grant the identity named by `hermes computer-use doctor` (CuaDriver, `com.trycua.driver`, in every permission mode — the driver daemon always launches through `CuaDriver.app`). |
+| **macOS** | System Settings → Privacy & Security → **Accessibility** + **Screen & System Audio Recording** (named **Screen Recording** on macOS 14 and earlier). Grant the identity named by `hermes computer-use doctor` (CuaDriver, `com.trycua.driver`, in every permission mode — the driver daemon always launches through `CuaDriver.app`). |
 | **Windows** | None at install time. If you're driving over SSH (not RDP / console), you need the autostart pattern — see [cua.ai/docs/how-to-guides/driver/windows-ssh](https://cua.ai/docs/how-to-guides/driver/windows-ssh) for the Session 0 ↔ Session 1+ proxy. |
 | **Linux** | A reachable display server: `DISPLAY` set for X11, or `XDG_SESSION_TYPE=wayland`. Wayland sessions need an XWayland bridge for capture. AT-SPI must be on (default on GNOME/KDE/Xfce). |
 
@@ -165,6 +165,16 @@ source (unsigned), opt in explicitly:
 computer_use:
   allow_unsigned_driver: true   # local driver development only
 ```
+
+In the default (standard) mode the driver's own verbs (`mcp`, `permissions
+status`, `permissions grant`) start a shared daemon when none is running, and
+the driver hardcodes `/Applications/CuaDriver.app` for that. Hermes installs
+its pinned bundle under `~/.hermes/tools/`, so before the `computer_use`
+session, `hermes computer-use doctor`, the permissions status check and
+`hermes computer-use permissions grant`, it starts that daemon from the pinned
+`CuaDriver.app` itself (same signature check, at most 15 seconds). No
+`/Applications` copy is needed, and a different-version one there is not
+used.
 
 Each MCP transport owns a private lifecycle session inside its runtime. A
 public session name is only a label for cursor identity and session-scoped
@@ -393,14 +403,14 @@ want every action confirmed.
 
 ## Token efficiency
 
-Screenshots are expensive. Hermes applies four layers of optimisation:
+Screenshots are expensive. Hermes applies three client-side optimizations:
 
 - **Screenshot eviction** — on every provider, screenshots ride each
   request until it would cross a per-request image limit; then the oldest
   batch becomes `[screenshot removed to save context]` placeholders. The
   block limit is 100 images when every image in the request is at most
   2000 px per side (Hermes embeds its own screenshots at 1568 px or less),
-  and 20 when any image is larger, because above 20 images Anthropic holds
+  and 20 when any image is larger or its dimensions are unknown, because above 20 images Anthropic holds
   every image to that stricter per-side cap. A 24 MB image-data budget
   applies either way. Below the limit nothing is rewritten, so the
   prompt-cache prefix survives; at it, one slower turn per batch instead of
@@ -412,14 +422,13 @@ Screenshots are expensive. Hermes applies four layers of optimisation:
   image that has dropped out of the request).
 - **Client-side compression pruning** — the context compressor detects
   multimodal tool results and strips image parts from old ones.
-- **Image-aware token estimation** — each image is counted as ~1500
-  tokens (Anthropic's flat rate) instead of its base64 char length.
-- **Server-side context editing (Anthropic only)** — when active, the
-  adapter enables `clear_tool_uses_20250919` via `context_management` so
-  Anthropic's API clears old tool results server-side.
+- **Image-aware token estimation** — Hermes starts with an estimate of 1,500
+  tokens per image, then uses provider usage to calibrate it for each model
+  and host. The estimate is for context planning, not a billing rate.
 
-A 20-action session on a 1568×900 display typically costs ~30K tokens
-of screenshot context, not ~600K.
+Enabling computer use does not automatically turn on Anthropic’s server-side
+context editing. Screenshots can remain in subsequent requests until Hermes
+retires them or compresses the conversation.
 
 ## Limitations
 

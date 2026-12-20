@@ -473,7 +473,7 @@ def test_gpt_live_auth_preference_orders_the_credentials(openai_creds, auth, inl
     section = {**({"api_key": inline} if inline else {}), **({"auth": auth} if auth else {})}
     status = live.gpt_live_status({"gpt_live": section})
     assert (status["available"], status["source"], status["auth"]) == (source is not None, source, auth or "auto")
-    assert status["credentials"] == {"subscription": signed_in, "api_key": bool(inline or api_key)}
+    assert status["credentials"] == {"subscription": signed_in, "api_key": bool(inline or api_key), "nous": False}
     assert not any(secret in json.dumps(status) for secret in ("sk-inline", "sk-env", _SIGN_IN))
     if source is None:
         assert status["reason"]
@@ -546,7 +546,8 @@ def test_auto_moves_a_spent_or_refused_chatgpt_plan_to_the_api_key(openai_creds,
     assert result["transport"]["sdp"] == "answer"
     assert "protocol" not in result  # the API key's call speaks the Live API's own events
     assert result["auth_fallback"] == {"reason": reason, "status": chatgpt_status,
-                                       "detail": "Voice is unavailable until usage resets."}
+                                       "detail": "Voice is unavailable until usage resets.", "from": "subscription",
+                                       "to": "api_key"}
 
 
 def test_a_spent_chatgpt_plan_pinned_to_the_subscription_points_at_the_api_key(openai_creds, monkeypatch):

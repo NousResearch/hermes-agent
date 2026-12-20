@@ -9,8 +9,8 @@ if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
-from tools.connectors.gateway.config import ensure_guest_identity, operation_session_key
-from tools.connectors.gateway.errors import RateLimited, ToolGatewayError
+from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
+from tools.connectors.gateway.errors import GatewayAuthError, RateLimited, ToolGatewayError
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
 from tools.connectors.run import Kind, run_operation
 from tools.connectors.targets import HostedTarget
@@ -47,6 +47,8 @@ NOTE = (
 
 
 GUEST_SETUP_FAILED = "GUEST_SETUP_FAILED"
+# The row a watcher leaves when the gateway refuses the Nous sign-in: no later read can succeed.
+SIGN_IN_REFUSED = "The Nous sign-in was refused. Sign in again, then try again."
 
 # The connect request's ``initiator``: manage_connections, the Connectors page, the card's Try again.
 AGENT_TOOL: Literal["agent_tool"] = "agent_tool"
@@ -155,15 +157,15 @@ def mint(client: Any, operation: ConnectionOperation, names: list[str], *, reini
 def _status_for(client: Any, target: Target, *, timeout: float) -> Optional[dict[str, Any]]:
     """The one route the watcher reads: that target's own account row. ``None`` means "nothing to
     apply this tick" — no account to read, a rate-limit still in force, an account the gateway does
-    not know yet (404 until the deadline), or a read that failed. A 429 is raised to the tick: its
-    budget is the principal's, so it is not this one target's to wait out."""
+    not know yet (404 until the deadline), or a read that failed. A 429 and a 401 are raised to the
+    tick: the budget and the sign-in are the principal's, not this one target's."""
     if not target.connection_id or time.time() < target.next_read_at:
         return None
     try:
         return client.account_status(target.connection_id, timeout=timeout)
-    except RateLimited:
-        raise
     except Exception as exc:
+        if isinstance(exc, RateLimited) or (isinstance(exc, GatewayAuthError) and exc.status == 401 and exc.code != "NO_TOKEN"):
+            raise
         logger.warning("connector account read failed for %s: %s", target.name, exc)
         return None
 
@@ -204,7 +206,8 @@ def _park(operation: ConnectionOperation, until: float) -> None:
 
 def _observe(client: Any, operation: ConnectionOperation) -> None:
     """One account read per live target per tick, sequential: this is the only thread reading them.
-    A 429 ends the tick: the next read would spend the same refused budget."""
+    A 429 ends the tick: the next read would spend the same refused budget. A 401 fails every live
+    target, which ends the reads: the client already resent once with any newer sign-in."""
     for target in operation.targets:
         # A settled op is frozen; a row that is not live waits for the user or is done.
         if operation.settled or not _live(target):
@@ -214,6 +217,10 @@ def _observe(client: Any, operation: ConnectionOperation) -> None:
             row = _status_for(client, target, timeout=timeout)
         except RateLimited as exc:
             _park(operation, time.time() + exc.retry_after)
+            return
+        except GatewayAuthError:
+            for refused in [t for t in operation.targets if _live(t)]:
+                _apply_read(operation, refused, "failed", SIGN_IN_REFUSED)
             return
         if row is None:
             continue
@@ -407,6 +414,20 @@ def _rename_result(target: HostedTarget) -> str:
     }, ensure_ascii=False)
 
 
+def _with_refused(result: str, off: list[str], refusal: str) -> str:
+    """Name the apps refused as off for this agent beside the allowed apps' own results."""
+    if not off:
+        return result
+    try:
+        body = json.loads(result)
+    except (TypeError, ValueError):
+        return result
+    if not isinstance(body, dict):
+        return result
+    body["turned_off_for_this_agent"] = {"connectors": off, "message": refusal}
+    return json.dumps(body, ensure_ascii=False)
+
+
 def run_managed_action(
     action: str,
     targets: list[HostedTarget],
@@ -439,16 +460,26 @@ def run_managed_action(
                 f"'{action}' requires 'connectors': the connector slugs to authorize (e.g. [\"gmail\"]). "
                 "Use action 'status' to list them."
             )
+        # Apps off for this agent are refused one by one; the rest of the request still runs.
+        disabled = load_config().disabled_connectors
+        off = sorted({t.name.strip().lower() for t in targets} & disabled)
+        targets = [t for t in targets if t.name.strip().lower() not in disabled]
+        refusal = (f"{', '.join(off)} is turned off for this agent. Only the user can turn it on "
+                   "for this agent, in its Connections settings.")
+        if not targets:
+            return tool_error(refusal)
         force = bool(args.get("force", False))
         session_key = operation_session_key(session_id)
         if connection_callback is None:
-            return _no_card_result(client, action, targets, force, session_key)
-        return run_operation(
-            _targets(targets, action),
-            managed_kind(client, action, force),
-            session_key=session_key, tool_call_id=tool_call_id, tick_seconds=WATCH_TICK_SECONDS,
-            connection_callback=connection_callback, with_urls_in_result=False, call=call,
-        )
+            result = _no_card_result(client, action, targets, force, session_key)
+        else:
+            result = run_operation(
+                _targets(targets, action),
+                managed_kind(client, action, force),
+                session_key=session_key, tool_call_id=tool_call_id, tick_seconds=WATCH_TICK_SECONDS,
+                connection_callback=connection_callback, with_urls_in_result=False, call=call,
+            )
+        return _with_refused(result, off, refusal)
     except Exception as exc:
         logger.warning("manage_connections %s failed: %s", action, exc)
         if getattr(exc, "code", None) == GUEST_SETUP_FAILED:

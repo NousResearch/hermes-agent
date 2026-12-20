@@ -51,6 +51,7 @@ import {
   isPrimaryRegistryRoute,
   isPrimaryRider,
   notePrimaryRider,
+  pinStopBeforeLookup,
   primaryBackendRoute,
   primaryIdentity,
   ridesPrimaryBackend,
@@ -590,7 +591,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       // reconnectSecondary classifies failures by message ("No connection
       // with id", "no longer exists") to fail-stop permanent conditions, and
       // wrapping here would break that. Callers decide surfacing (#81094).
-      console.error(`[gateway] dial failed for scope="${entry.scope}" profile="${entry.profile}":`, error)
+      console.error('[gateway] dial failed for', `scope="${entry.scope}"`, `profile="${entry.profile}":`, error)
       throw error
     }
 
@@ -765,7 +766,7 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
     // Permanent refusals stay parked until an explicit open, recovery signal or connection edit.
     if (isPermanentLocalGatewayEnsureError(error)) {
-      console.warn(`[gateway] parking scope="${entry.scope}": local gateway ensure refused permanently`, error)
+      console.warn('[gateway] parking scope="%s": local gateway ensure refused permanently', entry.scope, error)
       resetDialBudget(entry, false)
     } else if (isStalledDialError(error)) {
       // Fast failures between stalls must not refill the budget.
@@ -963,11 +964,8 @@ async function gatewayForProfile(
   return { gateway: entry.gateway, key, release, scopeProfile: false }
 }
 
-/**
- * Send a gateway RPC through a named Desktop profile without foregrounding it.
- * Global-remote routes share the primary socket and need an explicit profile
- * param; dedicated pooled backends are already scoped by their descriptor.
- */
+/** Send a gateway RPC through a named Desktop profile without foregrounding it. A global-remote route
+ *  shares the primary socket and needs an explicit profile; a pooled backend is already scoped. */
 export async function requestGatewayForProfile<T>(
   profile: string,
   method: string,
@@ -976,6 +974,7 @@ export async function requestGatewayForProfile<T>(
   signal?: AbortSignal,
   { spawnPriority = 'background', onServed }: GatewayRequestOptions = {}
 ): Promise<T> {
+  params = pinStopBeforeLookup(method, params, normKey(profile))
   const route = primaryProfileRoute(normKey(profile)) ?? (await gatewayForProfile(profile, true, spawnPriority))
 
   try {
@@ -1053,6 +1052,7 @@ export async function requestGatewayForAgent<T>(
     return requestGatewayForProfile<T>(key, method, params, timeoutMs, signal, { spawnPriority, onServed })
   }
 
+  params = pinStopBeforeLookup(method, params, key, scope)
   await refreshServedAgent(connectionId, key, spawnPriority)
 
   if (await probePrimaryRider(connectionId, key, scope, spawnPriority)) {

@@ -368,6 +368,38 @@ describe('requestModelMenuToggle', () => {
     expect(requestModelMenuToggle()).toBe(false)
     expect(await collectModelMenuTargets()).toEqual([])
   })
+
+  it('returns false when every chat surface is hidden under a route cover (Library/Settings)', async () => {
+    const cover = document.createElement('div')
+    cover.setAttribute('data-route-covered', '')
+    const surface = document.createElement('div')
+    surface.dataset.composerTarget = 'main'
+    cover.appendChild(surface)
+    document.body.appendChild(cover)
+    markActiveComposer('main')
+
+    expect(requestModelMenuToggle()).toBe(false)
+    expect(await collectModelMenuTargets()).toEqual([])
+
+    // Returning to chat removes the cover and restores routing.
+    cover.removeAttribute('data-route-covered')
+    expect(requestModelMenuToggle()).toBe(true)
+    expect(await collectModelMenuTargets()).toEqual(['main'])
+  })
+
+  it('routes to a visible split tile when the main chat is route-covered', async () => {
+    const cover = document.createElement('div')
+    cover.setAttribute('data-route-covered', '')
+    const covered = document.createElement('div')
+    covered.dataset.composerTarget = 'main'
+    cover.appendChild(covered)
+    document.body.appendChild(cover)
+    mountZonedSurface('tile:visible', 'zone-b')
+    markActiveComposer('main')
+
+    expect(requestModelMenuToggle()).toBe(true)
+    expect(await collectModelMenuTargets()).toEqual(['tile:visible'])
+  })
 })
 
 describe('requestComposerDictation', () => {

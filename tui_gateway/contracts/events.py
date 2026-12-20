@@ -668,6 +668,18 @@ event("btw.complete", SideAgentCompletePayload, doc="A /btw side question was an
 event("preview.restart.complete", SideAgentCompletePayload, doc="The hidden preview-restart agent finished.")
 
 
+class PromptSuggestionPayload(Payload):
+    """``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the
+    turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it."""
+
+    text: str
+    turn_id: str
+
+
+event("prompt.suggestion", PromptSuggestionPayload,
+      doc="Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.")
+
+
 class PreviewRestartProgressPayload(Payload):
     """``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``."""
 

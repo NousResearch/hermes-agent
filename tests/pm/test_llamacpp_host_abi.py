@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 from pathlib import Path
 
 import pytest
@@ -30,20 +31,19 @@ def payload(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "lockfile_path", lambda: lock_path)
     lock = Lockfile(lock_path)
     facts = Facts(root / "facts.json")
+    log = tmp_path / "probes"
     for name in ("llamacpp-cpu", "llamacpp-cuda", "llamacpp-hip", "gh"):
         package = pm.get_package(name)
         entry = root / package.store_entry("123", "linux-x64")
         exe = package.binary(entry, "linux-x64")
         exe.parent.mkdir(parents=True)
         rc = 23 if name in ("llamacpp-cuda", "llamacpp-hip") else 0
-        exe.write_text(f'#!/bin/sh\nprintf "%s\\n" {name} >> "$PROBE_LOG"\nexit {rc}\n')
+        exe.write_text(f'#!/bin/sh\nprintf "%s\\n" {name} >> {shlex.quote(str(log))}\nexit {rc}\n')
         exe.chmod(0o755)
         lock.set_pin(name, "123", {"linux-x64": {"url": "file:///fixture", "sha256": "a" * 64}})
         facts.record(name, "123", entry.name, package.env(entry, "linux-x64"), root,
                      target="linux-x64", artifacts=["a" * 64], digest=store.tree_digest(entry))
     lock.save()
-    log = tmp_path / "probes"
-    monkeypatch.setenv("PROBE_LOG", str(log))
     return root, log
 
 

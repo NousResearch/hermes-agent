@@ -36,7 +36,10 @@ def local_adapter(authority):
     """The LOCAL adapter *authority*'s local sessions, and the conversations its chats moved past
     (gateway/session_detached.py), deliver through: created on first use."""
     adapters = local_adapter_map(authority)
-    if (adapter := adapters.get(Platform.LOCAL)) is None:
+    adapter = adapters.get(Platform.LOCAL)
+    previous = getattr(adapter, 'authority', None)
+    # Recovery can run before hot-serve has replaced the retired adapter.
+    if adapter is None or (previous is not authority and getattr(previous, 'retired', False)):
         from gateway.session_local import LocalSessionAdapter
         adapter = adapters[Platform.LOCAL] = LocalSessionAdapter(authority)
     return adapter
@@ -408,10 +411,12 @@ def _fit_archive(live_rows, display):
 
 async def prepare_history(authority, ref):
     """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip.
-    ``display_rows`` is storage reads plus the in-process cached resume limit, so it runs on the store's own
-    pool: an attach never queues behind slow work on asyncio.to_thread's shared one."""
+    ``reconcile_local_replies`` and ``display_rows`` are storage work plus the in-process cached resume limit,
+    so they run on the store's own pool: an attach never queues behind slow work on asyncio.to_thread's shared one."""
     target = transcript_target(authority, ref)
     store = authority_persistence(authority)
+    from gateway.reply_delivery import reconcile_local_replies
+    await store.aio.call(reconcile_local_replies, store, target)
     return target, await store.aio.call(display_rows, store, target)
 
 
@@ -435,19 +440,22 @@ def _merge_live_in_stored_order(display, live):
     as the transcript (the CLI's ``conversation_history``, ``/undo``'s prefix, rollback, ACP replay),
     so the live subsequence must be the stored one; archived rows only anchor between live rows."""
     current = {row['_row_id'] for row in live}
-    groups, pending, shown = [], [], 0
+    groups, pending, shown = [], [], {}
     for row in display:
         if row['_row_id'] in current:
             groups.append(pending)
-            pending, shown = [], shown + 1
+            pending = []
+            shown[row['_row_id']] = row
         else:
             pending.append({**row, 'archived': True})
-    shown_ids = {row['_row_id'] for row in display} & current
     rows, seen = [], 0
     for row in sorted(live, key=lambda r: r['_row_id']):
-        if row['_row_id'] in shown_ids:
+        if row['_row_id'] in shown:
             rows.extend(groups[seen])
             seen += 1
+            # The display shows a message at its first copy's timestamp (one message per uid, #155151).
+            if 'timestamp' in shown[row['_row_id']]:
+                row = {**row, 'timestamp': shown[row['_row_id']]['timestamp']}
         rows.append(row)
     return rows + pending
 
@@ -506,6 +514,8 @@ def reopen_local_session(authority, ref):
         return
     store = authority_persistence(authority)
     target = store.bindings.receipt(ref.session_id).current_target
+    from gateway.reply_delivery import reconcile_local_replies
+    reconcile_local_replies(store, target)
     row = store.sessions.get(target)
     if row is not None and row.end_reason is not None:
         store.sessions.reopen(target)
@@ -534,9 +544,9 @@ def restore_completion_route(runner, session_key):
     """Background work that outlived its local session reports after a restart: boot left that ended
     session unrestored, so restore it first, as ``authorize`` does on a viewer's first touch, and its
     completion is noted on it as before. Anything else is left to the delivery's own checks."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     from gateway.session_authorities import active_authority
-    authority, parsed = active_authority(runner), _parse_session_key(session_key) or {}
+    authority, parsed = active_authority(runner), parse_session_key(session_key) or {}
     if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
         return
     with contextlib.suppress(AuthorityRefusal):

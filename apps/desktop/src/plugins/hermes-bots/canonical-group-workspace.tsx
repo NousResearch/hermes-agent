@@ -881,9 +881,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
           })}
           {discard && <div aria-label={labels.discardUnknown} className="mx-3 grid gap-2 rounded-xl bg-(--chrome-action-hover) px-3 py-2 text-xs" role="alertdialog">
             <p>{labels.discardWarning}</p>
-            <div className="flex gap-1.5">
-              <Button disabled={busy} onClick={() => { const exact = discard; setDiscard(null); void act(exact) }} size="sm" variant="destructive">{labels.confirmDiscard}</Button>
+            <div className="flex flex-wrap justify-end gap-1.5">
               <Button onClick={() => setDiscard(null)} size="sm" variant="text">{labels.cancel}</Button>
+              <Button disabled={busy} onClick={() => { const exact = discard; setDiscard(null); void act(exact) }} size="sm" variant="destructive">{labels.confirmDiscard}</Button>
             </div>
           </div>}
         </div>

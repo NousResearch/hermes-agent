@@ -6,6 +6,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { translateNow } from '@/i18n'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { cn } from '@/lib/utils'
 
 /** Inset stroke for a vertical tab rail — content-facing edge. */
@@ -271,13 +272,47 @@ function useLabelTruncated(): { setLabel: (node: HTMLSpanElement | null) => void
       setTruncated(current => (current === next ? current : next))
     }
 
-    measure()
+    const nativeRO = hasNativeResizeObserver()
+    let idleId = 0
+    let timerId = 0
 
-    // The tab resizes on a sash drag, a window resize or a split that narrows
-    // the strip; a rename swaps the text under a same-size box.
+    // Truncation only gates hover tooltips/fade edges; deferring MutationObserver
+    // checks to browser idle (after session-switch backfill settles) avoids
+    // forcing a full-document scrollWidth reflow on every session switch.
+    const schedulePostPaintMeasure = () => {
+      if (idleId !== 0 || timerId !== 0) {
+        return
+      }
+
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(
+          () => {
+            idleId = 0
+            measure()
+          },
+          { timeout: 250 }
+        )
+      } else {
+        timerId = window.setTimeout(() => {
+          timerId = 0
+          measure()
+        }, 120)
+      }
+    }
+
+    if (!nativeRO) {
+      measure()
+    }
+
+    // Inside ResizeObserver, Blink has already finished layout for the frame, so
+    // measuring directly is free (deferring to rAF ran on a dirty next frame).
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     resize?.observe(label)
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
+    // MutationObserver runs as a microtask right after React mutates `data-active`
+    // on a tab click (before layout). Coalescing past paint avoids forcing a
+    // full-page synchronous reflow on every tab switch.
+    const mutations =
+      typeof MutationObserver === 'undefined' ? null : new MutationObserver(nativeRO ? schedulePostPaintMeasure : measure)
     mutations?.observe(label, { characterData: true, childList: true, subtree: true })
     const tab = label.closest("[role='tab']")
     if (tab) {
@@ -286,10 +321,27 @@ function useLabelTruncated(): { setLabel: (node: HTMLSpanElement | null) => void
 
     let live = true
     const fonts = typeof document === 'undefined' ? undefined : document.fonts
-    void fonts?.ready.then(() => live && measure())
+    void fonts?.ready.then(() => {
+      if (live) {
+        if (nativeRO) {
+          schedulePostPaintMeasure()
+        } else {
+          measure()
+        }
+      }
+    })
 
     return () => {
       live = false
+
+      if (idleId !== 0 && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId)
+      }
+
+      if (timerId !== 0) {
+        window.clearTimeout(timerId)
+      }
+
       resize?.disconnect()
       mutations?.disconnect()
     }
@@ -361,11 +413,16 @@ function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
 
 const OVERFLOW_EPSILON = 2
 
-/** The strip's direction, with the document `dir` it was read under. */
+/** The strip's direction, with the document `dir` it was read under.
+ *  Reads DOM `dir` attributes / inline style instead of `getComputedStyle` so
+ *  tab-strip mounts never force a synchronous full-document style recalc. */
 function readStripDirection(el: HTMLElement): { dir: string; rtl: boolean } {
+  const docDir = typeof document === 'undefined' ? '' : document.documentElement.dir
+  const explicit = el.style.direction || el.closest<HTMLElement>('[dir]')?.getAttribute('dir') || docDir
+
   return {
-    dir: typeof document === 'undefined' ? '' : document.documentElement.dir,
-    rtl: getComputedStyle(el).direction === 'rtl'
+    dir: docDir,
+    rtl: explicit.toLowerCase() === 'rtl'
   }
 }
 
@@ -429,7 +486,13 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
       return
     }
 
-    direction.current = readStripDirection(el)
+    const nativeRO = hasNativeResizeObserver()
+
+    if (!nativeRO) {
+      direction.current = readStripDirection(el)
+    } else {
+      directionDirty.current = true
+    }
 
     const onWheel = (event: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + OVERFLOW_EPSILON) {
@@ -445,8 +508,11 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
 
     const onScroll = () => scheduleMeasure()
 
-    // The initial paint needs the edges now; everything after it can wait for the frame.
-    measure()
+    // In real browsers, ResizeObserver delivers the initial measurement right after
+    // Blink's natural layout pass without forcing getComputedStyle/scrollWidth in useLayoutEffect.
+    if (!nativeRO) {
+      measure()
+    }
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: false })
 

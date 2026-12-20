@@ -200,7 +200,19 @@ export function useComposerTrigger({
     setTriggerActiveExplicit(false)
   }, [])
 
-  // A `/` source with no adapter offers no menu (the onboarding chat before its setup ends).
+function hasTriggerPrefixChar(rawText: string): boolean {
+  return rawText.length > 0 && (rawText.includes('@') || rawText.includes('/') || rawText.includes(':'))
+}
+
+function isUnsupportedSlashArgStage(found: TriggerState | null): boolean {
+  if (found?.kind !== '/' || !slashArgStage(found.query)) {
+    return false
+  }
+
+  const argumentMode = desktopSlashCommandArgumentMode(slashCommandToken(found.query))
+
+  return argumentMode !== 'options' && argumentMode !== 'mixed'
+}
   const slashOff = !slash.adapter
 
   const refreshTrigger = useCallback(() => {
@@ -210,23 +222,23 @@ export function useComposerTrigger({
       return
     }
 
-    if (!trigger && caretInPlainProseWord(editor)) {
-      return
-    }
-
-    // Fast-bail: if neither `@`, `/` nor `:` appears in the current draft, there's
-    // nothing for `detectTrigger` to match. Use `textContent` (cheap browser-
-    // native walk) for the precondition check rather than `composerPlainText`
-    // (recursive child walk with chip-aware logic). Only when a trigger char
-    // is present do we pay the cost of the full walk + DOM range work.
+    // Fast-bail BEFORE calling window.getSelection() (which forces a synchronous
+    // UpdateLayoutTree in Blink when styles are dirty, e.g. on ⌘K open/close):
+    // if neither `@`, `/` nor `:` appears in the current draft, there's nothing
+    // for `detectTrigger` to match. Use `textContent` (cheap browser-native walk)
+    // rather than `composerPlainText` (recursive chip-aware walk).
     const rawText = editor.textContent ?? ''
 
-    if (!rawText.includes('@') && !rawText.includes('/') && !rawText.includes(':')) {
+    if (!hasTriggerPrefixChar(rawText)) {
       if (trigger) {
         setTrigger(null)
         resetTriggerActive()
       }
 
+      return
+    }
+
+    if (!trigger && caretInPlainProseWord(editor)) {
       return
     }
 
@@ -237,15 +249,7 @@ export function useComposerTrigger({
     // A text-only command has no completion screen once its prose begins. Mixed
     // commands such as /goal stay live so their finite subcommands can still be
     // suggested, while arbitrary goal text remains valid.
-    const argumentMode =
-      found?.kind === '/' && slashArgStage(found.query)
-        ? desktopSlashCommandArgumentMode(slashCommandToken(found.query))
-        : null
-
-    const detected =
-      found?.kind === '/' && slashArgStage(found.query) && argumentMode !== 'options' && argumentMode !== 'mixed'
-        ? null
-        : found
+    const detected = isUnsupportedSlashArgStage(found) ? null : found
 
     // Re-detecting the same token (the input flush, then the keyup for the same
     // keystroke; or a caret move inside an unchanged prefix) used to install a

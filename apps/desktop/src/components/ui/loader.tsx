@@ -1,5 +1,6 @@
 import { type ComponentProps, useEffect, useRef } from 'react'
 
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { cn } from '@/lib/utils'
 
 export const LOADER_TYPES = [
@@ -325,73 +326,197 @@ export function Loader({
   ...props
 }: LoaderProps) {
   const config = LOADER_CURVES[type]
-  const groupRef = useRef<SVGGElement | null>(null)
-  const particleRefs = useRef<Array<SVGCircleElement | null>>([])
-  const pathRef = useRef<SVGPathElement | null>(null)
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
+    const host = hostRef.current
+    const canvas = canvasRef.current
+
+    if (!host || !canvas) {
+      return
+    }
+
+    const ctx = canvas.getContext('2d')
+
+    if (!ctx) {
+      return
+    }
+
     let animationFrame = 0
+    let visible = typeof document === 'undefined' || !document.hidden
+    let intersecting = true
+    let color = 'currentColor'
+    let cssSize = 40
+    let dpr = 1
+    let disposed = false
+    let metricsSynced = false
     const startedAt = performance.now()
     const phaseOffset = Math.random()
-    particleRefs.current.length = config.particleCount
+    const steps = Math.min(pathSteps, 96)
 
-    const render = (now: number) => {
+    const syncMetrics = (knownRect?: { height: number; width: number }) => {
+      const rect = knownRect ?? host.getBoundingClientRect()
+      const nextSize = Math.max(12, Math.round(Math.max(rect.width, rect.height) || 40))
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2)
+
+      if (nextSize !== cssSize || nextDpr !== dpr || canvas.width !== Math.round(nextSize * nextDpr)) {
+        cssSize = nextSize
+        dpr = nextDpr
+        canvas.width = Math.round(cssSize * dpr)
+        canvas.height = Math.round(cssSize * dpr)
+      }
+
+      color = getComputedStyle(host).color || '#888888'
+      metricsSynced = true
+    }
+
+    const shouldRun = () =>
+      !disposed &&
+      visible &&
+      intersecting &&
+      host.isConnected &&
+      !host.closest('[data-pane-hidden], [data-route-covered]')
+
+    const draw = (now: number) => {
+      animationFrame = 0
+
+      if (!shouldRun()) {
+        return
+      }
+
+      if (!metricsSynced) {
+        syncMetrics()
+      }
+
       const time = now - startedAt
       const progress = ((time + phaseOffset * config.durationMs) % config.durationMs) / config.durationMs
       const detailScale = detailScaleFor(time, config, phaseOffset)
-      const rotation = rotationFor(time, config, phaseOffset)
+      const rotationRad = (rotationFor(time, config, phaseOffset) * Math.PI) / 180
+      const scale = (cssSize * dpr) / 100
 
-      groupRef.current?.setAttribute('transform', `rotate(${rotation} 50 50)`)
-      pathRef.current?.setAttribute('d', buildPath(config, detailScale, pathSteps))
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      ctx.setTransform(scale, 0, 0, scale, 0, 0)
 
-      particleRefs.current.forEach((node, index) => {
-        if (!node) {
-          return
+      if (rotationRad !== 0) {
+        ctx.translate(50, 50)
+        ctx.rotate(rotationRad)
+        ctx.translate(-50, -50)
+      }
+
+      // Faint guide curve
+      ctx.beginPath()
+
+      for (let i = 0; i <= steps; i += 1) {
+        const pt = config.point(i / steps, detailScale)
+
+        if (i === 0) {
+          ctx.moveTo(pt.x, pt.y)
+        } else {
+          ctx.lineTo(pt.x, pt.y)
         }
+      }
 
-        const particle = particleFor(config, index, progress, detailScale, strokeScale)
-        node.setAttribute('cx', particle.x.toFixed(2))
-        node.setAttribute('cy', particle.y.toFixed(2))
-        node.setAttribute('r', particle.radius.toFixed(2))
-        node.setAttribute('opacity', particle.opacity.toFixed(3))
-      })
+      ctx.strokeStyle = color
+      ctx.globalAlpha = 0.1
+      ctx.lineWidth = config.strokeWidth * strokeScale
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.stroke()
 
-      animationFrame = window.requestAnimationFrame(render)
+      // Glowing particle trail
+      ctx.fillStyle = color
+
+      for (let i = 0; i < config.particleCount; i += 1) {
+        const particle = particleFor(config, i, progress, detailScale, strokeScale)
+        ctx.globalAlpha = particle.opacity
+        ctx.beginPath()
+        ctx.arc(particle.x, particle.y, particle.radius, 0, TWO_PI)
+        ctx.fill()
+      }
+
+      animationFrame = window.requestAnimationFrame(draw)
     }
 
-    render(performance.now())
+    const start = (deferSync = false) => {
+      if (animationFrame === 0 && shouldRun()) {
+        if (!deferSync) {
+          syncMetrics()
+        }
+        animationFrame = window.requestAnimationFrame(draw)
+      }
+    }
 
-    return () => window.cancelAnimationFrame(animationFrame)
+    const stop = () => {
+      if (animationFrame !== 0) {
+        window.cancelAnimationFrame(animationFrame)
+        animationFrame = 0
+      }
+    }
+
+    const onVisibility = () => {
+      visible = !document.hidden
+
+      if (visible) {
+        start()
+      } else {
+        stop()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibility)
+
+    const intersectionObserver =
+      typeof IntersectionObserver === 'undefined'
+        ? null
+        : new IntersectionObserver(entries => {
+            intersecting = Boolean(entries.at(-1)?.isIntersecting)
+
+            if (intersecting) {
+              start()
+            } else {
+              stop()
+            }
+          })
+
+    intersectionObserver?.observe(host)
+
+    const resizeObserver =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(entries => {
+            if (shouldRun()) {
+              const box = entries.at(-1)?.contentRect
+              syncMetrics(box && (box.width > 0 || box.height > 0) ? box : undefined)
+            }
+          })
+
+    resizeObserver?.observe(host)
+
+    // On native ResizeObserver, defer the initial getBoundingClientRect/getComputedStyle
+    // read out of mount useEffect so the first ResizeObserver delivery reads clean layout
+    // before paint instead of forcing a synchronous full-document UpdateLayoutTree.
+    start(hasNativeResizeObserver() && resizeObserver !== null)
+
+    return () => {
+      disposed = true
+      stop()
+      document.removeEventListener('visibilitychange', onVisibility)
+      intersectionObserver?.disconnect()
+      resizeObserver?.disconnect()
+    }
   }, [config, pathSteps, strokeScale])
 
   return (
     <div
       {...props}
       aria-label={props['aria-label'] ?? label}
-      className={cn('inline-grid size-10 place-items-center text-primary', className)}
+      className={cn('inline-grid size-10 place-items-center text-primary [contain:layout_style_paint]', className)}
+      ref={hostRef}
       role={role}
     >
-      <svg aria-hidden="true" className="size-full overflow-visible" fill="none" viewBox="0 0 100 100">
-        <g ref={groupRef}>
-          <path
-            opacity="0.1"
-            ref={pathRef}
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={config.strokeWidth * strokeScale}
-          />
-          {Array.from({ length: config.particleCount }, (_, index) => (
-            <circle
-              fill="currentColor"
-              key={`${type}-${index}`}
-              ref={node => {
-                particleRefs.current[index] = node
-              }}
-            />
-          ))}
-        </g>
-      </svg>
+      <canvas aria-hidden="true" className="size-full" ref={canvasRef} />
     </div>
   )
 }
@@ -511,14 +636,6 @@ function cardioidCurve(
       return options.pointFor(t, r, 2.15)
     }
   }
-}
-
-function buildPath(config: LoaderCurve, detailScale: number, steps: number) {
-  return Array.from({ length: steps + 1 }, (_, index) => {
-    const point = config.point(index / steps, detailScale)
-
-    return `${index === 0 ? 'M' : 'L'} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`
-  }).join(' ')
 }
 
 function detailScaleFor(time: number, config: LoaderCurve, phaseOffset: number) {

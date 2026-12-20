@@ -5,6 +5,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { translateNow } from '@/i18n'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { hasNativeResizeObserver } from '@/lib/native-observer'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
@@ -65,6 +66,7 @@ import { type InlineRefInput, insertInlineRefsIntoEditor } from '../inline-refs'
 import {
   caretOffsetInEditor,
   composerPlainText,
+  isComposerDomEmpty,
   normalizeComposerEditorDom,
   placeCaretAtOffset,
   placeCaretEnd,
@@ -233,7 +235,7 @@ export function useComposerDraft({
 
       const editor = editorRef.current
 
-      if (editor) {
+      if (editor && !(next === '' && isComposerDomEmpty(editor))) {
         // A durable-scope rekey can repaint the SAME unsent draft while this
         // editor remains the browser's active element and another composer
         // temporarily owns the focus-routing bus. Preserve that native caret
@@ -318,6 +320,26 @@ export function useComposerDraft({
 
       if (isTouchInteraction() || keepsFocus) {
         markActiveComposer(target)
+      } else if ($portalShell.get()) {
+        // Claim the composer bus synchronously, then defer DOM .focus() until
+        // right after Blink's natural layout + paint (rAF -> macrotask) so
+        // focus() never forces a synchronous full-pane reflow during tab reveal.
+        markActiveComposer(target)
+        let timer = 0
+        const raf = window.requestAnimationFrame(() => {
+          if (hasNativeResizeObserver()) {
+            timer = window.setTimeout(() => focusInput(), 0)
+          } else {
+            focusInput()
+          }
+        })
+
+        return () => {
+          window.cancelAnimationFrame(raf)
+          if (timer) {
+            window.clearTimeout(timer)
+          }
+        }
       } else {
         focusInput()
       }
@@ -517,7 +539,7 @@ export function useComposerDraft({
     setComposerText('')
     draftRef.current = ''
 
-    if (editorRef.current) {
+    if (editorRef.current && !isComposerDomEmpty(editorRef.current)) {
       renderComposerContents(editorRef.current, '')
 
       // A caret placed inside a send tap focuses the editor, and on a phone

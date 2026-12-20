@@ -228,3 +228,25 @@ def test_hybrid_long_context_stays_cheap():
     assert abs(hybrid_kv - expected) / expected < 0.25, (
         f"hybrid KV ({hybrid_kv:,}) should track its full-attention share "
         f"(expected ~{expected:,.0f})")
+
+
+def test_uncurated_builds_of_a_catalog_model_still_resolve():
+    """A staged build the catalog never curated (another quant of the same repo,
+    fetched through the pane) resolves to its entry, so companions — mmproj,
+    draft, MTP head — and measured facts follow it. Unrelated ids and ambiguous
+    families stay unmatched; an exact variant always wins the family stem."""
+    from hermes_cli.local_runtime.catalog import (
+        _family_prefix, find_entry_for_model,
+    )
+    assert _family_prefix("Qwen4-35B-A3B-UD-Q4_K_M", "Qwen4-35B-A3B-UD-IQ4_XS") == "Qwen4-35B-A3B-UD-"
+    assert _family_prefix("AB-CD", "AB-CE") == "AB-"
+    assert _family_prefix("ABC", "ABD") == ""
+    # The staged-but-uncurated Q4_K_M build of a catalog model: family match.
+    hit = find_entry_for_model("Qwen4-35B-A3B-UD-Q4_K_M")
+    assert hit is not None, "uncurated quant of a catalog repo must resolve to its entry"
+    assert hit[0].id == "qwen4-35b-a3b"
+    # The curated build still resolves exactly.
+    exact = find_entry_for_model("Qwen4-35B-A3B-UD-IQ4_XS")
+    assert exact is not None and exact[0].id == "qwen4-35b-a3b"
+    # An id from no catalog family stays unmatched.
+    assert find_entry_for_model("Some-Unrelated-Model-Q8_0") is None

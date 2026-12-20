@@ -447,12 +447,52 @@ def catalog_by_id() -> dict[str, CatalogEntry]:
     return {entry.id: entry for entry in CATALOG}
 
 
+# A family stem shorter than this is not a family: real ones run to the quant
+# boundary ("Qwen4-35B-A3B-UD-"), degenerate ones stop at the first token.
+_FAMILY_MIN_PREFIX = 8
+
+
+def _family_prefix(a: str, b: str) -> str:
+    """The shared family stem of two model ids, truncated to a '-' boundary.
+
+    ``Qwen4-35B-A3B-UD-Q4_K_M`` and ``Qwen4-35B-A3B-UD-IQ4_XS`` share
+    ``Qwen4-35B-A3B-UD-``; ids that diverge mid-token share nothing.
+    """
+    i = 0
+    n = min(len(a), len(b))
+    while i < n and a[i] == b[i]:
+        i += 1
+    cut = a[:i].rfind("-")
+    return a[:cut + 1] if cut >= 0 else ""
+
+
 def find_entry_for_model(model_id: str) -> tuple[CatalogEntry, QuantVariant] | None:
-    """Locate the entry + variant that owns a staged model id."""
+    """Locate the entry + variant that owns a staged model id.
+
+    Exact variant match first. A build the catalog never curated — another quant
+    of the same repo, fetched through the pane's file browser — still belongs to
+    its entry: fall back to the unique entry whose variant id shares a substantial
+    family stem, so companions (mmproj, draft, MTP head) and measured facts follow
+    every build of the model. Ambiguous or thin matches stay unmatched.
+    """
     for entry in CATALOG:
         for variant in entry.variants:
             if variant.model_id == model_id:
                 return entry, variant
+    best: tuple[int, CatalogEntry, QuantVariant] | None = None
+    families: set[str] = set()
+    for entry in CATALOG:
+        for variant in entry.variants:
+            pfx = _family_prefix(model_id, variant.model_id)
+            if len(pfx) < _FAMILY_MIN_PREFIX:
+                continue
+            if len(pfx) < 0.6 * min(len(model_id), len(variant.model_id)):
+                continue
+            families.add(entry.id)
+            if best is None or len(pfx) > best[0]:
+                best = (len(pfx), entry, variant)
+    if len(families) == 1 and best is not None:
+        return best[1], best[2]
     return None
 
 

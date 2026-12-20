@@ -470,6 +470,11 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             return None
         return _x11_probe_env(env)
 
+    def _capture_active_window(self) -> Optional[int]:
+        # Window IDs are display-local. A tied remote list must never consult the host's focus.
+        env = self._local_x11()
+        return _linux_x11_active_window_id(env) if env is not None else None
+
     def _local_windows(self) -> bool:
         return _HAS_WIN32 and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None
 

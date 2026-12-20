@@ -1118,8 +1118,9 @@ export interface SessionControlParams {
   action: string
   args?: SessionControlArgs | null
 }
-/** ``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``. */
+/** Goal edits compare the original title before applying text; subgoal indices are 1-based. */
 export interface SessionControlArgs {
+  expected_title?: string | null
   text?: string | null
   index?: number | null
 }

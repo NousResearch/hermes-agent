@@ -35,6 +35,7 @@ _ACTION_COMMAND_MAP: dict[str, tuple[str, str]] = {
 }
 
 _MANAGER_ACTIONS = frozenset({
+    "goal.edit",
     "subgoal.add",
     "subgoal.remove",
     "subgoal.clear",
@@ -328,6 +329,11 @@ def _(rid, params: dict) -> dict:
 
 def _validate_action_args(rid, action: str, args: dict):
     """Validate the only actions with input before any manager is constructed."""
+    if action == "goal.edit":
+        text, expected = args.get("text"), args.get("expected_title")
+        if not isinstance(text, str) or not text.strip() or not isinstance(expected, str):
+            return None, _err(rid, 4004, "goal text and original title are required")
+        return {"text": text.strip(), "expected_title": expected}, None
     if action == "subgoal.add":
         text = args.get("text")
         if not isinstance(text, str) or not (text := text.strip()):
@@ -357,6 +363,11 @@ def _dispatch_command(rid, *, session_id: str, name: str, arg: str) -> dict:
 
 def _execute_manager_action(session_key: str, action: str, args: dict) -> dict:
     """Use manager APIs for controls that have no TUI command handler."""
+    if action == "goal.edit":
+        from hermes_cli.goals import GoalManager
+
+        GoalManager(session_key).edit(**args)
+        return {"result": {"type": "exec"}}
     if action.startswith("subgoal."):
         return _execute_subgoal_action(session_key, action, args)
     return _execute_heartbeat_action(session_key, action)

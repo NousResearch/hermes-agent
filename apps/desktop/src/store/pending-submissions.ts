@@ -52,14 +52,20 @@ const parse = <T>(raw: null | string, fallback: T): T => {
 
 /** Every tracked/observed pending submission of one session, keyed by id. */
 export function readPendingSubmissions(session: string): Record<string, PendingSubmission> {
-  const entries: Record<string, PendingSubmission> = { ...parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session] }
+  const entries: Record<string, PendingSubmission> = {
+    ...parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]
+  }
 
   for (const key of submissionJournal.keys()) {
-    if (!key?.startsWith(ENTRY_PREFIX)) { continue }
+    if (!key?.startsWith(ENTRY_PREFIX)) {
+      continue
+    }
     const [owner, id] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
     const entry = parse<null | PendingSubmission>(submissionJournal.read(key), null)
 
-    if (owner === session && typeof id === 'string' && entry) { entries[id] = entry }
+    if (owner === session && typeof id === 'string' && entry) {
+      entries[id] = entry
+    }
   }
 
   return entries
@@ -69,17 +75,26 @@ export function readPendingSubmissions(session: string): Record<string, PendingS
  *  last observed): the ones whose owner may have moved on while no window was watching. */
 export function journaledPendingSessions(): string[] {
   const sessions = new Set<string>()
-  const unsettled = (entry: null | PendingSubmission | undefined) => Boolean(entry?.status && entry.status !== 'retired')
+  const unsettled = (entry: null | PendingSubmission | undefined) =>
+    Boolean(entry?.status && entry.status !== 'retired')
 
-  for (const [session, entries] of Object.entries(parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>))) {
-    if (Object.values(entries ?? {}).some(unsettled)) { sessions.add(session) }
+  for (const [session, entries] of Object.entries(
+    parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)
+  )) {
+    if (Object.values(entries ?? {}).some(unsettled)) {
+      sessions.add(session)
+    }
   }
 
   for (const key of submissionJournal.keys()) {
-    if (!key?.startsWith(ENTRY_PREFIX)) { continue }
+    if (!key?.startsWith(ENTRY_PREFIX)) {
+      continue
+    }
     const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
 
-    if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
+    if (typeof owner === 'string' && unsettled(parse<null | PendingSubmission>(submissionJournal.read(key), null))) {
+      sessions.add(owner)
+    }
   }
 
   return [...sessions]
@@ -87,17 +102,25 @@ export function journaledPendingSessions(): string[] {
 
 /** One admission's record without enumerating the journal: its v2 key, else the legacy blob. */
 function readPendingSubmission(session: string, id: string): PendingSubmission | undefined {
-  return parse<null | PendingSubmission>(submissionJournal.read(entryKey(session, id)), null) ??
+  return (
+    parse<null | PendingSubmission>(submissionJournal.read(entryKey(session, id)), null) ??
     parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
+  )
 }
 
 // Commit every entry even when a previous mirror write failed. A migration
 // may drain the old durable copy only once the new one is complete.
-function persistEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): boolean {
+function persistEntries(
+  session: string,
+  before: Record<string, PendingSubmission>,
+  after: Record<string, PendingSubmission>
+): boolean {
   const legacy = parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, unknown>)
   let saved = true
   for (const id of Object.keys(before)) {
-    if (!(id in after)) { saved = submissionJournal.write(entryKey(session, id), null) && saved }
+    if (!(id in after)) {
+      saved = submissionJournal.write(entryKey(session, id), null) && saved
+    }
   }
   for (const [id, entry] of Object.entries(after)) {
     const key = entryKey(session, id)
@@ -198,24 +221,38 @@ type RawReceipts = any[]
 // Retired identities are remembered per session only as long as a late snapshot can matter.
 const RETIRED_MEMORY = 200
 
-function isStale(raw: { admission_id: string; status: string; detached_hold?: CanonicalDetachedHold },
-  known: Record<string, PendingSubmission>, fence?: PendingSnapshotFence) {
+function isStale(
+  raw: { admission_id: string; status: string; detached_hold?: CanonicalDetachedHold },
+  known: Record<string, PendingSubmission>,
+  fence?: PendingSnapshotFence
+) {
   return staleStatus(known[raw.admission_id], raw.status, Boolean(raw.detached_hold), fence)
 }
 
-function staleStatus(previous: PendingSubmission | undefined, status: string | undefined, held: boolean, fence?: PendingSnapshotFence) {
+function staleStatus(
+  previous: PendingSubmission | undefined,
+  status: string | undefined,
+  held: boolean,
+  fence?: PendingSnapshotFence
+) {
   // A verified worker is the one unknown -> started transition. A late snapshot must
   // neither lose a held card's protection nor resurrect it after reattachment.
   if (previous?.detachedHold || held) {
-    if (predates(fence, previous?.seen)) { return true }
-    if (previous?.detachedHold && status === 'started' && fence) { return false }
+    if (predates(fence, previous?.seen)) {
+      return true
+    }
+    if (previous?.detachedHold && status === 'started' && fence) {
+      return false
+    }
   }
 
   return (STATUS_RANK[status ?? ''] ?? -1) < (STATUS_RANK[previous?.status ?? ''] ?? -1)
 }
 
 function checkWindow(hold: CanonicalDetachedHold | null | undefined, previous?: PendingSubmission) {
-  if (!hold) { return undefined }
+  if (!hold) {
+    return undefined
+  }
 
   const prior = previous?.detachedHold
   const deadline = Date.now() + hold.remaining_s * 1000
@@ -287,7 +324,13 @@ function projectQueue(
 
     if (receipt) {
       if (receipt.status !== 'started') {
-        next.push({ ...entry, id: receipt.id, serverStatus: receipt.status, serverControls: receipt.controls, detachedHold: receipt.detachedHold })
+        next.push({
+          ...entry,
+          id: receipt.id,
+          serverStatus: receipt.status,
+          serverControls: receipt.controls,
+          detachedHold: receipt.detachedHold
+        })
       }
 
       receipts.delete(receipt.id)
@@ -327,12 +370,20 @@ function inOwnerOrder(entries: QueuedPromptEntry[], order: Map<string, number>):
   return next
 }
 
-function updateKnownReceipts(known: Record<string, PendingSubmission>, value: RawReceipts, fence?: PendingSnapshotFence): void {
+function updateKnownReceipts(
+  known: Record<string, PendingSubmission>,
+  value: RawReceipts,
+  fence?: PendingSnapshotFence
+): void {
   // Only observed server records may be retired by their later absence. The retirement is kept
   // (text dropped) so a stale snapshot that still lists the admission cannot resurrect its card.
   for (const [id, entry] of Object.entries(known)) {
-    if (entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === id) &&
-        !predates(fence, entry.seen)) {
+    if (
+      entry.status &&
+      entry.status !== 'retired' &&
+      !value.some(raw => raw?.admission_id === id) &&
+      !predates(fence, entry.seen)
+    ) {
       known[id] = { id, text: '', status: 'retired' }
     }
   }
@@ -378,15 +429,26 @@ export function reconcilePendingSubmissions(
   // shown there. Receipts journaled under the tip before the lineage was known move along.
   const key = journalKey(storedId)
   adoptJournal(storedId, key)
-  noteListedSubmissions(key, value.flatMap(raw => (typeof raw?.input_id === 'string' ? [raw.input_id] : [])))
+  noteListedSubmissions(
+    key,
+    value.flatMap(raw => (typeof raw?.input_id === 'string' ? [raw.input_id] : []))
+  )
 
   const before = readPendingSubmissions(key)
   const known = { ...before }
   const { receipts, admissionByInput } = collectReceipts(value, known, fence)
 
-  const stillPending = new Set(Object.values(known).filter(entry =>
-    entry.status && entry.status !== 'retired' && predates(fence, entry.seen) &&
-    !value.some(raw => raw?.admission_id === entry.id)).map(entry => entry.id))
+  const stillPending = new Set(
+    Object.values(known)
+      .filter(
+        entry =>
+          entry.status &&
+          entry.status !== 'retired' &&
+          predates(fence, entry.seen) &&
+          !value.some(raw => raw?.admission_id === entry.id)
+      )
+      .map(entry => entry.id)
+  )
 
   const current = getQueuedPrompts(key)
   const next = projectQueue(current, receipts, admissionByInput, stillPending)

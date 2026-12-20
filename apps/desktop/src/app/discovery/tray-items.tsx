@@ -367,7 +367,12 @@ function FreePlanNoticeCard({ close, dismiss, unseen }: TrayCardProps) {
   const ctaUrl = sanitizePortalNoticeUrl(notice.ctaUrl)
 
   return (
-    <article className="discovery-tray-notice" data-slot="tray-notice" data-tone={tone} data-unseen={unseen || undefined}>
+    <article
+      className="discovery-tray-notice"
+      data-slot="tray-notice"
+      data-tone={tone}
+      data-unseen={unseen || undefined}
+    >
       <Codicon aria-hidden className="discovery-tray-notice-glyph" name="info" />
       <div className="discovery-tray-notice-text">
         {notice.badge && <FreeTierNoticePill tone={tone}>{notice.badge}</FreeTierNoticePill>}

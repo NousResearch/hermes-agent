@@ -51,7 +51,8 @@ def _apply_append_system_prompt(args) -> None:
     parts = [text]
     if path:
         try:
-            with open(os.path.expanduser(path), "rb") as fh:
+            expanded = os.path.expanduser(path)
+            with open(expanded, "rb") as fh:
                 raw = fh.read(_PROMPT_LIMIT + 1)
             if len(raw) > _PROMPT_LIMIT:
                 print("Error: --append-system-prompt-file exceeds the 128 KiB launch limit; "

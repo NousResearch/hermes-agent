@@ -18,12 +18,7 @@ from agent.provider_base import ProviderBase
 
 
 class ProcessHandle(Protocol):
-    """A running script with cancellable, streaming output.
-
-    The wait loop's exit watch calls ``wait()`` from a second thread for the process's whole life,
-    so ``wait()`` must block without busy-polling, leave ``stdout`` to the drain thread and be safe
-    alongside ``poll()``/``kill()`` from other threads; once ``poll()`` has returned an exit code it
-    keeps returning it."""
+    """A running script with cancellable, streaming output."""
 
     def poll(self) -> int | None: ...
     def kill(self) -> None: ...

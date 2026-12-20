@@ -48,11 +48,9 @@ returns a `TerminalEnvironment`. Existing providers can keep their environments.
   Hermes owns those pipes, shell snapshots, timeouts and process cleanup.
 - For Bash on a separate filesystem, implement `ScriptBackend.start(request)`.
   Run `request.script` as written, honor `login`, `timeout` and `stdin`, and
-  return a `ProcessHandle` with merged text output. Hermes may call its
-  `wait()` from a second thread while the script runs, so `wait()` must block
-  without busy-polling and be safe alongside `poll()` and `kill()`. Provide
-  private scratch storage and clean it up in `close()`. Local handoff pipes do
-  not cross a remote transport.
+  return a `ProcessHandle` with merged text output. Provide private scratch
+  storage and clean it up in `close()`. Local handoff pipes do not cross a
+  remote transport.
 
 Return `backend.open(cwd=cwd, timeout=timeout, scratch=directory)` from the
 factory. Host scratch must already exist at the same absolute path on both

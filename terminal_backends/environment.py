@@ -30,7 +30,8 @@ from terminal_backends.environment_foreground import (
     _enter_foreground_spawn, _leave_foreground_spawn, _quiet_kill, _unregister_foreground_spawn,
 )
 from terminal_backends.environment_output import (
-    ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
+    ProcessHandle, RawTextWatch, _ThreadedProcessHandle, _finalize_wait_result, _new_output_collector,
+    _start_drain_thread,
 )
 from terminal_backends.environment_session_env import (
     _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
@@ -61,6 +62,12 @@ _EXECUTE_WAIT_BOUND_GRACE_S = 2.0
 # ``_wait_for_process`` polls every 2 ms for this long before it backs off; a command still
 # running after it gets an exit watch (``_start_exit_watch``).
 _FAST_POLL_WINDOW_S = 0.05
+
+# Handles whose ``wait()`` may block in a second thread while ``poll()``/``kill()`` stay prompt:
+# ``Popen`` (its ``poll()`` never blocks behind another thread's wait) and the SDK adapter (both
+# read one ``threading.Event``). A provider's own handle may serialize ``wait()`` with ``poll()``,
+# which would stall the loop's timeout and interrupt checks, so it keeps the poll schedule alone.
+_EXIT_WATCH_HANDLES: tuple[type, ...] = (subprocess.Popen, _ThreadedProcessHandle)
 
 if _DEBUG_INTERRUPT:
     # quiet_mode forces the `tools` logger to ERROR on CLI startup, which would
@@ -147,21 +154,25 @@ def touch_activity_if_due(state: dict, label: str) -> None:
 def _start_exit_watch(proc: ProcessHandle) -> threading.Event:
     """Event set once *proc* has exited, so ``_wait_for_process`` wakes at the exit instead of at
     its next poll tick (up to 200 ms later). A daemon thread blocks in ``proc.wait()`` and lives as
-    long as the process, a killed or yielded one included. On POSIX ``Popen`` serializes that wait
-    with ``poll()``/``wait()`` from other threads under its own lock (on Windows concurrent waits
-    on the handle are safe) and keeps the status on the handle, so the registry that adopts a
+    long as the process, a killed or yielded one included. On POSIX ``Popen.poll()`` returns None
+    instead of blocking while that wait holds the handle's lock (on Windows concurrent waits on the
+    handle are safe), and ``Popen`` keeps the status on the handle, so the registry that adopts a
     yielded process still reads its own ``returncode``. The event is set only once ``poll()``
     agrees, so a wake always ends the loop; when ``wait()`` raises or returns early, or no thread
-    can start, it stays unset and the poll schedule alone finds the exit, as before."""
+    can start, it stays unset and the poll schedule alone finds the exit, as before. A handle not in
+    ``_EXIT_WATCH_HANDLES`` gets no thread, only the unset event."""
     exited = threading.Event()
+    if not isinstance(proc, _EXIT_WATCH_HANDLES):
+        return exited
 
     def _watch() -> None:
         try:
             proc.wait()
+            done = proc.poll() is not None
         except Exception:
-            logger.debug("exit watch: wait() failed; the poll schedule finds the exit", exc_info=True)
+            logger.debug("exit watch: wait() or poll() failed; the poll schedule finds the exit", exc_info=True)
             return
-        if proc.poll() is not None:
+        if done:
             exited.set()
 
     try:

@@ -144,6 +144,7 @@ def test_unusable_wait_leaves_the_poll_schedule_in_charge(monkeypatch, wait_rais
     thread_errors = []
     monkeypatch.setattr(threading, "excepthook", thread_errors.append)
     monkeypatch.setattr(environment, "_FAST_POLL_WINDOW_S", 0, raising=False)
+    monkeypatch.setattr(environment, "_EXIT_WATCH_HANDLES", (_ScriptedHandle,))
     proc = _ScriptedHandle(exit_after=0.3, wait_raises=wait_raises)
 
     result = _Env()._wait_for_process(proc, timeout=60)
@@ -155,3 +156,87 @@ def test_unusable_wait_leaves_the_poll_schedule_in_charge(monkeypatch, wait_rais
     # ~10 polls on the backoff; a wake that ``poll()`` does not confirm would spin the loop instead.
     assert proc.polls < 1000, f"{proc.polls} polls in 0.3 s: a wake without an exit made the loop spin"
     assert thread_errors == []
+
+
+class _WatcherPollFails(_ScriptedHandle):
+    """``poll()`` raises on the exit watch's thread only; the wait loop's own polls work."""
+
+    def __init__(self, exit_after: float, loop_thread: int):
+        super().__init__(exit_after)
+        self._loop_thread = loop_thread
+
+    def wait(self, timeout=None):
+        self.wait_thread = threading.current_thread()
+        return 7  # the confirming poll() that follows raises; the poll schedule finds the exit
+
+    def poll(self):
+        if threading.get_ident() != self._loop_thread:
+            raise OSError("transient poll failure")
+        return super().poll()
+
+
+def test_a_failing_confirmation_poll_stays_inside_the_exit_watch(monkeypatch):
+    thread_errors = []
+    monkeypatch.setattr(threading, "excepthook", thread_errors.append)
+    monkeypatch.setattr(environment, "_FAST_POLL_WINDOW_S", 0, raising=False)
+    monkeypatch.setattr(environment, "_EXIT_WATCH_HANDLES", (_ScriptedHandle,))
+    proc = _WatcherPollFails(exit_after=0.2, loop_thread=threading.get_ident())
+
+    result = _Env()._wait_for_process(proc, timeout=60)
+    assert proc.wait_thread is not None, "the exit watch never called wait()"
+    proc.wait_thread.join(timeout=10)
+
+    assert result["returncode"] == 7
+    assert thread_errors == [], "the watch's poll() error escaped to threading.excepthook"
+
+
+class _SerializedHandle:
+    """A provider handle that serializes ``wait()`` and ``poll()`` under one lock, as an SDK
+    client that allows one call at a time would. A ``wait()`` from a second thread would hold
+    the lock until the exit and stall every ``poll()`` of the loop behind it."""
+
+    stdout = None
+    returncode = None
+
+    def __init__(self, exit_after: float):
+        self._lock = threading.Lock()
+        self._exit_at = time.monotonic() + exit_after
+        self._done = threading.Event()  # set by kill()
+        self._killed = False
+        self.wait_calls = 0
+
+    def _exited(self) -> bool:
+        return self._killed or time.monotonic() >= self._exit_at
+
+    def poll(self):
+        with self._lock:
+            if not self._exited():
+                return None
+            self.returncode = -9 if self._killed else 0
+            return self.returncode
+
+    def wait(self, timeout=None):
+        self.wait_calls += 1
+        with self._lock:
+            self._done.wait(max(0.0, self._exit_at - time.monotonic()))
+            self.returncode = -9 if self._killed else 0
+            return self.returncode
+
+    def kill(self):
+        self._killed = True
+        self._done.set()
+
+
+def test_a_provider_handle_keeps_its_timeout(monkeypatch):
+    monkeypatch.setattr(environment, "_FAST_POLL_WINDOW_S", 0, raising=False)
+    env = _Env()
+    monkeypatch.setattr(env, "_kill_process", lambda proc: proc.kill())
+    proc = _SerializedHandle(exit_after=5)
+
+    started = time.monotonic()
+    result = env._wait_for_process(proc, timeout=0.2)
+    elapsed = time.monotonic() - started
+
+    assert result.get("hermes_timed_out") is True
+    assert elapsed < 3, f"the timeout fired after {elapsed:.1f} s: poll() waited behind wait()"
+    assert proc.wait_calls == 0, "a provider's own handle got an exit watch"

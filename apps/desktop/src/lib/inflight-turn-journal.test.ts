@@ -1005,6 +1005,31 @@ describe('mergeInFlightMessages', () => {
 })
 
 describe('mid-turn redirect corrections', () => {
+  it('keeps completed tools in their sealed segments and targets only the newest reply across corrections', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const first = assistantWithTool('saved-1', 'First.', { interim: true, pending: false })
+    Object.assign(first.parts[0], { result: 'ok', completedAt: 42 })
+    const second = assistant('saved-2', 'Rebuilt.', { pending: true })
+    const live = assistant('assistant-stream-runtime', 'New direction.', { pending: true })
+    const segment = (n: number, text: string) => assistant(`inflight-assistant-segment-${n}-runtime`, text, {
+      interim: true, pending: false
+    })
+    const base = [
+      prompt, segment(0, 'First.'), user('user-inflight-correction-0-runtime', 'Change'),
+      segment(1, 'Rebuilt.'), user('user-inflight-correction-1-runtime', 'Again'), live
+    ]
+    const tail = [prompt, first, user('steer', 'Change'), second]
+    const options = { keepPending: true, sameActiveTurn: true }
+
+    for (const saved of [tail.slice(0, 2), tail]) {
+      const result = mergeInFlightMessages(base, saved, options)
+      expect.soft(result.messages.map(chatMessageText)).toEqual(base.map(chatMessageText))
+      expect.soft(result.messages[1]).toMatchObject({ ...base[1], parts: first.parts })
+      expect.soft(result.streamId).toBe(live.id)
+      expect.soft(mergeInFlightMessages(result.messages, saved, options)).toEqual(result)
+    }
+  })
+
   beforeEach(() => {
     window.localStorage.clear()
     vi.useFakeTimers()

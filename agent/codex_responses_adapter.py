@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Ty
 from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
+from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
 from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
@@ -649,7 +650,9 @@ def _replay_reasoning_items(
         if not (isinstance(ri, dict) and ri.get("encrypted_content")):
             continue
         item_id = ri.get("id")
-        if (item_id and item_id in seen_item_ids) or (ri.get("type") == "compaction" and not native_compaction_eligible):
+        if (item_id and item_id in seen_item_ids) or (
+            ri.get("type") == "compaction" and (not native_compaction_eligible or not is_usable_checkpoint(ri))
+        ):
             continue
         item_issuer = _canonical_issuer_kind(ri.get("_issuer_kind"))
         item_model = ri.get("_issuer_model")
@@ -1008,11 +1011,18 @@ def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
     )
 
 
-def _native_responses_replay_items(
-    agent: Any, messages: list[dict[str, Any]]
-) -> Optional[list[dict[str, Any]]]:
-    """Build the native-compaction-eligible wire items, or ``None`` when ineligible."""
-    if getattr(agent, "api_mode", None) != "codex_responses" or not isinstance(messages, list):
+class NativeReplayRoute(NamedTuple):
+    """Everything that can change checkpoint replay without changing the transcript."""
+    is_xai_responses: bool
+    drop_replay_item_ids: bool
+    replay_encrypted_reasoning: bool
+    current_issuer_kind: str
+    current_issuer_model: Optional[str]
+
+
+def native_replay_route(agent: Any) -> Optional[NativeReplayRoute]:
+    """Resolve eligibility and provenance before looking at any stored checkpoint."""
+    if getattr(agent, "api_mode", None) != "codex_responses":
         return None
     route = classify_responses_route(agent)._asdict()
     from agent.native_compaction import native_compaction_context_management
@@ -1021,32 +1031,45 @@ def _native_responses_replay_items(
         return None
     # The wire model may be rewritten per request (fast mode); provenance must match what the transport stamps.
     effective_model = effective_request_overrides(agent).get("model", getattr(agent, "model", None))
+    return NativeReplayRoute(
+        is_xai_responses=route["is_xai_responses"],
+        drop_replay_item_ids=not route["endpoint"].replay_item_ids,
+        replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
+        current_issuer_kind=_classify_responses_issuer(base_url=getattr(agent, "base_url", None), **route),
+        current_issuer_model=_wire_model_identity(effective_model),
+    )
+
+
+def native_responses_replay_items(
+    route: Optional[NativeReplayRoute], messages: list[dict[str, Any]]
+) -> Optional[list[dict[str, Any]]]:
+    """Build the native-compaction-eligible wire items, or ``None`` when ineligible."""
+    if route is None or not isinstance(messages, list):
+        return None
     try:
-        items = _chat_messages_to_responses_input(
-            messages, is_xai_responses=route["is_xai_responses"],
-            drop_replay_item_ids=not route["endpoint"].replay_item_ids,
-            replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
-            current_issuer_kind=_classify_responses_issuer(base_url=getattr(agent, "base_url", None), **route),
-            current_issuer_model=_wire_model_identity(effective_model),
-            native_compaction_eligible=True,
-        )
+        # Stored history keeps enriched request text separate. Mirror request construction
+        # without changing the rows used for anchors or persisted chat display.
+        if any("api_content" in msg for msg in messages):
+            from agent.turn_context import substitute_api_content
+            messages = [dict(msg) for msg in messages]
+            for msg in messages:
+                substitute_api_content(msg)
+        return _chat_messages_to_responses_input(messages, **route._asdict(), native_compaction_eligible=True)
     except Exception:
         logger.debug(
             "native Responses replay conversion failed; using the generic fallback",
             exc_info=True,
         )
         return None
-    return items
 
 
 def has_replayable_native_compaction_checkpoint(
     agent: Any, messages: list[dict[str, Any]]
 ) -> bool:
     """Whether the current route would replay a persisted native checkpoint."""
-    items = _native_responses_replay_items(agent, messages)
+    items = native_responses_replay_items(native_replay_route(agent), messages)
     if items is None:
         return False
-    from agent.native_compaction import has_compaction_checkpoint
     return has_compaction_checkpoint(items)
 
 
@@ -1060,7 +1083,7 @@ def estimate_native_responses_preflight_tokens(
     session that overstates the wire by several times and fires local compression against history the main
     request will never send (#96155).
     """
-    items = _native_responses_replay_items(agent, messages)
+    items = native_responses_replay_items(native_replay_route(agent), messages)
     if items is None:
         return None
     from agent.model_metadata import estimate_request_tokens_rough
@@ -1124,7 +1147,7 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     if not _nonempty_str(encrypted):
         return None
     if item["type"] == "compaction":
-        return {"type": "compaction", "encrypted_content": encrypted}
+        return {"type": "compaction", "encrypted_content": encrypted} if is_usable_checkpoint(item) else None
     # ``id`` is used only for local dedup and NOT forwarded (store=False → server-side 404).
     item_id = item.get("id")
     if _nonempty_str(item_id):
@@ -1507,6 +1530,8 @@ def _capture_encrypted_item(
     if not _nonempty_str(encrypted):
         return None
     raw_item: dict[str, Any] = {"type": item_type, "encrypted_content": encrypted}
+    if item_type == "compaction" and not is_usable_checkpoint(raw_item):
+        return None
     if issuer_kind:
         raw_item["_issuer_kind"] = issuer_kind
     if issuer_model:

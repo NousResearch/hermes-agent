@@ -30,14 +30,14 @@ _LOADED_MODULES: dict[tuple[Path, str], ModuleType] = {}
 class RepoIndex:
     """Thread-safe lazy cache of tracked paths, file text, and parsed ASTs for one checkout."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, cache_asts: bool = True) -> None:
         self.root = root.resolve()
         self._lock = threading.Lock()
         self._tracked: tuple[str, ...] | None = None
         self._tracked_py: list[str] | None = None
         self._texts: dict[Path, str | Exception] = {}
         self._lossy_texts: dict[Path, str | None] = {}
-        self._asts: dict[Path, ast.Module | Exception] = {}
+        self._asts: dict[Path, ast.Module | Exception] | None = {} if cache_asts else None
 
     def tracked_files(self) -> tuple[str, ...]:
         with self._lock:
@@ -119,7 +119,7 @@ class RepoIndex:
     def _load_ast(self, path: Path) -> ast.Module | Exception:
         key = path.resolve()
         with self._lock:
-            if key in self._asts:
+            if self._asts is not None and key in self._asts:
                 return self._asts[key]
         text_or_err = self._load_text(key)
         if isinstance(text_or_err, Exception):
@@ -132,7 +132,8 @@ class RepoIndex:
             except (SyntaxError, ValueError) as exc:
                 result = exc
         with self._lock:
-            self._asts[key] = result
+            if self._asts is not None:
+                self._asts[key] = result
             return result
 
     def parse_ast(self, path: Path) -> ast.Module | None:
@@ -337,13 +338,16 @@ def run_guards(
     """Run ``names`` (all in ``IN_PROCESS_GUARDS``) with a shared index, across CPUs when safe."""
     root = root.resolve()
     ordered = sorted(names, key=lambda n: _COST_RANK.get(n, len(_COST_ORDER)))
-    index = RepoIndex(root)
+    # Forked workers share preloaded text, but each would retain its own private
+    # tree for every parsed file until the worker exits.
+    parallel = _can_fork_parallel(len(ordered))
+    index = RepoIndex(root, cache_asts=not parallel)
     # Cached ASTs have no reference cycles; pausing cyclic GC avoids rescanning tens of
     # thousands of retained AST nodes across every strict guard (inherited by forked workers).
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
-        if _can_fork_parallel(len(ordered)):
+        if parallel:
             # Warm tracked file list and non-test .py texts once before fork (shared via COW).
             # Preload is strictly an optimization: if git or filesystem reads fail (e.g. an unreadable
             # git index), reset to an empty index so independent guards still run and git-dependent
@@ -351,7 +355,7 @@ def run_guards(
             try:
                 index.preload_non_test_py()
             except (OSError, subprocess.SubprocessError, RuntimeError):
-                index = RepoIndex(root)
+                index = RepoIndex(root, cache_asts=False)
             global _FORK_ROOT, _FORK_INDEX
             _FORK_ROOT, _FORK_INDEX = root, index
             workers = min(len(ordered), _available_cpus())

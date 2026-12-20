@@ -1759,13 +1759,14 @@ class ShellFileOperations(FileOperations):
             return verify_error
         self.linter.record_write(path, content)
 
-        lint_result = self.linter.delta(path, pre_content=pre_content, post_content=content)
+        lsp_route = self.linter.lsp_route(path)
+        lint_result = self.linter.delta(path, pre_content=pre_content, post_content=content, lsp=lsp_route)
         # LSP diagnostics are a separate channel, fired only when the syntax tier is
         # clean (no point asking an LSP about a file that won't parse).
         lsp_diagnostics: Optional[str] = None
         if lint_result.success or lint_result.skipped:
             lsp_diagnostics = self.linter.lsp_diagnostics(
-                path, pre_content=pre_content, post_content=content, started=started) or None
+                path, pre_content=pre_content, post_content=content, started=started, resolved=lsp_route) or None
         return WriteResult(
             bytes_written=len(content_bytes), dirs_created=dirs_created, verified=content_verified,
             _content_sha256=hashlib.sha256(content_bytes).hexdigest(),

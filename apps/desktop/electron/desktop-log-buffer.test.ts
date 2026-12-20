@@ -124,6 +124,36 @@ describe('createDesktopLogBuffer', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('bounds the backlog behind a stalled append and reports lost lines in the next write', async () => {
+    let resume!: () => void
+    const stalled = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    const { deps, writes } = bufferDeps({ maxChars: 64, mkdir: () => stalled })
+    const log = createDesktopLogBuffer(deps)
+    log.push('a'.repeat(64))
+    for (let index = 0; index < 100; index++) {
+      log.push('b'.repeat(64))
+    }
+
+    resume()
+    await log.flushAsync()
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toContain('b'.repeat(64))
+    expect(writes[1]).toMatch(/dropped 99/)
+  })
+
+  it('lets shutdown take the queued batch exactly once while another write is in flight', async () => {
+    const { deps, writes } = bufferDeps({ maxChars: 4 })
+    const log = createDesktopLogBuffer(deps)
+    log.push('one\n')
+    log.push('two\n')
+    log.flushSync()
+    expect(writes).toEqual(['two\n'])
+    await log.flushAsync()
+    expect(writes).toEqual(['two\n', 'one\n'])
+  })
+
   it('flushes synchronously (exit/crash only) and swallows a write failure', () => {
     const { deps, writes } = bufferDeps()
     const log = createDesktopLogBuffer(deps)

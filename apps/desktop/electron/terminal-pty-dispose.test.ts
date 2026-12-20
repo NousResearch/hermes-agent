@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 
 import { test, vi } from 'vitest'
 
@@ -51,12 +52,11 @@ function makeFakePty(): FakePty {
 }
 
 function makeSender(id: number) {
-  return {
+  return Object.assign(new EventEmitter(), {
     id,
     isDestroyed: () => false,
-    once: vi.fn(),
     send: vi.fn()
-  }
+  })
 }
 
 async function startSession() {
@@ -121,6 +121,31 @@ test('an exited shell releases its PTY handle without waiting for tab dispose', 
   const write = handles.map.get('hermes:terminal:write') as (event: unknown, id: string, data: string) => boolean
 
   assert.equal(write({}, session.id, 'echo hi'), false)
+})
+
+test.each(['render-process-gone', 'did-navigate', 'destroyed'])('%s retires running and pending shells', async event => {
+  const { fake, sender } = await startSession()
+  const start = handles.map.get('hermes:terminal:start') as (event: unknown) => Promise<unknown>
+  const calls = spawnMock.fn.mock.calls.length
+  const pending = start({ sender })
+
+  sender.emit(event)
+  await assert.rejects(pending, /renderer/i)
+  assert.equal(spawnMock.fn.mock.calls.length, calls)
+  assert.equal(fake.pty.kill.mock.calls.length, 1)
+  assert.equal(sender.listenerCount('destroyed'), 0)
+})
+
+test('repeated open and close on one renderer shares a single lifecycle listener', async () => {
+  const { sender, session } = await startSession()
+  const start = handles.map.get('hermes:terminal:start') as (event: unknown) => Promise<{ id: string }>
+  const dispose = handles.map.get('hermes:terminal:dispose') as (event: unknown, id: string) => boolean
+  dispose({}, session.id)
+  for (let index = 0; index < 12; index++) {
+    spawnMock.fn.mockReturnValueOnce(makeFakePty().pty)
+    dispose({}, (await start({ sender })).id)
+  }
+  assert.equal(sender.listenerCount('destroyed'), 1)
 })
 
 test('explicit dispose kills the PTY and drops the session', async () => {

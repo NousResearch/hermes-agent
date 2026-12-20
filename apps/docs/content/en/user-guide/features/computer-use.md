@@ -172,13 +172,10 @@ platform-appropriate prereqs:
 | **Windows** | None at install time. If you're driving over SSH (not RDP / console), you need the autostart pattern — see [cua.ai/docs/how-to-guides/driver/windows-ssh](https://cua.ai/docs/how-to-guides/driver/windows-ssh) for the Session 0 ↔ Session 1+ proxy. |
 | **Linux** | A reachable display server: `DISPLAY` set for X11, or `XDG_SESSION_TYPE=wayland`. Wayland sessions need an XWayland bridge for capture. AT-SPI must be on (default on GNOME/KDE/Xfce). |
 
-Then start a session with the toolset enabled:
-
-```
-hermes -t computer_use chat
-```
-
-or add `computer_use` to your enabled toolsets in `~/.hermes/config.yaml`.
+In a regular chat with `computer_use` enabled, ask Hermes to use the desktop.
+If your profile excludes it, add `computer_use` to your enabled toolsets in
+`~/.hermes/config.yaml`. Only use `hermes chat -t computer_use` if you want
+a dedicated desktop session without the other toolsets.
 
 ## Permission modes and logged-in browser profiles
 

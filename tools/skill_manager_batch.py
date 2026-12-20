@@ -148,7 +148,7 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     for nm in dict.fromkeys(names):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
-        snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
+        snap = snap_root / str(len(snapshots)) if pre_dir is not None and pre_dir.is_dir() else None
         external = None
         if snap is not None and pre_dir is not None:
             try:
@@ -237,17 +237,40 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
     shutil.rmtree(holder, ignore_errors=True)
 
 
-def _rollback(snapshots, find_skill, results):
+def _snapshot_owner(name, action, snapshots, owners, find_skill):
+    """A prior SKILL.md patch may have moved a display name to another directory."""
+    original = snapshots[name][0]
+    if action == "create":
+        # A former display alias becoming free does not give us a preimage
+        # for the new directory a create would adopt.
+        return name if original is None else None
+    current = find_skill(name)
+    if not current:
+        return name  # The normal handler reports a missing or ambiguous name.
+    path = Path(current["path"]).resolve()
+    if original is not None and original.resolve() != path:
+        return None
+    return owners.get(path)
+
+
+def _rollback(snapshots, create_targets, results):
     """Restore every snapshot. ``results`` are the ops applied so far (their name/file_path
     tell an adopted dir's rollback which files were the batch's). Returns (note, failed)."""
     notes = []
+    restored = set()
     for nm, (pre_dir, snap, dir_pre_existed, external) in snapshots.items():
+        if pre_dir is None and not any(r["name"] == nm and r["action"] == "create" for r in results):
+            continue
         written = [posixpath.normpath(r["file_path"].lstrip("/")) for r in results
                    if r["name"] == nm and r["action"] == "write_file" and r["file_path"]]
         try:
-            post = find_skill(nm)
-            _restore_snapshot(pre_dir, snap, Path(post["path"]) if post else None,
-                              dir_pre_existed, written)
+            # Only a successful create owns a new directory. Never rediscover
+            # the destination through a name that the batch itself changed.
+            target = pre_dir or create_targets[nm]
+            key = target.resolve()
+            if key not in restored:
+                _restore_snapshot(pre_dir, snap, target, dir_pre_existed, written)
+                restored.add(key)
             if external is not None and _wrote_skill_md(nm, results):
                 _restore_external_bytes(external)
         except Exception as exc:
@@ -306,18 +329,25 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
+        applied = []
+        owners = {pre.resolve(): nm for nm, (pre, *_) in snapshots.items() if pre is not None}
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
         try:
             for i, op in enumerate(operations):
-                raw = _smt._skill_manage_from({**op, "name": names[i], "operations": None},
-                                              task_id=task_id, session_id=session_id)
+                owner = _snapshot_owner(names[i], op["action"], snapshots, owners, _smt._find_skill) if i else names[i]
+                if owner is None:
+                    raw = tool_error("Skill target changed during this batch. Use directory names and retry.",
+                                     success=False)
+                else:
+                    raw = _smt._skill_manage_from({**op, "name": names[i], "operations": None},
+                                                  task_id=task_id, session_id=session_id)
                 try:
                     parsed = json.loads(raw)
                 except Exception:
                     parsed = {"success": False, "error": "unparseable op result"}
                 if not parsed.get("success"):
-                    note, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
+                    note, rollback_failed = _rollback(snapshots, create_targets, applied)
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "
@@ -335,6 +365,9 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # compact success row otherwise hides them and the model never sees a finding.
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
                 results.append(entry)
+                if op["action"] == "create":
+                    owners[create_targets[names[i]].resolve()] = names[i]
+                applied.append({**entry, "name": owner})
         finally:
             _smt._skill_gate_bypass.reset(token)
             if rollback_failed:

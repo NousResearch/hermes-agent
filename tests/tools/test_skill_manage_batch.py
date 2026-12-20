@@ -43,6 +43,39 @@ class TestSkillManageBatch(unittest.TestCase):
             op.setdefault("name", name)
         return json.loads(self.smt.skill_manage(action="", name="", operations=ops))
 
+    def test_rollback_after_display_name_change(self):
+        from pathlib import Path
+
+        folder = Path(self.home) / "skills" / "alpha"
+        folder.mkdir()
+        original = SK.format(n="first")
+        (folder / "SKILL.md").write_text(original)
+        (folder / "notes").write_text("keep")
+        result = self._call("first", [
+            dict(action="patch", old_string="name: first", new_string="name: fresh"),
+            dict(action="patch", name="fresh", old_string="Step 1", new_string="Step 2"),
+            dict(action="patch", name="fresh", old_string="missing", new_string="unused"),
+        ])
+        self.assertEqual(result["failed_index"], 2)
+        self.assertEqual((folder / "SKILL.md").read_text(), original)
+        self.assertEqual((folder / "notes").read_text(), "keep")
+
+    def test_ambiguous_alias_cannot_expose_an_unsnapshotted_target(self):
+        from pathlib import Path
+
+        for name in ("alpha", "beta"):
+            folder = Path(self.home) / "skills" / name
+            folder.mkdir()
+            (folder / "SKILL.md").write_text(SK.format(n="same"))
+        result = self._call("alpha", [
+            dict(action="patch", old_string="name: same", new_string="name: fresh"),
+            dict(action="patch", name="same", old_string="Step 1", new_string="Step 2"),
+        ])
+        self.assertFalse(result["success"])
+        for name in ("alpha", "beta"):
+            path = Path(self.home) / "skills" / name / "SKILL.md"
+            self.assertEqual(path.read_text(), SK.format(n="same"))
+
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},

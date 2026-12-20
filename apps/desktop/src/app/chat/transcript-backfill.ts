@@ -600,6 +600,11 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     return liveText !== '' && chatMessageText(lastFreshAssistant).trim() === liveText
   }
 
+  // A window row with no stored id stays unless the page carries it already,
+  // by its own id or as the hydrated copy of a live row.
+  const windowKeepsUnstoredRow = (message: ChatMessage): boolean =>
+    !refreshedIds.has(message.id) && !freshRowHoldsLiveRow(message)
+
   const place = (messages: ChatMessage[], fresh: boolean): ChatMessage[] => {
     let pending: ChatMessage[] = []
 
@@ -624,12 +629,9 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       const rowId = covered ? (folded?.rowId ?? message.rowId) : message.rowId
 
       if (rowId === undefined) {
-        // The fresh page's copy of an unstored row wins over the window's.
-        // A live assistant row whose tool calls one fresh row already holds
-        // is that row's streaming copy under a live id: re-appending it
-        // renders the same turn twice. A live row with no tool calls, or
-        // with a call the page has not persisted yet, is genuinely new and stays.
-        if (fresh || (!refreshedIds.has(message.id) && !freshRowHoldsLiveRow(message))) {
+        // The fresh page's copy of an unstored row wins over the window's:
+        // re-appending a live copy the page already holds renders the turn twice.
+        if (fresh || windowKeepsUnstoredRow(message)) {
           pending.push(message)
         }
 

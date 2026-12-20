@@ -37,6 +37,45 @@ def home(monkeypatch):
     return profile
 
 
+@pytest.mark.asyncio
+async def test_titled_lookup_repairs_a_missed_policy_publication(home, monkeypatch):
+    from gateway import session_local
+    from gateway.session_contract import SessionRef
+    from gateway.session_policy import policy_for_source
+    from gateway.session_policy_refresh import commit_refresh
+
+    _profile(home, 'model', 1, 'key', agent={'max_turns': 30})
+    store, runner, authority, owner = _owner(home)
+    try:
+        live = await _create_bot_chat(owner, authority, home, 'create', title='Bot Chat', hidden=True)
+        sid = live.source.chat_id
+        ref = SessionRef(authority.profile_id, sid)
+        _profile(home, 'model', 1, 'key', agent={'max_turns': 7})
+        with monkeypatch.context() as fault:
+            fault.setattr(session_local, 'publish_local_policy', lambda *_: None)
+            assert await commit_refresh(authority, ref)
+        from dataclasses import replace
+        from gateway.session_local_recovery import prepare_local_session, publish_local_session
+        from persistence.core.errors import AuthorityRefusal
+        receipt, source, route, entry, policy = prepare_local_session(authority, sid)
+        for other in (replace(source, profile='other'), replace(source, user_id='other')):
+            with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+                publish_local_session(authority, sid, (receipt, other, route, entry, policy))
+        assert policy_for_source(runner, live.source).max_turns == 30
+        evicted = []
+        runner._evict_cached_agent = evicted.append
+        for _ in range(2):
+            reply = await owner.dispatch({'id': 2, 'method': 'session.list', 'params': {
+                'title': 'Bot Chat', 'include_hidden': True}})
+            assert 'result' in reply, reply
+            assert [row['session_id'] for row in reply['result']['sessions']] == [sid]
+        assert policy_for_source(runner, live.source).max_turns == 7
+        assert evicted == [live.route]
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
 def _follows(runner, live):
     from gateway.session_policy import policy_for_source
     return policy_for_source(runner, live.source).follows_profile

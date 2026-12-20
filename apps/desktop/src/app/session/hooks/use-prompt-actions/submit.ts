@@ -76,10 +76,10 @@ import {
   inlineErrorMessage,
   isAdmittedSubmissionConflict,
   isForwardedReceipt,
+  isNoTurnReceipt,
   isProviderSetupError,
   isSessionBusyError,
   isTargetSessionBusy,
-  isVoiceStoppedReceipt,
   ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
@@ -1563,9 +1563,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // Validate the admission receipt and bind it to the optimistic bubble.
           // Returns false when the receipt is not this send's admission.
           const applySubmitReceipt = (result: SubmitReceipt, receiptSessionId: string): boolean => {
-            if (isVoiceStoppedReceipt(result)) {
-              // Settled with no turn: the stop phrase ended the voice chat another viewer runs. No
-              // turn holds the bubble, so it goes, and nothing is tracked as pending.
+            if (isNoTurnReceipt(legacyAccepted, result)) {
+              // A typed voice stop or a stale local goal resume settled without admitting a turn.
               dropOptimistic(receiptSessionId)
               releaseBusy()
 

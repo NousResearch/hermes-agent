@@ -458,14 +458,34 @@ def _ac_claim_batch(session: dict) -> list[dict]:
     return batch
 
 
-def _resolved_resume_text(session: dict, text: Any, token: str | None) -> Any:
+def _resolved_resume_text(session: dict, text: Any, token: str | None, *, media: bool = False) -> Any:
     """Resolve a locally parked Desktop resume here, including a drain that raced another turn."""
     if not token or not isinstance(text, str):
         return text
     from hermes_cli.goal_command import refresh_resume
     from hermes_cli.goals import GoalManager
     with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # server globals
-        return refresh_resume(GoalManager(session["session_key"]), text, token)
+        return refresh_resume(GoalManager(session["session_key"]), text, token, media=media)
+
+
+def _ac_resolve_batch(session, batch):
+    """Retire stale generated rows without combining them with adjacent user submissions."""
+    kept, texts = [], []
+    for envelope in batch:
+        text = _resolved_resume_text(session, envelope.get("text"), envelope.get("goal_resume"),
+                                     media=bool(envelope.get("image_paths")))
+        if text is None and envelope.get("goal_resume"):
+            early = envelope.get("_submit_user_row")
+            if isinstance(early, dict) and isinstance(early.get("_row_id"), int):
+                with session["history_lock"]:
+                    _deactivate_accept_time_row(session, early)
+            continue
+        if envelope.get("goal_resume") and text != envelope.get("text"):
+            # An edited resume or leftover attachment must not replay stale text as a goal reply.
+            envelope.pop("_goal_replies", None)
+        kept.append(envelope)
+        texts.append(text)
+    return kept, texts
 
 
 def _ac_batch_text(texts: list) -> Any:
@@ -610,7 +630,11 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
             _ac_set_queue(session, [*batch, *([advanced] if advanced else []), *(session.get("queued_prompts") or [])])
             session["running"] = False
             return True
-    text = _ac_batch_text([_resolved_resume_text(session, e.get("text"), e.get("goal_resume")) for e in batch])
+    batch, texts = _ac_resolve_batch(session, batch)
+    if not batch:
+        _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+        return _drain_queued_prompt(rid, sid, session)  # a different sender may still be queued
+    text = _ac_batch_text(texts)
     # Results that arrived while the user waited ride the same turn, labelled as the messaging gateway labels a
     # mixed batch. Not into a bot sender's turn (``turn_author``) nor a compute host (its registry is remote).
     notes, settle_notes = (None, None) if use_compute_host or batch[0].get("turn_author") else _notif_take_for_turn(

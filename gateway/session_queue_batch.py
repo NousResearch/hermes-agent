@@ -187,11 +187,16 @@ def _refresh_resumes(authority, store, ref, rows):
         mgr = GoalManager(store.lineage.tip(physical_target(authority, ref)))
         for row in rows:
             payload = row['payload']
-            token = payload.get('cli_turn_v1', {}).pop('goal_resume', None)
-            if token:
-                payload['text'] = refresh_resume(mgr, payload['text'], token)
-                if 'api_text' in payload['cli_turn_v1']:
-                    payload['cli_turn_v1']['api_text'] = refresh_resume(mgr, payload['cli_turn_v1']['api_text'], token)
+            cli = payload.get('cli_turn_v1', {})
+            if not (token := cli.pop('goal_resume', None)):
+                continue
+            original = payload['text']
+            resolved = refresh_resume(mgr, original, token, media=bool(payload.get('attachments_v1')))
+            if resolved is None:
+                return row['admission_id']
+            payload['text'] = resolved
+            if (api := cli.get('api_text')) and api.startswith(original):
+                cli['api_text'] = resolved + api[len(original):]
     return compile_claim(rows[0], rows if len(rows) > 1 else [])
 
 
@@ -202,6 +207,10 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
     resumes = prepared and any(r['payload'].get('cli_turn_v1', {}).get('goal_resume') for r in batch or [prepared])
     if resumes:
         prepared = await asyncio.to_thread(_refresh_resumes, authority, store, ref, deepcopy(batch or [prepared]))
+        if isinstance(prepared, str):
+            # This may be a follower. Settle just its receipt, then revalidate the FIFO.
+            await authority._refuse_head(ref, prepared, 'stale_goal_resume')
+            return False
     live.rescan = False  # a _schedule from here on may not be visible to this claim's read
     # The row these checks validated, never whichever is first when the write runs: a
     # cancellation commits from a worker thread and can advance the FIFO at any point.

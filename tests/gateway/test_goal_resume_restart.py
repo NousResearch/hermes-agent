@@ -169,8 +169,8 @@ def _resume_event() -> MessageEvent:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('button', [True, False])
-async def test_resume_uses_edited_objective_at_claim_without_rewriting_user_text(tmp_path, monkeypatch, button):
+@pytest.mark.parametrize('button,action', [(True, 'edit'), (False, 'edit'), (True, 'pause'), (False, 'clear')])
+async def test_resume_resolves_at_claim_without_rewriting_user_text(tmp_path, monkeypatch, button, action):
     from types import SimpleNamespace
     from gateway.session_contract import SessionRef
     from gateway.session_controls import AuthorityConnection
@@ -200,12 +200,25 @@ async def test_resume_uses_edited_objective_at_claim_without_rewriting_user_text
         original = dispatch['message']
         if not button:
             await call('prompt.submit', submission_id='human', text=original)
-        await call('prompt.submit', submission_id='resume', text='@file:notes\n\n' + original,
-                   goal_resume=dispatch['goal_resume'], **({'display_kind': 'hidden'} if button else {}))
-        await call('session.control', action='goal.edit', args={'expected_title': 'original', 'text': 'updated'})
+        params = dict(submission_id='resume', text=('@file:notes\n\n' if action == 'edit' else '') + original,
+                      goal_resume=dispatch['goal_resume'], **({'display_kind': 'hidden'} if button else {}))
+        sent = await call('prompt.submit', **params)
+        args = {'expected_title': 'original', 'text': 'updated'} if action == 'edit' else {}
+        await call('session.control', action='goal.' + action, args=args)
         owner.persistence.admissions.settle(epoch=owner.epoch, admission_id=running['admission_id'],
                                             generation=running['generation'], outcome='completed', result=None)
         row, _ = await owner._claim_next(ref, owner.sessions[sid])
+        if action != 'edit':
+            assert row is False  # cancelled only the stale admission; retry the validated prefix
+            receipt = await call('prompt.submit', **params)
+            assert receipt['admission_id'] == sent['admission_id']
+            assert (receipt['status'], receipt['outcome']) == ('terminal', 'cancelled')
+            row, _ = await owner._claim_next(ref, owner.sessions[sid])
+            if button:
+                assert row is None
+            else:
+                assert row['payload']['text'] == original
+            return
         prefix = '' if button else original + '\n\n'
         assert row['payload']['text'] == prefix + '@file:notes\n\n' + original.replace('Goal: original', 'Goal: updated')
     finally:

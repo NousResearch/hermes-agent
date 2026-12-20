@@ -76,6 +76,14 @@ class _ReceiptRefused(AuthorityRefusal):
     """A refused receipt ``restore_local_session`` already logged with its failing check."""
 
 
+class LocalPolicyPending(AuthorityRefusal):
+    """A policy writer may still be tearing down the previous terminal binding."""
+
+    def __init__(self, sid):
+        self.session_id = sid
+        super().__init__('storage_unavailable', field='policy', detail='local policy publication pending')
+
+
 class _CatchUpPending(AuthorityRefusal):
     """The receipt's compression catch-up is committing in a worker; this restore is refused."""
 
@@ -279,10 +287,8 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             # adopted conversation in place, so its viewers keep their subscriptions (as restore_api_session).
             live.source, live.route = source, route
         adapter.register_source(source)
-    elif (not adapter.authorize_source(live.source)
-          or live.source.to_dict() != source.to_dict()
-          or adapter.policies.get(chat_id) != policy):
-        raise AuthorityRefusal('storage_unavailable')
+    elif not adapter.authorize_source(live.source) or live.source.to_dict() != source.to_dict():
+        raise AuthorityRefusal('storage_unavailable', field='source', detail='local source differs from receipt')
     elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
         pass  # every claim of a live session lands here: no write, so no wait on the store lock
     else:
@@ -297,7 +303,18 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             else:
                 current.session_id = target
                 _publish_local_route_locked(store, current)
-    return SessionRef(authority.profile_id, sid)
+    ref = SessionRef(authority.profile_id, sid)
+    if live is not None and adapter.policies.get(chat_id) != policy:
+        # Only a validated live route can get here. A refresh or workspace move must finish
+        # dropping the old terminal before the new policy becomes executable. Startup's
+        # off-loop preparation may itself be stale; never project it back over a live edit.
+        from gateway.session_policy_refresh import pending_refresh
+        if route_proof is not None or live.mutation_lock.locked() or pending_refresh(authority, sid):
+            raise LocalPolicyPending(sid)
+        from gateway.session_local import publish_local_policy
+        publish_local_policy(authority, sid)
+        authority._schedule(ref)  # a drain may have paused on the unpublished receipt
+    return ref
 
 
 def _route_snapshot(store, route):

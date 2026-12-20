@@ -193,12 +193,16 @@ def _in_flight(authority):
     return found
 
 
+def pending_refresh(authority, session_id):
+    running = _in_flight(authority).get(session_id)
+    return running if running is not None and not running.done() else None
+
+
 async def refresh_settled(authority, session_id):
     """Wait out a refresh of *session_id* in flight. Its commit lands before its terminal cleanup (a sandbox
     teardown can take 10-15 s) and its publication; an attach meanwhile would find the stored policy ahead
     of the live one, which restore_local_session refuses."""
-    refreshes = _in_flight(authority)
-    while (running := refreshes.get(session_id)) is not None and not running.done():
+    while (running := pending_refresh(authority, session_id)) is not None:
         logger.debug('Session %s waits for its policy refresh to publish', session_id)
         await asyncio.wait({running})  # its outcome is its caller's; a cancelled waiter leaves it running
 

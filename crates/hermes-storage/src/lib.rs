@@ -837,6 +837,30 @@ mod tests {
     }
 
     #[test]
+    fn stop_retains_durable_admission_marker() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("stop-admission.db");
+        let session = test_session("stop-admission");
+        let store = StateStore::open(&database).unwrap();
+        store.create_session(&session).unwrap();
+
+        let first = store.stop_session(&session.id, "stop-command").unwrap();
+        let repeated = store
+            .stop_session(&session.id, "later-stop-request")
+            .unwrap();
+        assert_eq!(repeated, first);
+        assert_eq!(
+            store.session_stop(&session.id).unwrap().unwrap().reason,
+            "stop-command",
+            "a repeated /stop must not clear the durable admission marker"
+        );
+        drop(store);
+
+        let store = StateStore::open(&database).unwrap();
+        assert_eq!(store.session_stop(&session.id).unwrap(), Some(first));
+    }
+
+    #[test]
     fn deleting_session_cascades_transcript_and_search_rows() {
         let store = StateStore::open_in_memory().unwrap();
         let session = test_session("cascade");

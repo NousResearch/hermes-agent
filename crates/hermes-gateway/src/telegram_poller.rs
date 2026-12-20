@@ -6541,6 +6541,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_reset_cascades_stop_marker_and_resets_coordinator() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("gateway-reset.db");
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(StateStore::open(&database).unwrap());
+        let agent = Arc::new(
+            AIAgent::new_scripted(
+                AgentConfig {
+                    config: HermesConfig::default(),
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home,
+                },
+                Arc::clone(&store),
+                vec!["unused".to_owned()],
+            )
+            .unwrap(),
+        );
+        let session = SessionId("telegram-42".to_owned());
+        agent.ensure_session(&session, TELEGRAM_PLATFORM).unwrap();
+        store
+            .stop_session(&session, "telegram-stop-command")
+            .unwrap();
+        assert_eq!(
+            store.session_stop(&session).unwrap().unwrap().reason,
+            "telegram-stop-command"
+        );
+
+        let (api, base, server) = spawn_api().await;
+        let adapter = Arc::new(
+            TelegramAdapter::with_loopback_api_base(TEST_TOKEN, base, "unused-adapter-gate")
+                .unwrap(),
+        );
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"poller-pairing-key").unwrap()));
+        let coordinator = Arc::new(SessionTurnCoordinator::new());
+        let poller = TelegramPoller::new_for_test(
+            adapter,
+            agent,
+            Arc::clone(&store),
+            pairing,
+            Arc::new(GatewayApprovalBroker::new()),
+            TelegramPollerConfig::from_lists("42", "").unwrap(),
+        )
+        .with_coordinator(Arc::clone(&coordinator));
+
+        let (_, generation_before) = coordinator
+            .begin_turn_with_generation(session.as_str())
+            .unwrap();
+        poller.reset_session(&session, None).await.unwrap();
+
+        assert!(store.session_stop(&session).unwrap().is_none());
+        let snapshot = coordinator.snapshot(session.as_str());
+        assert_eq!(snapshot.state, crate::guard::TurnState::Idle);
+        assert!(!snapshot.active);
+        assert!(
+            api.sent_texts()
+                .iter()
+                .any(|text| text == "Conversation reset. Send a new message to begin.")
+        );
+        // /new prunes the idle coordinator slot, so its bumped generation is
+        // observable as a strictly newer generation when the next turn starts.
+        let (_, generation_after) = coordinator
+            .begin_turn_with_generation(session.as_str())
+            .unwrap();
+        assert!(generation_after > generation_before);
+        assert!(coordinator.finish_turn(session.as_str()));
+        assert!(store.get_session(&session).unwrap().is_some());
+        let messages = store.load_messages(&session).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, hermes_core::Role::System);
+
+        drop(poller);
+        drop(store);
+        server.abort();
+
+        let reopened = StateStore::open(&database).unwrap();
+        assert!(reopened.session_stop(&session).unwrap().is_none());
+        assert!(reopened.get_session(&session).unwrap().is_some());
+    }
+
+    #[tokio::test]
     async fn approvals_are_scoped_to_their_telegram_chat_and_aliases() {
         let mut fixture = Fixture::new("42", "").await;
         Arc::get_mut(&mut fixture.poller)

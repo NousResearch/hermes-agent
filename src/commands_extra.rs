@@ -120,12 +120,11 @@ pub(crate) fn run_auth(
         AuthCommand::Logout { provider } => {
             let home = resolve_home(cli)?;
             home.ensure_layout()?;
-            let mut scope = SecretScope::load(&home.env_file(), false)?;
-            let existed = load_tokens(provider, &scope)?.is_some();
-            clear_tokens(provider, &mut scope)?;
-            if home.env_file().exists() || existed {
-                scope.save_atomic()?;
-            }
+            let existed = SecretScope::mutate_locked(&home.env_file(), false, |scope| {
+                let existed = load_tokens(provider, scope)?.is_some();
+                clear_tokens(provider, scope)?;
+                Ok((home.env_file().exists() || existed, existed))
+            })?;
             if printer.json {
                 printer.value(&json!({
                     "logged_out": true,

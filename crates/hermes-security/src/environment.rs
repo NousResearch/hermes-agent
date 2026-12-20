@@ -38,6 +38,7 @@ const DANGEROUS_ENV_KEYS: &[&str] = &[
     "CLASSPATH",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+    "SSLKEYLOGFILE",
     "CURL_CA_BUNDLE",
     "REQUESTS_CA_BUNDLE",
     "NODE_EXTRA_CA_CERTS",
@@ -46,6 +47,7 @@ const DANGEROUS_ENV_KEYS: &[&str] = &[
     "ALL_PROXY",
     "NO_PROXY",
     "GCONV_PATH",
+    "GLIBC_TUNABLES",
     "LOCPATH",
     "HOSTALIASES",
     "RESOLV_HOST_CONF",
@@ -64,8 +66,12 @@ const DANGEROUS_ENV_KEYS: &[&str] = &[
     "KUBECONFIG",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "XDG_CONFIG_HOME",
+    "XDG_CONFIG_DIRS",
     "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
     "XDG_CACHE_HOME",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
     "MAKEFLAGS",
     "MFLAGS",
     "AWKPATH",
@@ -73,6 +79,7 @@ const DANGEROUS_ENV_KEYS: &[&str] = &[
     "VIRTUAL_ENV",
     "TMP",
     "TEMP",
+    "TZDIR",
 ];
 
 /// Dangerous environment-key prefixes, expressed in ASCII uppercase.
@@ -84,9 +91,14 @@ const DANGEROUS_ENV_PREFIXES: &[&str] = &[
     "CGO_",
     "CARGO_",
     "RUSTC",
+    "RUSTUP_",
     "PYTHON",
+    "PIP_",
+    "UV_",
     "NODE_",
     "NPM_",
+    "YARN_",
+    "PNPM_",
     "DENO_",
     "BUN_",
     "PERL",
@@ -155,4 +167,30 @@ pub fn validate_env_entry(key: &str, value: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn additional_dangerous_environment_keys_and_prefixes_are_rejected() {
+        for key in [
+            "SSLKEYLOGFILE",
+            "GLIBC_TUNABLES",
+            "TZDIR",
+            "XDG_CONFIG_DIRS",
+            "XDG_DATA_DIRS",
+            "MAVEN_OPTS",
+            "GRADLE_OPTS",
+            "PIP_INDEX_URL",
+            "UV_INDEX_URL",
+            "YARN_REGISTRY",
+            "PNPM_HOME",
+            "RUSTUP_TOOLCHAIN",
+        ] {
+            assert!(
+                super::is_dangerous_env_key(key),
+                "environment key was accepted: {key}"
+            );
+        }
+    }
 }

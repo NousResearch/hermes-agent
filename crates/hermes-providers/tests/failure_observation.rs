@@ -349,6 +349,11 @@ async fn second_rejected_rotated_credential_is_auth_permanent() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("replacement-key");
     std::fs::write(&path, "replacement-key").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let server = server(vec![
         Reply::status(StatusCode::UNAUTHORIZED, RAW_MARKER),
         Reply::status(StatusCode::UNAUTHORIZED, RAW_MARKER),

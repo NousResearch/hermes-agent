@@ -109,18 +109,21 @@ const MAX_ENV_FILE_BYTES: u64 = 1024 * 1024;
 pub struct SecretScope {
     path: Option<PathBuf>,
     entries: BTreeMap<String, Zeroizing<String>>,
+    file_entries: BTreeMap<String, Zeroizing<String>>,
     revisions: BTreeMap<String, u64>,
     fallback_process_env: bool,
 }
 
+#[allow(clippy::missing_fields_in_debug)]
 impl fmt::Debug for SecretScope {
     /// Debug-print only the backing path, key names, entry count, and fallback
     /// state — never cleartext secret values.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = self.keys();
         f.debug_struct("SecretScope")
             .field("path", &self.path)
-            .field("keys", &self.entries.keys().collect::<Vec<_>>())
-            .field("count", &self.entries.len())
+            .field("keys", &keys)
+            .field("count", &keys.len())
             .field("revisions", &self.revisions)
             .field("fallback_process_env", &self.fallback_process_env)
             .finish()
@@ -139,6 +142,7 @@ impl SecretScope {
         Self {
             path: None,
             entries: BTreeMap::new(),
+            file_entries: BTreeMap::new(),
             revisions: BTreeMap::new(),
             fallback_process_env: false,
         }
@@ -149,6 +153,27 @@ impl SecretScope {
     /// and `<KEY>_FILE` mounts from the process environment are loaded into this scope.
     pub fn load(path: &Path, fallback_process_env: bool) -> HermesResult<Self> {
         Self::load_with_file_env(path, fallback_process_env, |key| std::env::var_os(key))
+    }
+
+    /// Load, mutate, and optionally persist a file-backed scope while holding
+    /// both the in-process path mutex and the OS advisory lock on `<path>.lock`.
+    ///
+    /// `mutate` returns whether the scope should be saved and the caller-visible
+    /// value. The lock remains held across loading, mutation, and the atomic
+    /// write, so concurrent writers cannot interleave reads and saves.
+    pub fn mutate_locked<T>(
+        path: &Path,
+        fallback_process_env: bool,
+        mutate: impl FnOnce(&mut SecretScope) -> HermesResult<(bool, T)>,
+    ) -> HermesResult<T> {
+        let process_lock = file_mutation_lock(path);
+        let _file_guard = acquire_file_mutation_lock(process_lock.as_ref(), path)?;
+        let mut scope = Self::load(path, fallback_process_env)?;
+        let (should_save, value) = mutate(&mut scope)?;
+        if should_save {
+            scope.save_atomic()?;
+        }
+        Ok(value)
     }
 
     fn load_with_file_env<F>(
@@ -276,6 +301,7 @@ impl SecretScope {
         let mut scope = Self {
             path: Some(normalized_path),
             entries,
+            file_entries: BTreeMap::new(),
             revisions,
             fallback_process_env,
         };
@@ -305,13 +331,19 @@ impl SecretScope {
     where
         F: Fn(&str) -> Option<std::ffi::OsString>,
     {
+        #[cfg(unix)]
+        let allow_insecure_env_perms =
+            file_env("HERMES_ALLOW_INSECURE_ENV_PERMS").is_some_and(|value| value == "1");
+        #[cfg(not(unix))]
+        let allow_insecure_env_perms = false;
         for key in FILE_BACKED_ENV_KEYS {
             let file_key = format!("{key}_FILE");
             let Some(path) = file_env(&file_key) else {
                 continue;
             };
-            let value = read_secret_file(Path::new(&path), key)?;
-            self.set(key, value.as_str())?;
+            let value =
+                read_secret_file_with_permissions(Path::new(&path), key, allow_insecure_env_perms)?;
+            self.file_entries.insert((*key).to_owned(), value);
         }
         Ok(())
     }
@@ -330,13 +362,10 @@ impl SecretScope {
 
     fn validate_telegram_chat_allowlist(&self) -> HermesResult<()> {
         const KEY: &str = "TELEGRAM_ALLOWED_CHATS";
-        let configured = self.entries.contains_key(KEY)
+        let configured = self.file_entries.contains_key(KEY)
+            || self.entries.contains_key(KEY)
             || (self.fallback_process_env && std::env::var_os(KEY).is_some());
-        let value = self.entries.get(KEY).cloned().or_else(|| {
-            self.fallback_process_env
-                .then(|| std::env::var(KEY).ok().map(Zeroizing::new))
-                .flatten()
-        });
+        let value = self.get_respecting_empty(KEY);
         if configured
             && value
                 .as_ref()
@@ -349,9 +378,13 @@ impl SecretScope {
         Ok(())
     }
 
+    fn effective_entry(&self, key: &str) -> Option<&Zeroizing<String>> {
+        self.file_entries.get(key).or_else(|| self.entries.get(key))
+    }
+
     /// Retrieve a secret value wrapped in `Zeroizing<String>`.
     pub fn get(&self, key: &str) -> Option<Zeroizing<String>> {
-        if let Some(val) = self.entries.get(key)
+        if let Some(val) = self.effective_entry(key)
             && !val.is_empty()
         {
             return Some(val.clone());
@@ -367,10 +400,10 @@ impl SecretScope {
 
     /// Retrieve a value while preserving an explicitly configured empty string.
     ///
-    /// An entry present in this scope always wins, including an empty entry.
-    /// Process-environment fallback is consulted only when the key is absent.
+    /// A file-backed or persistent entry present in this scope always wins, including
+    /// an empty entry. Process-environment fallback is consulted only when the key is absent.
     pub fn get_respecting_empty(&self, key: &str) -> Option<Zeroizing<String>> {
-        if let Some(value) = self.entries.get(key) {
+        if let Some(value) = self.effective_entry(key) {
             return Some(value.clone());
         }
         if self.fallback_process_env {
@@ -388,6 +421,7 @@ impl SecretScope {
                 "secret value for '{key}' must not contain NUL bytes"
             )));
         }
+        self.file_entries.remove(&key);
         self.entries.insert(key.clone(), Zeroizing::new(value));
         self.advance_revision(&key);
         Ok(())
@@ -395,7 +429,9 @@ impl SecretScope {
 
     /// Remove a secret key from memory, retaining a revision tombstone.
     pub fn remove(&mut self, key: &str) -> bool {
-        let removed = self.entries.remove(key).is_some();
+        let removed_persistent = self.entries.remove(key).is_some();
+        let removed_file = self.file_entries.remove(key).is_some();
+        let removed = removed_persistent || removed_file;
         if removed {
             self.advance_revision(key);
         }
@@ -418,7 +454,13 @@ impl SecretScope {
 
     /// List configured secret key names (never values).
     pub fn keys(&self) -> Vec<String> {
-        self.entries.keys().cloned().collect()
+        self.entries
+            .keys()
+            .chain(self.file_entries.keys())
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     /// Whether `haystack` contains any non-empty scoped or fallback secret value.
@@ -430,10 +472,15 @@ impl SecretScope {
     /// suppresses the fallback instead of leaking it.
     #[must_use]
     pub fn contains_secret_bytes(&self, haystack: &[u8]) -> bool {
-        if self.entries.values().any(|value| {
-            let needle = value.as_bytes();
-            !needle.is_empty() && contains_byte_slice(haystack, needle)
-        }) {
+        if self
+            .entries
+            .values()
+            .chain(self.file_entries.values())
+            .any(|value| {
+                let needle = value.as_bytes();
+                !needle.is_empty() && contains_byte_slice(haystack, needle)
+            })
+        {
             return true;
         }
         if !self.fallback_process_env {
@@ -447,7 +494,7 @@ impl SecretScope {
         })
     }
 
-    /// Persist all entries atomically to the owning `.env` file with `0600` permissions.
+    /// Persist only persistent entries atomically to the owning `.env` file with `0600` permissions.
     ///
     /// The temporary file is created directly with owner-only `0600` permissions
     /// (via [`std::fs::OpenOptions::create_new`] plus `mode(0o600)` on Unix) before
@@ -520,6 +567,7 @@ impl SecretScope {
         let mut vals: Vec<&str> = self
             .entries
             .values()
+            .chain(self.file_entries.values())
             .map(|v| v.as_str())
             .filter(|v| v.len() >= 6)
             .collect();
@@ -595,6 +643,65 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, name: &str, level: SecretLevel) -> HermesResult<bool>;
 }
 
+struct FileMutationGuard<'a> {
+    lock_file: std::fs::File,
+    _process_guard: MutexGuard<'a, ()>,
+}
+
+impl Drop for FileMutationGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.lock_file.unlock();
+    }
+}
+
+/// Acquire the process-local path mutex and the OS advisory lock on `<path>.lock`.
+///
+/// The returned guard keeps both locks held until it is dropped. The lock file is
+/// opened without following symlinks, checked to be a regular file, and forced to
+/// owner-only permissions before the advisory lock is taken.
+fn acquire_file_mutation_lock<'a>(
+    process_lock: &'a Mutex<()>,
+    path: &Path,
+) -> HermesResult<FileMutationGuard<'a>> {
+    let process_guard = match process_lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        crate::paths::ensure_private_dir(parent)?;
+    }
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    let lock_path = PathBuf::from(lock_path);
+    #[cfg(unix)]
+    let lock_file = open_private_lock_file(&lock_path)?;
+    #[cfg(not(unix))]
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    if !lock_file.metadata()?.is_file() {
+        return Err(HermesError::Security(
+            "secret mutation lock is not a regular file".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        lock_file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    lock_file.lock()?;
+    Ok(FileMutationGuard {
+        lock_file,
+        _process_guard: process_guard,
+    })
+}
+
 /// A profile-pinned view of a [`SecretScope`].
 ///
 /// Clones share only the exact scope from which they were created. Reads never
@@ -604,6 +711,7 @@ pub trait SecretStore: Send + Sync {
 pub struct ScopeBoundSecretStore {
     scope: Arc<RwLock<SecretScope>>,
     file_mutation_lock: Option<Arc<Mutex<()>>>,
+    file_mutation_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for ScopeBoundSecretStore {
@@ -611,7 +719,7 @@ impl fmt::Debug for ScopeBoundSecretStore {
         let scope = self.read_scope();
         f.debug_struct("ScopeBoundSecretStore")
             .field("path", &scope.path)
-            .field("keys", &scope.entries.keys().collect::<Vec<_>>())
+            .field("keys", &scope.keys())
             .finish()
     }
 }
@@ -619,9 +727,11 @@ impl fmt::Debug for ScopeBoundSecretStore {
 impl ScopeBoundSecretStore {
     fn from_scope(scope: SecretScope) -> Self {
         let file_mutation_lock = scope.path.as_deref().map(file_mutation_lock);
+        let file_mutation_path = scope.path.clone();
         Self {
             scope: Arc::new(RwLock::new(scope)),
             file_mutation_lock,
+            file_mutation_path,
         }
     }
 
@@ -639,13 +749,14 @@ impl ScopeBoundSecretStore {
         }
     }
 
-    fn lock_file_mutation(&self) -> Option<MutexGuard<'_, ()>> {
-        self.file_mutation_lock
-            .as_ref()
-            .map(|lock| match lock.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            })
+    fn lock_file_mutation(&self) -> HermesResult<Option<FileMutationGuard<'_>>> {
+        let Some(process_lock) = self.file_mutation_lock.as_deref() else {
+            return Ok(None);
+        };
+        let path = self.file_mutation_path.as_deref().ok_or_else(|| {
+            HermesError::Config("file-backed secret store has no mutation lock path".to_owned())
+        })?;
+        acquire_file_mutation_lock(process_lock, path).map(Some)
     }
 
     fn latest_scope(scope: &SecretScope) -> HermesResult<SecretScope> {
@@ -668,18 +779,16 @@ impl SecretStore for ScopeBoundSecretStore {
         let key = validate_env_key(name)?;
         if self.file_mutation_lock.is_some() {
             let mut scope = self.write_scope();
-            let _file_guard = self.lock_file_mutation();
+            let _file_guard = self.lock_file_mutation()?;
             Self::refresh_if_file_backed(&mut scope)?;
             return Ok(scope
-                .entries
-                .get(&key)
+                .effective_entry(&key)
                 .filter(|value| !value.is_empty())
                 .cloned());
         }
         let scope = self.read_scope();
         Ok(scope
-            .entries
-            .get(&key)
+            .effective_entry(&key)
             .filter(|value| !value.is_empty())
             .cloned())
     }
@@ -687,7 +796,7 @@ impl SecretStore for ScopeBoundSecretStore {
     fn revision(&self, name: &str) -> HermesResult<Option<u64>> {
         let key = validate_env_key(name)?;
         let mut scope = self.write_scope();
-        let _file_guard = self.lock_file_mutation();
+        let _file_guard = self.lock_file_mutation()?;
         Self::refresh_if_file_backed(&mut scope)?;
         Ok(scope
             .entries
@@ -698,7 +807,7 @@ impl SecretStore for ScopeBoundSecretStore {
     fn current_revision(&self, name: &str) -> HermesResult<u64> {
         let key = validate_env_key(name)?;
         let mut scope = self.write_scope();
-        let _file_guard = self.lock_file_mutation();
+        let _file_guard = self.lock_file_mutation()?;
         Self::refresh_if_file_backed(&mut scope)?;
         Ok(scope.current_revision(&key))
     }
@@ -706,7 +815,7 @@ impl SecretStore for ScopeBoundSecretStore {
     fn names(&self) -> HermesResult<Vec<String>> {
         if self.file_mutation_lock.is_some() {
             let mut scope = self.write_scope();
-            let _file_guard = self.lock_file_mutation();
+            let _file_guard = self.lock_file_mutation()?;
             Self::refresh_if_file_backed(&mut scope)?;
             return Ok(scope.keys());
         }
@@ -727,7 +836,7 @@ impl SecretStore for ScopeBoundSecretStore {
         require_agent_level(level)?;
         let key = validate_env_key(name)?;
         let mut scope = self.write_scope();
-        let _file_guard = self.lock_file_mutation();
+        let _file_guard = self.lock_file_mutation()?;
         let mut next = Self::latest_scope(&scope)?;
         let current_revision = next.current_revision(&key);
         if expected_revision.is_some_and(|expected| expected != current_revision) {
@@ -746,7 +855,7 @@ impl SecretStore for ScopeBoundSecretStore {
         require_agent_level(level)?;
         let key = validate_env_key(name)?;
         let mut scope = self.write_scope();
-        let _file_guard = self.lock_file_mutation();
+        let _file_guard = self.lock_file_mutation()?;
         let mut next = Self::latest_scope(&scope)?;
         let removed = next.remove(&key);
         if !removed {
@@ -868,6 +977,25 @@ impl SecretStoreProvider for LocalSecretStoreProvider {
 
 fn open_env_file(path: &Path) -> std::io::Result<std::fs::File> {
     crate::paths::open_readonly_nofollow(path)
+}
+
+#[cfg(unix)]
+fn open_private_lock_file(path: &Path) -> HermesResult<std::fs::File> {
+    if let Some((file, _metadata)) =
+        crate::paths::open_regular_nofollow(path, ".env mutation lock", false)?
+    {
+        return Ok(file);
+    }
+    match crate::paths::write_private_new(path, b"") {
+        Ok(()) => {}
+        Err(HermesError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    crate::paths::open_regular_nofollow(path, ".env mutation lock", false)?
+        .map(|(file, _metadata)| file)
+        .ok_or_else(|| {
+            HermesError::Security(".env mutation lock disappeared while being opened".to_owned())
+        })
 }
 
 fn lexically_normalize(path: &Path) -> PathBuf {
@@ -1036,41 +1164,90 @@ fn telegram_chat_list_is_empty(value: &str) -> bool {
 
 /// Re-read an owner-only `<KEY>_FILE` mount into zeroizing memory.
 ///
-/// This performs the same size, regular-file, UTF-8, and owner-readability
-/// checks as startup file-secret loading and never puts the value in an error.
+/// This performs the same size, regular-file, UTF-8, and permission checks as startup
+/// file-secret loading and never puts the value in an error.
 pub fn read_file_backed_secret(path: &Path, key: &str) -> HermesResult<Zeroizing<String>> {
     read_secret_file(path, key)
 }
 
 fn read_secret_file(path: &Path, key: &str) -> HermesResult<Zeroizing<String>> {
+    #[cfg(unix)]
+    let allow_insecure_env_perms =
+        std::env::var_os("HERMES_ALLOW_INSECURE_ENV_PERMS").is_some_and(|value| value == "1");
+    #[cfg(not(unix))]
+    let allow_insecure_env_perms = false;
+    read_secret_file_with_permissions(path, key, allow_insecure_env_perms)
+}
+
+fn read_secret_file_with_permissions(
+    path: &Path,
+    key: &str,
+    allow_insecure_env_perms: bool,
+) -> HermesResult<Zeroizing<String>> {
+    #[cfg(not(unix))]
+    let _ = allow_insecure_env_perms;
     if path.as_os_str().is_empty() {
         return Err(HermesError::Validation(format!(
             "{key}_FILE must name a nonempty path"
         )));
     }
-    let metadata = std::fs::metadata(path)
+    let lmeta = std::fs::symlink_metadata(path)
         .map_err(|error| HermesError::Config(format!("cannot read {key}_FILE: {error}")))?;
-    if !metadata.is_file() {
+    if lmeta.file_type().is_symlink() {
         return Err(HermesError::Security(format!(
-            "{key}_FILE is not a regular file"
+            "refusing symlink {key}_FILE"
         )));
     }
-    if metadata.len() > MAX_SECRET_FILE_BYTES {
+    if !lmeta.is_file() {
         return Err(HermesError::Security(format!(
-            "{key}_FILE exceeds the {MAX_SECRET_FILE_BYTES}-byte limit"
+            "{key}_FILE is not a regular file"
         )));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        if metadata.permissions().mode() & 0o400 == 0 {
+        if lmeta.permissions().mode() & 0o400 == 0 {
             return Err(HermesError::Security(format!(
                 "{key}_FILE must be owner-readable"
             )));
         }
     }
-    let file = std::fs::File::open(path)?;
+    let file = open_env_file(path).map_err(|error| {
+        HermesError::Security(format!("cannot safely open {key}_FILE: {error}"))
+    })?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(HermesError::Security(format!(
+            "{key}_FILE is not a regular file"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        if (metadata.dev(), metadata.ino()) != (lmeta.dev(), lmeta.ino()) {
+            return Err(HermesError::Security(format!(
+                "{key}_FILE changed while it was being opened"
+            )));
+        }
+        let mode = metadata.mode() & 0o777;
+        if mode & 0o400 == 0 {
+            return Err(HermesError::Security(format!(
+                "{key}_FILE must be owner-readable"
+            )));
+        }
+        if mode & 0o077 != 0 && !allow_insecure_env_perms {
+            return Err(HermesError::Security(format!(
+                "{key}_FILE permissions are too open (mode {mode:o}); use 0600 or set HERMES_ALLOW_INSECURE_ENV_PERMS=1"
+            )));
+        }
+    }
+    if metadata.len() > MAX_SECRET_FILE_BYTES {
+        return Err(HermesError::Security(format!(
+            "{key}_FILE exceeds the {MAX_SECRET_FILE_BYTES}-byte limit"
+        )));
+    }
     let mut bytes = Zeroizing::new(Vec::new());
     file.take(MAX_SECRET_FILE_BYTES + 1)
         .read_to_end(&mut bytes)?;
@@ -1079,6 +1256,8 @@ fn read_secret_file(path: &Path, key: &str) -> HermesResult<Zeroizing<String>> {
             "{key}_FILE exceeded the {MAX_SECRET_FILE_BYTES}-byte limit while reading"
         )));
     }
+    std::str::from_utf8(bytes.as_slice())
+        .map_err(|_| HermesError::Validation(format!("{key}_FILE must contain valid UTF-8")))?;
     let mut value =
         Zeroizing::new(String::from_utf8(std::mem::take(&mut *bytes)).map_err(|_| {
             HermesError::Validation(format!("{key}_FILE must contain valid UTF-8"))
@@ -1258,7 +1437,7 @@ mod tests {
     fn file_backed_secrets_trim_newlines_and_require_owner_readability() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("telegram-token");
-        std::fs::write(&path, "synthetic-token\r\n\n").unwrap();
+        write_test_env(&path, "synthetic-token\r\n\n");
         assert_eq!(
             read_secret_file(&path, "TELEGRAM_BOT_TOKEN")
                 .unwrap()
@@ -1275,6 +1454,110 @@ mod tests {
             assert!(error.is_some_and(|error| error.to_string().contains("owner-readable")));
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    #[test]
+    fn secret_file_loader_rejects_invalid_utf8() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("invalid-utf8-secret");
+        write_test_env(&path, [0xff, 0xfe, 0xfd]);
+        let error = read_secret_file(&path, "OPENAI_API_KEY").unwrap_err();
+        assert!(
+            matches!(error, super::HermesError::Validation(_)),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("valid UTF-8"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_loader_rejects_symlink_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("secret-target");
+        let marker = "symlink-target-secret";
+        write_test_env(&target, marker);
+        let link = directory.path().join("secret-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let error = read_secret_file(&link, "OPENAI_API_KEY").unwrap_err();
+        assert!(
+            matches!(error, super::HermesError::Security(_)),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("symlink"));
+        assert!(!error.to_string().contains(marker));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_loader_enforces_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("secret-value");
+        let marker = "private-mode-secret";
+        write_test_env(&path, marker);
+        assert_eq!(
+            read_secret_file(&path, "OPENAI_API_KEY").unwrap().as_str(),
+            marker
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = read_secret_file(&path, "OPENAI_API_KEY").unwrap_err();
+        assert!(
+            matches!(error, super::HermesError::Security(_)),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("mode 644"));
+        assert!(!error.to_string().contains(marker));
+    }
+
+    #[test]
+    fn file_backed_values_remain_transient_and_explicit_writes_override_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let mounted_path = directory.path().join("mounted-secret");
+        let mounted_value = "mounted-file-secret-123456";
+        write_test_env(&mounted_path, format!("{mounted_value}\n"));
+        let env_path = directory.path().join(".env");
+        write_test_env(&env_path, "OPENAI_API_KEY=persistent-original\n");
+        let mut scope = super::SecretScope::load_with_file_env(&env_path, true, |key| {
+            (key == "OPENAI_API_KEY_FILE").then(|| mounted_path.as_os_str().to_os_string())
+        })
+        .unwrap();
+
+        assert_eq!(scope.get("OPENAI_API_KEY").unwrap().as_str(), mounted_value);
+        assert_eq!(
+            scope
+                .get_respecting_empty("OPENAI_API_KEY")
+                .unwrap()
+                .as_str(),
+            mounted_value
+        );
+        assert_eq!(
+            scope.redact(&format!("value={mounted_value}")),
+            "value=[REDACTED]"
+        );
+        assert!(scope.contains_secret_bytes(mounted_value.as_bytes()));
+        let debug = format!("{scope:?}");
+        assert!(debug.contains("OPENAI_API_KEY"));
+        assert!(!debug.contains(mounted_value));
+
+        scope.set("PERSISTED_KEY", "persistent-test-value").unwrap();
+        scope.save_atomic().unwrap();
+        let on_disk = std::fs::read_to_string(&env_path).unwrap();
+        assert!(on_disk.contains("OPENAI_API_KEY=persistent-original"));
+        assert!(on_disk.contains("PERSISTED_KEY=persistent-test-value"));
+        assert!(!on_disk.contains(mounted_value));
+
+        scope.set("OPENAI_API_KEY", "explicit-replacement").unwrap();
+        assert_eq!(
+            scope.get("OPENAI_API_KEY").unwrap().as_str(),
+            "explicit-replacement"
+        );
+        scope.save_atomic().unwrap();
+        let on_disk = std::fs::read_to_string(&env_path).unwrap();
+        assert!(on_disk.contains("OPENAI_API_KEY=explicit-replacement"));
+        assert!(!on_disk.contains(mounted_value));
     }
 
     #[test]
@@ -1361,7 +1644,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let token_path = directory.path().join("slack-app-token");
         let token = ["xapp", "file", "fixture", "123456"].join("-");
-        std::fs::write(&token_path, format!("{token}\r\n")).unwrap();
+        write_test_env(&token_path, format!("{token}\r\n"));
         let env_path = directory.path().join(".env");
         let scope = super::SecretScope::load_with_file_env(&env_path, true, |key| {
             (key == "SLACK_APP_TOKEN_FILE").then(|| token_path.as_os_str().to_os_string())
@@ -1447,11 +1730,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("allowed-chats");
         for value in ["  \r\n", ",", ", ,"] {
-            std::fs::write(&path, value).unwrap();
+            write_test_env(&path, value);
             let error = read_secret_file(&path, "TELEGRAM_ALLOWED_CHATS").unwrap_err();
             assert!(error.to_string().contains("must not be empty"));
         }
-        std::fs::write(&path, "7,-100\n").unwrap();
+        write_test_env(&path, "7,-100\n");
         assert_eq!(
             read_secret_file(&path, "TELEGRAM_ALLOWED_CHATS")
                 .unwrap()
@@ -1773,6 +2056,57 @@ mod tests {
         assert!(["first", "second"].contains(&first.get("TOKEN").unwrap().unwrap().as_str()));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn mutate_locked_holds_exclusive_lock_and_persists_and_clears_entries() {
+        use std::fs::TryLockError;
+
+        use super::SecretScope;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".env");
+        let lock_path = directory.path().join(".env.lock");
+
+        let stored = SecretScope::mutate_locked(&path, false, |scope| {
+            let probe = std::fs::File::open(&lock_path).unwrap();
+            assert!(
+                matches!(probe.try_lock(), Err(TryLockError::WouldBlock)),
+                "mutation lock was not held for the whole callback"
+            );
+            scope.set("TOKEN", "locked-secret")?;
+            Ok((true, scope.get("TOKEN").is_some()))
+        })
+        .unwrap();
+        assert!(stored);
+        assert_eq!(
+            SecretScope::load(&path, false)
+                .unwrap()
+                .get("TOKEN")
+                .unwrap()
+                .as_str(),
+            "locked-secret"
+        );
+        std::fs::File::open(&lock_path).unwrap().try_lock().unwrap();
+
+        let removed = SecretScope::mutate_locked(&path, false, |scope| {
+            let probe = std::fs::File::open(&lock_path).unwrap();
+            assert!(
+                matches!(probe.try_lock(), Err(TryLockError::WouldBlock)),
+                "mutation lock was not held while clearing an entry"
+            );
+            let existed = scope.remove("TOKEN");
+            Ok((true, existed))
+        })
+        .unwrap();
+        assert!(removed);
+        assert!(
+            SecretScope::load(&path, false)
+                .unwrap()
+                .get("TOKEN")
+                .is_none()
+        );
+    }
+
     #[test]
     fn independent_file_handles_observe_cross_handle_updates_and_deletes_immediately() {
         use super::{LocalSecretStore, SecretLevel, SecretStore};
@@ -1916,7 +2250,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let host_secret_file = directory.path().join("host-gateway-token");
-        std::fs::write(&host_secret_file, "host-super-secret-token\n").unwrap();
+        write_test_env(&host_secret_file, "host-super-secret-token\n");
 
         let isolated_path = directory.path().join("isolated.env");
         let mut isolated = SecretScope::load_with_file_env(&isolated_path, false, |env_key| {
@@ -1968,6 +2302,7 @@ mod tests {
             let scope_to_symlink = SecretScope {
                 path: Some(dangling.clone()),
                 entries: std::collections::BTreeMap::new(),
+                file_entries: std::collections::BTreeMap::new(),
                 revisions: std::collections::BTreeMap::new(),
                 fallback_process_env: false,
             };
@@ -2049,7 +2384,7 @@ mod tests {
         assert!(!err.contains(secret_marker), "{err}");
 
         let bad_chats = dir.path().join(format!("{secret_marker}-chats"));
-        std::fs::write(&bad_chats, "abc\n").unwrap();
+        write_test_env(&bad_chats, "abc\n");
         let err = read_secret_file(&bad_chats, "TELEGRAM_ALLOWED_CHATS")
             .unwrap_err()
             .to_string();

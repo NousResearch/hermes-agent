@@ -582,6 +582,13 @@ pub(crate) async fn register_mcp_tools(
             }
             token.map(|token| (key, token))
         } else {
+            if server.bearer_token_env.is_some() {
+                tracing::warn!(
+                    server = %name,
+                    "skipping MCP server with blank configured bearer credential"
+                );
+                continue;
+            }
             None
         };
         let require_pins = server.require_pinned_tools || env_require_pins;
@@ -745,6 +752,7 @@ pub(crate) fn mcp_token_env(_name: &str, server: &hermes_core::McpServerConfig) 
         .bearer_token_env
         .as_deref()
         .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
 }
 
 /// Resolve only the active home, without opening or creating profile state.
@@ -1031,4 +1039,22 @@ fn validate_session_id(id: &str) -> HermesResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn whitespace_only_mcp_token_environment_name_is_absent() {
+        let mut server = hermes_core::McpServerConfig {
+            bearer_token_env: Some(" \t\r\n ".to_owned()),
+            ..hermes_core::McpServerConfig::default()
+        };
+        assert_eq!(super::mcp_token_env("server", &server), None);
+
+        server.bearer_token_env = Some(" HERMES_MCP_TOKEN ".to_owned());
+        assert_eq!(
+            super::mcp_token_env("server", &server),
+            Some("HERMES_MCP_TOKEN".to_owned())
+        );
+    }
 }

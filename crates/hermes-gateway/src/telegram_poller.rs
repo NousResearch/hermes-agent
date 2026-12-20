@@ -7106,6 +7106,13 @@ mod tests {
         std::fs::write(&empty, "  \r\n").unwrap();
         std::fs::write(&comma, ",").unwrap();
         std::fs::write(&comma_spaces, ", ,").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&valid, &empty, &comma, &comma_spaces] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
         for (mode, path) in [
             ("valid", &valid),
             ("empty", &empty),

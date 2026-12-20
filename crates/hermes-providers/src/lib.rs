@@ -1342,13 +1342,22 @@ mod tests {
         assert_eq!(server.requests().len(), 1);
     }
 
+    fn write_private_key_file(path: &std::path::Path, contents: impl AsRef<[u8]>) {
+        std::fs::write(path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn openai_401_rotated_file_key_succeeds_on_one_immediate_retry() {
         let stale = "sk-stale-file-abcdefghijklmnop";
         let rotated = "sk-rotated-file-abcdefghijklmnop";
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nous-key");
-        std::fs::write(&path, format!("{rotated}\n")).unwrap();
+        write_private_key_file(&path, format!("{rotated}\n"));
         let server = spawn_server(
             "/v1/chat/completions",
             vec![
@@ -1380,7 +1389,7 @@ mod tests {
         let stale = "sk-unchanged-file-abcdefghijklmnop";
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nous-key");
-        std::fs::write(&path, stale).unwrap();
+        write_private_key_file(&path, stale);
         let server = spawn_server(
             "/v1/chat/completions",
             vec![
@@ -1402,7 +1411,7 @@ mod tests {
     async fn openai_401_empty_file_key_fails_without_retrying() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nous-key");
-        std::fs::write(&path, "\n").unwrap();
+        write_private_key_file(&path, "\n");
         let server = spawn_server(
             "/v1/chat/completions",
             vec![
@@ -1483,7 +1492,7 @@ mod tests {
         .await;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nous-key");
-        std::fs::write(&path, "sk-route-rotated-abcdefghijklmnop").unwrap();
+        write_private_key_file(&path, "sk-route-rotated-abcdefghijklmnop");
         let provider = openai(&approved, &["sk-route-stale-abcdefghijklmnop"])
             .with_credential_reload(Arc::new(
                 FileCredentialReload::new(&path, "NOUS_API_KEY").unwrap(),
@@ -1507,7 +1516,7 @@ mod tests {
     async fn openai_401_rotated_retry_is_strictly_bounded_to_one() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nous-key");
-        std::fs::write(&path, "sk-second-rejected-abcdefghijklmnop").unwrap();
+        write_private_key_file(&path, "sk-second-rejected-abcdefghijklmnop");
         let server = spawn_server(
             "/v1/chat/completions",
             vec![
@@ -1536,7 +1545,7 @@ mod tests {
     async fn anthropic_401_rotated_file_key_retries_once_on_same_route() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("anthropic-key");
-        std::fs::write(&path, "anthropic-rotated-file-key\n").unwrap();
+        write_private_key_file(&path, "anthropic-rotated-file-key\n");
         let server = spawn_server(
             "/v1/messages",
             vec![
@@ -1568,7 +1577,7 @@ mod tests {
     async fn streaming_401_rotates_once_without_duplicate_chunks_on_openai_and_anthropic() {
         let directory = tempfile::tempdir().unwrap();
         let openai_path = directory.path().join("openai-stream-key");
-        std::fs::write(&openai_path, "openai-stream-rotated\n").unwrap();
+        write_private_key_file(&openai_path, "openai-stream-rotated\n");
         let openai_sse = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"stream\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -1602,7 +1611,7 @@ mod tests {
         assert_eq!(openai_server.requests().len(), 2);
 
         let anthropic_path = directory.path().join("anthropic-stream-key");
-        std::fs::write(&anthropic_path, "anthropic-stream-rotated\n").unwrap();
+        write_private_key_file(&anthropic_path, "anthropic-stream-rotated\n");
         let anthropic_sse = concat!(
             "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n",
             "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
@@ -1650,6 +1659,12 @@ mod tests {
         let local_file = directory.path().join("local-key");
         std::fs::write(&openai_file, "ambient-openai-key\n").unwrap();
         std::fs::write(&local_file, "rotated-local-key\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&openai_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(&local_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
 
         let isolated = SecretScope::load(&directory.path().join("isolated.env"), false).unwrap();
         let attached = resolve_file_credential_reload("openai", "OPENAI_API_KEY", &isolated, |k| {

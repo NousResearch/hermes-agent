@@ -230,52 +230,29 @@ describe('a refresh that lands while the turn runs', () => {
   })
 
   describe.each(Object.entries(compositions))('through %s, a new reply that repeats the last one (#162028)', (_label, refresh) => {
-    const row = (id: string, rowId: number): ChatMessage => ({
+    const row = (id: string, rowId: number, role: ChatMessage['role'] = 'user'): ChatMessage => ({
       id,
-      role: 'user',
+      role,
       parts: [{ type: 'text', text: id }],
       rowId
     })
 
-    it('keeps a genuinely new live row that repeats the previous reply word for word (#162028)', () => {
-      // The previous turn's reply was "Done." and it is the last assistant
-      // row on the page. A NEW turn is now streaming a reply that also
-      // reads "Done.". The graft text match drops the live row, but the
-      // reconciler sees it as a genuinely new pending turn and keeps it,
-      // so the transcript shows "Done." twice, once per turn.
-      const previousAnswer: SessionMessage = {
-        id: 20,
-        role: 'assistant',
-        content: 'Done.',
-        timestamp: 1020
-      } as SessionMessage
-
-      const page: ChatMessage[] = [
-        row('tail-a', 700),
-        row('tail-b', 701),
-        ...toChatMessages([previousAnswer])
-      ]
+    it.each([
+      ['a streaming reply', { id: 'assistant-stream-9', pending: true }],
+      ['a standalone interim reply', { id: 'assistant-interim-9', pending: false, interim: true }]
+    ])('keeps %s that repeats the previous reply word for word', (_shape, live) => {
+      // The page already stores the new prompt; only the previous turn's
+      // reply reads "Done.". A row glued on late sends the graft down the
+      // stored-id merge, where the text match runs.
+      const page: ChatMessage[] = [row('tail-a', 1), row('tail-b', 2), row('Done.', 3, 'assistant'), row('and the next one?', 4)]
 
       const window: ChatMessage[] = [
+        row('old-glued', 10),
         ...page,
-        {
-          id: 'user-sub-new',
-          role: 'user',
-          parts: [{ type: 'text', text: 'and the next one?' }],
-          timestamp: 1030,
-          attachmentRefs: []
-        },
-        {
-          id: 'assistant-stream-9',
-          role: 'assistant',
-          pending: true,
-          parts: [{ type: 'text', text: 'Done.' }]
-        }
+        { ...live, role: 'assistant', parts: [{ type: 'text', text: 'Done.' }] } as ChatMessage
       ]
 
-      const merged = refresh(page, window)
-
-      expect(count(merged, 'Done.')).toBe(2)
+      expect(count(refresh(page, window), 'Done.')).toBe(2)
     })
   })
 })

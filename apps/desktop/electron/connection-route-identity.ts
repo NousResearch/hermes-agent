@@ -129,3 +129,46 @@ export function matchingConnectionId(
 
   return matches.length === 1 ? matches[0].id : undefined
 }
+
+/** The one saved connection a backend URL identifies.
+ *
+ * Provenance only: never dials and never re-routes. The primary aggregate a
+ * window reads can be served by an app-global remote, which
+ * `resolveDesktopRemoteRoute` leaves anonymous unless it is the registry
+ * primary (fail-closed by design). Its rows are still that host's, and a bare
+ * row is read as this machine's everywhere downstream — the sidebar files
+ * another machine's chats under "This device", and opening one resumes against
+ * a local backend that never stored it. Two saved connections on one URL are
+ * ambiguous, so this returns undefined rather than guessing.
+ */
+export function connectionIdForBackendUrl(
+  registry: ConnectionRegistry,
+  url: unknown,
+  kind: 'cloud' | 'remote' = 'remote'
+): undefined | string {
+  let target: string
+
+  try {
+    target = normalizeRemoteBaseUrl(String(url ?? ''))
+  } catch {
+    return undefined
+  }
+
+  if (!target) {
+    return undefined
+  }
+
+  const matches = (registry?.connections ?? []).filter(connection => {
+    if (connection.kind !== kind) {
+      return false
+    }
+
+    try {
+      return normalizeRemoteBaseUrl(connection.url) === target
+    } catch {
+      return false
+    }
+  })
+
+  return matches.length === 1 ? matches[0].id : undefined
+}

@@ -7,7 +7,13 @@ import {
   profileSshOverride
 } from './connection-config'
 import type { ConnectionRegistry } from './connection-registry'
-import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import { connectionIdForBackendUrl, matchingConnectionId, type StoredRoute } from './connection-route-identity'
+
+/** Names the saved connection a backend URL belongs to, reading the registry fresh on every call. */
+export const savedConnectionForUrl =
+  (readRegistry: () => ConnectionRegistry) =>
+  (url: unknown, kind: 'cloud' | 'remote'): string | undefined =>
+    connectionIdForBackendUrl(readRegistry(), url, kind)
 
 type RouteSource = 'env' | 'profile' | 'registry' | 'settings'
 

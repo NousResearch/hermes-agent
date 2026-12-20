@@ -40,6 +40,7 @@ import {
   viewerHash
 } from './screen-connection'
 import { ScreenNotInstalled } from './screen-install'
+import { bindPhoneKeyboard } from './screen-keyboard'
 import {
   $screenState,
   beginScreenStatusRequest,
@@ -49,6 +50,7 @@ import {
   setScreenUnavailable,
   setScreenViewer
 } from './screen-state'
+import { bindTouchpad } from './screen-touchpad'
 import type { RosterRow } from './types'
 
 type RfbLike = {
@@ -56,12 +58,37 @@ type RfbLike = {
   scaleViewport: boolean
   resizeSession: boolean
   focusOnClick: boolean
+  showDotCursor: boolean
   background: string
   qualityLevel: number
   addEventListener: (type: string, handler: (event: { detail?: { clean?: boolean; reason?: string } }) => void) => void
   disconnect: () => void
   focus: () => void
   clipboardPasteFrom: (text: string) => void
+  sendKey: (keysym: number, code: null | string, down?: boolean) => void
+}
+
+/** The phone keyboard and touchpad controls are offered on touch-capable devices only. */
+function hasTouchInput(): boolean {
+  return typeof navigator !== 'undefined' && (navigator.maxTouchPoints ?? 0) > 0
+}
+
+const TOUCHPAD_PREF_KEY = 'hermes.botScreen.touchpad'
+
+function readTouchpadPref(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(TOUCHPAD_PREF_KEY) === '1'
+  } catch {
+    return false // storage blocked: touchpad mode starts off
+  }
+}
+
+function writeTouchpadPref(on: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(TOUCHPAD_PREF_KEY, on ? '1' : '0')
+  } catch {
+    // storage blocked: the choice lasts until the pane closes
+  }
 }
 
 type ConnState = 'idle' | 'attaching' | 'live' | 'error'
@@ -208,6 +235,22 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const attachGeneration = useRef(0)
   const dialedAt = useRef(0)
   const rapidEvictions = useRef(0)
+  // Touch devices: the hidden textarea the Keyboard button focuses, and touchpad mode (kept per device).
+  const [touchInput] = useState(hasTouchInput)
+  const [touchpad, setTouchpad] = useState(readTouchpadPref)
+  const keyboardInput = useRef<HTMLTextAreaElement | null>(null)
+  const keyboardUnbind = useRef<(() => void) | null>(null)
+  // noVNC moves focus to its canvas on every click or tap, which closes the phone keyboard. While that
+  // keyboard is open, or the touchpad drives the pointer (the stage's rendered data-touchpad), the canvas
+  // leaves focus where it is.
+  const keyboardOpen = useRef(false)
+
+  const syncCanvasFocus = useCallback(() => {
+    if (rfb.current) {
+      const touchpadOn = canvasHost.current?.hasAttribute('data-touchpad') ?? false
+      rfb.current.focusOnClick = !keyboardOpen.current && !touchpadOn
+    }
+  }, [])
 
   const refresh = useCallback(async () => {
     // A reply that a newer request, a start result or a pushed event overtook is dropped by
@@ -399,6 +442,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           void refresh()
         })
         rfb.current = client
+        syncCanvasFocus()
         // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, and zoom settle.
         domCleanup.current = bindClientDomHooks(
           client,
@@ -413,7 +457,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         }
       }
     },
-    [bot, detach, refresh, t.screen.controlTaken, t.screen.streamLost]
+    [bot, detach, refresh, syncCanvasFocus, t.screen.controlTaken, t.screen.streamLost]
   )
 
   // Visibility is not lifecycle: the stream stays attached while the pane is
@@ -434,7 +478,100 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         rfb.current.focus()
       }
     }
+
+    if (!iHold) {
+      keyboardInput.current?.blur()
+    }
   }, [iHold])
+
+  // The callback ref binds the phone keyboard to whichever client is current when a key arrives.
+  const keyboardRef = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      keyboardUnbind.current?.()
+      keyboardUnbind.current = null
+      keyboardInput.current = el
+
+      if (!el) {
+        return
+      }
+
+      const offKeys = bindPhoneKeyboard(el, (keysym, code, down) => {
+        const client = rfb.current
+
+        if (client && !client.viewOnly) {
+          client.sendKey(keysym, code, down)
+        }
+      })
+
+      const onFocus = () => {
+        keyboardOpen.current = true
+        syncCanvasFocus()
+      }
+
+      const onBlur = () => {
+        keyboardOpen.current = false
+        syncCanvasFocus()
+      }
+
+      el.addEventListener('focus', onFocus)
+      el.addEventListener('blur', onBlur)
+      keyboardUnbind.current = () => {
+        offKeys()
+        el.removeEventListener('focus', onFocus)
+        el.removeEventListener('blur', onBlur)
+        keyboardOpen.current = false
+        syncCanvasFocus()
+      }
+    },
+    [syncCanvasFocus]
+  )
+
+  const openKeyboard = useCallback(() => {
+    const el = keyboardInput.current
+
+    // Blur first: a textarea whose keyboard was dismissed keeps focus, and focusing it again would not
+    // bring the keyboard back. Both run inside the tap, which is what lets the browser open it.
+    el?.blur()
+    el?.focus({ preventScroll: true })
+  }, [])
+
+  const toggleTouchpad = useCallback(() => {
+    setTouchpad(on => {
+      writeTouchpadPref(!on)
+
+      return !on
+    })
+  }, [])
+
+  const touchpadActive = touchInput && touchpad && iHold && conn === 'live'
+
+  useEffect(() => {
+    const container = canvasHost.current
+
+    if (!touchpadActive || !container) {
+      return
+    }
+
+    // The stage already carries data-touchpad here, and no longer does when the cleanup runs.
+    syncCanvasFocus()
+    const client = rfb.current
+
+    if (client) {
+      // A dot where the remote cursor is invisible, so the touchpad's pointer is always findable.
+      client.showDotCursor = true
+    }
+
+    const off = bindTouchpad(container, () => container.querySelector('canvas'))
+
+    return () => {
+      off()
+      syncCanvasFocus()
+
+      if (client) {
+        client.showDotCursor = false
+      }
+    }
+  }, [syncCanvasFocus, touchpadActive])
 
   const start = useCallback(async () => {
     setBusy(true)
@@ -589,7 +726,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-slot="bot-screen-pane">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
         <Codicon name="device-desktop" />
         <span className="font-medium" data-slot="bot-screen-title">
           {t.screen.title}
@@ -623,6 +760,33 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           </span>
         ) : null}
         <ScreenHolderBadge humanOther={humanOther} iHold={iHold} labels={t.screen} />
+        {iHold && touchInput ? (
+          <>
+            <Tip label={t.screen.keyboardHint}>
+              <Button
+                aria-label={t.screen.keyboard}
+                data-slot="bot-screen-keyboard"
+                onClick={openKeyboard}
+                size="sm"
+                variant="ghost"
+              >
+                <Codicon name="keyboard" />
+              </Button>
+            </Tip>
+            <Tip label={t.screen.touchpadHint}>
+              <Button
+                aria-label={t.screen.touchpad}
+                aria-pressed={touchpad}
+                data-slot="bot-screen-touchpad"
+                onClick={toggleTouchpad}
+                size="sm"
+                variant={touchpad ? 'secondary' : 'ghost'}
+              >
+                <Codicon name="inspect" />
+              </Button>
+            </Tip>
+          </>
+        ) : null}
         {iHold ? (
           <Button disabled={busy} onClick={() => void handBack()} size="sm" variant="secondary">
             <Codicon name="debug-continue" /> {t.screen.handBack}
@@ -669,7 +833,30 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             type-to-focus / bare-key shortcuts never steal keystrokes meant for the remote screen.
             data-remote-screen: tells the ⌘W close-tab router this is NOT a local terminal tab —
             the chord belongs to the remote desktop, nothing local should close. */}
-        <div className="absolute inset-0" data-remote-screen="" data-terminal="" ref={canvasHost} />
+        <div
+          className="absolute inset-0"
+          data-remote-screen=""
+          data-terminal=""
+          data-touchpad={touchpadActive || undefined}
+          ref={canvasHost}
+          style={touchpadActive ? { touchAction: 'none' } : undefined}
+        />
+        {iHold && touchInput ? (
+          // Focused by the Keyboard button to raise the phone keyboard; screen-keyboard.ts replays what is
+          // typed into it. 16px text keeps iOS from zooming in on focus.
+          <textarea
+            aria-label={t.screen.keyboard}
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            className="pointer-events-none absolute top-0 left-0 size-px resize-none overflow-hidden border-0 bg-transparent p-0 text-base opacity-0"
+            data-slot="bot-screen-keyboard-input"
+            data-terminal=""
+            ref={keyboardRef}
+            spellCheck={false}
+            tabIndex={-1}
+          />
+        ) : null}
         {conn === 'attaching' ? (
           <div
             className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/70"

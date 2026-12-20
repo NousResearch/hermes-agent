@@ -591,6 +591,8 @@ gateway:
     no_data: "此工作階段沒有可用的使用資料。"
     unknown_subcommand: "未知的 /usage 子命令:`{args}`。請嘗試 `/usage` 或 `/usage reset [--force]`。"
     reset_wrong_provider: "儲存的用量重設僅在 openai-codex 提供者上可用。請先使用 `/model` 切換。"
+    private_only: "🔒 帳戶用量（方案、支出與重設）僅在私人聊天中向擁有者顯示。請在私訊中向我傳送 {command} 查看。"
+    account_unknown: "📈 帳戶用量：未知（{provider} 未回報方案、支出或重設時間）。"
   credits:
     not_logged_in: "未登入 Nous Portal。登入後即可查看額度餘額並儲值。"
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "若你在 {window} 內未回應，指令將「不會」執行。"
     not_requester: "只有 {requester} 可以回應此核准請求。"
     not_requester_admins_only: "只有管理員或列出的核准者可以回應此核准請求。"
+    audience_requester: "可回應者：{requester}、列出的核准者或管理員。"
+    audience_listed: "可回應者：列出的核准者或管理員。"
+    audience_reviewer: "可核准者：列出的核准者或管理員。這裡的任何人都可以拒絕。"
     text_choice_once: "回覆 `{prefix}approve` 執行一次"
     text_choice_session: "`{prefix}approve session` 在本次工作階段內允許此模式"
     text_choice_always: "`{prefix}approve always` 永久允許"

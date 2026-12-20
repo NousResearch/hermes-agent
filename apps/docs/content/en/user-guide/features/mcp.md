@@ -430,6 +430,7 @@ Hermes reads MCP config from `~/.hermes/config.yaml` under `mcp_servers`.
 | `enabled` | bool | If `false`, Hermes skips the server entirely |
 | `supports_parallel_tool_calls` | bool | If `true`, tools from this server may run concurrently |
 | `events` | bool | If `true`, register the experimental MCP events tools for this server (default `false`). See [MCP Events](#mcp-events-experimental) |
+| `event_push` | object | Optional owner-configured [outbound MCP Events subscription](#outbound-mcp-events-push-beta). Off unless explicitly enabled. |
 | `single_instance` | bool | If `true`, this stdio server must have exactly one live child system-wide (a single-writer datastore). A second Hermes context that finds the resource already held parks quietly — no timed self-probe — and is revived by an explicit reconnect (`/reload mcp` or `hermes mcp` refresh) once the owning instance exits. |
 | `tools` | mapping | Per-server tool filtering and utility policy |
 
@@ -1046,8 +1047,74 @@ The listener's per-route rate limit (`platforms.webhook.extra.rate_limit`, 30 a 
 applies to event deliveries too; raise it for a busy event type, since a server may not retry a
 rejected delivery.
 
-Not supported yet: the `poll` and `push` delivery modes, and subscriptions made from a secondary
-agent under `gateway.multiplex_profiles`.
+These webhook tools do not register `poll` or `push` subscriptions, and do not support
+subscriptions made from a secondary agent under `gateway.multiplex_profiles`.
+
+## Outbound MCP Events push (beta)
+
+The gateway can use the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview)
+to wake an existing local session in its owning profile. Hermes opens a single outbound
+OAuth-authenticated `events/stream` POST and reads its SSE response. It does not open a listener,
+register a webhook, poll, publish events, or send application acknowledgments on the stream.
+This is separate from the `events: true` webhook tools and is off by default.
+
+1. Configure a Streamable HTTP connector with `auth: oauth`. Sign in as the intended account
+   with `hermes -p PROFILE mcp login CONNECTOR` before enabling push. Prefer an account-specific
+   endpoint and narrow OAuth grants when the server offers them. HTTPS with certificate
+   verification is required (plain HTTP is accepted only on literal loopback for local testing).
+2. In the same profile, choose an **existing local gateway session** and configure the exact
+   event name and arguments from its server's event catalog. Set your own instructions for that
+   session. For example:
+
+   ```yaml
+   mcp_servers:
+     inventory:
+       url: https://inventory.example.com/mcp
+       auth: oauth
+       event_push:
+         enabled: true
+         session_id: existing-local-session-id
+         name: stock.changed
+         arguments:
+           warehouse: west
+         instructions: >-
+           Check current stock in the approved inventory connector and summarize changes.
+           Do not change inventory.
+   ```
+
+   One subscription per connector is supported (up to eight per profile). Use a connector key
+   that starts and ends with a lowercase letter or digit and may contain hyphens and underscores.
+   Provide `arguments: {}` for an event
+   requiring none. Hermes checks the advertised extension and push mode, then validates your
+   arguments against `inputSchema` before it opens the stream. External JSON Schema references
+   are not fetched. Older HTTP servers can interoperate if they advertise the same beta
+   extension during initialization and implement its push wire protocol.
+3. Restart the gateway that serves the profile. Check `hermes logs gateway` for `negotiated
+   outbound Events push` (discovery succeeded, not proof of delivery). To check delivery,
+   trigger one authorized event while the session is idle and confirm the local turn runs.
+   To disable push, remove the configuration block or set `event_push.enabled: false` and
+   restart. Draining the gateway or retiring the profile closes the stream.
+
+Only your configured instructions reach the session. The event body cannot select tools or a
+destination, or issue a gateway command. Receipt grants no permission: the session can use its
+existing tools subject to normal policy and their own authorization. Configure a read-only
+connector or restrict the session toolset if the workflow must not write upstream.
+
+The gateway advances the opaque cursor after durable admission (or exact deduplication), not
+after the turn finishes. With the same credential and subscription, reconnect and restart use
+the last saved cursor. For initial activation, no-replay connections or a replay gap, the same
+local instructions are queued to reconcile current state before advancing the cursor. The
+requested replay window is five minutes. Transient disconnects retry with capped backoff;
+terminal rejections and invalid frames stop the worker.
+
+**OAuth changes:** MCP does not expose a portable, verified account ID for arbitrary OAuth
+tokens. Hermes scopes cursor and dedup state to the profile, configured endpoint and routing,
+exact bearer credential, and local subscription. It stops active push when it detects a
+credential change, including token rotation for the same account. Check the account and
+restart the gateway; the new credential starts without the old cursor and reconciles current
+state. This is credential isolation, not an account pin. Verify the connector's account
+before enabling push or restarting after a login change. A credential change does not cancel
+turns already admitted into the session.
 
 ## Running Hermes as an MCP server
 

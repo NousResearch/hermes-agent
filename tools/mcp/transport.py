@@ -1500,7 +1500,7 @@ def _warn_deprecated_timing_knobs(name: str, cfg: dict) -> None:
             )
 
 
-def _load_mcp_config() -> dict[str, dict]:
+def _load_mcp_config(*, include_portable: bool = True) -> dict[str, dict]:
     """``mcp_servers`` from config.yaml as ``{name: config}`` (empty on error / safe mode), ``${VAR}`` interpolated."""
     from agent.safe_worker_policy import safe_worker_enabled
     if safe_worker_enabled():
@@ -1530,7 +1530,8 @@ def _load_mcp_config() -> dict[str, dict]:
                 _warn_deprecated_timing_knobs(name, interpolated)
                 safe_servers[name] = interpolated
         rejected = frozenset(n for n in servers if n not in kept and _malformed_cost_table(n, servers[n]) is not None)
-        _portable_mcp_servers(safe_servers, rejected)
+        if include_portable:
+            _portable_mcp_servers(safe_servers, rejected)
         return safe_servers
     except Exception as exc:
         logger.debug("Failed to load MCP config: %s", exc)

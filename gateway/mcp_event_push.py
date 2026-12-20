@@ -1,6 +1,6 @@
-"""Gateway-side pump for an already authorized draft MCP push subscription.
+"""Gateway-side pump for an already authorized MCP Events push subscription.
 
-This prototype is not a startup hook. Its caller owns profile scope, user consent,
+The caller owns profile scope, user consent,
 MCP negotiation and the admission, checkpoint and reconciliation callbacks. The
 server cannot choose a destination, change the local subscription, or issue gateway commands.
 """
@@ -11,6 +11,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from random import uniform
 from typing import TYPE_CHECKING
 
 from tools.mcp.event_stream import StreamInterrupted, StreamStopped, stream_events
@@ -35,6 +36,8 @@ async def run_push_subscription(
     client: "AsyncClient", url: str, subscription: PushSubscription, *,
     protocol_version: str, session_id: str | None, cursor: str | None,
     admit: Callable[[dict], Awaitable[bool]], checkpoint: Callable[[str | None], Awaitable[None]],
+    param_headers: dict[str, str] | None = None,
+    check_scope: Callable[[], Awaitable[None]] | None = None,
     reconcile: Callable[[], Awaitable[None]] | None = None,
     allow_replay: bool = True,
     reconcile_on_start: bool = False,
@@ -60,9 +63,11 @@ async def run_push_subscription(
             async with aclosing(stream_events(
                 client, url, protocol_version=protocol_version, session_id=session_id,
                 name=subscription.name, arguments=subscription.arguments, cursor=cursor,
-                max_age_ms=subscription.max_age_ms, heartbeat_timeout=heartbeat_timeout,
+                max_age_ms=subscription.max_age_ms, heartbeat_timeout=heartbeat_timeout, param_headers=param_headers,
             )) as frames:
                 async for kind, params in frames:
+                    if check_scope is not None:
+                        await check_scope()
                     if not allow_replay and params.get("cursor") is not None:
                         raise StreamStopped("This MCP push binding does not accept replay cursors")
                     if kind == "active":
@@ -88,7 +93,7 @@ async def run_push_subscription(
                         delay = retry_floor
         except StreamInterrupted:
             logger.debug("Reopening MCP event push from the last checkpoint")
-        await asyncio.sleep(delay)
+        await asyncio.sleep(uniform(delay / 2, delay))
         delay = min(60.0, delay * 2)
 
 

@@ -1,16 +1,47 @@
 """An unattended, OAuth-authenticated HTTP session for one approved push stream."""
 
 import asyncio
+import hashlib
+import json
 import logging
 from contextlib import asynccontextmanager
 
 from tools.mcp import connection
 from tools.mcp.auth import suppress_interactive_oauth
+from tools.mcp.auth.storage import HermesTokenStorage
 from tools.mcp.event_stream import EVENTS_EXTENSION, StreamSessionExpired, StreamStopped
 from tools.mcp.runtime import _ensure_mcp_loop, _store
 from tools.mcp.transport import _build_mcp_http_client, _connect_inputs
 
 logger = logging.getLogger(__name__)
+
+
+class PushCredential:
+    """Fence cursor traffic to the exact OAuth bearer accepted during negotiation."""
+
+    def __init__(self, endpoint, storage, headers, client_cert):
+        self.endpoint = endpoint
+        self.storage = storage
+        self.routing = [sorted((name.lower(), value) for name, value in headers.items()), client_cert]
+        self.bearer = None
+
+    async def check(self):
+        stored = await self.storage.get_tokens()
+        if stored is None or self.bearer != f'Bearer {stored.access_token}':
+            raise StreamStopped('MCP push OAuth credential changed; verify the account and restart the gateway')
+
+    async def guard_request(self, request):
+        # Auth discovery/token exchanges can target other URLs. Only the exact
+        # MCP endpoint may receive subscription data; redirects are disabled.
+        if request.url == self.endpoint and request.method == 'POST':
+            if request.headers.get('Authorization') != self.bearer:
+                raise StreamStopped('MCP push request used a different OAuth credential')
+            await self.check()
+
+    def scope(self):
+        # Credential material and routing headers must not appear in the checkpoint or logs.
+        material = json.dumps([self.bearer, self.routing], default=str).encode()
+        return hashlib.sha256(material).hexdigest()
 
 
 @asynccontextmanager
@@ -30,20 +61,25 @@ async def push_session(server, config):
     connector._config = config
     connector._auth_type = 'oauth'
     timeout = float(config.get('connect_timeout', 30))
+    client_cert = connection._resolve_client_cert(server, config)
+    credential = PushCredential(http.URL(url), HermesTokenStorage(server, server_url=url), headers, client_cert)
     with suppress_interactive_oauth():
         auth = connector._build_oauth_auth(url, config)
         if auth is None:
             raise StreamStopped("MCP OAuth provider unavailable")
         async with _build_mcp_http_client(
             http, url, headers=headers, timeout=http.Timeout(timeout),
-            ssl_verify=config.get('ssl_verify', True), client_cert=connection._resolve_client_cert(server, config),
+            ssl_verify=config.get('ssl_verify', True), client_cert=client_cert,
             oauth_auth=auth, strict_redirect_headers=True, configured_header_names=configured_headers,
         ) as client:
+            client.follow_redirects = False
             session_id = None
 
             async def capture_id(response):
                 nonlocal session_id
-                if response.status_code == 200 and response.request.method == 'POST':
+                request = response.request
+                if response.status_code == 200 and request.method == 'POST' and request.url == credential.endpoint:
+                    credential.bearer = request.headers.get('Authorization')
                     session_id = response.headers.get('Mcp-Session-Id') or session_id
 
             # SDK patch generations differ in whether the transport exposes its session getter.
@@ -58,7 +94,12 @@ async def push_session(server, config):
                     version = getattr(session, 'protocol_version', None) or getattr(negotiated, 'protocol_version', None)
                     if not version:
                         raise StreamStopped('No negotiated protocol for MCP push')
-                    yield client, session, version, session_id
+                    extensions = getattr(negotiated.capabilities, 'extensions', None) or {}
+                    if EVENTS_EXTENSION not in extensions:
+                        raise StreamStopped('MCP server did not advertise the Events extension')
+                    await credential.check()
+                    client.event_hooks['request'].append(credential.guard_request)
+                    yield client, session, version, session_id, credential
 
 
 async def run_on_mcp_owner(factory):

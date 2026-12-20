@@ -1,4 +1,4 @@
-"""One outbound HTTP subscription from the experimental MCP Events design sketch.
+"""One outbound HTTP subscription for the beta MCP Events extension.
 
 The caller supplies its authenticated HTTP client and negotiated MCP headers. This
 uses POST response SSE, not the legacy SSE transport or Streamable HTTP GET replay.
@@ -101,6 +101,11 @@ async def _read_frames(response, request_id: str, heartbeat_timeout: float) -> A
         kind, _ = decoded
         if kind == "end":
             return
+        if kind == "active" and "heartbeatMs" in decoded[1]:
+            interval = decoded[1]["heartbeatMs"]
+            if type(interval) is not int or interval <= 0:
+                raise StreamStopped("Invalid MCP Events heartbeat interval")
+            heartbeat_timeout = min(300_000, interval) * 0.003
         yield decoded
         if kind in {"active", "event", "heartbeat"}:
             # Backpressure from the admission/checkpoint consumer is not upstream silence.
@@ -110,20 +115,25 @@ async def _read_frames(response, request_id: str, heartbeat_timeout: float) -> A
 async def stream_events(
     client: "AsyncClient", url: str, *, protocol_version: str, session_id: str | None,
     name: str, arguments: dict, cursor: str | None, max_age_ms: int, heartbeat_timeout: float = 65.0,
+    param_headers: dict[str, str] | None = None,
 ) -> AsyncGenerator[tuple[str, dict], None]:
     """Yield correlated frames until the server closes the POST or the caller closes the iterator."""
     import httpx2  # health: allow PLC0415 -- push HTTP client is an optional MCP extra
+    from hermes_cli.version_info import get_version_info  # health: allow PLC0415 -- keep version lookup out of startup
+    from mcp.shared.inbound import encode_header_value  # health: allow PLC0415 -- optional MCP SDK
+    from mcp_types.version import MODERN_PROTOCOL_VERSIONS  # health: allow PLC0415 -- optional MCP SDK
 
     request_id = f"events-{uuid4().hex}"
     headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": protocol_version,
-               "Mcp-Method": "events/stream", "Mcp-Name": name}
+               "Mcp-Method": "events/stream", "Mcp-Name": encode_header_value(name), **(param_headers or {})}
     if session_id is not None:
         headers["Mcp-Session-Id"] = session_id
     request = {"jsonrpc": "2.0", "id": request_id, "method": "events/stream",
                "params": {"name": name, "arguments": arguments, "cursor": cursor, "maxAgeMs": max_age_ms}}
     meta = {CLIENT_CAPABILITIES: {"extensions": {EVENTS_EXTENSION: {}}}}
-    if protocol_version == "2026-07-28":
+    if protocol_version in MODERN_PROTOCOL_VERSIONS:
         meta["io.modelcontextprotocol/protocolVersion"] = protocol_version
+        meta["io.modelcontextprotocol/clientInfo"] = {"name": "hermes-agent", "version": get_version_info().base_version}
     request["params"]["_meta"] = meta
     try:
         # Disable the ordinary RPC read timeout; the per-frame heartbeat deadline below is authoritative.

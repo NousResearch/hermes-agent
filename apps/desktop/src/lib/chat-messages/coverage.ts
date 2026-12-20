@@ -128,6 +128,55 @@ export function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): b
   )
 }
 
+type ToolCall = Extract<ChatMessagePart, { type: 'tool-call' }>
+
+function mergeToolCall(stub: ToolCall, part: ToolCall): ToolCall {
+  const completed = stub.result !== undefined && part.result === undefined ? stub : part
+  return { ...stub, ...part, ...completed, args: Object.keys(part.args ?? {}).length ? part.args : stub.args }
+}
+
+// Within a matched prompt interval, ignore bubble splits. Parallel calls can
+// reorder; prose and thoughts can only grow in their original part slot.
+function snapshotMatch(part: ChatMessagePart, saved: ChatMessagePart[], position: number) {
+  if (part.type === 'tool-call') { return saved.find(other => sameToolCall(part, other)) }
+  const candidate = saved[position]
+  if ((part.type !== 'text' && part.type !== 'reasoning') || candidate?.type !== part.type) { return }
+  if (part.type === 'reasoning' && candidate.type === 'reasoning' && part.parentId !== candidate.parentId) { return }
+  if (part.sourceRowId != null && candidate.sourceRowId != null && part.sourceRowId !== candidate.sourceRowId) { return }
+  return normalizedText(part.text).startsWith(normalizedText(candidate.text)) ? candidate : undefined
+}
+
+export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
+  const parts = saved.flatMap(row => row.parts)
+  const covered = new Map<ChatMessagePart, number>()
+  let position = 0
+  const stored = rows.map((row, i) => ({
+    ...row,
+    parts: row.parts.map(part => {
+      const match = snapshotMatch(part, parts, position++)
+      if (!match) { return part }
+      covered.set(match, i)
+      return part.type === 'tool-call' && match.type === 'tool-call' ? mergeToolCall(match, part) : part
+    })
+  }))
+  // Unmatched progress belongs with its next anchor, not after a later
+  // bubble. Unmatched answer text and trailing parts belong to the projection.
+  const last = rows.length - 1
+  const pending = rows.map((): ChatMessagePart[] => [])
+  let target = last
+  for (const part of parts.toReversed()) {
+    const index = covered.get(part)
+    target = index ?? (part.type === 'text' ? last : target)
+    if (target === last || index === undefined) { pending[target].push(part) }
+  }
+  return {
+    stored: stored.map((row, i) => i === last || !pending[i].length
+      ? row : mergeProgress(row, { ...row, parts: pending[i].reverse() })),
+    complete: covered.size === parts.length && !saved.some(row => row.error),
+    remainder: pending[last].reverse()
+  }
+}
+
 // The journal keeps tool identities and order but omits payloads. Within
 // each tool interval consume reasoning once, ignoring intervening prose.
 export function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessage {
@@ -140,8 +189,7 @@ export function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessag
         : parts.findIndex((p, i) => i >= cursor && p.type === 'tool-call' && !p.toolCallId && p.toolName === part.toolName)
       const stub = parts[index]
       if (stub?.type === 'tool-call') {
-        const completed = stub.result !== undefined && part.result === undefined ? stub : part
-        parts[index] = { ...stub, ...part, ...completed, args: Object.keys(part.args ?? {}).length ? part.args : stub.args }
+        parts[index] = mergeToolCall(stub, part)
         cursor = index + 1
       } else {
         cursor = parts.push(part)

@@ -29,6 +29,7 @@ approval:
     notify_failed: "Não foi possível entregar o pedido de aprovação — {noun} não rodou."
     cancelled: "O pedido de aprovação foi retirado ou nunca chegou até você — {noun} não rodou."
     blocked: "Em uma sessão sem supervisão, {noun} não tem permissão — nada foi executado."
+    preapproved: "Este chat executa apenas ações pré-aprovadas — o {noun} foi ignorado."
     default: "Sem execução: {noun} não rodou."
   noun:
     command: "este comando"

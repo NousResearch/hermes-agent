@@ -238,3 +238,24 @@ def test_a_plugin_engine_subclassing_the_built_in_compressor_binds_the_deprecate
         assert row["model"] == "m1"
     finally:
         agent.close()
+
+
+def test_an_engine_reused_across_agents_survives_its_last_owners_closed_handle(store):
+    """A plugin that hands every agent one engine instance keeps the previous agent's handle on it until init
+    rebinds it, and that handle's owner (a finished cron run) has closed it: the init's model update before the
+    rebind writes best-effort, so the next agent builds and binds its own store (#163284)."""
+    from agent.context_compressor import ContextCompressor
+
+    class _ReusedEngine(ContextCompressor):
+        pass
+
+    engine = _ReusedEngine(model="test-model", quiet_mode=True, config_context_length=40960, provider="test")
+    finished_run = open_persistence(profile_scope(), eager=True)
+    _agent(finished_run, "s1", engine).close()
+    finished_run.close()
+    agent = _agent(store, "s1", engine)
+    try:
+        assert agent.context_compressor is engine
+        assert engine._persistence is store
+    finally:
+        agent.close()

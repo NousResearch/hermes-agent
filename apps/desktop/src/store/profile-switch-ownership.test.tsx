@@ -57,6 +57,7 @@ import {
   captureNewChatSource,
   ensureGatewayProfile,
   isLegacyNewChatProfile,
+  newSessionInAgent,
   newSessionInProfile,
   normalizeProfileKey,
   pinNewChatRoute,
@@ -300,13 +301,70 @@ describe('switch assurances follow the send owner', () => {
 })
 
 describe('retry belongs to its fresh-draft intent', () => {
-  it('invalidates a failed ops retry when generic New Session selects already-active legacy personal', async () => {
+  // HADESK-560: the saved default must not undo a switcher pick that landed.
+  it('keeps generic New Session in a switched-to profile ahead of the saved default', async () => {
+    fixture.activeProfile = 'personal'
+    $activeGatewayProfile.set('personal')
+    setConnection(connection('personal') as never)
+    $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
+    const actions = mountActions()
+    await act(async () => selectProfile('ops'))
+    await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('ops'))
+    await act(async () => {})
+    expect($profileSwitchPending.get()).toBeNull()
+
+    act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
+    expect($newChatProfile.get()).toBe('ops')
+    const request = vi.fn(async () => created as never)
+    await act(async () => { await sendDraft(request) })
+    expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'ops' }))
+  })
+
+  // A pick counts only once its backend opened: a failed per-profile "+" or an
+  // agent's New chat must not leave generic New session aimed at the profile
+  // the window never reached, while a landed one (or a retry that lands) does.
+  const pickDoors = {
+    'per-profile +': () => newSessionInProfile('ops'),
+    "agent's New chat": () => newSessionInAgent({ connectionId: 'lab', profile: 'ops' })
+  } as const
+
+  it.each(Object.keys(pickDoors) as (keyof typeof pickDoors)[])('generic New Session after a %s pick follows the default on failure, the pick on success', async door => {
+    fixture.activeProfile = 'personal'
+    $activeGatewayProfile.set('personal')
+    setConnection(connection('personal') as never)
+    $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
+    window.hermesDesktop = { ...window.hermesDesktop, getConnectionConfig: vi.fn(async () => ({ mode: 'local' })) } as never
+    const actions = mountActions()
+    const fail = door === 'per-profile +' ? fixture.ensureProfile : fixture.ensureAgent
+    fail.mockRejectedValueOnce(new Error('ops unavailable'))
+
+    await act(async () => pickDoors[door]())
+    await vi.waitFor(() => expect(fixture.notifyError).toHaveBeenCalled())
+    act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
+    expect($newChatProfile.get()).toBe('personal')
+    const request = vi.fn(async () => created as never)
+    await act(async () => { await sendDraft(request) })
+    expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'personal' }))
+
+    await act(async () => pickDoors[door]())
+    await act(async () => {})
+    act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
+    expect($newChatProfile.get()).toBe('ops')
+  })
+
+  it.each([false, true])('invalidates a failed ops retry when generic New Session selects legacy personal (landed pick first: %s)', async landedPickFirst => {
     fixture.activeProfile = 'personal'
     $activeGatewayProfile.set('personal')
     setConnection(connection('personal') as never)
     $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
     const actions = mountActions()
     render(<SwitchChrome />)
+
+    if (landedPickFirst) {
+      await act(async () => selectProfile('personal'))
+      await act(async () => {})
+    }
+
     fixture.ensureProfile.mockRejectedValueOnce(new Error('ops unavailable'))
     act(() => selectProfile('ops'))
     await screen.findByRole('button', { name: 'Retry' })

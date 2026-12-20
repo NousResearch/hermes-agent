@@ -23,6 +23,7 @@ import { MakeItYours } from './make-it-yours'
 import { NavSpotlight } from './nav-spotlight'
 import { useRenamedNames } from './renamed-names'
 import { useSplashFrame } from './splash-surface'
+import { WebAppNudge } from './web-app-nudge'
 
 /** Closed by its own controls, focus goes where the person was headed: back to the bell that
  *  reopened it, else into the composer to get to work. A nav click already put focus where it went;
@@ -163,9 +164,6 @@ function Places({ nextRef, onNext, subtitleId, titleId }: PlacesProps) {
         <p className="discovery-welcome-lead-line">{copy.style.line}</p>
       </div>
       <div className="discovery-welcome-actions">
-        <Button className="discovery-welcome-action" onClick={onNext} ref={nextRef}>
-          {copy.style.action}
-        </Button>
         {PORTAL_SHELL_RELEASE_ENABLED && (
           <Button
             className="discovery-welcome-action"
@@ -178,7 +176,11 @@ function Places({ nextRef, onNext, subtitleId, titleId }: PlacesProps) {
             {t.simplifiedAgents.switchBackToClassic}
           </Button>
         )}
+        <Button className="discovery-welcome-action" onClick={onNext} ref={nextRef}>
+          {copy.style.action}
+        </Button>
       </div>
+      <WebAppNudge />
       {place && (
         <NavSpotlight
           anchor={activeRowRef}
@@ -229,23 +231,9 @@ function Style({ onBack, reopened, subtitleId, titleId, titleRef }: StyleProps) 
         <p className="discovery-welcome-lead-line">{copy.footnote}</p>
       </div>
       <div className="discovery-welcome-actions">
-        {signUpRequired ? (
-          <>
-            <Button className="discovery-welcome-action" onClick={() => leave('signup', reopened)}>
-              {copy.signUp}
-            </Button>
-            <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)} variant="secondary">
-              {copy.lookAround}
-            </Button>
-          </>
-        ) : (
-          <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)}>
-            {copy.start}
-          </Button>
-        )}
         {PORTAL_SHELL_RELEASE_ENABLED && (
           <Button
-            className="discovery-welcome-action"
+            className={signUpRequired ? 'discovery-welcome-action me-auto' : 'discovery-welcome-action'}
             onClick={() => {
               closeFirstTimeSplash('close')
               setPortalPreferred(false)
@@ -253,6 +241,20 @@ function Style({ onBack, reopened, subtitleId, titleId, titleRef }: StyleProps) 
             variant="ghost"
           >
             {t.simplifiedAgents.switchBackToClassic}
+          </Button>
+        )}
+        {signUpRequired ? (
+          <>
+            <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)} variant="secondary">
+              {copy.lookAround}
+            </Button>
+            <Button className="discovery-welcome-action" onClick={() => leave('signup', reopened)}>
+              {copy.signUp}
+            </Button>
+          </>
+        ) : (
+          <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)}>
+            {copy.start}
           </Button>
         )}
       </div>

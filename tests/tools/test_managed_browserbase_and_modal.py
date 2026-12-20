@@ -57,13 +57,15 @@ def _restore_tool_and_agent_modules():
         or name.startswith("terminal_backends.")
         or name == "agent"
         or name.startswith("agent.")
+        or name == "plugins"
+        or name.startswith("plugins.")
         or name.startswith("browser.")
         or name.startswith("approval.")
     }
     try:
         yield
     finally:
-        _reset_modules(("tools", "terminal_backends", "agent", "browser.", "approval."))
+        _reset_modules(("tools", "terminal_backends", "agent", "plugins", "browser.", "approval."))
         sys.modules.update(original_modules)
 
 
@@ -174,6 +176,7 @@ def _install_fake_tools_package():
         detect_dangerous_command=lambda *args, **kwargs: None,
         check_dangerous_command=lambda *args, **kwargs: {"approved": True},
         check_all_command_guards=lambda *args, **kwargs: {"approved": True},
+        check_preconfirmed_command_guards=lambda *args, **kwargs: {"approved": True},
         load_permanent_allowlist=lambda *args, **kwargs: [],
         DANGEROUS_PATTERNS=[],
     )
@@ -211,6 +214,7 @@ def _install_fake_tools_package():
     sys.modules["terminal_backends.docker"] = types.SimpleNamespace(DockerEnvironment=_DummyEnvironment)
     sys.modules["terminal_backends.modal"] = types.SimpleNamespace(ModalEnvironment=_DummyEnvironment)
     sys.modules["terminal_backends.managed_modal"] = types.SimpleNamespace(ManagedModalEnvironment=_DummyEnvironment)
+    sys.modules["terminal_backends.device"] = types.SimpleNamespace(build_device_environment=_DummyEnvironment)
 
 
 def test_browser_use_explicit_local_mode_stays_local_even_when_managed_gateway_is_ready(tmp_path):

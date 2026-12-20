@@ -64,10 +64,11 @@ def test_bedrock_flow_sees_pool_key_when_no_env(monkeypatch, capsys):
     with (
         patch("hermes_cli.config.get_env_value", return_value=""),
         patch("agent.credential_pool.load_pool", return_value=_AvailablePool()),
-        patch("builtins.input", return_value="k"),
+        patch("hermes_cli.model_setup_flows_bedrock._pick_model_or_prompt", return_value=None) as pick,
     ):
         _model_flow_bedrock_api_key({}, "us-east-1")
 
+    assert pick.call_args.kwargs["confirm_api_key"] == _PoolEntry.access_token
     out = capsys.readouterr().out
-    # The flow should show the pool-backed key, not prompt for a new one
-    assert "pool-secret" in out[:200] or "pool-sec" in out[:200]
+    assert "pool-sec" not in out
+    assert "Bedrock API Key: configured" in out

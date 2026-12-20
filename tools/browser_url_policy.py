@@ -27,6 +27,7 @@ from utils.url_safety import (
     normalize_url_for_request,
 )
 from tools.website_policy import check_website_access
+from agent.redaction.url import url_carries_secret
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def url_is_private(url: str) -> bool:
             addr_info = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
         except socket.gaierror:
             return False
-        return any(_private_ip(sockaddr[0]) for *_, sockaddr in addr_info)
+        return any(_private_ip(str(sockaddr[0])) for *_, sockaddr in addr_info)
     except (ValueError, OSError, UnicodeError) as exc:
         logger.debug("URL-privacy check failed for %s: %s", url, exc)
         return False
@@ -109,8 +110,7 @@ def hybrid_routes_locally(url: str) -> bool:
 def _secret_url_error(url: str) -> Optional[dict]:
     """Refuse URLs embedding an API key/token (raw and URL-decoded, catching ``%2D`` tricks): a prompt
     injection could otherwise exfiltrate secrets through the URL."""
-    from agent.redact import _PREFIX_RE
-    if _PREFIX_RE.search(url) or _PREFIX_RE.search(urllib.parse.unquote(url)):
+    if url_carries_secret(url):
         return _err("Blocked: URL contains what appears to be an API key or token. Secrets must not be sent in URLs.")
     return None
 
@@ -182,7 +182,7 @@ def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:
     while m := pattern.search(text, pos):
         lit = m.group()
         pos = m.end()
-        head = _LITERAL_HEAD_RE.match(lit).group()
+        head_match = _LITERAL_HEAD_RE.match(lit)
         trimmed = lit.rstrip(".,;")
         # JS comments and pragmas can look like scheme-relative literals without a host.
         # Keep control-char inputs for the ambiguity floor, and advance only past the
@@ -191,7 +191,11 @@ def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:
         if not is_scheme_rel or _has_scheme_relative_host(trimmed) or _has_control_char(lit):
             found.append(trimmed)
         else:
-            pos = m.start() + len(head) + len(_scheme_relative_authority(lit))
+            head_len = head_match.end() if head_match is not None else 2
+            pos = m.start() + head_len + len(_scheme_relative_authority(lit))
+        if head_match is None:
+            continue
+        head = head_match.group()
         if any(c in "/?#\\" for c in lit[len(head):]):
             continue  # the authority ended inside the literal: its host is fixed
         tail = _USERINFO_TAIL_RE.match(text, m.end())

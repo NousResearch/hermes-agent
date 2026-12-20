@@ -12,6 +12,7 @@ import os
 
 import agent.secret_scope as ss
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli import profile_env
 
 PEM = "-----BEGIN PRIVATE KEY-----\nline one\nline two\n-----END PRIVATE KEY-----"
 
@@ -25,7 +26,7 @@ def test_the_scope_and_the_environment_read_one_file_alike(tmp_path, monkeypatch
     monkeypatch.setenv("HERMES_HOME", str(home))
     for name in ("CERT_PEM", "ESCAPED", "AFTER"):
         monkeypatch.delenv(name, raising=False)
-    ss.invalidate_env_file_cache()
+    profile_env.invalidate_env_file_cache()
 
     scope = ss.build_profile_secret_scope(home)
     load_hermes_dotenv()

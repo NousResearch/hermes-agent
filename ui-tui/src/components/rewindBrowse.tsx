@@ -1,11 +1,13 @@
 import { Box, type Key, Text, useInput, useStdout } from '@hermes/ink'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { RewindOverlay } from '../app/interfaces.js'
 import { $rewindFocus, $rewindScrollRestore, rewindFocusIndex } from '../app/rewindFocusStore.js'
 import { useT } from '../i18n/useT.js'
 import { clampOffset, ensureVisible, fitBrowseHint, messageRange, pagerLines, pagerMessages } from '../lib/transcriptPager.js'
 import type { Theme } from '../theme.js'
+
+import { shouldInsertNewlineOnReturn } from './textInput.js'
 
 // Rows the native pager leaves for the hint, the composer chrome and the status rule.
 const PAGER_RESERVED_ROWS = 8
@@ -61,17 +63,36 @@ export function RewindBrowse({
     setOffset(prev => ensureVisible(prev, messageRange(lines, selectedMsg), rows, lines.length))
   }, [lines, rows, selectedMsg])
 
+  const pasted = useRef(false)
+
   useInput((ch, key, event) => {
+    // Ink batches the entire read: closing the overlay won't unmount this listener
+    // before the keys following a bracketed paste have been delivered.
+    if (event?.keypress.isPasted) {
+      pasted.current = true
+
+      return onPaste(ch.replace(/\r\n?/g, '\n'))
+    }
+
+    if (pasted.current) {
+      if (key.return) {
+        const { sequence } = event.keypress as { sequence?: string }
+
+        return shouldInsertNewlineOnReturn(key, sequence) ? onType('\n') : req.onComposerEnter()
+      }
+
+      if (key.ctrl || key.meta || key.escape) {
+        return
+      }
+
+      return ch && !PRINTABLE_EXCLUDED.some(name => key[name]) && onType(ch)
+    }
+
     // A lone Esc can arrive meta-flagged, so it is read before the chord guard.
     if (key.escape) {
       $rewindScrollRestore.set(true)
 
       return onBack()
-    }
-
-    // A paste is text, never a browse key: pasting "f" or "q" closes browse and pastes it.
-    if (event?.keypress.isPasted) {
-      return ch && onPaste(ch.replace(/\r\n?/g, '\n'))
     }
 
     // Ctrl+C closes from the global handler; other chords are not browse keys.

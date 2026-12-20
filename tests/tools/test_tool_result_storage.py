@@ -362,6 +362,21 @@ class TestEnforceTurnBudget:
         assert sum(PERSISTED_OUTPUT_TAG in m["content"][0]["text"] for m in msgs) >= 2
         assert all(m["content"][1]["text"] == "scale note" and m["content"][2] == img for m in msgs)
 
+    def test_a_whole_skill_over_the_budget_spills_only_what_the_rest_of_the_batch_exceeds(self):
+        """skill_view loads whole and sits outside the turn budget: a skill bigger than the budget neither
+        spills itself nor forces every small sibling result out to make room it can't free."""
+        env = MagicMock()
+        env.execute.return_value = {"output": "", "returncode": 0}
+        skill = "s" * 250_000
+        msgs = [{"role": "tool", "tool_call_id": "sk", "name": "skill_view", "content": skill},
+                {"role": "tool", "tool_call_id": "ok", "name": "terminal", "content": "done"},
+                {"role": "tool", "tool_call_id": "b1", "name": "terminal", "content": "x" * 120_000},
+                {"role": "tool", "tool_call_id": "b2", "name": "terminal", "content": "y" * 110_000}]
+        enforce_turn_budget(msgs, env=env, config=BudgetConfig(turn_budget=200_000))
+        assert msgs[0]["content"] == skill and msgs[1]["content"] == "done"
+        assert PERSISTED_OUTPUT_TAG in msgs[2]["content"]
+        assert msgs[3]["content"] == "y" * 110_000
+
 # ── Per-tool threshold integration ────────────────────────────────────
 
 class TestPerToolThresholds:
@@ -371,7 +386,7 @@ class TestPerToolThresholds:
         """read_file must keep a finite registry cap (Layer 2 safety net)."""
         from tools.registry import registry
         try:
-            import tools.file_tools
+            import tools.builtin.files.tool
             val = registry.get_max_result_size("read_file", default=0)
             # float('inf') disables the Layer 2 result-size guard.
             assert 0 < val < float("inf"), val
@@ -381,7 +396,7 @@ class TestPerToolThresholds:
     def test_search_files_threshold(self):
         from tools.registry import registry
         try:
-            import tools.file_tools
+            import tools.builtin.files.tool
             val = registry.get_max_result_size("search_files", default=0)
             assert 0 < val < float("inf"), val
         except ImportError:
@@ -614,7 +629,7 @@ class TestSpillover:
         an ordinary missing file keeps the plain not-found result."""
         monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
         monkeypatch.chdir(tmp_path)
-        from tools.file_tools import read_file_tool
+        from tools.builtin.files.tool import read_file_tool
         out = maybe_persist_tool_result(content="z" * 50_000, tool_name="terminal",
                                         tool_use_id="tc_expired_1", env=None, threshold=30_000)
         path = extract_persisted_path(out)

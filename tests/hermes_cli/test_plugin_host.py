@@ -264,6 +264,126 @@ def test_hosted_memory_provider_stays_live_across_a_host_crash(tmp_path, monkeyp
         host.shutdown()
 
 
+NOTICE_PLUGIN = '''
+from agent.memory_provider import MemoryProvider
+from agent.credits_tracker import AgentNotice
+
+def _notice(text):
+    return AgentNotice(text=text, level="info", kind="sticky", key="probe", id="probe")
+
+class Probe(MemoryProvider):
+    @property
+    def name(self): return "noticetest"
+    def is_available(self): return True
+    def initialize(self, session_id, **kw):
+        self.stale = getattr(self, "fresh", None)
+        self.fresh = kw.get("notice_callback")
+        if callable(self.fresh):
+            self.fresh(_notice("init"))
+    def get_tool_schemas(self): return []
+    def emit(self, text):
+        self.fresh(_notice(text))
+    def emit_stale(self, text):
+        self.stale(_notice(text))
+
+def register(ctx):
+    ctx.register_memory_provider(Probe())
+'''
+
+
+@pytest.mark.platforms("any")
+def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeypatch):
+    """With ``plugins.isolation: host`` the ``notice_callback`` kwarg crosses as a callable ref the
+    child can invoke (host_invoke), not an ``Opaque``: a provider that calls it — during
+    ``initialize`` or later, from its stored reference — reaches the host's sink as a real
+    ``AgentNotice``. A callback whose receiver is collected no-ops (released ref), like a
+    notice sink that is gone."""
+    import gc
+
+    from agent.credits_tracker import AgentNotice
+    from agent.memory_manager import MemoryManager
+    from plugins.memory import load_memory_provider
+
+    home = _home_with_plugins(tmp_path, monkeypatch, {})
+    provider_dir = home / "plugins" / "noticetest"
+    provider_dir.mkdir(parents=True)
+    (provider_dir / "__init__.py").write_text(NOTICE_PLUGIN, encoding="utf-8")
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        provider = load_memory_provider("noticetest")
+        assert provider is not None
+        manager = MemoryManager()
+        manager.add_provider(provider)
+
+        class Sink:
+            def __init__(self):
+                self.seen: list[AgentNotice] = []
+
+            def notice(self, notice: AgentNotice) -> None:  # annotated: the wire Record is restored
+                self.seen.append(notice)
+
+        first = Sink()
+        sink2 = Sink()
+        manager.initialize_all("sess-notice", notice_callback=first.notice, hermes_home=str(home))
+        assert [n.text for n in first.seen] == ["init"]
+        assert isinstance(first.seen[0], AgentNotice)  # restored from the wire Record, not a plain dict
+
+        provider.emit("later")  # the stored reference still reaches the same sink
+        assert [n.text for n in first.seen] == ["init", "later"]
+
+        manager.initialize_all("sess-notice-2", notice_callback=sink2.notice, hermes_home=str(home))
+        assert [n.text for n in sink2.seen] == ["init"]  # the new callback, not the released one
+        provider.emit("third")
+        assert [n.text for n in sink2.seen] == ["init", "third"]
+
+        del first  # the old callback's receiver is gone, like a superseded turn's agent
+        gc.collect()
+        provider.emit_stale("old")  # released ref → the child no-ops instead of raising
+        assert [n.text for n in sink2.seen] == ["init", "third"]
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.platforms("any")
+def test_a_dead_receiver_releases_its_host_callable_and_an_async_one_still_fires(tmp_path, monkeypatch):
+    """A host-side callable is held weakly: once its receiver is collected the ref reads released
+    (the child no-ops that), and an async callback fires through the gateway-loop fallback."""
+    import gc
+
+    from agent.credits_tracker import AgentNotice
+    from hermes_cli import plugin_host as host_mod
+    from hermes_cli.plugin_host_wire import encode
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        class Receiver:
+            def __init__(self):
+                self.seen: list[str] = []
+
+            async def notice(self, notice: AgentNotice) -> None:
+                self.seen.append(notice.text)
+
+        receiver = Receiver()
+        encoded = encode({"cb": receiver.notice}, host._callable_refs())
+        ref_id = encoded["cb"]["__callable__"]
+        notice = AgentNotice(text="async", level="info", kind="sticky", key="k", id="k")
+        host._serve_host_invoke({"ref": str(ref_id), "args": encode([notice]), "kwargs": {}})
+        assert receiver.seen == ["async"]
+
+        dead = Receiver()
+        dead_encoded = encode({"cb": dead.notice}, host._callable_refs())
+        dead_ref = dead_encoded["cb"]["__callable__"]
+        host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
+        assert dead.seen == ["async"]
+        del dead
+        gc.collect()
+        with pytest.raises(host_mod.HostCallableReleased):
+            host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
+    finally:
+        host.shutdown()
+
+
 @pytest.mark.platforms("any")
 def test_host_plugin_can_launch_status_and_steer_subagent(tmp_path, monkeypatch):
     import threading
@@ -370,35 +490,50 @@ def register(ctx):
         manager._plugin_host().shutdown()
 
 
-@pytest.mark.platforms("any")
-@pytest.mark.parametrize("held_in", ["register", "host_start"])
+@pytest.mark.parametrize("held_in", [
+    # Held inside register() hung the Windows lane past its file timeout:
+    # https://github.com/NousResearch/hermes-agent/actions/runs/47593399012/job/145904822711
+    pytest.param("import", marks=pytest.mark.platforms("posix")),
+    pytest.param("register", marks=pytest.mark.platforms("posix")),
+    pytest.param("host_start", marks=pytest.mark.platforms("any")),
+])
 def test_late_failure_of_an_abandoned_load_leaves_the_reloaded_plugin_alone(tmp_path, monkeypatch, held_in):
-    # A hosted load abandoned at its deadline (inside register(), or still waiting for the host to start)
-    # can fail after a reload of the same plugin succeeded. Host state is keyed by plugin, not by load,
-    # so that late failure must not unload the live load.
+    # A hosted load abandoned at its deadline (during startup, import or register()) can fail
+    # after a reload of the same plugin succeeded. Host state is keyed by plugin, not by load, so that
+    # late failure must not unload the live load.
     from hermes_cli import plugin_host, plugins_loader
     from tests.waiting import wait_until
     from tools.registry import registry
 
     state = tmp_path / "state"
     state.mkdir()
-    # The abandoned load's register() is the first to run when it is held inside register(), the second
-    # when it is held before the host start returns (the reload reaches the host first).
-    failing_attempt = 1 if held_in == "register" else 2
+    # A worker held at startup must never reach register(). If it does, it runs second.
+    failing_attempt = 2 if held_in == "host_start" else 1
     body = f'''
 import json, time
 from pathlib import Path
 STATE = Path({str(state)!r})
+attempt = len(list(STATE.glob("attempt-*"))) + 1
+(STATE / f"attempt-{{attempt}}").write_text("x")
+def wait_for_reload():
+    while not (STATE / "go").exists():
+        time.sleep(0.05)
+if attempt == 1 and {held_in == "import"}:
+    wait_for_reload()
 def register(ctx):
-    attempt = len(list(STATE.glob("attempt-*"))) + 1
-    (STATE / f"attempt-{{attempt}}").write_text("x")
     if attempt == {failing_attempt}:
-        while not (STATE / "go").exists():
-            time.sleep(0.05)
+        wait_for_reload()
+        ctx.on_unload(lambda: (STATE / "stale-cleanup").touch())
+        ctx.register_tool(name="lateprobe_stale", toolset="lateprobe", schema={{"name": "lateprobe_stale",
+            "description": "d", "parameters": {{"type": "object", "properties": {{}}}}}},
+            handler=lambda args, **kw: "stale")
         raise RuntimeError("abandoned load failed late")
+    def ping(args, **kw):
+        ctx.on_unload(lambda: (STATE / "live-cleanup").touch())
+        return json.dumps({{"pong": True}})
     ctx.register_tool(name="lateprobe_ping", toolset="lateprobe", schema={{"name": "lateprobe_ping",
         "description": "d", "parameters": {{"type": "object", "properties": {{}}}}}},
-        handler=lambda args, **kw: json.dumps({{"pong": True}}))
+        handler=ping)
 '''
     home = _home_with_plugins(tmp_path, monkeypatch, {"lateprobe": body})
     (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {
@@ -425,9 +560,12 @@ def register(ctx):
         loader = f"{plugins_loader._LOADER_THREAD_PREFIX}lateprobe"
         wait_until(lambda: not any(t.is_alive() and t.name == loader for t in plugins_loader._ABANDONED_LOADERS),
                    timeout=15, what="the abandoned first load to finish")
-        assert len(list(state.glob("attempt-*"))) == 2
+        assert registry.get_entry("lateprobe_stale", scope=manager.scope_key) is None
+        assert len(list(state.glob("attempt-*"))) == (1 if held_in == "host_start" else 2)
         assert json.loads(registry.dispatch("lateprobe_ping", {}, scope=manager.scope_key)) == {"pong": True}
     finally:
         (state / "go").write_text("go")
         manager.unload()
         manager._plugin_host().shutdown()
+    assert not (state / "stale-cleanup").exists()
+    assert (state / "live-cleanup").exists()

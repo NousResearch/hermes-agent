@@ -15,6 +15,7 @@ import time as _time
 import webbrowser
 
 from agent.i18n import t
+from approval.slash_confirm import gate_on, persist_opt_out, typed_choice
 from hermes_cli.callbacks import prompt_for_secret
 from typing import Optional
 
@@ -27,12 +28,6 @@ def _raise_if_unanswered(result) -> None:
         # health: allow PLC0415 -- the vault store costs ~30 ms; only a timed-out vault panel needs it
         from agent.vault_backends.unlock import VaultPromptUnavailable
         raise VaultPromptUnavailable
-
-# Typed answers accepted by the slash-confirm modal, mapped onto the canonical choice values.
-_CONFIRM_ALIASES = {
-    "1": "once", "once": "once", "approve": "once", "yes": "once", "y": "once", "ok": "once",
-    "2": "always", "always": "always", "remember": "always",
-    "3": "cancel", "cancel": "cancel", "nevermind": "cancel", "no": "cancel", "n": "cancel"}
 
 # Approval result -> catalog key of the outcome label shown in the persisted prompt summary.
 # Resolved at call time (``_approval_outcome_label``) so the active language applies.
@@ -98,28 +93,21 @@ class ClarifyLine:
 
 
 def _approval_gate_on(key: str) -> bool:
-    """Read ``approvals.<key>`` (default on); any load failure keeps the prompt enabled."""
+    """``approvals.<key>`` of the CLI's config (default on); any load failure keeps the prompt enabled."""
     from cli import load_cli_config
     try:
-        cfg = load_cli_config()
-        approvals = cfg.get("approvals") if isinstance(cfg, dict) else None
-        if isinstance(approvals, dict):
-            return bool(approvals.get(key, True))
+        return gate_on(load_cli_config(), key)
     except Exception:
-        pass
-    return True
+        return True
 
 
-def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
-                   persist_failed_msg=None):
+def _gated_confirm(self, command, key, *, title, detail, choices, unchanged):
     """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload mcp).
 
     Returns ``"once"`` without prompting when the gate is off; ``None`` on cancel / no input /
-    unrecognized answer (already reported to the user). Picking "always" persists the opt-out.
-    ``persist_failed_msg`` is the full sentence printed when the opt-out could not be saved;
-    ``once_verb`` is the legacy fragment spliced into the default sentence.
+    unrecognized answer (already reported to the user). The caller saves an "always" opt-out when its
+    action allows: the destructive confirm before it runs, /reload mcp once the reload has run.
     """
-    from cli import save_config_value
     if not _approval_gate_on(key):
         return "once"
     raw = self._prompt_text_input_modal(title=title, detail=detail, choices=choices)
@@ -133,13 +121,128 @@ def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, alw
     if choice == "cancel":
         print(t("cli.modal.cancelled", command=command, unchanged=unchanged))
         return None
-    if choice == "always":
-        if save_config_value(f"approvals.{key}", False):
-            print(always_msg)
-            print(t("cli.modal.re_enable_hint", setting=key))
-        else:
-            print(persist_failed_msg or t("cli.modal.persist_opt_out_failed", once_verb=once_verb or ""))
     return choice
+
+
+def connection_display_action(target: dict) -> str:
+    action = str(target.get("action") or "")
+    return "update" if action == "install" and target.get("update") else action
+
+
+def connection_launch_lines(target: dict, *, wrap_width: int = 72) -> list[str]:
+    if str(target.get("action") or "") == "remove":
+        return []
+    launch = target.get("launch")
+    if not isinstance(launch, dict) or not launch.get("target"):
+        return []
+    from cli import _wrap_panel_text_keep_ws  # health: allow PLC0415 -- cli.py imports CLIModalMixin (cycle)
+
+    key = "cli.connect.launch_runs" if launch.get("kind") == "stdio" else "cli.connect.launch_connects_to"
+    raw = [t(key, target=launch["target"])]
+    if launch.get("previous_target"):
+        raw.append(t("cli.connect.launch_previously", target=launch["previous_target"]))
+    if launch.get("cwd"):
+        raw.append(t("cli.connect.launch_working_dir", cwd=launch["cwd"]))
+    if launch.get("env"):
+        raw.append(t("cli.connect.launch_env", vars=", ".join(str(k) for k in launch["env"])))
+    return [wrapped for line in raw for wrapped in _wrap_panel_text_keep_ws(line, wrap_width)]
+
+
+def connection_primary_label(target: dict, *, fallback_key: str = "cli.connect.button_connect") -> str:
+    keys = {
+        "install": "cli.connect.button_install",
+        "update": "cli.connect.button_update",
+        "enable": "cli.connect.button_enable",
+        "disable": "cli.connect.button_disable",
+        "remove": "cli.connect.button_remove",
+        "authorize": "cli.connect.button_authorize",
+    }
+    return t(keys.get(connection_display_action(target), fallback_key))
+
+
+def connection_title(target: dict) -> str:
+    name = target.get("name", "")
+    action = connection_display_action(target)
+    if action in {"update", "disable", "remove"}:
+        return f"{connection_primary_label(target)} {name}"
+    return t("cli.connect.set_up", name=name)
+
+
+def connection_field_lines(state: dict, target: dict) -> list[str]:
+    draft = state.get("drafts", {}).get(target.get("name", ""), {})
+    lines = []
+    for field in state.get("fields") or ():
+        marker = "*" if field.get("required") else ""
+        value = t("cli.connect.secret_set") if field.get("type") == "secret" and draft.get(field.get("name")) else draft.get(field.get("name"), "")
+        lines.append(f"{field.get('prompt') or field.get('name')}{marker}: {value}")
+    return lines
+
+
+def _connection_connected_rows(target: dict) -> list[str]:
+    rows = [t("cli.connect.connected")]
+    if target.get("alias"):
+        from tools.tool_labels import app_title  # health: allow PLC0415 -- lazy UI helper
+
+        rows.append(t("cli.connect.named_account", name=app_title(target.get("name", "")), alias=target["alias"]))
+    return rows
+
+
+CONNECTION_MAX_LAUNCH_ROWS = 4
+
+
+def connection_page_launch(state: Optional[dict], delta: int) -> bool:
+    if not state:
+        return False
+    total = len(connection_launch_lines(state.get("target") or {}))
+    if total <= CONNECTION_MAX_LAUNCH_ROWS:
+        return False
+    max_start = total - CONNECTION_MAX_LAUNCH_ROWS
+    current = min(max(0, int(state.get("launch_offset", 0))), max_start)
+    nxt = min(max(0, current + delta), max_start)
+    state["launch_offset"] = nxt
+    return nxt != current
+
+
+def connection_render_layout(state: Optional[dict]) -> tuple[list[str], int]:
+    """Return ``(lines, field_offset)`` where ``field_offset`` is the index into ``lines[1:]``
+    at which interactive field rows begin."""
+    if not state:
+        return [], 0
+    target = state["target"]
+    phase = str(state.get("phase") or "")
+    buttons = f"{connection_primary_label(target)}    {t('cli.connect.button_cancel')}"
+    lines = [connection_title(target)]
+    if phase not in {"authorized", "connected"}:
+        launch_rows = connection_launch_lines(target)
+        if len(launch_rows) > CONNECTION_MAX_LAUNCH_ROWS:
+            max_start = len(launch_rows) - CONNECTION_MAX_LAUNCH_ROWS
+            start = min(max(0, int(state.get("launch_offset", 0))), max_start)
+            visible = launch_rows[start : start + CONNECTION_MAX_LAUNCH_ROWS]
+            lines.extend(visible)
+            lines.append(f"({start + 1}-{start + len(visible)}/{len(launch_rows)} · PgUp/PgDn)")
+        else:
+            lines.extend(launch_rows)
+    if target.get("instructions"):
+        lines.append(str(target["instructions"]))
+    field_offset = sum(1 for line in lines[1:] if line)
+
+    def _failed_rows() -> list[str]:
+        nonlocal field_offset
+        detail = str(target.get("detail") or t("cli.connect.failed"))
+        if detail:
+            field_offset += 1
+        return [detail, *connection_field_lines(state, target), buttons]
+
+    phase_rows = {
+        "form": lambda: [*connection_field_lines(state, target), buttons],
+        "url": lambda: [str(target.get("connect_url") or ""), str(target.get("detail") or ""), t("cli.connect.press_enter_open")],
+        "failed": _failed_rows,
+        "authorized": lambda: [t("cli.connect.authorized_no_tools"), t("cli.connect.button_continue")],
+        "connected": lambda: _connection_connected_rows(target),
+    }
+    builder = phase_rows.get(phase)
+    lines.extend(builder() if builder else [str(target.get("detail") or t("cli.connect.waiting"))])
+    return [line for line in lines if line], field_offset
 
 
 class CLIModalMixin:
@@ -409,7 +512,7 @@ class CLIModalMixin:
 
         def _teardown_modal() -> None:
             self._slash_confirm_state = None
-            self._slash_confirm_deadline = 0
+            self._slash_confirm_deadline = 0.0
             self._restore_modal_input_snapshot()
             self._sync_program_status()
             self._invalidate()
@@ -451,23 +554,12 @@ class CLIModalMixin:
             return
         state["response_queue"].put(value)
         self._slash_confirm_state = None
-        self._slash_confirm_deadline = 0
+        self._slash_confirm_deadline = 0.0
         self._invalidate()
 
     def _normalize_slash_confirm_choice(
         self, raw: str | None, choices: list[tuple[str, str, str]]) -> str | None:
-        if raw is None:
-            return None
-        choice_raw = raw.strip().lower()
-        if not choice_raw:
-            return None
-        allowed = {choice[0] for choice in choices}
-        normalized = _CONFIRM_ALIASES.get(choice_raw)
-        if normalized in allowed:
-            return normalized
-        if choice_raw in allowed:
-            return choice_raw
-        return None
+        return typed_choice(raw, [choice[0] for choice in choices])
 
     def _build_command_palette_entries(self) -> list:
         """Flat (command, category, desc) rows for the Ctrl+P palette: the COMMAND_REGISTRY behind
@@ -553,7 +645,8 @@ class CLIModalMixin:
         if not state:
             return
         rows = self._command_palette_visible_entries()
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         if not (0 <= selected < len(rows)):
             self._close_command_palette()
             return
@@ -601,7 +694,7 @@ class CLIModalMixin:
         """
         if cmd_original and self._split_destructive_skip(cmd_original)[1]:
             return "once"
-        return _gated_confirm(
+        choice = _gated_confirm(
             self, command, "destructive_slash_confirm",
             title=t("cli.modal.destructive_title", command=command),
             detail=detail,
@@ -609,9 +702,14 @@ class CLIModalMixin:
                 ("once", t("cli.modal.approve_once"), t("cli.modal.approve_once_detail")),
                 ("always", t("cli.modal.always_approve"), t("cli.modal.always_approve_detail")),
                 ("cancel", t("cli.modal.cancel"), t("cli.modal.cancel_detail"))],
-            unchanged=t("cli.modal.conversation_unchanged"),
-            always_msg=t("cli.modal.destructive_always_msg"),
-            persist_failed_msg=t("cli.modal.persist_failed_proceeding"))
+            unchanged=t("cli.modal.conversation_unchanged"))
+        if choice == "always":
+            if persist_opt_out("destructive_slash_confirm"):
+                print(t("cli.modal.destructive_always_msg"))
+                print(t("cli.modal.re_enable_hint", setting="destructive_slash_confirm"))
+            else:
+                print(t("cli.modal.persist_failed_proceeding"))
+        return choice
 
     def _ring_bell(self, prompt: bool = False, context: str = "", detail: str = "") -> None:
         """Terminal bell (\\a) gated by ``display.bell_on_prompt`` (``prompt=True``, blocking modals)
@@ -923,47 +1021,11 @@ class CLIModalMixin:
             (self._connection_retry if state.get("selected", 0) == 0 else self._connection_cancel)()
 
     def _connection_field_lines(self, state, target) -> list[str]:
-        draft = state.get("drafts", {}).get(target.get("name", ""), {})
-        lines = []
-        for field in state.get("fields") or ():
-            marker = "*" if field.get("required") else ""
-            value = t("cli.connect.secret_set") if field.get("type") == "secret" and draft.get(field.get("name")) else draft.get(field.get("name"), "")
-            lines.append(f"{field.get('prompt') or field.get('name')}{marker}: {value}")
-        return lines
+        return connection_field_lines(state, target)
 
     def _connection_render_lines(self) -> list[str]:
         """Panel copy without exposing secret drafts; the prompt_toolkit renderer consumes these rows."""
-        state = self._connection_state
-        if not state:
-            return []
-        target = state["target"]
-        phase = state.get("phase")
-        buttons = f"{t('cli.connect.button_connect')}    {t('cli.connect.button_cancel')}"
-        lines = [t("cli.connect.set_up", name=target.get("name", ""))]
-        if target.get("instructions"):
-            lines.append(str(target["instructions"]))
-        if phase == "form":
-            lines.extend(self._connection_field_lines(state, target))
-            lines.append(buttons)
-        elif phase == "url":
-            lines.extend([str(target.get("connect_url") or ""), str(target.get("detail") or ""), t("cli.connect.press_enter_open")])
-        elif phase == "failed":
-            lines.append(str(target.get("detail") or t("cli.connect.failed")))
-            lines.extend(self._connection_field_lines(state, target))
-            lines.append(buttons)
-        elif phase == "authorized":
-            # A connected row cannot be re-run inside this operation; the agent retries discovery
-            # with its next manage_connections call, which needs no new consent.
-            lines.extend([t("cli.connect.authorized_no_tools"), t("cli.connect.button_continue")])
-        elif phase == "connected":
-            lines.append(t("cli.connect.connected"))
-            if target.get("alias"):
-                from tools.tool_labels import app_title
-
-                lines.append(t("cli.connect.named_account", name=app_title(target.get("name", "")), alias=target["alias"]))
-        else:
-            lines.append(str(target.get("detail") or t("cli.connect.waiting")))
-        return [line for line in lines if line]
+        return connection_render_layout(self._connection_state)[0]
 
     # --- Batch clarify (multi-question, issue #18450) -----------------------
     def _clarify_batch_set_active(self, state, index) -> None:
@@ -1176,6 +1238,10 @@ class CLIModalMixin:
                 "response_queue": response_queue}
             self._approval_deadline = _time.monotonic() + timeout
             self._ring_bell(prompt=True, context=t("cli.approval.bell_context"), detail=command)
+            # Voice supervisor: the user may be away from the screen — say so.
+            _rt_ctrl = getattr(self, "_voice_rt_ctrl", None)
+            if _rt_ctrl is not None and self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
+                _rt_ctrl.notify(t("cli.voice.realtime.approval_spoken"))
             self._paint_now()
 
             result = self._poll_modal_queue(response_queue, "_approval_deadline")
@@ -1211,7 +1277,8 @@ class CLIModalMixin:
         state = self._approval_state
         if not state:
             return
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         choices = state.get("choices")
         if not isinstance(choices, list):
             choices = []
@@ -1220,9 +1287,10 @@ class CLIModalMixin:
         chosen = choices[selected]
         if chosen == "view":
             state["show_full"] = True
-            state["choices"] = [choice for choice in choices if choice != "view"]
-            if state["selected"] >= len(state["choices"]):
-                state["selected"] = max(0, len(state["choices"]) - 1)
+            new_choices = [choice for choice in choices if choice != "view"]
+            state["choices"] = new_choices
+            if selected >= len(new_choices):
+                state["selected"] = max(0, len(new_choices) - 1)
             self._invalidate()
             return
         state["response_queue"].put(chosen)

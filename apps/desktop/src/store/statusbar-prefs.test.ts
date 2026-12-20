@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const LEGACY_VISIBLE_KEY = 'hermes.desktop.statusbarVisible'
@@ -86,5 +87,103 @@ describe('statusbar hidden items', () => {
     const reloaded = await loadStore()
 
     expect(reloaded.$statusbarHiddenIds.get()).toContain('approval-mode')
+  })
+})
+
+describe('statusbar item order', () => {
+  const ORDER_KEY = 'hermes.desktop.statusbarOrder.v1'
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.resetModules()
+  })
+
+  it('keeps the shipped order until the user moves something', async () => {
+    const { $statusbarOrder, orderStatusbarIds } = await loadStore()
+
+    expect($statusbarOrder.get()).toEqual([])
+    expect(orderStatusbarIds(['a', 'b', 'c'], $statusbarOrder.get())).toEqual(['a', 'b', 'c'])
+  })
+
+  it('applies a saved order, leaving an item added later in its shipped slot', async () => {
+    const { orderStatusbarIds } = await loadStore()
+
+    expect(orderStatusbarIds(['a', 'b', 'c'], ['c', 'a', 'b'])).toEqual(['c', 'a', 'b'])
+    // `new` shipped second: it keeps that slot, the known items fill the rest in saved order.
+    expect(orderStatusbarIds(['a', 'new', 'b', 'c'], ['c', 'b', 'a'])).toEqual(['c', 'new', 'b', 'a'])
+    // Saved ids that are gone (an unloaded plugin) and duplicates are ignored.
+    expect(orderStatusbarIds(['a', 'b'], ['gone', 'b', 'b', 'a'])).toEqual(['b', 'a'])
+  })
+
+  it('persists a move of the shown chips without disturbing hidden ones or unloaded plugins', async () => {
+    const first = await loadStore()
+
+    first.$statusbarOrder.set(['plugin:gone'])
+    // Candidates in shipped order; `b` is hidden, so only a, c, d are on the bar.
+    first.moveStatusbarItems(['a', 'b', 'c', 'd'], ['d', 'a', 'c'])
+
+    expect(first.orderStatusbarIds(['a', 'b', 'c', 'd'], first.$statusbarOrder.get())).toEqual(['d', 'b', 'a', 'c'])
+    expect(first.$statusbarOrder.get()).toContain('plugin:gone')
+
+    vi.resetModules()
+    const reloaded = await loadStore()
+
+    expect(reloaded.orderStatusbarIds(['a', 'b', 'c', 'd'], reloaded.$statusbarOrder.get())).toEqual([
+      'd',
+      'b',
+      'a',
+      'c'
+    ])
+  })
+
+  it('stores nothing once the bar is back in its shipped order, and resets to it', async () => {
+    const store = await loadStore()
+
+    store.moveStatusbarItems(['a', 'b', 'c'], ['b', 'a', 'c'])
+    expect(store.isStatusbarOrderDefault(store.$statusbarOrder.get())).toBe(false)
+
+    store.moveStatusbarItems(['a', 'b', 'c'], ['a', 'b', 'c'])
+    expect(store.$statusbarOrder.get()).toEqual([])
+    expect(store.isStatusbarOrderDefault(store.$statusbarOrder.get())).toBe(true)
+
+    store.moveStatusbarItems(['a', 'b', 'c'], ['c', 'b', 'a'])
+    store.resetStatusbarOrder()
+    expect(store.$statusbarOrder.get()).toEqual([])
+  })
+
+  it('reads a damaged stored order as the shipped one', async () => {
+    window.localStorage.setItem(ORDER_KEY, JSON.stringify(['b', 7, '', 'b', null, 'a']))
+
+    const { $statusbarOrder } = await loadStore()
+
+    expect($statusbarOrder.get()).toEqual(['b', 'a'])
+
+    vi.resetModules()
+    window.localStorage.setItem(ORDER_KEY, '{"not":"a list"}')
+    expect((await loadStore()).$statusbarOrder.get()).toEqual([])
+  })
+
+  it('leaves the show/hide reset alone: order has its own reset', async () => {
+    const store = await loadStore()
+
+    store.moveStatusbarItems(['a', 'b'], ['b', 'a'])
+    store.resetStatusbarLayout()
+
+    expect(store.$statusbarOrder.get()).not.toEqual([])
+  })
+
+  it('is a machine-wide preference like show/hide, and follows a move made in another window', async () => {
+    const { isSharedPreferenceKey } = await import('@/lib/ui-preferences/keys')
+    const { $statusbarOrder } = await loadStore()
+
+    expect(isSharedPreferenceKey('hermes.desktop.statusbarHidden.v2')).toBe(true)
+    expect(isSharedPreferenceKey(ORDER_KEY)).toBe(true)
+
+    const moved = JSON.stringify(['approval-mode', 'workspace-cwd'])
+
+    window.localStorage.setItem(ORDER_KEY, moved)
+    window.dispatchEvent(new StorageEvent('storage', { key: ORDER_KEY, newValue: moved }))
+
+    expect($statusbarOrder.get()).toEqual(['approval-mode', 'workspace-cwd'])
   })
 })

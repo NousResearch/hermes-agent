@@ -145,7 +145,7 @@ def test_marker_owned_by_a_zombie_self_heals(marker):
     pid = os.fork()
     assert pid >= 0
     if pid == 0:
-        os._exit(0)  # noqa: P111 — child exits without running pytest teardown
+        os._exit(0)  # child exits without running pytest teardown
 
     # Keep the child unreaped (a zombie) and wait until the state probe
     # actually reports 'Z' so the assertion can't race the exit.

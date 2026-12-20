@@ -89,7 +89,7 @@ export function StartFromField({ onChange, value }: StartFromFieldProps) {
   ]
 
   return (
-    <fieldset className="routines-field">
+    <fieldset className="routines-field" data-sheet-reveal="children">
       <legend>{copy.startFrom}</legend>
       <div className="routines-tiles">
         {tiles.map(tile => (

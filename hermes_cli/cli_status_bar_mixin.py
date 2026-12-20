@@ -243,7 +243,8 @@ class CLIStatusBarMixin:
         from cli import _reverse_alias_for_display, datetime, format_duration_compact
         agent = getattr(self, "agent", None)
         # Prefer the agent's model name — it updates on fallback; self.model never changes.
-        model_name = (getattr(agent, "model", None) or self.model or t("cli.shared.unknown"))
+        from hermes_cli.cli_info_mixin import startup_info
+        model_name = getattr(agent, "model", None) or startup_info(self).get("model") or self.model or t("cli.shared.unknown")
         # Friendly display: reverse-alias from config ``model_aliases:`` first (turns long
         # Palantir RIDs into the user's short name), else slash/length truncation.
         model_short = _reverse_alias_for_display(model_name)
@@ -370,7 +371,7 @@ class CLIStatusBarMixin:
                 if _anchored is not None and _anchored > 0:
                     context_tokens = _anchored
                     anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):]
+                    delta = _msgs[int(anchor["base_count"]):] if isinstance(_msgs, list) and isinstance(anchor, dict) else []
                     if delta and delta[0].get("role") == "assistant":
                         delta = delta[1:]
                     snapshot["context_estimated"] = bool(delta)
@@ -1012,6 +1013,12 @@ class CLIStatusBarMixin:
         except Exception:
             self._voice_record_key_display_cache = "Ctrl+B"
 
+    def _voice_live_listening(self) -> bool:
+        """True while a live voice call (Grok Voice) owns the mic: there the record key pauses and
+        resumes listening and Ctrl+C ends the call, so the push-to-talk hints would lie."""
+        alive = getattr(self, "_voice_realtime_session_alive", None)
+        return bool(alive and alive())
+
     def _get_voice_status_fragments(self, width: Optional[int] = None):
         """Voice status bar fragments for the interactive TUI."""
         width = width or self._get_tui_terminal_width()
@@ -1020,6 +1027,9 @@ class CLIStatusBarMixin:
         if self._voice_recording:
             if compact:
                 return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec')} ")]
+            if self._voice_live_listening():  # the record key pauses a live call, never "stops" it
+                hint = f"{t('cli.status_bar.voice_rec')}  {t('cli.voice.realtime.record_key_hint', shortcut=label)}"
+                return [("class:voice-status-recording", f" {hint} ")]
             return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec_stop_hint', shortcut=label)} ")]
         if self._voice_processing:
             return [("class:voice-status",

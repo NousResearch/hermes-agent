@@ -385,15 +385,14 @@ export function registerTerminalIpc({
     }
 
     const { sshTarget } = resolved
-    const remote = Boolean(sshTarget)
-    const remoteState = remote ? getSshConnectionState(sshTarget.scope) : null
+    const remoteState = sshTarget ? getSshConnectionState(sshTarget.scope) : null
 
     const remoteCommand =
       remoteState?.remotePlatform === 'Windows'
         ? buildWindowsInteractiveCommand(String(payload?.cwd || '').trim())
         : undefined
 
-    const ptyProcess = remote
+    const ptyProcess = sshTarget
       ? nodePty.spawn(
           sshBinary(),
           buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
@@ -419,7 +418,7 @@ export function registerTerminalIpc({
       outputGate,
       pty: ptyProcess,
       webContentsId: event.sender.id,
-      ...(remote ? { sshScope: sshTarget.scope, remoteCwd: String(payload?.cwd || '') } : {})
+      ...(sshTarget ? { sshScope: sshTarget.scope, remoteCwd: String(payload?.cwd || '') } : {})
     })
 
     ptyProcess.onData(data => outputGate.data(data))
@@ -439,7 +438,7 @@ export function registerTerminalIpc({
     })
     event.sender.once('destroyed', () => disposeTerminalSession(id))
 
-    return { connectionId: spawnedOn(owner, sshTarget), cwd: remote ? null : cwd, id, shell: remote ? 'ssh' : name }
+    return { connectionId: spawnedOn(owner, sshTarget), cwd: sshTarget ? null : cwd, id, shell: sshTarget ? 'ssh' : name }
   })
 
   ipcMain.handle('hermes:terminal:attach', (event, id) => {
@@ -461,7 +460,11 @@ export function registerTerminalIpc({
       return false
     }
 
-    sessionInfo.pty.write(String(data || ''))
+    try {
+      sessionInfo.pty.write(String(data || ''))
+    } catch {
+      return false
+    }
 
     return true
   })
@@ -476,7 +479,11 @@ export function registerTerminalIpc({
     const cols = Math.max(2, Number.parseInt(String(size?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(size?.rows || 24), 10) || 24)
 
-    sessionInfo.pty.resize(cols, rows)
+    try {
+      sessionInfo.pty.resize(cols, rows)
+    } catch {
+      return false
+    }
 
     return true
   })

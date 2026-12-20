@@ -24,6 +24,9 @@ from hermes_cli.plugins_registrars import register_scoped_provider, scoped_provi
 from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
+    from cron.execution_identity import CronExecution
+    from hermes_cli.plugin_events import PluginInventory, SubagentEvent
+    from hermes_cli.plugin_media import PluginMedia
     from hermes_cli.plugins import PluginManager
 
 _UNSET = object()
@@ -58,10 +61,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def has_plugin(self, plugin_id: str) -> bool:
         """Return True when another plugin is loaded and enabled (runtime probe for advisory
-        ``requires_plugins``, #64165). Matches on registry key or manifest name."""
+        ``requires_plugins``, #64165). Matches on registry key or manifest name.
+
+        Iterates a snapshot: ``register()`` bodies run on worker threads
+        (``run_with_load_deadline``) that insert into ``_plugins`` concurrently,
+        and a bare ``.items()`` walk raises ``RuntimeError: dictionary changed
+        size during iteration`` under that contention."""
         return any(
             loaded.enabled and (key == plugin_id or loaded.manifest.name == plugin_id)
-            for key, loaded in self._manager._plugins.items()
+            for key, loaded in list(self._manager._plugins.items())
         )
 
     def _segments(self, key: str) -> tuple[str, ...]:
@@ -115,10 +123,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return ValueError(f"Plugin '{self.manifest.name}' tried to register {what}.")
 
     def _track(
-        self, kind: str, key: str, release: Callable[[], None], *, persistent: bool = False,
+        self, kind: str, key: str, release: Callable[[], None | bool], *, persistent: bool = False,
     ) -> PluginRegistration:
         """Record host-owned cleanup for a registration (``persistent``: see ``_track_registration``)."""
-        return self._manager._track_registration(self.manifest, kind, key, release, persistent=persistent)
+        def dispose() -> None:
+            release()
+        return self._manager._track_registration(self.manifest, kind, key, dispose, persistent=persistent)
 
     def _track_replacement(
         self, kind: str, key: str, *, slot: tuple, current: Any, previous: Any,
@@ -182,6 +192,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.info("Plugin '%s' registered %s: %s", self.manifest.name, label, registry_name)
         return handle
 
+    @cached_property
+    def media(self) -> PluginMedia:
+        """Profile-scoped speech, wake settings, generated media and inline vision."""
+        from hermes_cli.plugin_media import PluginMedia
+        return PluginMedia(self._manager.home_path)
+
     @property
     def llm(self) -> Any:
         """Host-owned :class:`agent.plugin_llm.PluginLlm` facade: completions on the user's active
@@ -217,10 +233,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         except Exception:
             return "default"
 
-    def current_cron_execution(self) -> Any:
+    def inventory(self) -> PluginInventory:
+        """List registered tools and discovered plugins for this context's profile."""
+        from hermes_cli.plugin_events import _inventory
+        return _inventory(self._manager)
+
+    def register_subagent_observer(self, callback: Callable[[SubagentEvent], None]) -> None:
+        """Observe child lifecycle metadata until plugin unload."""
+        from hermes_cli.plugin_events import _Observer
+        _Observer(callback).attach(self.register_hook)
+
+    def current_cron_execution(self) -> CronExecution | None:
         """The cron run executing now (``cron.execution_identity.CronExecution``), else ``None``."""
         from cron.execution_identity import current_cron_execution
-        return current_cron_execution()
+        from hermes_constants import hermes_home_key
+        return current_cron_execution() if self._manager.scope_key == hermes_home_key() else None
 
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
         """The platforms cron delivers a job's output to, lower-cased, in order
@@ -231,6 +258,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         calling hook's context."""
         from cron.plugin_api import delivery_platforms
         return delivery_platforms(job_id)
+
+    def cron_agent_scheduling_allowed(self) -> bool:
+        """Whether this plugin's profile lets cron runs schedule jobs (``cron.allow_agent_scheduling``,
+        ``cron.plugin_api.agent_scheduling_allowed``); ``False`` when unset or unreadable. It reads the
+        profile that owns this plugin's manager, never the calling thread's ambient home, so a named
+        profile's plugin answers from its own config in both isolation modes (under
+        ``plugins.isolation: host`` this runs in the gateway). ``False`` when that profile's home can no
+        longer be found."""
+        from cron.plugin_api import agent_scheduling_allowed
+        from hermes_cli.plugins_loader import PluginHomeMoved
+        try:
+            home = getattr(self._manager, "owner_home", None)
+        except PluginHomeMoved:  # no profile name leads to this manager's home any more
+            return False
+        return agent_scheduling_allowed(home=home)
 
     def on_unload(self, callback: Callable[[], None]) -> PluginRegistration:
         """Register a cleanup callback for unload: runs in reverse acquisition order interleaved
@@ -441,11 +483,24 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugin_session import turn_origin
         return turn_origin()
 
+    def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
+        """The targets the running webhook turn delivers to, ``()`` for a log-only route, ``None``
+        for any other turn (``plugin_session.webhook_delivery_platforms``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import webhook_delivery_platforms
+        return webhook_delivery_platforms()
+
     def session_viewers(self) -> list[dict]:
         """The clients attached to the calling session (``plugin_session.session_viewers``).
         Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
         from hermes_cli.plugin_session import session_viewers
         return session_viewers()
+
+    def active_clients(self) -> list[dict]:
+        """Every live client connection on this gateway process (``plugin_session.active_clients``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import active_clients
+        return active_clients()
 
     def session_source(self) -> str:
         """The label the calling local session was created with, or ``""`` (``plugin_session.session_source``).
@@ -538,7 +593,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return self._register_entry("command", clean, self._manager._plugin_commands, entry,
                                     "Plugin %s registered command: /%s", clean)
 
-    def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> str:
+    def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> Any:
         """Dispatch a tool call through the registry with the parent agent (when available)
         resolved automatically; returns the handler's JSON string. ``kwargs`` forward to dispatch."""
         from tools.registry import registry
@@ -600,8 +655,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     @_serialized_replacement
     def register_dashboard_auth_provider(self, provider) -> Optional[PluginRegistration]:
         """Register a :class:`hermes_cli.dashboard_auth.DashboardAuthProvider` for the dashboard
-        auth gate (non-loopback bind without ``--insecure``). Wrong type / duplicate name warn and
-        are ignored, never raised."""
+        auth gate (non-loopback bind without ``--insecure``). A same-name registration replaces the
+        current one (forced re-discovery rotates a provider in place). A wrong type or a name that is
+        not a non-empty string warns and is ignored, never raised."""
         from hermes_cli.dashboard_auth import DashboardAuthProvider
         from hermes_cli.dashboard_auth.registry import register_global_provider, unregister_global_provider
         if self._wrong_type(provider, DashboardAuthProvider, "dashboard-auth provider"):
@@ -609,29 +665,27 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         launch_scope = _facade().hermes_home_key(_facade().get_process_hermes_home())
         if self._manager.scope_key != launch_scope:
             _facade().logger.warning(
-                "Plugin '%s' tried to register dashboard-auth provider %r "
+                "Plugin '%s' tried to register dashboard-auth provider %s "
                 "from profile scope %s; ignoring it because dashboard auth "
                 "is owned by launch scope %s.",
                 self.manifest.name,
-                provider.name,
+                type(provider).__name__,
                 self._manager.scope_key,
                 launch_scope,
             )
             return
-        registry_name = provider.name
-        # The auth registry is process-global (lifetime = web server). Disposing it on a routine
-        # per-home manager teardown emptied it for the WHOLE process and disabled sign-in until
-        # restart — so upsert and keep it out of reverse-order teardown (``persistent=True``).
+        # The auth registry is process-global (lifetime = web server). A per-home manager is torn down
+        # routinely (profile-scoped dashboard activity, force re-discovery), and disposing this
+        # registration on that teardown emptied the auth registry for the WHOLE process, permanently
+        # disabling sign-in until restart (#91701). So upsert and keep it out of reverse-order teardown
+        # (``persistent=True``); the handle still disposes explicitly (identity-conditional).
+        # The registry reads ``provider.name`` once and returns that key: the handle and the log use it,
+        # never a second read.
         try:
-            # A per-home manager is torn down routinely (profile-scoped dashboard activity, force
-            # re-discovery), and disposing this registration on that teardown emptied the auth registry for
-            # the WHOLE process, permanently disabling sign-in until restart (#91701). The handle still
-            # disposes explicitly (identity- conditional), and a forced re-discovery rotates the provider in
-            # place via the upsert.
-            register_global_provider(provider)
+            registry_name = register_global_provider(provider)
         except (TypeError, ValueError) as e:
-            _facade().logger.warning("Plugin '%s' failed to register dashboard-auth provider %r: %s",
-                                     self.manifest.name, getattr(provider, "name", "?"), e)
+            _facade().logger.warning("Plugin '%s' failed to register dashboard-auth provider %s: %s",
+                                     self.manifest.name, type(provider).__name__, e)
             return
         handle = self._track("dashboard_auth_provider", registry_name,
                              lambda: unregister_global_provider(registry_name, provider), persistent=True)
@@ -892,7 +946,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s subscribed to event: %s", self.manifest.name, event)
 
     from hermes_cli.plugins_content import register_automation_blueprint, register_skill
-    from hermes_cli.plugin_rpc import emit_to_session, register_rpc
+    from hermes_cli.plugin_rpc import emit_to_session, register_rpc, request_client
 
     # -- scoped provider registrars ----------------------------------------------------------------
     # One method per row of plugins_registrars.py's table, which also holds each method's docstring.

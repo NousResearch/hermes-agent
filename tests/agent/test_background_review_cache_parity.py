@@ -91,6 +91,7 @@ def _make_recorder_class(captured=None, record_on_run=()):
             if captured is not None:
                 captured["init_kwargs"] = dict(kwargs)
             self._cached_system_prompt = None
+            self._cached_system_prompt_static = None
             self._memory_write_origin = None
             self._memory_write_context = None
             self._memory_store = None
@@ -167,6 +168,110 @@ def test_review_fork_inherits_parent_cached_system_prompt():
         f"Got {captured['written_prompt']!r}, expected {parent_prompt!r}. "
         "This breaks Anthropic/OpenRouter prefix-cache parity (#25322)."
     )
+
+
+def test_same_model_review_fork_preserves_static_cache_breakpoint():
+    """Regression for #166111: rebuilding the static tier can shift the breakpoint."""
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+    from agent.conversation_loop import _redecorate_prompt_cache_for_provider
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    agent.provider = "anthropic"
+    rebuilt_prefix = "Stable instructions.\n"
+    parent_prefix = rebuilt_prefix + "More stable instructions.\n"
+    suffix = "Session context."
+    agent._cached_system_prompt = parent_prefix + suffix
+
+    with patch.object(run_agent, "AIAgent", _make_recorder_class()):
+        assert not hasattr(agent, "_cached_system_prompt_static")
+        fork, _rt, routed = build_cache_parity_fork(agent, {}, max_iterations=5)
+        assert not routed
+        assert fork._cached_system_prompt_static is None
+
+        agent._cached_system_prompt_static = parent_prefix
+        fork, _rt, routed = build_cache_parity_fork(agent, {}, max_iterations=5)
+
+    assert not routed
+    inherited_prefix = fork._cached_system_prompt_static
+    fork.provider = agent.provider
+    fork.model = agent.model
+    fork._use_prompt_caching = True
+    fork._use_native_cache_layout = True
+    fork._cache_ttl = "5m"
+    messages = [
+        {"role": "system", "content": fork._cached_system_prompt},
+        {"role": "user", "content": "Review this conversation."},
+    ]
+    with patch("agent.system_prompt.build_system_prompt_parts",
+               return_value={"stable": rebuilt_prefix}):
+        decorated, _, _ = _redecorate_prompt_cache_for_provider(fork, messages)
+
+    static, volatile = decorated[0]["content"]
+    assert static == {
+        "type": "text",
+        "text": parent_prefix,
+        "cache_control": {"type": "ephemeral"},
+    }
+    assert volatile["text"] == suffix
+    assert inherited_prefix == parent_prefix
+
+
+def test_same_model_review_fork_keeps_parent_unsplit_system_prompt():
+    """A parent whose static rebuild failed sends its system prompt unsplit; the fork must too.
+
+    ``reconstruct_static_prefix`` memoizes a failed rebuild per stored prompt and the
+    parent then sends the stored bytes with no static/volatile split. A fork that drops
+    the memo rebuilds the tier itself and can place a breakpoint the parent never sent.
+    """
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+    from agent.conversation_loop import _redecorate_prompt_cache_for_provider
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    agent.provider = "anthropic"
+    rebuilt_prefix = "Stable instructions.\n"
+    agent._cached_system_prompt = rebuilt_prefix + "Session context."
+    agent._cached_system_prompt_static = None
+    agent._static_rebuild_failed_for = agent._cached_system_prompt
+
+    with patch.object(run_agent, "AIAgent", _make_recorder_class()):
+        fork, _rt, routed = build_cache_parity_fork(agent, {}, max_iterations=5)
+    assert not routed
+
+    fork.provider = agent.provider
+    fork.model = agent.model
+    fork._use_prompt_caching = True
+    fork._use_native_cache_layout = True
+    fork._cache_ttl = "5m"
+    messages = [
+        {"role": "system", "content": fork._cached_system_prompt},
+        {"role": "user", "content": "Review this conversation."},
+    ]
+    with patch("agent.system_prompt.build_system_prompt_parts",
+               return_value={"stable": rebuilt_prefix}) as build:
+        decorated, _, _ = _redecorate_prompt_cache_for_provider(fork, messages)
+
+    blocks = decorated[0]["content"]
+    assert [block["text"] for block in blocks] == [agent._cached_system_prompt]
+    assert fork._cached_system_prompt_static is None
+    build.assert_not_called()
+
+
+def test_routed_review_fork_does_not_inherit_static_system_prompt():
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    agent._cached_system_prompt_static = "PARENT-SYSTEM-PROMPT-BYTES"
+
+    with patch.object(run_agent, "AIAgent", _make_recorder_class()), \
+         patch("agent.background_review._resolve_review_runtime",
+               return_value={"routed": True, "model": "other-model"}):
+        fork, _rt, routed = build_cache_parity_fork(agent, max_iterations=5)
+
+    assert routed
+    assert fork._cached_system_prompt_static is None
 
 
 def test_review_fork_inherits_parent_ephemeral_system_prompt():

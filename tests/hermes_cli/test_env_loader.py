@@ -4,6 +4,7 @@ import os
 import pytest
 
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli.profile_env import load_env_file
 
 
 def test_recovered_update_retry_skips_external_secret_sources(tmp_path, monkeypatch):
@@ -63,7 +64,6 @@ def test_bom_first_key_is_seen_by_installer_and_scrub_alike(tmp_path, monkeypatc
     profile scope). A BOM'd first line, ``export``, quotes and inline comments must not split them —
     a key one side sees and the other doesn't is a scrub miss."""
     from hermes_cli.env_loader import _env_keys_defined_in_dotenv
-    from agent.secret_scope import load_env_file
 
     home = tmp_path / "hermes"
     home.mkdir()
@@ -856,7 +856,7 @@ def test_a_name_kept_live_takes_the_live_expansion_and_later_lines_see_it(tmp_pa
     (managed / ".env").write_text("PIN_G3=${PIN_G2}/g3\nPIN_MREF=${PIN_G3}|${PIN_BASE}\n", encoding="utf-8")
     monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: managed)
 
-    live = env_loader.resolve_home_dotenv(home)
+    live = env_loader.resolve_home_dotenv(home, process_home=True)
     frozen = {"PIN_BASE": "/frozen", "PIN_GENV": "/frozen-genv", "PIN_GONE": "/frozen-gone"}
     kept = env_loader.resolve_home_dotenv(home, lookup_env=frozen, live_names=lambda name: name.startswith("PIN_G"))
 

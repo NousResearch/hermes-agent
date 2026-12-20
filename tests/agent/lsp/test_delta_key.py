@@ -2,15 +2,15 @@
 
 The delta-filter contract spans three pieces:
 
-  1. ``agent.lsp.manager._diag_key`` — strict equality key including
+  1. ``agent.lsp.client._diagnostic_key`` — strict equality key including
      the diagnostic's position range.  Two diagnostics with the same
      content but different lines are NOT equal under this key (they
      are genuinely different diagnostics).
   2. ``agent.lsp.range_shift.build_line_shift`` — derives a function
      mapping pre-edit line numbers to post-edit line numbers from a
      pre/post text pair.
-  3. ``agent.lsp.manager.LSPService.get_diagnostics_sync(line_shift=…)``
-     — applies the shift to baseline diagnostics before computing the
+  3. ``agent.lsp.edit_check._check`` — applies the shift to the
+     pre-edit verdict's diagnostics before computing the
      set-difference, so pre-existing errors at shifted lines hash
      equal to their post-edit counterparts and get filtered out.
 
@@ -20,7 +20,6 @@ These tests exercise the contract at the unit level; the E2E case
 from __future__ import annotations
 
 from agent.lsp.client import _diagnostic_key
-from agent.lsp.manager import _diag_key
 from agent.lsp.range_shift import (
     build_line_shift,
     shift_baseline,
@@ -46,14 +45,14 @@ def _diag(*, line: int, message: str = "Undefined variable",
 
 
 # ----------------------------------------------------------------------
-# _diag_key: strict equality (with range)
+# _diagnostic_key: strict equality (with range)
 # ----------------------------------------------------------------------
 
 
 
-def test_diag_key_matches_client_key_for_shifted_baseline():
+def test_diagnostic_key_matches_client_key_for_shifted_baseline():
     """When a baseline diagnostic is remapped through a shift, its
-    _diag_key must match the corresponding post-edit diagnostic's key
+    _diagnostic_key must match the corresponding post-edit diagnostic's key
     at the same coordinates.  This is the contract the delta filter
     relies on."""
     pre = _diag(line=200)
@@ -63,21 +62,13 @@ def test_diag_key_matches_client_key_for_shifted_baseline():
     shifted = shift_diagnostic_range(pre, shift)
     assert shifted is not None
     post = _diag(line=186)
-    assert _diag_key(shifted) == _diag_key(post)
+    assert _diagnostic_key(shifted) == _diagnostic_key(post)
 
 
 
 
 
 
-
-
-def test_diag_key_matches_client_key_byte_for_byte():
-    """The manager-side and client-side keys must agree on diagnostic
-    identity — they're used by two layers that need to round-trip the
-    same diagnostics through dedup and delta filtering."""
-    d = _diag(line=42)
-    assert _diag_key(d) == _diagnostic_key(d)
 
 
 # ----------------------------------------------------------------------
@@ -164,8 +155,8 @@ def test_pipeline_preserves_new_instance_at_different_line():
     ]
 
     shifted_baseline = shift_baseline(baseline, shift)
-    seen = {_diag_key(d) for d in shifted_baseline}
-    new_diags = [d for d in post_diags if _diag_key(d) not in seen]
+    seen = {_diagnostic_key(d) for d in shifted_baseline}
+    new_diags = [d for d in post_diags if _diagnostic_key(d) not in seen]
 
     # Two genuinely new instances must be surfaced.
     assert len(new_diags) == 2

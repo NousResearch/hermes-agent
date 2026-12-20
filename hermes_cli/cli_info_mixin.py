@@ -20,6 +20,7 @@ from hermes_constants import is_termux as _is_termux_environment
 from rich.markup import escape as _escape
 from utils import base_url_hostname
 
+from approval.slash_confirm import MCP_RELOAD_GATE, mcp_reload_choice, mcp_reload_opt_out
 from hermes_cli.cli_modal_mixin import _gated_confirm
 from hermes_cli.colors import Colors as _Colors
 
@@ -102,6 +103,19 @@ class BannerPlan(NamedTuple):
     banner_kw: dict | None  # build_welcome_banner's common kwargs; None → the compact banner
 
 
+def startup_info(cli) -> dict:
+    """Before the first agent exists, show the opened session's model without changing launch flags."""
+    from hermes_cli.gateway_tools_notify import gateway_store
+    store = gateway_store(cli)
+    snapshot = (store.current or {}) if store is not None else {}
+    if snapshot and snapshot.get("stored_session_id") == cli.session_id and getattr(cli, "agent", None) is None:
+        info = snapshot.get("info") or {}
+        if info.get("provider") == "auto":  # a routing policy, not a provider name
+            return {**info, "provider": None}
+        return info
+    return {}
+
+
 def banner_plan(cli, console) -> BannerPlan:
     """The welcome banner's plan. The compact banner (``banner_kw`` None) is for a narrow terminal,
     ``display.compact``, or a gateway session with no snapshot yet."""
@@ -114,10 +128,11 @@ def banner_plan(cli, console) -> BannerPlan:
     ctx_len = compressor.context_length if compressor is not None else None
     if cli.compact or shutil.get_terminal_size().columns < 80 or (store is not None and inventory is None):
         return BannerPlan(store, inventory, ctx_len, None)
+    info = startup_info(cli)
     return BannerPlan(store, inventory, ctx_len, dict(
-        console=console, model=cli.model, cwd=os.getenv("TERMINAL_CWD", os.getcwd()),
+        console=console, model=info.get("model") or cli.model, cwd=os.getenv("TERMINAL_CWD", os.getcwd()),
         enabled_toolsets=cli.enabled_toolsets, session_id=cli.session_id, context_length=ctx_len,
-        provider=cli.provider, context_marker=agent_context_marker(agent) if agent is not None else ""))
+        provider=info.get("provider") or cli.provider, context_marker=agent_context_marker(agent) if agent is not None else ""))
 
 
 class CLIInfoMixin:
@@ -210,8 +225,9 @@ class CLIInfoMixin:
         # Tool discovery is deferred on the Termux bare prompt path (warnings show once tools
         # init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
         # the background and let its output land above the prompt (patch_stdout-safe).
-        if isinstance((gateway_inventory or {}).get("tool_availability_warnings"), list):
-            self._print_gateway_tool_warnings(gateway_inventory["tool_availability_warnings"])
+        tool_warnings = (gateway_inventory or {}).get("tool_availability_warnings")
+        if isinstance(tool_warnings, list):
+            self._print_gateway_tool_warnings(tool_warnings)
         elif not on_gateway and os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             if getattr(self, "_defer_tool_warnings", False):
                 threading.Thread(
@@ -220,6 +236,9 @@ class CLIInfoMixin:
                     daemon=True).start()
             else:
                 self._show_tool_availability_warnings()
+
+        if warning := startup_info(self).get("config_warning"):
+            self._console_print(_escape(warning))  # ty: ignore[missing-attribute]  # HermesCLI supplies the printer
 
         # Low context warning — tied to the runtime guard so guidance cannot drift.
         from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
@@ -1016,19 +1035,28 @@ class CLIInfoMixin:
         """Interactive /reload mcp — confirm (Approve Once / Always Approve / Cancel, gated by
         ``approvals.mcp_reload_confirm``, default on), then reload. The config watcher's
         auto-reload calls ``_reload_mcp`` directly. Reloading invalidates the provider prompt cache
-        (tool schemas are baked into the system prompt), hence the warning."""
-        choice = _gated_confirm(
-            self, "reload mcp", "mcp_reload_confirm",
-            title=t("cli.reload_mcp.title"),
-            detail=t("cli.reload_mcp.detail"),
-            choices=_reload_mcp_choices(),
-            unchanged=t("cli.reload_mcp.unchanged"),
-            always_msg=t("cli.reload_mcp.always_msg"),
-            once_verb=t("cli.reload_mcp.once_verb"))
+        (tool schemas are baked into the system prompt), hence the warning. A word typed after it
+        (``/reload mcp now|always|cancel``) is that answer, as on the gateway; "always" is saved once the
+        reload has run."""
+        typed = (cmd_original.split(maxsplit=2) + ["", ""])[2]
+        choice = mcp_reload_choice({"answer": typed})
+        if choice == "cancel":
+            print(t("cli.modal.cancelled", command="reload mcp", unchanged=t("cli.reload_mcp.unchanged")))
+            return
+        if choice is None:
+            choice = _gated_confirm(
+                self, "reload mcp", MCP_RELOAD_GATE,
+                title=t("cli.reload_mcp.title"),
+                detail=t("cli.reload_mcp.detail"),
+                choices=_reload_mcp_choices(),
+                unchanged=t("cli.reload_mcp.unchanged"))
         if choice is None:
             return
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._reload_mcp()
+        # The gateway's own rule and words: saved, the prompt is now off; not saved, it stays on.
+        if line := mcp_reload_opt_out(choice)[1]:
+            print(f"  {line}")
 
     def _reload_gateway_mcp(self, connection):
         """``/reload mcp`` on the shared gateway: the gateway owns the MCP servers and the session's
@@ -1058,27 +1086,36 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp.lifecycle import shutdown_mcp_servers
-            from tools.mcp.discovery import discover_mcp_tools
+            from tools.mcp.manager import get_mcp_manager
+            from tools.mcp.runtime import connected_mcp_server_names
             from agent.tool_snapshot import reprobe_tool_availability
-            from tools.mcp.client import _servers, _lock
-            with _lock:
-                old_servers = set(_servers.keys())
+            from tools.registry import registry
+            mgr = get_mcp_manager()
+            old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
-            shutdown_mcp_servers()
-            reprobe_tool_availability()  # explicit reload also re-probes check_fn availability
-            new_tools = discover_mcp_tools()  # reads config.yaml fresh
-
-            with _lock:
-                connected_servers = set(_servers.keys())
+            mgr.retry_connections_now()
+            reconciled = mgr.reconcile() or {}
+            woken = mgr.wake_disconnected()
+            mgr.refresh_tools()
+            reprobe_tool_availability()
+            connected_servers = connected_mcp_server_names()
+            new_tools = [
+                tool_name
+                for name in sorted(connected_servers)
+                for tool_name in registry.get_tool_names_for_toolset(f"mcp-{name}")
+            ]
+            restarted_names = (
+                (set(reconciled.get("added") or ()) & old_servers)
+                | (set(woken) & connected_servers)
+            )
             # English labels are model-facing (the [IMPORTANT: …] note below); the printed lines
             # resolve their own localized key per bucket.
             diff = {
-                "Added": connected_servers - old_servers,
+                "Added": connected_servers - old_servers - restarted_names,
                 "Removed": old_servers - connected_servers,
-                "Reconnected": connected_servers & old_servers}
+                "Reconnected": restarted_names}
             for label, key in (("Reconnected", "cli.reload_mcp.reconnected"), ("Added", "cli.reload_mcp.added"),
                                ("Removed", "cli.reload_mcp.removed")):
                 if diff[label]:
@@ -1108,23 +1145,16 @@ class CLIInfoMixin:
                 if enabled_override is not None:
                     self.enabled_toolsets = enabled_override
 
-            # Tell the model tools changed — appended at the END so the prefix cache survives.
-            change_parts = [
-                f"{label} servers: {', '.join(sorted(names))}" for label, names in diff.items() if names
-            ]
-            tool_summary = f"{len(new_tools)} MCP tool(s) now available" if new_tools else "No MCP tools available"
-            change_detail = ". ".join(change_parts) + ". " if change_parts else ""
-            self.conversation_history.append({
-                "role": "user",
-                "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
-            })
-
-            # Persist now so the session log reflects the refreshed tools list (best-effort).
+            from agent.plugin_live_notes import queue_plugin_notice
+            from tools.mcp.schema import format_mcp_reconcile_notice
+            notice = format_mcp_reconcile_notice(
+                added=list(diff.get("Added") or ()),
+                removed=list(diff.get("Removed") or ()),
+                restarted=list(diff.get("Reconnected") or ()),
+                tool_count=len(new_tools),
+            )
             if self.agent is not None:
-                try:
-                    self.agent._persist_session(self.conversation_history, self.conversation_history)
-                except Exception:
-                    pass
+                queue_plugin_notice(self.agent, "mcp:reconcile", notice)
 
             print(f"  {t('cli.reload_mcp.agent_updated', count=str(len(self.agent.tools if self.agent else [])))}")
         except Exception as e:

@@ -2911,8 +2911,8 @@ class ContextCompressor(
         return min(boundary, len(result) - min_protect)
 
     @staticmethod
-    def _dedupe_tool_results(result: list[dict[str, Any]]) -> int:
-        """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
+    def _dedupe_tool_results(result: list[dict[str, Any]], spared: range = range(0)) -> int:
+        """Pass 1: keep the newest copy of identical tool results, back-reference older ones (unread *spared* rows kept)."""
         pruned = 0
         content_hashes: set = set()
         for i in range(len(result) - 1, -1, -1):
@@ -2922,7 +2922,7 @@ class ContextCompressor(
             if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
                 continue
             h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
-            if h in content_hashes:
+            if h in content_hashes and i not in spared:
                 result[i] = {**msg, "content": "[Duplicate tool output — same content as a more recent call]"}
                 pruned += 1
             content_hashes.add(h)
@@ -2976,12 +2976,12 @@ class ContextCompressor(
         call_id_to_tool = _tool_calls_by_id(result)
         prune_boundary = self._prune_boundary(result, protect_tail_count, protect_tail_tokens)
         # The pending tool round is output the model asked for and has not read yet: a stub makes it re-run the
-        # call (side effects included) or answer blind. Passes 2-4 spare it, call args included, unless it alone
+        # call (side effects included) or answer blind. All passes spare it, call args included, unless it alone
         # exceeds the tail's hard share of the input budget the threshold is computed from (the output reservation
         # is not room the round can keep) — the #61932 single-200KB-read case, which must still give way.
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
-        pruned = self._dedupe_tool_results(result)
+        pruned = self._dedupe_tool_results(result, spared)
         # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes.
         # Without this, a skill loaded moments before a compaction can be demoted to metadata while the
         # model still believes its instructions are in context. See #32106.

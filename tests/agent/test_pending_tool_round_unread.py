@@ -198,3 +198,24 @@ def test_execute_code_stub_counts_lines_in_the_output():
 def test_output_text_falls_back_when_the_envelope_is_malformed():
     broken = '{"output": "unterminated'
     assert tool_output_text("terminal", broken) == broken
+
+
+def test_identical_results_in_one_unread_round_each_keep_their_body():
+    """Dedupe replaced the first of two identical unread results with a notice that names no call,
+    so the model could not tell which call produced the surviving copy."""
+    comp = _compressor()
+    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"}]
+    for i in range(3):
+        msgs += [_call(i, command=f"cat old{i}.json"), _result(i, 2_000, body="same\n" * 400)]
+    calls = [{"id": f"c{i}", "type": "function",
+              "function": {"name": "terminal", "arguments": json.dumps({"command": f"cat new{i}.json"})}}
+             for i in (7, 8, 9)]
+    msgs.append({"role": "assistant", "content": "", "tool_calls": calls})
+    msgs += [_result(7, body="same\n" * 400), _result(8, body="other\n" * 400), _result(9, body="same\n" * 400)]
+    unread = {m["tool_call_id"]: m["content"] for m in msgs[-3:]}
+
+    pruned, _ = comp._prune_old_tool_results(msgs, protect_tail_count=2, protect_tail_tokens=200)
+    kept = {m["tool_call_id"]: m["content"] for m in pruned if m.get("tool_call_id") in unread}
+    assert kept == unread
+    # Older already-read copies still collapse.
+    assert any("Duplicate tool output" in (m.get("content") or "") for m in pruned[:8])

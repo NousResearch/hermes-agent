@@ -125,6 +125,29 @@ def _matched_entries(payload) -> list[str]:
             for op in destructive_ops(payload)]
 
 
+def _pending_destination_write(destination: str, current_id: str) -> Optional[str]:
+    """Check the live queue: earlier approvals may have succeeded or rolled back."""
+    from tools.skill_manager_tool import _find_skill
+
+    target = _find_skill(destination)
+    for record in wa.list_pending(wa.SKILLS):
+        if record["id"] == current_id:
+            continue
+        payload = record["payload"]
+        for op in payload.get("operations") or [payload]:
+            name = op.get("name") or payload.get("name")
+            if not name:
+                continue
+            # Resolve display-name aliases and distinguish same-named skills
+            # in different categories. A pending create may not resolve yet.
+            found = _find_skill(name)
+            if name == destination or (target and found and target["path"].resolve() == found["path"].resolve()):
+                return record["id"]
+            if not (target and found) and name.rsplit("/", 1)[-1] == destination.rsplit("/", 1)[-1]:
+                return record["id"]
+    return None
+
+
 def _apply_one(subsystem: str, rec, memory_store):
     """``(ok, error, result)`` — *result* is the applier's full payload (empty on exceptions)."""
     payload = rec.get("payload", {})
@@ -136,6 +159,10 @@ def _apply_one(subsystem: str, rec, memory_store):
             result = apply_memory_pending(payload, memory_store)
         else:
             from tools.skill_manager_tool import apply_skill_pending
+            if payload.get("action") == "delete" and (dest := (payload.get("absorbed_into") or "").strip()):
+                if pending := _pending_destination_write(dest, rec["id"]):
+                    return False, (f"Kept the source skill. Review pending write {pending} to '{dest}', "
+                                   "then verify it covers the source before approving deletion."), {}
             result = json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground")))
         return bool(result.get("success")), result.get("error", ""), result
     except Exception as e:

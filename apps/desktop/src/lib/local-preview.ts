@@ -11,9 +11,10 @@ import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { classifyLocalPreviewFile, fileBasename } from '@/lib/preview-file-target'
 import type { PreviewTarget } from '@/store/preview'
 
-// Mirrors `_FS_DATA_URL_MAX_BYTES` in the backend filesystem endpoint.
-const REMOTE_HTML_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
+// Mirrors `_FS_HTML_DATA_URL_MAX_BYTES` in the backend filesystem endpoint (supports large HTML artifacts with embedded images).
+const REMOTE_HTML_PREVIEW_MAX_BYTES = 64 * 1024 * 1024
 const REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES = Math.ceil(REMOTE_HTML_PREVIEW_MAX_BYTES / 3) * 4
+const TEXT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
 const STYLE_MARKUP_PROBE = /<[/\w!]/
@@ -668,6 +669,62 @@ export function isLoopbackPreviewUrl(value: string): boolean {
   }
 }
 
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function isBase64DataCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 43 || // +
+    code === 47 // /
+  )
+}
+
+/** Constant-space canonical RFC 4648 base64 check (avoids V8 regex stack overflow and `atob`/`btoa` copies up to 64 MiB). */
+function isCanonicalRemoteHtmlBase64(payload: string): boolean {
+  const len = payload.length
+
+  if (len > REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES || len % 4 !== 0) {
+    return false
+  }
+
+  if (len === 0) {
+    return true
+  }
+
+  const pad = payload.charCodeAt(len - 1) === 61 ? (payload.charCodeAt(len - 2) === 61 ? 2 : 1) : 0
+  const dataEnd = len - pad
+
+  for (let i = 0; i < dataEnd; i += 1) {
+    if (!isBase64DataCode(payload.charCodeAt(i))) {
+      return false
+    }
+  }
+
+  if (pad > 0) {
+    const sextet = BASE64_ALPHABET.indexOf(payload[dataEnd - 1])
+    const zeroMask = pad === 2 ? 0x0f : 0x03
+
+    if (sextet < 0 || (sextet & zeroMask) !== 0) {
+      return false
+    }
+  }
+
+  return (len / 4) * 3 - pad <= REMOTE_HTML_PREVIEW_MAX_BYTES
+}
+
+function decodeBase64Bytes(payload: string): Uint8Array {
+  const decoded = atob(payload)
+  const bytes = new Uint8Array(decoded.length)
+
+  for (let i = 0; i < decoded.length; i += 1) {
+    bytes[i] = decoded.charCodeAt(i)
+  }
+
+  return bytes
+}
+
 export function validatedRemoteHtmlDataUrl(value: string): string | null {
   const prefix = 'data:text/html;base64,'
 
@@ -675,61 +732,91 @@ export function validatedRemoteHtmlDataUrl(value: string): string | null {
     return null
   }
 
-  const payload = value.slice(prefix.length)
-
-  if (payload.length > REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES || payload.length % 4 !== 0) {
-    return null
-  }
-
-  try {
-    const decoded = atob(payload)
-
-    return decoded.length <= REMOTE_HTML_PREVIEW_MAX_BYTES && btoa(decoded) === payload ? value : null
-  } catch {
-    return null
-  }
+  return isCanonicalRemoteHtmlBase64(value.slice(prefix.length)) ? value : null
 }
 
-export function remoteHtmlPreviewDocument(dataUrl: string): string | null {
+export function decodeRemoteHtml(dataUrl: string): string | null {
   const validated = validatedRemoteHtmlDataUrl(dataUrl)
 
   if (!validated) {
     return null
   }
 
+  return new TextDecoder().decode(decodeBase64Bytes(validated.slice(validated.indexOf(',') + 1)))
+}
+
+/** Keep the existing static sanitizer for plain reports. This check is only a
+ * rendering hint: the isolation boundary must hold for any input. */
+export function composeRemotePreview(html: string | null) {
+  if (html === null) {
+    return null
+  }
+
+  if (!/<script[\s/>]|\son[a-z]+\s*=/i.test(html)) {
+    return { document: sanitizeRemoteHtml(html), scripts: false }
+  }
+
+  // Apply policy in a trusted, opaque shell. Its frame-src also constrains
+  // navigation of the child itself, which sandbox alone would not block.
+  // Setting srcdoc as a DOM attribute keeps every byte of untrusted markup
+  // out of the shell's parser, even for malformed documents and end tags.
+  const child = document.createElement('iframe')
+  child.setAttribute('sandbox', 'allow-scripts')
+  child.referrerPolicy = 'no-referrer'
+  child.title = 'HTML'
+  child.srcdoc = html
+  // An unqualified #fragment in srcdoc would otherwise resolve to the app URL.
+  const policy = [
+    "default-src 'none'; frame-src 'none'; base-uri about:; form-action 'none'",
+    "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:"
+  ].join('; ')
+  const shell = [
+    `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">`,
+    '<meta name="referrer" content="no-referrer"><base href="about:srcdoc">',
+    '<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>',
+    child.outerHTML
+  ].join('')
+
+  return { document: shell, scripts: true }
+}
+
+export function sanitizeRemoteHtml(html: string): string {
   const csp = `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; media-src data:; font-src data:; style-src 'unsafe-inline'`
 
-  const html = new TextDecoder().decode(
-    Uint8Array.from(atob(validated.slice(validated.indexOf(',') + 1)), char => char.charCodeAt(0))
-  )
+  // RETURN_DOM avoids serializing a 64 MB document string only to re-parse it via DOMParser.
+  const root = getRemoteHtmlPurifier().sanitize(html, {
+    WHOLE_DOCUMENT: true,
+    RETURN_DOM: true,
+    FORBID_TAGS: ['script', 'template', 'iframe', 'frame', 'object', 'embed'],
+    FORBID_ATTR: ['href', 'xlink:href', 'action', 'formaction', 'target']
+  }) as HTMLElement
 
-  const document = new DOMParser().parseFromString(
-    getRemoteHtmlPurifier().sanitize(html, {
-      WHOLE_DOCUMENT: true,
-      FORBID_TAGS: ['script', 'template', 'iframe', 'frame', 'object', 'embed'],
-      FORBID_ATTR: ['href', 'xlink:href', 'action', 'formaction', 'target']
-    }),
-    'text/html'
-  )
-
-  document.querySelectorAll('meta[http-equiv]').forEach(element => {
+  const owner = root.ownerDocument
+  root.querySelectorAll('meta[http-equiv]').forEach(element => {
     if (element.getAttribute('http-equiv')?.toLowerCase() === 'refresh') {
       element.remove()
     }
   })
-  document.querySelectorAll('*').forEach(element => {
+  root.querySelectorAll('*').forEach(element => {
     for (const attribute of Array.from(element.attributes)) {
       if (attribute.localName === 'href' || attribute.localName === 'ping') {
         element.removeAttributeNode(attribute)
       }
     }
   })
-  const policy = document.createElement('meta')
+  const policy = owner.createElement('meta')
   policy.httpEquiv = 'Content-Security-Policy'
   policy.content = csp
-  document.head.prepend(policy)
+  let head = root.querySelector('head')
 
-  return `<!doctype html>${document.documentElement.outerHTML}`
+  if (!head) {
+    head = owner.createElement('head')
+    root.prepend(head)
+  }
+
+  head.prepend(policy)
+
+  return `<!doctype html>${root.outerHTML}`
 }
 
 export async function openPreviewTargetInBrowser(target: PreviewTarget): Promise<void> {
@@ -756,10 +843,9 @@ export async function openPreviewTargetInBrowser(target: PreviewTarget): Promise
   }
 
   // saveImageBuffer refuses zero bytes, so an empty remote document is staged as a blank page.
-  const decoded = atob(dataUrl.slice(dataUrl.indexOf(',') + 1)) || '<!doctype html>'
-  const bytes = Uint8Array.from(decoded, char => char.charCodeAt(0))
+  const rawBytes = decodeBase64Bytes(dataUrl.slice(dataUrl.indexOf(',') + 1))
+  const bytes = rawBytes.length > 0 ? rawBytes : new TextEncoder().encode('<!doctype html>')
   const filePath = await bridge.saveImageBuffer(bytes, '.html')
-
   if (!filePath) {
     throw new Error('Could not stage remote HTML preview')
   }
@@ -841,7 +927,7 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
       binary: result.binary,
       byteSize: result.byteSize,
       language: result.language || target.language,
-      large: (result.byteSize ?? 0) > 512 * 1024,
+      large: (result.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES,
       mimeType: result.mimeType
     }
   } catch {

@@ -423,3 +423,37 @@ def test_tailwind_has_variants_are_flagged_outside_comments():
     tsx = "// group-has-[x]:hidden is banned\nconst c = 'flex group-has-[[data-open]]:hidden'\n"
     found = GUARD.tailwind_has_variant_findings("app/chat/x.tsx", tsx)
     assert [(f.line, f.kind) for f in found] == [(2, "editor-ancestor-has")]
+
+
+@pytest.mark.parametrize(
+    ("css", "flagged"),
+    [
+        # #168688: the reduced-motion blanket rule turned on `transition: all` for every element.
+        ("@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; } }", True),
+        (":root * { transition: 120ms ease; }", True),
+        ("* { transition: 120ms ease !important; }", True),
+        ("* { TRANSITION: 120MS !IMPORTANT; }", True),
+        ("* { transition: 120MS; }", True),
+        ("* { transition: 120ms cubic-bezier(.2, 0, .2, 1); }", True),
+        ("* { transition: 120ms cubic-bezier(var(--a), 0, .2, 1); }", True),
+        ("* { transition-property: all !important; transition-property: opacity; transition-duration: 120ms; }", True),
+        ("* { transition: opacity 1s; transition-property: all; }", True),
+        (":root * { transition-duration: var(--portal-motion-fast); }", True),
+        ("* { transition: all var(--portal-motion-fast); }", True),
+        ("@media (prefers-reduced-motion: reduce) { *, *::after { transition-duration: 0s !important; } "
+         "[class*='transition'] { transition-duration: 0.01ms !important; } }", False),
+        (".row * { transition-duration: 0ms; }", False),
+        (".row * { transition: none; }", False),
+        ("* { transition: opacity var(--fast, 120ms); }", False),
+        ("* { transition: all 0s, opacity 120ms; }", False),
+        ("* { transition-property: all, opacity; transition-duration: 0s, 120ms; }", False),
+        ("* { transition: 120ms; transition-property: opacity; }", False),
+        ("* { transition: opacity 0s; transition-duration: 120ms; }", False),
+        ("* { transition-property: opacity; transition-duration: var(--fast); }", False),
+        (".routines-runs-action > * { transition: opacity var(--portal-motion-fast) var(--portal-ease); }", False),
+        (".row *.x { transition: opacity 120ms; }", False),
+    ],
+)
+def test_a_nonzero_transition_on_every_element_is_flagged(css, flagged):
+    found = GUARD.universal_transition_findings("styles.css", css)
+    assert [f.kind for f in found] == (["universal-transition"] if flagged else [])

@@ -45,7 +45,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -53,6 +53,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
@@ -703,7 +704,9 @@ function StoredSessionRow({
   const title = branchParent
     ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
     : sessionTitle(row)
-  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
+  // Search and project rows may not be in the loaded slices that feed the global dots.
+  const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
+  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? (unread ? 'unread' : 'idle'))
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
   const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
@@ -754,13 +757,13 @@ function StoredSessionRow({
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),
     onPin: pin.menu,
-    onToggleUnread: () => props.onUpdate(row, 'unread', row.unread !== true),
+    onToggleUnread: () => props.onUpdate(row, 'unread', !unread),
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,
     profile: row.profile,
     sessionId: row.id,
     title,
-    unread: row.unread === true
+    unread
   }
 
   // The row is the click target for the classic sidebar shortcuts, its title the one
@@ -1104,7 +1107,8 @@ function useFocusedOwner(activeSessionId: string | null) {
   const [profile, connection, scopeConnection] = ownerKey.split('\u0000').map(decodeOwnerPart)
 
   return (row: SessionInfo) =>
-    row.id === activeSessionId &&
+    activeSessionId !== null &&
+    sessionMatchesStoredId(row, activeSessionId) &&
     (row.profile || 'default') === profile &&
     (row.connection_id || scopeConnection) === connection
 }

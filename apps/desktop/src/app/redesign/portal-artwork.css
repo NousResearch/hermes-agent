@@ -60,6 +60,29 @@
   }
 }
 
+/* Swap the cyanotype's hue, then soften the pigment without lifting the
+   shadows. Keep the original plates for default blue and the monochrome engravings. */
+:root.dark[data-shell='portal'][data-portal-accent]:not([data-custom-skin]) {
+  --artwork-ink: linear-gradient(color-mix(in srgb, var(--portal-raw-gray) 30%, transparent)),
+    linear-gradient(var(--portal-raw-accent));
+  --artwork-ink-blend: saturation, hue;
+
+  &:not([data-artwork-dark='none'], [data-artwork-dark='vanilla'], [data-artwork-dark='karborn']) {
+    --artwork-over: var(--artwork-ink);
+    --artwork-over-blend: var(--artwork-ink-blend);
+  }
+
+  &[data-artwork-dark='angel'] {
+    --artwork-over: var(--artwork-angel-veil), var(--artwork-ink);
+    --artwork-over-blend: normal, var(--artwork-ink-blend);
+  }
+
+  & .discovery-artwork:not([data-artwork='none'], [data-artwork='vanilla'], [data-artwork='karborn']) {
+    background-image: var(--artwork-ink), var(--discovery-artwork-image);
+    background-blend-mode: var(--artwork-ink-blend), normal;
+  }
+}
+
 /* ── The artworks ─────────────────────────────────────────────────────────────────────────── */
 
 /* Vanilla (16292:11290): the engraved wing's hatch in white at .10 × .98, a 1113.51px square at
@@ -116,7 +139,8 @@
 :root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='angel'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-angel.avif');
-  --artwork-over: linear-gradient(color-mix(in srgb, var(--portal-surface-canvas) 30%, transparent));
+  --artwork-angel-veil: linear-gradient(color-mix(in srgb, var(--portal-surface-canvas) 30%, transparent));
+  --artwork-over: var(--artwork-angel-veil);
   --artwork-x: -226.77;
   --artwork-y: -60.53;
   --artwork-w: 1557.1;
@@ -237,7 +261,7 @@
   --artwork-image: url('../../assets/artwork-ascend.avif');
   --artwork-image-blend: difference;
   --artwork-over:
-    linear-gradient(var(--portal-raw-blue)), linear-gradient(var(--portal-raw-gray)),
+    linear-gradient(var(--portal-raw-accent-ink-light)), linear-gradient(var(--portal-raw-gray)),
     linear-gradient(color-mix(in srgb, var(--portal-raw-gray) 8%, transparent));
   --artwork-over-blend: lighten, saturation, normal;
   /* Beside the chat sidebar Figma thickens the new chat's stage to white .90 (03 and 04,
@@ -308,7 +332,7 @@
 
 :root[data-shell='portal']:not(.dark) .discovery-artwork[data-artwork='ascend'] {
   background:
-    linear-gradient(var(--portal-raw-blue), var(--portal-raw-blue)),
+    linear-gradient(var(--portal-raw-accent-ink-light), var(--portal-raw-accent-ink-light)),
     linear-gradient(var(--portal-raw-gray), var(--portal-raw-gray)),
     var(--discovery-artwork-image) center / cover no-repeat;
   background-color: var(--portal-artwork-ground-light);

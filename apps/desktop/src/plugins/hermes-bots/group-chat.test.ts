@@ -1356,6 +1356,28 @@ describe('sync worker', () => {
     expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
   })
 
+  it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is served from', async () => {
+    const room = await loadRoom()
+    const gateways = scopedGateways()
+    const asked: string[] = []
+    const list = host.requestProfile as (...args: any[]) => Promise<any>
+    host.requestProfile = async (route: { connectionId: string }, ...rest: unknown[]) => (asked.push(route.connectionId), list(route, ...rest))
+    host.state = { ...host.state as object, connectionId: { get: () => 'team', listen: () => () => undefined } }
+    expect(Object.keys(gateways).sort()).toEqual(['mine', 'team'])
+    // The Webapp tab popped out onto saved gateway `team`, served from the hub (`mine`).
+    vi.stubGlobal('document', { documentElement: { dataset: { hermesDesktopHost: 'browser' } } })
+    vi.stubGlobal('window', { location: { search: '?win=secondary&connectionId=team&profile=default' } })
+
+    try {
+      // Every gateway's roster is the opener tab's to read: the pop-out holds only its own.
+      expect(await room.chat.dropForeignGroupChats()).toBe(false)
+      await room.chat.pullGroupChatServerState()
+      expect([...new Set(asked)]).toEqual(['team'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('a remembered disband re-tombstones a mirror that still projects the room (#105275)', async () => {
     const room = await loadRoom()
     room.chat.hydrateGroupChatTombstones({ 'id:room-1': 5 })

@@ -35,9 +35,9 @@ from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
 from agent.provider_error_resets import (
-    metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
+    body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
-from agent.retry_utils import reset_delay_from_message
+from agent.retry_utils import reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
@@ -529,7 +529,7 @@ def _recover_auth_failure(agent, pool, **kwargs):
     return recover_auth_failure(agent, pool, **kwargs)
 
 
-def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model):
+def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model, base_url):
     # Already-exhausted credential: rotate immediately. Avoids the "cancel-between-429s" trap where
     # the local has_retried_429 resets per prompt and retries forever.
     current_entry = None
@@ -548,7 +548,7 @@ def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, c
             current_last_status,
         )
         return (True, False) if rotate_and_swap(429, "rate limit, pre-exhausted") else (False, True)
-    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model):
+    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model, base_url):
         return False, True
     return (True, False) if rotate_and_swap(429, "rate limit") else (False, True)
 
@@ -663,7 +663,7 @@ def recover_with_credential_pool(
     if effective_reason == FailoverReason.rate_limit:
         return _recover_rate_limit(
             pool, has_retried_429=has_retried_429, error_context=error_context, model=getattr(agent, "model", None),
-            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap,
+            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap, base_url=getattr(agent, "base_url", None),
         )
     if effective_reason == FailoverReason.model_entitlement:
         # The pool benches (credential, model) only and hands back the next entry that is not
@@ -817,11 +817,11 @@ def drop_thinking_only_and_merge_users(
         if prev is not None and prev.get("role") == "user" and m.get("role") == "user":
             content = _merge_user_content(prev.get("content", ""), m.get("content", ""))
         if content is _UNMERGEABLE:
-            # Not a user pair, or an unknown content shape: append separately (the latter violates
-            # alternation, but is safer than raising in a hot path).
-            merged.append(m)
+            merged.append(m)  # Keep unknown shapes separate rather than failing the send.
         else:
             merged[-1] = {**prev, "content": content}  # copy so caller dicts are never mutated
+            if m.get("_delegated_brief"):  # prefill can end on a user row
+                merged[-1]["_delegated_brief"] = True
             merges += 1
     if dropped == 0 and merges == 0:
         return messages
@@ -2624,7 +2624,7 @@ def looks_like_codex_intermediate_ack(
     turn's own user row: ``messages`` is the whole session, #69778, and a nudge row starts no new turn).
     A response then needs a future ack + action marker, or a bounded pronounless clause + transition cue."""
     from agent.turn_context import reanchor_current_turn_user_idx as turn_user_idx
-    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message) + 1:]):
+    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message, getattr(agent, "_current_turn_message_uid", None)) + 1:]):
         return False
     assistant_text = agent._strip_think_blocks(assistant_content or "").strip().lower()
     if not assistant_text or len(assistant_text) > 1200:
@@ -3061,7 +3061,8 @@ def _iter_pool_sockets(client: Any):
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
     context: dict[str, Any] = {}
-    body = getattr(error, "body", None)
+    error = retry_error_source(error)
+    body = reset_envelope(error, getattr(error, "body", None))
     payload = (body.get("error") if isinstance(body.get("error"), dict) else body) if isinstance(body, dict) else None
     if isinstance(payload, dict):
         reason = payload.get("code") or payload.get("type") or payload.get("error")
@@ -3069,38 +3070,33 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
             context["reason"] = reason.strip()
         message = payload.get("message") or payload.get("error_description")
         if not message and isinstance(payload.get("error"), str):
-            # xAI uses a top-level string ``error`` beside a structured ``code``.
             message = payload.get("error")
         if isinstance(message, str) and message.strip():
             context["message"] = message.strip()
-        reset = next((payload.get(k) for k in ("resets_at", "reset_at") if payload.get(k) not in (None, "")), None)
-        if reset is not None:
-            context["reset_at"] = reset
-        elif isinstance(payload.get("resets_in_seconds"), (int, float)):
-            # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
-            context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
+        if (reset := body_reset(payload) or (body_reset(body) if body is not payload else None)) is not None:
+            context["reset_at"] = reset[0]
         elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
-            # OpenRouter echoes its limiter's headers inside the body (``metadata.headers``, epoch ms).
             context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
     for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
         set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
-        ratelimit_reset = headers.get("x-ratelimit-reset")
-        if ratelimit_reset and "reset_at" not in context:
+        if "reset_at" not in context and (ratelimit_reset := headers.get("x-ratelimit-reset")):
             context["reset_at"] = ratelimit_reset
         record_plan_window(context, headers)
         if "reset_at" not in context:
             set_reset_from_vendor_headers(context, headers)
-        # Unconditional: the unified status says whether the account windows are even
-        # blocking, which matters to the pool whatever window another header named.
+        # Always read unified account status, even if another header supplied the deadline.
         set_reset_from_unified_headers(context, headers)
     if "message" not in context and str(error).strip():
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):
-        delay = reset_delay_from_message(context.get("message") or "")
-        if delay is not None:
+        if (delay := reset_delay_from_message(context.get("message") or "")) is not None:
             context["reset_at"] = time.time() + delay
+    # Preserve the original timestamp for diagnostics only after all usable waits.
+    if "reset_at" not in context and isinstance(payload, dict) and ("reset_at" in payload or "resets_at" in payload):
+        if expired := body_reset(payload, keep_expired=True):
+            context["reset_at"] = expired[0]
     return context
 
 

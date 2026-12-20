@@ -50,10 +50,26 @@ async def subagent_control(connection, ref, params, *, steer):
     target = physical_target(connection.authority, ref)  # reads storage: before the event lock
     with live.event_stream.lock:
         _require_current_route(connection.authority, ref, target=target)
-        child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
+        parent, records = _owner_objects(connection.authority, ref)
+        child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
+    if not steer and child is None:  # not live yet: this session's own continue may hold it before its start
+        from agent.subagents.auto_resume import stop_unregistered_continue
+        recorded = await asyncio.to_thread(stop_unregistered_continue, parent, sub)
+        with live.event_stream.lock:  # it attached meanwhile: stop the running child itself
+            if connection.authority.sessions.get(ref.session_id) is not live:
+                raise AuthorityRefusal('stale_generation')
+            _require_current_route(connection.authority, ref, target=target)
+            owner, records = _owner_objects(connection.authority, ref)
+            if owner is not parent:
+                raise AuthorityRefusal('stale_generation')
+            if recorded:
+                return {'found': True, 'subagent_id': sub}
+            child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
+        if child is None and recorded is None:
+            raise AuthorityRefusal('storage_unavailable')
     if not steer:
-        from agent.interrupt_compat import request_hard_interrupt
-        return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),
+        from agent.subagents.registry import interrupt_child
+        return {'found': interrupt_child(child, sub, source='Desktop'),
                 'subagent_id': sub}
     from agent.subagents import registry
     with registry._active_subagents_lock:  # linearized with the child's final steer drain
@@ -415,12 +431,19 @@ async def reload_mcp(connection, ref, params):
     connect is named: a refusal when nothing took effect (no server registered or removed, no session
     generation), else ``unavailable`` beside the success. A call naming ``rev``, the revision the session
     already holds, is that same nothing-left-to-load, answered as success with ``loaded_rev``."""
-    if set(params) - {'session_id', 'confirm', 'rev', 'profile'}:
+    if set(params) - {'session_id', 'confirm', 'always', 'answer', 'rev', 'profile'}:
         raise AuthorityRefusal('invalid_params')
     if 'session:control' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    if params.get('confirm') is not True:
-        return {'status': 'confirm_required', 'message': 'Reloading MCP refreshes every chat of this profile.'}
+    from approval.slash_confirm import mcp_reload_choice, mcp_reload_opt_out, mcp_reload_refusal
+    home = Path(connection.authority.profile_id)
+
+    def decide():
+        consent = mcp_reload_choice(params)
+        return consent, mcp_reload_refusal(consent)
+    consent, refusal = await asyncio.to_thread(_in_profile_scope, home, decide)
+    if refusal is not None:
+        return refusal
     from tools.mcp.auth import suppress_interactive_oauth
     from tools.mcp import manager as discovery
 
@@ -434,9 +457,14 @@ async def reload_mcp(connection, ref, params):
             if 'rev' not in params:
                 from tools.mcp.runtime import wake_disconnected_mcp_servers  # health: allow PLC0415 -- keep mcp lazy
                 wake_disconnected_mcp_servers()
-            return (reconciled, discovery.mcp_servers_not_connected(),
-                    discovery.mcp_servers_ready())
-    result, failed, ready = await asyncio.to_thread(reconcile)
+            return reconciled, *discovery.mcp_reload_outcome()
+    result, ready, failed = await asyncio.to_thread(reconcile)
+
+    # In the profile's scope: its config takes the opt-out, its language words the notes.
+    def settle():
+        opted, line = mcp_reload_opt_out(consent)
+        return opted, discovery.mcp_reload_notes(bool(ready), failed, "" if opted else line)
+    opted_out, notes = await asyncio.to_thread(_in_profile_scope, home, settle)
     # ``added`` is what reconcile attempted: only those now registered (live or lazy) changed anything.
     result = {**result, 'added': [name for name in result.get('added', []) if name not in failed]}
     from gateway.session_authorities import served_profile_name
@@ -451,16 +479,15 @@ async def reload_mcp(connection, ref, params):
     if (failed and session != 'applied' and not (result.get('removed') or result['added'])
             and params.get('rev') != held_rev):
         raise AuthorityRefusal('mcp_servers_unavailable', field='mcp_servers',
-                               detail=f'did not connect: {", ".join(failed)}')
+                               detail=f'{_OPT_OUT_DETAIL.get((consent, opted_out), "")}did not connect: {", ".join(failed)}')
     changed = ', '.join(f'{k}: {", ".join(v)}' for k, v in result.items() if v) or 'no server changes'
     note = {'applied': '; this chat\'s tools changed for its next turn',
             'busy': '; this chat is busy: its new tools apply once the turn finishes and reload runs again '
                     'or the chat is reopened'}.get(session or '', '')
-    unavailable = f'; did not connect: {", ".join(failed)}' if failed else ''
     selected = {'session_servers': await asyncio.to_thread(_session_servers, connection.authority, ref.session_id,
                                                            ready)} if session else {}
-    return {'status': 'reloaded', 'message': f'MCP servers reconciled ({changed}){note}{unavailable}',
-            **({'loaded_rev': held_rev} if held_rev else {}),
+    return {'status': 'reloaded', 'message': '\n'.join([f'MCP servers reconciled ({changed}){note}', *notes]),
+            **({'opted_out': True} if opted_out else {}), **({'loaded_rev': held_rev} if held_rev else {}),
             **({'session': session} if session else {}), **({'unavailable': failed} if failed else {}), **selected}
 
 
@@ -475,15 +502,26 @@ async def _held_mcp_rev(connection, ref):
         return ''
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(connection.authority.runner, live.source)
-    return await asyncio.to_thread(_mcp_revision_in_scope, Path(connection.authority.profile_id), policy)
+    return await asyncio.to_thread(_in_profile_scope, Path(connection.authority.profile_id), _mcp_revision, policy)
 
 
-def _mcp_revision_in_scope(home, policy):
-    from gateway.run import _profile_runtime_scope
+def _mcp_revision(policy):
     from gateway.session_config import mcp_revision
     from hermes_cli.config import load_config
+    return mcp_revision(policy, load_config())
+
+
+# A refusal has no ``opted_out`` for the client to render, and its detail is one wire line cut at 160 characters:
+# the opt-out state leads so a long server list cannot cut it off.
+_OPT_OUT_DETAIL = {('always', True): 'confirm prompt now off; ',
+                   ('always', False): 'confirm prompt still on (opt-out not saved); '}
+
+
+def _in_profile_scope(home, fn, *args):
+    """``fn(*args)`` inside *home*'s profile runtime scope (config, secrets, terminal policy) on a worker thread."""
+    from gateway.run import _profile_runtime_scope
     with _profile_runtime_scope(home):
-        return mcp_revision(policy, load_config())
+        return fn(*args)
 
 
 def _session_servers(authority, sid, ready):
@@ -617,12 +655,7 @@ def control_snapshot(authority, ref):
 def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route, registry):
     if not target_sids:
         return False
-    current = agent
-    for _ in range(getattr(registry, '_MAX_ANCESTOR_HOPS', 8)):
-        ref = getattr(current, '_delegate_parent_ref', None) if current is not None else None
-        current = ref() if callable(ref) else None
-        if current is None:
-            return False
+    for current in registry.ancestors(agent):
         marker = getattr(current, '_evicted_on_fallback', False)
         if not (marker is True or (isinstance(marker, str) and bool(marker))):
             continue

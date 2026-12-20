@@ -471,7 +471,7 @@ def test_frozen_launch_url_override_never_borrows_the_named_pool(tmp_path, monke
 
 def test_lazy_info_reports_the_free_tier_pinned_model(tmp_path, monkeypatch):
     """A not-yet-built session with no launch model/provider runs on ``nous/welcome`` on the free
-    tier (the agent build pins it), so ``session.info`` says so; an explicit launch model stands."""
+    tier. A bare pick is also pinned until it has a resolved provider."""
     from dataclasses import replace
     from types import SimpleNamespace
     from gateway.session_local import _lazy_model
@@ -481,7 +481,7 @@ def test_lazy_info_reports_the_free_tier_pinned_model(tmp_path, monkeypatch):
     monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
     configured = replace(build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'cfg-model'}}), model='cfg-model')
     assert _lazy_model(authority, configured) == anon_auth.GUEST_MODEL
-    assert _lazy_model(authority, build_policy({'cwd': str(tmp_path), 'model': 'pick'}, {})) == 'pick'
+    assert _lazy_model(authority, build_policy({'cwd': str(tmp_path), 'model': 'pick'}, {})) == anon_auth.GUEST_MODEL
     monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: False)
     assert _lazy_model(authority, configured) == 'cfg-model'
 
@@ -518,3 +518,26 @@ def test_verbose_is_a_frozen_launch_option(tmp_path):
     assert build_policy(dict(cwd=str(tmp_path)), {}).verbose is False
     with pytest.raises(AuthorityRefusal, match='invalid_params'):
         build_policy(dict(cwd=str(tmp_path), verbose='yes'), {})
+
+
+def test_lazy_nous_pick_reflects_the_selected_endpoint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from gateway.session_local import _lazy_model
+    from gateway.session_policy import build_policy
+    from hermes_cli import anon_auth, runtime_provider
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(anon_auth, 'has_free_tier_account', lambda: True)
+    monkeypatch.setattr(anon_auth, 'free_tier_route', lambda: True)
+    monkeypatch.setattr(runtime_provider, 'load_pool', lambda _: None)
+    authority = SimpleNamespace(runner=None, profile_id='fixture')
+    policies = [build_policy({'model': 'pick'}, {}),
+                build_policy({'model': 'pick', 'provider': 'auto'}, {}),
+                build_policy({'model': 'pick', 'provider': 'nous'}, {}),
+                build_policy({'model': 'pick'}, {'model': {'provider': 'nous'}})]
+    for policy in policies:
+        assert _lazy_model(authority, policy) == anon_auth.GUEST_MODEL
+    paid = SimpleNamespace(runtime_base_url='https://inference-api.nousresearch.com/v1')
+    monkeypatch.setattr(runtime_provider, 'choose_pool_key', lambda *a, **kw: SimpleNamespace(entry=paid))
+    for policy in policies:
+        assert _lazy_model(authority, policy) == 'pick'

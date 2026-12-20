@@ -1,0 +1,30 @@
+name: recruiter-tools
+title: Recruiter Tools
+repo: https://github.com/Tuik-AI/hermes-recruiter-tools
+sha: "c0f7e1efb4a7aac0b6d178715c344bc9a904c379"
+version: "1.0.1"
+description: "End-to-end recruiting toolkit for Hermes Agent with 11 tools, a pre_tool_call approval hook, and 5 bundled skills: multi-format Job Description and CV ingestion (PDF, DOCX, DOC, RTF, CSV, XLSX, ZIP batches, scanned images, Google Docs), local SQLite talent pool, bidirectional candidate-to-job matching, and pure-Python DOCX/PDF/CSV Hiring Manager Briefs. Optional Gmail/Outlook CV pulling and outreach, Google Docs/Sheets export (via Composio), and LinkedIn candidate sourcing & cache-first contact enrichment (via treg.to) with Hermes pre_tool_call independent human-approval gates bound by SHA-256 to exact recipient/message or spend plan before sending emails or spending data credits. Disclosure — roles, parsed candidate resumes, match scorecards, exports and cache are stored locally in the active profile's plugin-data/recruiter-tools folder; PDF parsing optionally runs the local pdftotext/pdftoppm tools (no shell, inheriting the host environment); when optional API keys are configured, candidate and job text may be sent to OpenRouter (extraction, scoring, vision OCR), Composio (Gmail/Outlook/Google Docs/Sheets/Drive, including writing to a Google Sheet you name without a preview; each email send asks for Hermes approval of the exact recipient and message), or treg.to (paid LinkedIn search and email/phone enrichment; multi-candidate searches and paid enrichment ask for Hermes approval first, a single named-profile lookup does not, and the daily cap is off unless you set RECRUITER_DAILY_CAP_USD)."
+maintainer: Tuik-AI
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Tuik-AI/hermes-recruiter-tools/blob/c0f7e1efb4a7aac0b6d178715c344bc9a904c379/README.md
+image: https://raw.githubusercontent.com/Tuik-AI/hermes-recruiter-tools/c0f7e1efb4a7aac0b6d178715c344bc9a904c379/assets/banner.png
+readme: true
+capabilities:
+  provides_tools:
+    - rc_role_manage
+    - rc_ingest_document
+    - rc_email_pull_cvs
+    - rc_match_candidates
+    - rc_linkedin_search
+    - rc_enrich_candidates
+    - rc_shortlist_manage
+    - rc_export_shortlist
+    - rc_email_outreach
+    - rc_integrations_status
+    - rc_connect_integration
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

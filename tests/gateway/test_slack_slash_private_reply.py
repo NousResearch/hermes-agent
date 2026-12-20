@@ -870,7 +870,7 @@ class TestSlashOwnerScope:
         runner.adapters = {Platform.SLACK: adapter}
         runner._delivery_adapter_for.return_value = adapter
         runner._is_goal_continuation_event.side_effect = runner_type._is_goal_continuation_event
-        runner._goal_still_active_for_session = lambda _session: True
+        runner._goal_still_active_for_session = lambda _session, _round=None: True
         goal_text = "[Continuing toward your standing goal]\nGoal: next"
         text = goal_text if row == "goal-overflow" else "queued text"
 

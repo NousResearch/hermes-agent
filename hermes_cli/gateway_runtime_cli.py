@@ -42,7 +42,8 @@ def cmd_gateway_ensure(args) -> None:
     try:
         # Legacy imported utilities can print; protocol stdout belongs only to us.
         with redirect_stdout(sys.stderr):
-            result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout))
+            result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout),
+                                            replace_existing=not getattr(args, "no_replace", False))
         payload, code = _verdict_payload(result), ensure_exit_code(result)
     except (ValueError, TypeError):
         payload, code = INVALID_INVOCATION, 2

@@ -288,6 +288,27 @@ class TestDispatcherBackedMutations:
         args["expected_title"] = args["text"]
         assert _error(_call(server, "session.control", session_id=sid, action="goal.edit", args=args))["code"] == 4004
 
+    @pytest.mark.platforms("posix")
+    def test_edit_during_gate_keeps_diagnostics_and_continues_once(self, server, session, tmp_path):
+        import shlex
+        import sys
+        from hermes_cli.goals import GoalManager
+
+        _, key, entry = session
+        manager = GoalManager(key)
+        manager.set("original")
+        # Another writer changes the objective while this real gate is running.
+        script = tmp_path / "concurrent_edit.py"
+        script.write_text(
+            f"import sys; sys.path[:0] = {sys.path!r}\n"
+            "from hermes_cli.goals import GoalManager\n"
+            f"GoalManager({key!r}).edit('revised', expected_title='original')\n"
+            "print('missing row')\nraise SystemExit(1)\n", encoding="utf-8")
+        manager.add_gate(shlex.join([sys.executable, str(script)]))
+        prompt = server._goal_followup_after_turn("edit", entry, {"completed": True}, "complete", "work")
+        assert prompt and "Goal: revised" in prompt and "missing row" in prompt
+        assert GoalManager(key).state.turns_used == 1
+
     def test_loop_pause_resume_stop_mutate_real_persisted_state(self, server, session):
         sid, key, _ = session
         _save_loop(key)

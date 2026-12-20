@@ -16,13 +16,13 @@ import {
   noteSessionEvent,
   publishSessionState
 } from '@/store/session-states'
-import { loadArchivedSessions } from '@/store/sidebar-archive'
+import { refreshArchivedSessionsSoon } from '@/store/sidebar-archive'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { useBackgroundSync } from './use-background-sync'
 
 vi.mock('@/store/sidebar-archive', () => ({
-  loadArchivedSessions: vi.fn()
+  refreshArchivedSessionsSoon: vi.fn()
 }))
 
 type GatewayRequestMock = <T = unknown>(
@@ -87,7 +87,7 @@ describe('useBackgroundSync profile-scoped session refresh', () => {
     $cronChangeTick.set(0)
     $sessionsChangeTick.set(0)
     $sidebarShowArchived.set(false)
-    vi.mocked(loadArchivedSessions).mockReset()
+    vi.mocked(refreshArchivedSessionsSoon).mockReset()
   })
 
   afterEach(() => {
@@ -156,7 +156,7 @@ describe('useBackgroundSync profile-scoped session refresh', () => {
       $sessionsChangeTick.set(1)
     })
 
-    expect(loadArchivedSessions).toHaveBeenCalledTimes(1)
+    expect(refreshArchivedSessionsSoon).toHaveBeenCalledTimes(1)
   })
 })
 

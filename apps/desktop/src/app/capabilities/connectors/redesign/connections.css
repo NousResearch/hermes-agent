@@ -1036,6 +1036,61 @@
   white-space: nowrap;
 }
 
+:root[data-shell='portal'] .conn-app-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+:root[data-shell='portal'] .conn-app-head .conn-app-name {
+  min-width: 0;
+}
+
+/* A local MCP server's live state, beside its name: the classic directory's state dot and word,
+   drawn from the Portal status tokens so both themes and both surfaces agree on what a colour means. */
+:root[data-shell='portal'] .conn-app-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.3125rem;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .conn-app-status-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex: none;
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-text-quaternary);
+}
+
+:root[data-shell='portal'] .conn-app-status[data-tone='online'] .conn-app-status-dot {
+  background-color: var(--portal-status-online);
+}
+
+:root[data-shell='portal'] .conn-app-status[data-tone='waiting'] .conn-app-status-dot {
+  background-color: var(--portal-status-attention);
+}
+
+:root[data-shell='portal'] .conn-app-status[data-tone='expired'] .conn-app-status-dot {
+  background-color: var(--portal-status-pending);
+}
+
+:root[data-shell='portal'] .conn-app-status[data-tone='error'] {
+  color: var(--portal-text-danger);
+}
+
+:root[data-shell='portal'] .conn-app-status[data-tone='error'] .conn-app-status-dot {
+  background-color: var(--portal-status-error-ink);
+}
+
 :root[data-shell='portal'] .conn-app-desc {
   display: -webkit-box;
   overflow: hidden;
@@ -1046,6 +1101,11 @@
   line-height: 1.35;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+/* A broken or expired server's own words take the description line, as the classic card's do. */
+:root[data-shell='portal'] .conn-app-desc.is-reason {
+  color: var(--portal-text-danger);
 }
 
 :root[data-shell='portal'] .conn-cta-btn,

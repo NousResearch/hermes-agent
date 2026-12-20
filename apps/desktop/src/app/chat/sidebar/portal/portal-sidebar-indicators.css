@@ -7,12 +7,6 @@
   initial-value: 0px;
 }
 
-@keyframes portal-indicator-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes portal-type-ch-out {
   to {
     opacity: 0;
@@ -56,50 +50,6 @@
   to {
     --portal-rv: calc(var(--rv-to) + 32px);
   }
-}
-
-/* ── Leading indicator glyphs (10px SVG spinner / dotted ring / static dot) ─────────────────── */
-
-.portal-indicator-glyph {
-  display: block;
-  width: 0.6875rem;
-  height: 0.6875rem;
-  flex-shrink: 0;
-  color: var(--portal-text-brand);
-}
-
-.portal-indicator-spin {
-  transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-spin) linear infinite;
-}
-
-.portal-indicator-orbit {
-  transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-orbit) linear infinite;
-}
-
-.portal-indicator-done {
-  color: var(--portal-status-online);
-}
-
-.portal-indicator-error {
-  color: var(--portal-status-error-ink);
-}
-
-.portal-indicator-dot {
-  display: block;
-  width: var(--portal-sidebar-dot);
-  height: var(--portal-sidebar-dot);
-  flex-shrink: 0;
-  border-radius: var(--portal-radius-round);
-}
-
-.portal-indicator-dot--attention {
-  background: var(--portal-sidebar-amber);
-}
-
-.portal-indicator-dot--unread {
-  background: var(--portal-text-primary);
 }
 
 /* ── Type label transition (fixed slot, zero reflow) ────────────────────────────────────────── */
@@ -362,10 +312,6 @@
 /* ── Reduced motion & renderer-animations-paused (WCAG 2.2.2) ───────────────────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
-  .portal-indicator-spin,
-  .portal-indicator-orbit {
-    animation: none;
-  }
 
   .portal-type-slot.is-transitioning > .portal-type-old,
   .portal-type-slot.is-transitioning > .portal-type-old .portal-type-ch {
@@ -392,9 +338,6 @@
   }
 }
 
-:root[data-renderer-animations-paused] :is(.portal-indicator-spin, .portal-indicator-orbit) {
-  animation: none !important;
-}
 
 :root[data-renderer-animations-paused]
   :is(.portal-type-slot.is-transitioning > .portal-type-old, .portal-type-slot.is-transitioning > .portal-type-old .portal-type-ch) {

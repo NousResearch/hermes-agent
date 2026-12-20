@@ -74,7 +74,7 @@ def test_read_file_pushes_a_synced_backend_before_opening_an_archive(tmp_path, m
     """An archive written since the last (rate-limited) sync must reach the sandbox before read_file opens it."""
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "local")
@@ -104,9 +104,9 @@ def test_sandbox_archive_is_read_at_the_path_the_sandbox_names(tmp_path, monkeyp
     import base64
     import json
 
-    import tools.file_tools as ft
-    from tools.file_operations import ShellFileOperations
-    from tools.file_operations_common import ReadResult
+    import tools.builtin.files.tool as ft
+    from tools.builtin.files.operations import ShellFileOperations
+    from tools.builtin.files.models import ReadResult
     from tools.results import get_max_line_length
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

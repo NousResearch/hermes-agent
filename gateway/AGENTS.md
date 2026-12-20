@@ -82,16 +82,18 @@ broadcast surfaces) and binds the WHOLE install's `providers.nous`, so shared ga
 (never the shared pool), allows one attempt per process, and on completion evicts agents still on
 `nous/welcome` instead of writing a model override. Long form: `gateway-internals.md` § `/login`.
 
-## Gateway lifecycle vs. the Desktop app
+## Gateway lifecycle
 
-`hermes serve` (control plane, desktop-spawned child) dies with the app — by design. The messaging
-gateway (`gateway run`) SURVIVES the app: the serve backend's `/api/gateway/*` endpoints spawn it
-detached (`_spawn_hermes_action` — `start_new_session` / `DETACHED_PROCESS`), so `before-quit`'s
-SIGTERM never reaches it and bots keep running. The known breach is the Windows shim-unlock
-teardown (`taskkill /T /F` on venv-shim holders, #85265), which exists to let updates proceed and is
-replaced by #92091's `pause-for-update`. Do NOT "fix" gateway-dies-with-app by re-parenting the
-gateway under the backend, and do NOT "fix" update locks by widening the tree-kill. Gateways stamp
-`code_sha`/`code_version` into `gateway_state.json` (`status.py`) so the updater can verify a fleet.
+**Warm pool: a live claim must match an owned cold boot without a restart.** Keep owner-dependent
+services dormant while unclaimed. Share their startup with `gateway/pool_claim/apply.py`: claim
+reruns neither gateway startup nor the HTTP lifespan. Extend the shared assertions in
+`tests/gateway/test_pool_claim_lifecycle.py` for cold boot, live claim and restart.
+
+**Desktop:** `hermes serve` dies with the app. Its `/api/gateway/*` endpoints spawn `gateway run`
+detached (`_spawn_hermes_action`: `start_new_session` / `DETACHED_PROCESS`) so bots survive
+`before-quit` SIGTERM. Never re-parent the gateway or widen the Windows update tree-kill
+(`taskkill /T /F` on venv-shim holders, #85265; replaced by `pause-for-update`, #92091).
+`status.py` stamps `code_sha`/`code_version` in `gateway_state.json` for fleet verification.
 
 ## Profile scope (adapters, turns, and everything between turns)
 
@@ -194,7 +196,7 @@ gateway under the backend, and do NOT "fix" update locks by widening the tree-ki
   profile's OWN scope through `run_turn.py::_standalone_launch_scope` — `.env` over the env frozen at
   activation, never a `.env`-only rebuild (systemd / `op run` keys have no file) and never live
   `os.environ`. Gate a new standalone path on that helper, not on the config flag (#112878).
-- **Hooks and observers register per served profile.** `agent/shell_hooks.py::register_from_config`
+- **Hooks and observers register per served profile.** `agent.shell_hooks.register_from_config`
   and lifecycle observers are prepared under each profile's scope at startup
   and on profile add/remove; idempotence keys include the profile, and `hooks/` paths resolve at call
   time (a module constant freezes to the first importer). Shell hooks are also re-synced (added AND
@@ -214,7 +216,7 @@ gateway under the backend, and do NOT "fix" update locks by widening the tree-ki
   set and cleared at the single writer (`_update_platform_runtime_status`) on the connect path.
 - **One launch-home identity.** "Does this task serve a routed profile?" compares the override
   with `hermes_constants.get_routing_process_hermes_home()` (`agent/secret_scope.py::
-  serves_routed_profile` and `_is_process_home`, `terminal_backends/local.py::_is_routed_home`,
+  serves_routed_profile`, `hermes_cli/profile_env.py::is_process_home`, `terminal_backends/local.py::_is_routed_home`,
   `hermes_cli/env_loader.py::_process_hermes_home`), never with `os.environ["HERMES_HOME"]` read
   live: an embedding host that mirrors the served profile into the env var per turn (Hermes
   WebUI) pins its own home with `pin_process_hermes_home()`, and without a pin the resolver is

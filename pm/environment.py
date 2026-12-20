@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,25 @@ _BUILD_MARKERS = ("the build backend returned an error",)
 # uv's wording for a network fetch that failed; a bare "operation timed out" can
 # also be a local write on a network mount, which download settings cannot fix.
 _HTTP_FAILURE_MARKERS = ("failed to download", "failed to fetch", "request failed after")
+# `uv lock` fetches core's git-sourced requirements from GitHub; a reset or stalled connection there
+# fails the whole lock with git's own wording under uv's (#167508).
+_GIT_FETCH_MARKERS = ("git operation failed", "failed to clone", "git fetch")
+# Only a broken connection is worth a retry and the network advice: git/curl transport diagnostics,
+# matched in the error text with every URL and path removed (a repository named `openssl.git` is
+# not a TLS failure). A missing repository, bad URL or refused credential is permanent.
+_GIT_NETWORK_MARKERS = ("connection was reset", "connection reset by peer", "recv failure", "could not resolve host",
+                        "failed to connect to", "connection refused", "connection timed out", "operation timed out",
+                        "rpc failed", "transfer closed with outstanding read data", "early eof",
+                        "the remote end hung up unexpectedly", "gnutls_handshake() failed", "ssl_read:",
+                        "ssl_connect", "schannel: failed to receive handshake", "unexpected disconnect")
+_GIT_PERMANENT_MARKERS = ("does not appear to be a git repository", "repository not found", "not a git repository",
+                          "authentication failed", "could not read username", "permission denied (publickey)",
+                          "invalid url", "unsupported protocol", "couldn't find remote ref",
+                          # An HTTP refusal or a certificate the client rejects: git then also prints "RPC
+                          # failed" / "the remote end hung up", which must not turn it into a network retry.
+                          "returned error: 401", "returned error: 403", "returned error: 404", "http 401",
+                          "http 403", "http 404", "certificate")
+GIT_FETCH_ATTEMPTS = 3
 
 # The index omitted upload times (no PEP 700 metadata), so the release-age cutoff
 # cannot date the file. uv words it as "no solution", but the index is at fault,
@@ -76,7 +96,8 @@ _BYTECODE_COMPILE_MARKER = "failed to bytecode-compile"
 # characters, and without it the failure reads as a fetch error, not a verdict.
 # The download markers ride it too: an online Windows sync promotes its seed
 # only on a download failure, and only when no resolver or build marker shows.
-_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS)
+_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS,
+                                          *_GIT_FETCH_MARKERS, *_GIT_NETWORK_MARKERS, *_GIT_PERMANENT_MARKERS)
 
 # Retries after purging corrupt cached packages. Each round must name a package
 # not purged before, so this bounds a cache with several damaged entries, never
@@ -143,6 +164,36 @@ def _use_selective_uv_cache_seed(*, target: str, offline: bool, explicit_cache: 
     return not explicit_cache and not offline and target.startswith("win32")
 
 
+def git_fetch_failure(output: str) -> str | None:
+    """The repository a failed ``uv lock`` could not fetch with git over a broken connection, else None
+    (a resolver or build error, a bad URL, a missing repository)."""
+    import re
+
+    lowered = output.lower()
+    if any(marker in lowered for marker in (*_RESOLVER_MARKERS, *_BUILD_MARKERS)):
+        return None
+    if not any(marker in lowered for marker in _GIT_FETCH_MARKERS):
+        return None
+    diagnostics = re.sub(r"(?:[a-z][a-z0-9+.-]*://|file:)\S+|(?:[a-z]:)?[\\/][^\s'\"`]*", " ", lowered)
+    if any(marker in diagnostics for marker in _GIT_PERMANENT_MARKERS):
+        return None
+    if not any(marker in diagnostics for marker in _GIT_NETWORK_MARKERS):
+        return None
+    found = re.search(r"(?:https?|ssh|file)://[^\s'\"`@]+", output)
+    return found.group(0) if found else "a git repository"
+
+
+def _git_fetch_error(output: str, returncode: int, repository: str) -> InstallError:
+    return InstallError(
+        "venv",
+        f"could not download {repository} after {GIT_FETCH_ATTEMPTS} tries "
+        f"(uv lock exited {returncode}: {output.strip()[-300:]})",
+        "this is a network problem between this computer and the repository's host (usually GitHub), not a "
+        "problem with the plugin: check the "
+        "internet connection, VPN or proxy, then run the same command again",
+    )
+
+
 def classify_uv_failure(stage: str, returncode: int, output: str) -> InstallError:
     """Turn a failed `uv <stage>` into the right classified error.
 
@@ -164,6 +215,26 @@ def classify_uv_failure(stage: str, returncode: int, output: str) -> InstallErro
         # uv gave up on its own HTTP timeout/retries before PM's deadline (#148262).
         return InstallError("venv", cause, TIMEOUT_HINT)
     return InstallError("venv", cause)
+
+
+_DOWNLOAD_TIMEOUT = re.compile(r"failed to download `([^`]+)`(?:(?!\n\S).)*?(?:due to network timeout|operation timed out)",
+                               re.IGNORECASE | re.DOTALL)
+_SLOW_LINK_TIMEOUT_S = 120
+
+
+def download_timed_out(output: str) -> str | None:
+    """The package uv gave up downloading on its own read timeout (after its retries), or None."""
+    found = _DOWNLOAD_TIMEOUT.search(output or "")
+    return found.group(1) if found else None
+
+
+def _slow_link_timeout(env: Mapping[str, str]) -> int:
+    """UV_HTTP_TIMEOUT for the retry: four times the wait that failed (uv's default is 30 s), at least 120 s."""
+    try:
+        current = int(float(env.get("UV_HTTP_TIMEOUT") or 30))
+    except ValueError:
+        current = 30
+    return max(_SLOW_LINK_TIMEOUT_S, current * 4)
 
 
 def _project_name(source: Path) -> str:
@@ -430,6 +501,8 @@ class PythonEnvironment:
     output: TextIO | None = None
     no_config: bool = False
     _selective_seed: bool = False
+    # sync's own timeout retry speaks for a download uv gave up on (see sync), so its raw tail is not shown.
+    _quiet_download_timeouts: bool = False
 
     def _can_promote_seed(self, args: Sequence[str], result: subprocess.CompletedProcess) -> bool:
         """True when a failed online sync can retry after promoting a selective sdist-only seed."""
@@ -498,7 +571,9 @@ class PythonEnvironment:
                         tail.close(False)
                         raise
                     if (("--compile-bytecode" in args and _is_bytecode_compile_failure(result))
-                            or self._can_promote_seed(args, result)):
+                            or self._can_promote_seed(args, result)
+                            or (self._quiet_download_timeouts and result.returncode
+                                and download_timed_out(result.stderr or result.stdout))):
                         # Caller retries without the flag or after promoting the payload cache.
                         # A failure banner here would report a recovered install as failed.
                         tail.discard()
@@ -534,9 +609,17 @@ class PythonEnvironment:
             command.append("--upgrade")
         for requirement in upgrade_packages:
             command += ["--upgrade-package", requirement]
-        result = self._run(command, cwd=source, timeout=timeout)
-        if result.returncode:
-            raise classify_uv_failure("lock", result.returncode, result.stderr or result.stdout)
+        for attempt in range(1, GIT_FETCH_ATTEMPTS + 1):
+            result = self._run(command, cwd=source, timeout=timeout)
+            if not result.returncode:
+                return
+            output = result.stderr or result.stdout or ""
+            repository = git_fetch_failure(output)
+            if repository is None:
+                raise classify_uv_failure("lock", result.returncode, output)
+            if attempt == GIT_FETCH_ATTEMPTS:
+                raise _git_fetch_error(output, result.returncode, repository)
+            time.sleep(2 * attempt)  # a reset connection usually clears in seconds
 
     def check_lock(self, source: Path) -> None:
         command = ["lock", "--check", "--python", str(self.python)]
@@ -590,7 +673,7 @@ class PythonEnvironment:
             command += ["--extra", extra]
         for group in sorted(set(groups)):
             command += ["--group", group]
-        active = self
+        active = replace(self, _quiet_download_timeouts=True)
 
         def attempt() -> subprocess.CompletedProcess:
             nonlocal active
@@ -603,6 +686,17 @@ class PythonEnvironment:
             return active._retry_without_bytecode(command, result, cwd=source, timeout=timeout)
 
         result = self._with_cache_recovery("sync", attempt)
+        if result.returncode and (package := download_timed_out(result.stderr or result.stdout)):
+            # uv already retried that download itself; a slow link (WSL behind a VPN, a 25 MB wheel) gets one
+            # more go with a longer per-read wait before the install is called failed (#125437).
+            wait = _slow_link_timeout(active.env)
+            if self.output is not None:
+                self.output.write(f"Downloading {package} timed out; retrying once, waiting up to {wait}s.\n")
+            active = replace(active, env={**active.env, "UV_HTTP_TIMEOUT": str(wait)})
+            result = self._with_cache_recovery("sync", attempt)
+            if result.returncode and (package := download_timed_out(result.stderr or result.stdout)):
+                raise InstallError("venv", f"downloading {package} kept timing out, also when waiting up to {wait}s "
+                                           "(a slow or unstable connection)", TIMEOUT_HINT)
         if result.returncode:
             raise classify_uv_failure("sync", result.returncode, result.stderr or result.stdout)
 

@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -334,6 +335,12 @@ def _target_environment(python: Path) -> dict[str, str]:
     resolved = Path(native(python)).resolve()
     stat = resolved.stat()
     key = (str(resolved), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if key not in _TARGET_ENVIRONMENTS and resolved == Path(sys.executable).resolve():
+        # The same binary answers identically in this process: a venv interpreter is a link to its
+        # base, and none of these markers depend on sys.prefix. Spares a ~0.1 s child per launch.
+        answer: list[str] = []
+        exec(_MARKER_ENVIRONMENT_PROBE, {"print": answer.append})  # health: allow S102 -- our own constant
+        _TARGET_ENVIRONMENTS[key] = json.loads(answer[0])
     if key not in _TARGET_ENVIRONMENTS:
         probe = subprocess.run([native(python), "-I", "-c", _MARKER_ENVIRONMENT_PROBE],
                                capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
@@ -974,11 +981,7 @@ def install_node_sidecar(
     install_cmd = ["ci"] if (plugin_dir / "package-lock.json").is_file() else ["install"]
     try:
         runner = pm.ensure("npm", explicit=explicit)
-        # Resolve inside the composed context, including npm.cmd on Windows;
-        # CreateProcess does not search a child's replacement PATH itself.
-        npm = shutil.which("npm", path=runner.env.get("PATH", ""))
-        if npm is None:
-            return "npm is missing from the prepared PM environment"
+        npm, env = pm.npm_command(runner.env, explicit=explicit)
         proc = runner.run(
             [npm, *install_cmd, "--no-audit", "--no-fund"],
             cwd=str(plugin_dir),
@@ -987,6 +990,7 @@ def install_node_sidecar(
             encoding="utf-8",
             errors="replace",
             timeout=900,
+            env=env,
         )
     except Exception as exc:
         return f"npm {install_cmd[0]} failed to run: {exc}"
@@ -1139,7 +1143,8 @@ def lock_and_sync(
     """Prepare a fresh generation using explicit inputs and a prepared engine.
 
     The caller selects the seed; uv retains its compatible versions except the
-    *upgrade* requirements (``uv lock -P``), which bind like core pins. Repair
+    *upgrade* requirements (``uv lock -P``), which bind like core pins unless the
+    seed has no core-uv.lock and they conflict: then they become ceilings. Repair
     copies the recorded build inputs and never reads current manifests.
     Resolver conflicts remain distinct from download/build failures.
     """
@@ -1161,4 +1166,13 @@ def lock_and_sync(
         manifest.write_text(_without_release_age(manifest.read_text(encoding="utf-8-sig")), encoding="utf-8")
         frozen = True
 
-    environment.sync(root, extras=extras, frozen=frozen, upgrade=() if frozen else upgrade)
+    try:
+        environment.sync(root, extras=extras, frozen=frozen, upgrade=() if frozen else upgrade)
+    except ResolutionConflict:
+        if frozen or not upgrade or seed_lock is None or seed_lock.with_name(CORE_LOCK_RECORD).is_file():
+            raise
+        # A seed without core-uv.lock cannot tell a core bump from a plugin cap holding a pin below
+        # core's (#157146): core's pin becomes a ceiling, so it moves as far as the plugins allow.
+        (root / "uv.lock").write_bytes(seed_lock.read_bytes())
+        environment.sync(root, extras=extras, frozen=False,
+                         upgrade=[requirement.replace("==", "<=", 1) for requirement in upgrade])

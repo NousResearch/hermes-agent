@@ -37,8 +37,46 @@ permissions:
 concurrency:
   group: pages
   cancel-in-progress: false
+  # A catalog-only push must not displace a pending docs index update.
+  queue: max
 
 jobs:
+  publish-search:
+    if: github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push'
+    permissions:
+      contents: read
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: main  # Rerunning an old push must not restore an old index.
+          fetch-depth: 0
+      - name: Check for article changes in this push
+        id: docs
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- apps/docs/content)
+          if [ -n "$changed" ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+      - uses: ./.github/actions/setup-pm
+        if: steps.docs.outputs.changed == 'true'
+        with:
+          toolchain: node
+          node-package-manager: npm
+          node-cache-dependency-path: apps/docs/package-lock.json
+      - uses: ./.github/actions/retry
+        if: steps.docs.outputs.changed == 'true'
+        with:
+          command: just docs-install
+      - name: Publish the bilingual docs index
+        if: steps.docs.outputs.changed == 'true'
+        working-directory: apps/docs
+        env:
+          NEXT_PUBLIC_ALGOLIA_APP_ID: ${{ vars.NEXT_PUBLIC_ALGOLIA_APP_ID }}
+          ALGOLIA_WRITE_KEY: ${{ secrets.ALGOLIA_WRITE_KEY }}
+        run: npm run search:sync -- --publish
+
   deploy-vercel:
     # Triggered automatically on release publish (production cuts) and
     # manually via `gh workflow run deploy-site.yml` when an out-of-band
@@ -74,7 +112,6 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       - name: Set up the locked site toolchain
-        id: pm
         uses: ./.github/actions/setup-pm
         with:
           toolchain: all
@@ -99,20 +136,23 @@ jobs:
           # docs deploys land close together.  Normal docs deploys therefore
           # reuse the latest healthy catalog: first the artifact from a
           # scheduled skills-index run, then the currently live index.  Only a
-          # manual force rebuild does a fresh crawl here.
+          # manual rebuild or failed reuse needs a fresh crawl.
           #
           # If we do crawl, the build remains fatal. build_skills_index.py runs
           # the health check BEFORE writing and exits non-zero on source
           # collapse, keeping the last good Pages deployment live instead of
           # publishing a degenerate catalog.
           set -euo pipefail
-          INDEX_PATH="apps/docs/public/api/skills-index.json"
-          mkdir -p "$(dirname "$INDEX_PATH")"
+          inputs=apps/docs/.cache/catalog-inputs
+          mkdir -p "$inputs"
+          INDEX_PATH="$inputs/skills-index.json"
 
+          min_generated_at=''
           validate_index() {
-            python3 - "$INDEX_PATH" <<'PY'
+            python3 - "$INDEX_PATH" "$min_generated_at" <<'PY'
           import json
           import sys
+          from datetime import datetime, timedelta, timezone
           from pathlib import Path
 
           path = Path(sys.argv[1])
@@ -126,13 +166,30 @@ jobs:
               count = len(skills) if isinstance(skills, list) else "missing"
               print(f"skills index too small: {count}", file=sys.stderr)
               sys.exit(1)
+          # prepare-catalogs.mjs rejects an index older than 26 hours; crawl instead of failing there.
+          try:
+              generated = datetime.fromisoformat(data.get("generated_at"))
+              age = datetime.now(timezone.utc) - generated
+          except (TypeError, ValueError):
+              print("skills index has no valid generated_at", file=sys.stderr)
+              sys.exit(1)
+          if age > timedelta(hours=26):
+              print(f"skills index is stale: generated {data['generated_at']}", file=sys.stderr)
+              sys.exit(1)
+          if sys.argv[2] and generated < datetime.fromisoformat(sys.argv[2]) <= datetime.now(timezone.utc):
+              sys.exit("skills index predates the published mirror")
           print(f"skills index ready: {len(skills)} skills")
           PY
           }
 
-          if [ "$REBUILD_SKILLS_INDEX" = "true" ]; then
+          crawl() {
             python3 scripts/build_skills_index.py
+            mv apps/docs/public/api/skills-index.json "$INDEX_PATH"
             validate_index
+          }
+
+          if [ "$REBUILD_SKILLS_INDEX" = "true" ]; then
+            crawl
             exit 0
           fi
 
@@ -142,8 +199,16 @@ jobs:
             if gh run download "$SKILLS_INDEX_RUN_ID" --name skills-index --dir "$tmpdir"; then
               candidate="$(find "$tmpdir" -name skills-index.json -type f | head -n 1 || true)"
               stars="$(find "$tmpdir" -name plugin-stars.json -type f | head -n 1 || true)"
-              [ -n "$stars" ] && cp "$stars" apps/docs/public/api/plugin-stars.json
+              [ -n "$stars" ] && cp "$stars" "$inputs/plugin-stars.json"
               if [ -n "$candidate" ]; then
+                # A rerun of trigger-deploy can dispatch an older, still valid artifact.
+                # Use the mirror only as a freshness floor, never as input to Pages.
+                mirror="$tmpdir/mirror.json"
+                if curl -fsSL --compressed --max-time 45 \
+                  "https://hermes-assets.nousresearch.com/api/skills-index.json" -o "$mirror" && \
+                  INDEX_PATH="$mirror" validate_index; then
+                  min_generated_at="$(jq -r .generated_at "$mirror")"
+                fi
                 cp "$candidate" "$INDEX_PATH"
                 if validate_index; then
                   exit 0
@@ -162,39 +227,41 @@ jobs:
 
           echo "::warning::Live skills index unavailable or unhealthy; falling back to a fresh crawl"
           rm -f "$INDEX_PATH"
-          python3 scripts/build_skills_index.py
-          validate_index
+          crawl
 
-      # generate-skill-docs.py reads neither plugin output below, so it runs first with extract-skills.
-      - name: Extract skill metadata and regenerate per-skill docs pages + catalogs
-        run: just docs-generate
-
-      # Star counts drive the catalog ranking. Same rule as the skills index: GitHub is only
-      # probed by the scheduled skills-index run; deploys reuse its artifact (downloaded above
-      # into apps/docs/public/api/ when SKILLS_INDEX_RUN_ID is set) or the live site's copy.
-      # Never calls the GitHub API.
-      - name: Reuse plugin GitHub stars (no API calls)
-        run: python3 apps/docs/scripts/fetch-plugin-stars.py
-
-      - name: Extract plugin catalog for the Plugins page
-        run: python3 apps/docs/scripts/extract-plugins.py
+      - name: Reuse plugin stars from the scheduled artifact or live cache
+        run: python3 apps/docs/scripts/fetch-plugin-stars.py --output apps/docs/.cache/catalog-inputs/plugin-stars.json
 
       - name: Install dependencies
         uses: ./.github/actions/retry
         with:
           command: just docs-install
 
-      - name: Build docs app (Next static export, both locales)
-        run: npm run build
+      - name: Prepare and validate catalog feeds
         working-directory: apps/docs
-        env:
-          # The prebuild renders icons on a Hermes runtime interpreter; the ci-tools
-          # step above re-exports HERMES_PYTHON to a tools-only environment.
-          HERMES_PYTHON: ${{ steps.pm.outputs.python-path }}
+        run: node scripts/prepare-catalogs.mjs --input-dir .cache/catalog-inputs
 
-      - name: Validate exported docs before staging
-        run: node scripts/validate-output.mjs
-        working-directory: apps/docs
+      # Pages replaces the whole site. The HTML comes from the last static-export revision; the
+      # feeds and the OAuth client metadata come from this checkout, which released clients read.
+      - name: Build the pinned Pages site with current catalogs
+        run: |
+          renderer=8b243169ef6ab79c57bb0595bc439a330c071b11
+          pages="$RUNNER_TEMP/pages/apps/docs"
+          mkdir -p "$RUNNER_TEMP/pages"
+          git archive "$renderer" apps/docs | tar -x -C "$RUNNER_TEMP/pages"
+          cp apps/docs/.cache/catalogs/*.json "$pages/public/api/"
+          cp apps/docs/public/oauth/client-metadata.json "$pages/public/oauth/"
+          (
+            cd "$pages"
+            npm ci --no-audit --no-fund
+            python3 scripts/generate-llms-txt.py
+            npm --ignore-scripts run build
+            node scripts/validate-output.mjs
+          )
+          diff -qr apps/docs/.cache/catalogs "$pages/out/api"
+          diff -qr apps/docs/.cache/catalogs "$pages/out/zh-Hans/api"
+          cmp apps/docs/public/oauth/client-metadata.json "$pages/out/oauth/client-metadata.json"
+          cp -R "$pages/out" apps/docs/out
 
       - name: Stage deployment
         run: |
@@ -297,57 +364,93 @@ jobs:
           fi
 
       - name: Upload artifact
+        id: upload
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
           path: _site
 
-      # deploy-pages lists this run's artifacts once, ~300 ms after the upload
-      # finalizes, and the artifact service often has not listed it yet
-      # ("Found 0 artifact(s)"; actions/deploy-pages#451 measured 0.5-46 s).
-      # Poll that same listing until the artifact shows up, then deploy once.
-      # Re-running deploy-pages on failure is not safe: it can fail after the
-      # Pages deployment exists. Re-running the job is not either: its second
-      # upload makes two "github-pages" artifacts and the lookup refuses both.
-      # This step only ever delays: on a timeout, or a listing it cannot read,
-      # it warns and deploy-pages runs exactly as it would without it.
-      - name: Wait for the artifact to be listed
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
-        with:
-          script: |
-            const token = process.env.ACTIONS_RUNTIME_TOKEN;
-            const scope = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString())
-              .scp.split(' ').find(s => s.startsWith('Actions.Results:'));
-            const [, runId, jobId] = scope.split(':');
-            const url = new URL('/twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts',
-              process.env.ACTIONS_RESULTS_URL).href;
-            const deadline = Date.now() + 120_000;
-            while (Date.now() < deadline) {
-              let note;
-              try {
-                const res = await fetch(url, {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ workflow_run_backend_id: runId, workflow_job_run_backend_id: jobId }),
-                  signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - Date.now()))),
-                });
-                if (res.status >= 400 && res.status < 500 && res.status !== 429) {
-                  core.warning(`artifact listing answered HTTP ${res.status}; deploying without waiting`);
-                  return;
-                }
-                if (res.ok && ((await res.json()).artifacts || []).some(a => a.name === 'github-pages')) {
-                  core.info('github-pages artifact is listed');
-                  return;
-                }
-                note = `HTTP ${res.status}, not listed yet`;
-              } catch (err) {
-                note = `listing failed: ${err.message}`;
-              }
-              core.info(`${note}; checking again in 3 s`);
-              await new Promise(r => setTimeout(r, 3000));
-            }
-            core.warning('github-pages artifact still not listed after 120 s; deploying anyway');
-
       - name: Deploy to GitHub Pages
         id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          PAGES_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        with:
+          script: |
+            await require('./apps/docs/scripts/deploy-pages.cjs')({github, context, core,
+              artifactId: process.env.PAGES_ARTIFACT_ID});
+
+      # The R2 credentials live in the release-signing environment, which this Pages job cannot
+      # also hold; hand it every feed Pages just served. catalog_feeds.FEEDS picks what to mirror.
+      - name: Hand the catalog feeds to the R2 mirror
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: catalog-feeds
+          path: apps/docs/.cache/catalogs/*.json
+          if-no-files-found: error
+          # Long enough to re-run a failed mirror job alone (while it is still the newest run).
+          retention-days: 7
+
+  # Mirrors the catalog feeds (scripts/releases/catalog_feeds.py FEEDS) to the public assets bucket
+  # (hermes-assets: api/<name>) and purges their CDN77 copies. Pushes and dispatches on main: the
+  # twice-daily skills-index.yml refresh arrives as a dispatch, and clients read the mirror first.
+  # A release deploys its tag, which may be older than main, so it must not move the mirror.
+  publish-catalog-feeds:
+    needs: deploy-docs
+    if: github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release-signing
+    permissions:
+      contents: read
+      actions: read  # the newest-run check and the purge read this workflow's runs
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: catalog-feeds
+          path: ${{ runner.temp }}/catalog-feeds
+      # The pages group orders first attempts, not re-runs: re-running an older run's job would
+      # put its older feeds over a newer run's. Only the newest Deploy Site push or dispatch run on
+      # main mirrors; an older one leaves the feeds to it (re-run that one instead).
+      - name: Check this is the newest mirroring run on main
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=50" \
+            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id')"
+          if [ "$newest" = "$GITHUB_RUN_ID" ]; then
+            echo 'newest=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Deploy Site run $newest is newer and mirrors its own catalog feeds; this run does not overwrite them."
+          fi
+      # Runner Python: scripts.releases is stdlib-only. A job-level `if` cannot read `secrets`;
+      # an unprovisioned release-signing environment skips the mirror instead of failing main.
+      - name: Upload the catalog feeds to R2
+        id: upload
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID != '' && steps.newest.outputs.newest == 'true'
+        run: python3 -m scripts.releases.catalog_feeds publish --dir "$RUNNER_TEMP/catalog-feeds"
+      - name: Purge the CDN77 cache of every R2 object this run wrote
+        # The release workflows' purge: list what R2 changed since this run was created. Also after
+        # a failed upload, which may have replaced one feed. Never a reason to fail the deploy.
+        if: ${{ !cancelled() && steps.upload.conclusion != 'skipped' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CDN77_API_TOKEN: ${{ secrets.CDN77_API_TOKEN }}
+          CDN77_CDN_ID: ${{ vars.CDN77_CDN_ID }}
+        run: |
+          since="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+          python3 -m scripts.releases.cdn77 purge --since "$since"
+      - name: Report the unprovisioned mirror
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID == ''
+        run: echo "::notice::CLOUDFLARE_R2_* secrets are not configured; the catalog feeds were not mirrored to R2."

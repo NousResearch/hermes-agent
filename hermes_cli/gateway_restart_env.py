@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Optional
+from hermes_cli.profile_env import load_env_file
 
 
 def _host_gateway_watcher_env() -> dict[str, str]:
@@ -40,7 +41,6 @@ def _launch_bot_token_names() -> set[str]:
     any dotenv this process loaded, its secret sources. Those are the root bot's identity and must not
     follow a sibling (#135792). A provider key, a proxy, or a token the user's SHELL exported is not
     the launch profile's: a manual ``hermes -p X gateway run`` from that shell has it too, so it stays."""
-    from agent.secret_scope import load_env_file
     from hermes_cli.env_loader import launch_dotenv_keys, source_supplied_names
     from hermes_constants import get_routing_process_hermes_home
     from terminal_backends.local_env_policy import _ADAPTER_SECRET_ENV, _home_adapter_secret_env

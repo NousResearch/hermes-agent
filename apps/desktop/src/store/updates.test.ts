@@ -80,6 +80,12 @@ vi.mock('@/hermes', () => ({
   getUpdateActiveWork: () => Promise.resolve({ active_work: [], count: 0 })
 }))
 
+// The everything-flow asks each other machine for its own version (`@/api/system`) and updates
+// only the ones behind; here every machine answers that an update is waiting.
+const machineCheckSpy = vi.fn()
+
+vi.mock('@/api/system', () => ({ checkHermesUpdate: (...args: unknown[]) => machineCheckSpy(...args) }))
+
 // A successful backend apply must nudge the gateway reconnect handler — the
 // update restarted the gateway process, and over tunnels the old socket dies
 // without a close event (users force-quit to recover). Mock the tiny registry
@@ -752,6 +758,7 @@ describe('applyEverythingUpdate', () => {
     applyClientMock.mockReset().mockResolvedValue({ ok: true, handedOff: true })
     checkClientMock.mockReset().mockResolvedValue(status({ behind: 0, updateAvailable: false }))
     updateAllMock.mockReset().mockResolvedValue({ ok: true, results: [] })
+    machineCheckSpy.mockReset().mockResolvedValue({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
     updateHermesSpy.mockReset().mockResolvedValue({ ok: true, name: 'update' })
     checkHermesUpdateSpy.mockReset().mockResolvedValue({
       install_method: 'git',
@@ -830,9 +837,11 @@ describe('applyEverythingUpdate', () => {
 
     await applyEverythingUpdate()
 
-    expect(updateAllMock).toHaveBeenCalledTimes(1)
-    const options = updateAllMock.mock.calls[0]?.[0] as { excludeIds: string[] }
-    expect(options.excludeIds).toContain('local')
+    // Each machine is dispatched on its own, as soon as its version check lands.
+    expect(updateAllMock).toHaveBeenCalled()
+    for (const [options] of updateAllMock.mock.calls) {
+      expect((options as { excludeIds: string[] }).excludeIds).toContain('local')
+    }
   })
 
   it('local mode with a multi-connection registry: fans out and updates the client, no active-backend leg', async () => {

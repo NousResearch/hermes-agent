@@ -98,7 +98,8 @@ async def test_two_bots_same_chat_have_distinct_lanes_and_stop_cannot_cross(rig)
     rig.bot_b._enqueue_text_event(ev_b)
     key_a, key_b = rig.bot_a._event_session_key(ev_a), rig.bot_b._event_session_key(ev_b)
     assert key_a == f"agent:main:telegram:dm:{UID}" and key_b == f"agent:team_b:telegram:dm:{UID}"
-    assert list(rig.bot_a._pending_text_batches) == [key_a] and list(rig.bot_b._pending_text_batches) == [key_b]
+    assert list(rig.bot_a._pending_text_batches) == [f"{key_a}:from:{UID}"]
+    assert list(rig.bot_b._pending_text_batches) == [f"{key_b}:from:{UID}"]
     # The identity was pinned BEFORE the key was derived, and the two lanes never share a source.
     assert identity_of(ev_a.source).transport_profile == "default"
     assert identity_of(ev_b.source).transport_profile == "team_b"

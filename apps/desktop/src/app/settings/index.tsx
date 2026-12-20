@@ -68,6 +68,7 @@ import { KeybindSettings } from './keybind-settings'
 import { KEYS_VIEWS, KeysSettings, type KeysView } from './keys-settings'
 import { movedSettingsTabRedirect } from './moved-tabs'
 import { NotificationsSettings } from './notifications-settings'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 import {
   PAGE_SCOPED_PARAMS,
   PLUGINS_NAV_ICON,
@@ -151,6 +152,15 @@ function settingsHeroArt(
 /** The rail's Settings destination is the home: /settings with no tab, or an explicit `tab=home`. */
 function showsSettingsHome(simplified: boolean, requestedTab: string | null): boolean {
   return simplified && (requestedTab === null || requestedTab === 'home')
+}
+
+/** The redesign's Back arrow on a detail page steps to the Settings home, like its Settings crumb
+ *  (HADESK-998); on the home it is left undefined, so Back leaves Settings as Escape does. */
+function useDetailPageBack(home: boolean): (() => void) | undefined {
+  const navigate = useNavigate()
+
+  // Replace, not push: browser Back must not reopen the detail page the arrow just left.
+  return home ? undefined : () => void navigate(SETTINGS_ROUTE, { replace: true })
 }
 
 /** Home draws no hero band; every detail page keeps the one it had. */
@@ -366,6 +376,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   // Every `?tab=<section>` URL keeps rendering its detail page untouched.
   const requestedTab = new URLSearchParams(search).get('tab')
   const showsHome = showsSettingsHome(simplified, requestedTab)
+  const detailPageBack = useDetailPageBack(showsHome)
 
   const openAgentSettings = () => {
     const query = new URLSearchParams({ agentProfile: scopeProfile, panel: 'settings' })
@@ -823,9 +834,15 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
 
   return (
     <OverlayView
+      // The redesign trades classic's corner close for a Back arrow at the top-start corner: on the
+      // Settings home it returns to the page Settings was opened from (HADESK-717), as Escape does;
+      // on a detail page it steps back to the Settings home, like the page's Settings crumb
+      // (HADESK-998).
+      back={simplified}
       closeLabel={t.settings.closeSettings}
       edgeBadge={simplified ? undefined : <SettingsSearchPill />}
       hideClose={simplified}
+      onBack={detailPageBack}
       onClose={onClose}
     >
       <OverlaySplitLayout>
@@ -842,19 +859,24 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
           <SettingsSurface home={showsHome}>
             <SettingsBreadcrumbContext.Provider value>
               <SystemStatusItemsContext.Provider value={statusItems}>
-                {headerGroup && (
-                  <SettingsSubpageHeader
-                    child={headerChild}
-                    description={pageDescription}
-                    group={headerGroup}
-                    groupNavigable={headerGroupNavigable}
-                  />
-                )}
-                {needsSubpageRedirect ? (
-                  <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
-                ) : (
-                  activeSettingsContent
-                )}
+                {/* The frame owns the H1; a page mounts its own actions into the header slot it
+                    renders here (HADESK-627). */}
+                <SettingsPageHeaderActionsHost>
+                  {headerGroup && (
+                    <SettingsSubpageHeader
+                      child={headerChild}
+                      description={pageDescription}
+                      group={headerGroup}
+                      groupNavigable={headerGroupNavigable}
+                      trailing={<SettingsPageHeaderSlot />}
+                    />
+                  )}
+                  {needsSubpageRedirect ? (
+                    <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
+                  ) : (
+                    activeSettingsContent
+                  )}
+                </SettingsPageHeaderActionsHost>
               </SystemStatusItemsContext.Provider>
             </SettingsBreadcrumbContext.Provider>
           </SettingsSurface>

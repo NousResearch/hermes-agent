@@ -42,7 +42,20 @@ def _unwrapped_error(status_code: int, inner: dict) -> _APIError:
     {"type": "upstream_error", "message": "The request could not be completed."},
     {"code": 400, "type": "upstream_error", "message": "The request could not be completed."},
     {"code": "UPSTREAM_ERROR", "message": "The request could not be completed."},
-], ids=["code", "type-only", "numeric-code-and-type", "uppercase-code"])
+    {"code": "upstream_error", "message": "The request could not be completed. (request id: 20261220123456)"},
+    {"type": "upstream_error", "message": "Upstream error"},
+    {"type": "upstream_error", "message": "upstream provider failed"},
+    {"code": "upstream_error", "message": ""},
+], ids=[
+    "code",
+    "type-only",
+    "numeric-code-and-type",
+    "uppercase-code",
+    "request-id-suffix",
+    "short-upstream-error",
+    "upstream-provider-failed",
+    "empty-message",
+])
 def test_400_upstream_error_classifies_as_retryable_server_error(make_error, inner):
     result = classify_api_error(
         make_error(400, inner),
@@ -54,6 +67,37 @@ def test_400_upstream_error_classifies_as_retryable_server_error(make_error, inn
     assert result.should_compress is False
     assert result.should_rotate_credential is False
     assert result.should_fallback is False
+
+
+@pytest.mark.parametrize("make_error", [_wrapped_error, _unwrapped_error], ids=["wrapped", "unwrapped"])
+@pytest.mark.parametrize("field", ["code", "type"])
+@pytest.mark.parametrize("message", [
+    "Invalid schema for function 'lookup': properties/q/type must be a string",
+    "temperature must be between 0 and 1",
+    "Output blocked by content filtering policy",
+    "Request blocked by content filter",
+    "This prompt may be potentially violating our usage policy.",
+    "upstream error: temperature must be between 0 and 1",
+    "invalid temperature",
+], ids=[
+    "invalid-function-schema",
+    "temperature-range",
+    "output-content-filtering-policy",
+    "request-content-filter",
+    "usage-policy-violation",
+    "prefixed-deterministic-error",
+    "short-deterministic-error",
+])
+def test_400_upstream_error_with_deterministic_message_stays_non_retryable(make_error, field, message):
+    result = classify_api_error(
+        make_error(400, {field: "upstream_error", "message": message}),
+        provider="custom",
+        model="deepseek-v4.1-flash-1214",
+    )
+    assert result.reason == FailoverReason.format_error
+    assert result.retryable is False
+    assert result.should_compress is False
+    assert result.should_fallback is True
 
 
 @pytest.mark.parametrize("message", [

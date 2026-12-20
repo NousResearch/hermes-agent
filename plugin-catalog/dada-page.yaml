@@ -1,0 +1,13 @@
+name: dada-page
+title: Dada Page
+repo: https://github.com/Hint3rland/dada-page
+sha: a7d1cc6cd120977396cc824c5e65e0f78c3b9a90
+subdir: stores/dada-page
+description: Publish the pages, decks, documents, boards and sheets you make with Hermes to your team's Dada Page, with share links, comments and versions.
+maintainer: Hint3rland
+tier: community
+category: tools
+version: "1.0.0"
+docs_url: https://dadapage.com/docs/
+readme: true
+capabilities: {provides_tools: [], provides_hooks: [], provides_middleware: [], requires_env: []}

@@ -279,14 +279,21 @@ def _frontmatter_description(content: str) -> str:
     return m.group(1).strip().strip("'\"")[:140] if m else ""
 
 
-def _find_skill_path(name: str) -> Optional[Path]:
-    """Directory of an installed skill, or None if unknown / lookup unavailable."""
+def _skill_manager():
+    # The manager itself imports approval code. Load only for skill previews.
     try:
-        from tools.skill_manager_tool import _find_skill
+        from tools import skill_manager_tool  # health: allow PLC0415 -- defer the skill tool registry until preview
     except Exception:
         return None
-    # Only the import is guarded (as on main); a lookup failure propagates.
-    found = _find_skill(name)
+    return skill_manager_tool
+
+
+def _find_skill_path(name: str) -> Optional[Path]:
+    """Directory of an installed skill, or None if unknown / lookup unavailable."""
+    manager = _skill_manager()
+    if manager is None:
+        return None
+    found = manager._find_skill(name)
     return found["path"] if found else None
 
 
@@ -310,8 +317,6 @@ def _preview_action(payload: dict[str, Any]) -> str:
     """A content-only patch runs the same SKILL.md rewrite as legacy edit."""
     action = payload.get("action", "")
     if action == "patch" and payload.get("content"):
-        if payload.get("old_string") or payload.get("new_string") is not None:
-            return "invalid_patch"
         return "edit"
     return action
 
@@ -327,8 +332,15 @@ def skill_pending_diff(
     payload = record.get("payload", {})
     action = _preview_action(payload)
     name = payload.get("name", "")
-    if action == "invalid_patch":
-        return "(patch would fail: use either content or old_string/new_string, not both)"
+    if payload.get("action") == "patch":
+        manager = _skill_manager()
+        if manager is None:
+            return "(patch preview unavailable: skill manager could not load)"
+        error = manager._op_shape_error("patch", payload)
+        if not error and action == "edit":
+            error = manager._validate_frontmatter(payload["content"])
+        if error:
+            return f"(patch would fail: {error})"
     if action == "batch":
         return _batch_pending_diff(payload)
     if action == "create":
@@ -426,5 +438,6 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
                           new_string=op.get("new_string"))
         diff = skill_pending_diff({"payload": {**op, "name": op_name}}, staged)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
-        _fold_staged(staged, _preview_action(op), op_name, op)
+        if op_action != "patch" or not diff.startswith(("(patch would fail:", "(patch preview unavailable:")):
+            _fold_staged(staged, _preview_action(op), op_name, op)
     return "\n\n".join(parts) or "(empty batch)"

@@ -164,12 +164,37 @@ async def test_new_with_inline_message_carries_the_command_events_media(monkeypa
 
     event = MessageEvent(text="/new Wochenplan\nWas zeigt das Bild?", source=source, message_id="m1",
                          message_type=MessageType.PHOTO, media_urls=["/tmp/chart.png"],
-                         media_types=["image/png"])
+                         media_types=["image/png"], media_filenames=["chart.png"],
+                         media_text_inlined=[False], metadata={"whatsapp_from_owner": True})
     await runner._handle_reset_command(event)
 
     assert len(turns) == 1
-    assert turns[0].media_urls == ["/tmp/chart.png"]
-    assert turns[0].message_type == MessageType.PHOTO
+    turn = turns[0]
+    assert turn.media_urls == ["/tmp/chart.png"]
+    assert turn.media_filenames == ["chart.png"]
+    assert turn.media_text_inlined == [False]
+    assert turn.metadata == {"whatsapp_from_owner": True}
+    assert turn.message_type == MessageType.PHOTO
+
+
+@pytest.mark.asyncio
+async def test_new_with_slash_leading_message_is_text_not_a_command(monkeypatch):
+    """``/new T\\n/whoami`` asks about the text; the payload must not run as a gateway command."""
+    runner, source = _reset_runner(monkeypatch)
+    turns = []
+
+    async def fake_handle_message(event):
+        turns.append(event)
+        return "Antwort"
+
+    runner._handle_message = fake_handle_message
+
+    event = MessageEvent(text="/new Kontostand\n/whoami", source=source, message_id="m1")
+    await runner._handle_reset_command(event)
+
+    assert [t.text for t in turns] == ["/whoami"]
+    assert turns[0].allow_gateway_control is False
+    assert turns[0].is_command() is False
 
 
 # ---------------------------------------------------------------------------

@@ -437,7 +437,9 @@ class GatewaySessionCommandsMixin:
 
         The payload enters the normal inbound path as a fresh plain-text event, the way /retry
         re-sends a turn: the command's own event is a control message and must not become the
-        turn text. Media attached to the command event travels with the first turn.
+        turn text, and the payload itself is never a command (``allow_gateway_control=False`` —
+        ``/new T\\n/whoami`` asks about the text, it does not run ``/whoami``). Attachment and
+        metadata fields travel with the first turn.
 
         ``self`` is typed ``Any`` because ty pins ``Self`` to the mixin (flagging every
         GatewayRunner attribute) for a method reached only via ``self``, as for the sibling
@@ -449,6 +451,12 @@ class GatewaySessionCommandsMixin:
             message_type=event.message_type if event.media_urls else MessageType.TEXT,
             source=event.source, raw_message=event.raw_message, channel_prompt=event.channel_prompt,
             media_urls=list(event.media_urls or []), media_types=list(event.media_types or []),
+            media_filenames=list(event.media_filenames or []),
+            media_text_inlined=list(event.media_text_inlined or []),
+            metadata=dict(event.metadata or {}),
+            # The payload is the person's words, never a gateway command: `/new T\n/whoami` asks
+            # the new session about `/whoami`; it does not run the command.
+            allow_gateway_control=False,
         )
         carry_callback(event, turn)
         reply = await self._handle_message(turn)

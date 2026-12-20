@@ -1191,7 +1191,20 @@ def test_reclaim_task_resets_running_to_ready(kanban_home, monkeypatch):
 
 
 
-def _drive_worker_exit(conn, tid, fake_pid, raw_status):
+def _write_current_run_log(conn, tid, text, *, board=None):
+    """What a real spawn leaves for the CURRENT run: this run's start marker, then the worker's
+    own output. Diagnostics read only that slice (``kanban_worker_log.read_run_log``)."""
+    from hermes_cli import kanban_db as _kb
+    from hermes_cli import kanban_worker_log as _kwl
+    task = _kb.get_task(conn, tid)
+    log_path = _kb.worker_log_path(tid, board=board)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as f:
+        assert _kwl.mark_run_start(f, tid, task.current_run_id, task.claim_lock)
+        f.write(text.encode("utf-8"))
+
+
+def _drive_worker_exit(conn, tid, fake_pid, raw_status, *, log_text=None):
     """Claim ``tid``, record ``raw_status`` for its dead worker pid, and run
     one reaper pass.
 
@@ -1207,6 +1220,8 @@ def _drive_worker_exit(conn, tid, fake_pid, raw_status):
     host_prefix = _kb._claimer_id().split(":", 1)[0]
     claimed = _kb.claim_task(conn, tid, claimer=f"{host_prefix}:mock")
     assert claimed is not None, "task was not claimable for the next attempt"
+    if log_text is not None:
+        _write_current_run_log(conn, tid, log_text)
     _kbd._set_worker_pid(conn, tid, fake_pid)
     _kbd._record_worker_exit(fake_pid, raw_status)
     original_alive = _kb._pid_alive
@@ -1217,20 +1232,20 @@ def _drive_worker_exit(conn, tid, fake_pid, raw_status):
         _kb._pid_alive = original_alive
 
 
-def _drive_protocol_violation(conn, tid, fake_pid):
+def _drive_protocol_violation(conn, tid, fake_pid, **kw):
     """One clean-exit protocol violation reaper pass for ``tid``.
 
     os.W_EXITCODE(status=0, signal=0) == 0 on POSIX.
     """
-    return _drive_worker_exit(conn, tid, fake_pid, 0)
+    return _drive_worker_exit(conn, tid, fake_pid, 0, **kw)
 
 
-def _drive_nonzero_crash(conn, tid, fake_pid):
+def _drive_nonzero_crash(conn, tid, fake_pid, **kw):
     """One plain non-zero-exit crash reaper pass for ``tid``.
 
     W_EXITCODE(1, 0) == 256 — WIFEXITED True, WEXITSTATUS == 1.
     """
-    return _drive_worker_exit(conn, tid, fake_pid, 256)
+    return _drive_worker_exit(conn, tid, fake_pid, 256, **kw)
 
 
 @pytest.mark.platforms("linux")
@@ -1343,11 +1358,8 @@ def test_dead_worker_reap_surfaces_the_workers_own_last_output(kanban_home, driv
     conn = kbc.connect()
     try:
         tid = kb.create_task(conn, title="handoff", assignee="worker")
-        log_path = kb.worker_log_path(tid)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(_WORKER_LOG_TAIL)
 
-        drive(conn, tid, 991100)
+        drive(conn, tid, 991100, log_text=_WORKER_LOG_TAIL)
 
         task = kb.get_task(conn, tid)
         assert "no reassignment operation" in (task.last_failure_error or "")
@@ -1374,11 +1386,9 @@ def test_dead_worker_reap_reads_the_log_of_the_dispatching_board(kanban_home):
     conn = kbc.connect(board=board)
     try:
         tid = kb.create_task(conn, title="handoff", assignee="worker")
-        log_path = kb.worker_log_path(tid, board=board)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(_WORKER_LOG_TAIL)
         host_prefix = kb._claimer_id().split(":", 1)[0]
         assert kb.claim_task(conn, tid, claimer=f"{host_prefix}:mock") is not None
+        _write_current_run_log(conn, tid, _WORKER_LOG_TAIL, board=board)
         kbd._set_worker_pid(conn, tid, 991101)
         kbd._record_worker_exit(991101, 0)
         original_alive = kb._pid_alive

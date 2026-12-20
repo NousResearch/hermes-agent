@@ -162,16 +162,26 @@ def test_a_killed_managed_worker_blocks_the_card_at_the_failure_limit(board):
     assert "gave_up" in kinds
 
 
+def _write_run_log(board, tid, run_id, text):
+    """What the spawn leaves for this run: its start marker (task + run + claim), then the
+    worker's own output. Diagnostics read only that slice (``read_run_log``)."""
+    from hermes_cli import kanban_worker_log as kwl
+    lock = board.conn.execute("SELECT claim_lock FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+    log = kb.worker_log_path(tid)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as f:
+        assert kwl.mark_run_start(f, tid, run_id, lock)
+        f.write(text.encode("utf-8"))
+
+
 def test_a_lost_worker_that_exited_cleanly_still_charges_the_breaker(board):
     """rc=0 after a lost managed execution is not a protocol violation: the turn never ran."""
     run_id = board.running("t_clean", claim_expires_in=900, heartbeat_age=30,
                            worker_lost="managed_worker_failed")
     # The worker's own exit trailer says rc=0 (the CLI's epilogue after a lost turn).
-    log = kb.worker_log_path("t_clean")
-    log.parent.mkdir(parents=True, exist_ok=True)
     from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
-    log.write_text(f"I fixed the protocol violation from the last run.\n{KANBAN_WORKER_EXIT_TRAILER}0\n",
-                   encoding="utf-8")
+    _write_run_log(board, "t_clean", run_id,
+                   f"I fixed the protocol violation from the last run.\n{KANBAN_WORKER_EXIT_TRAILER}0\n")
     board.tick(failure_limit=2)
     run = board.run(run_id)
     assert run["outcome"] == "crashed"
@@ -192,11 +202,9 @@ def test_a_lost_worker_that_exited_cleanly_still_charges_the_breaker(board):
 def test_a_crash_whose_output_quotes_protocol_violation_is_not_one(board):
     """The streak's text match reads our own error head, never the worker's quoted output."""
     run_id = board.running("t_quote", claim_expires_in=900, heartbeat_age=30, owner=False)
-    log = kb.worker_log_path("t_quote")
-    log.parent.mkdir(parents=True, exist_ok=True)
     from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
-    log.write_text(f"Retrying after the earlier protocol violation.\n{KANBAN_WORKER_EXIT_TRAILER}1\n",
-                   encoding="utf-8")
+    _write_run_log(board, "t_quote", run_id,
+                   f"Retrying after the earlier protocol violation.\n{KANBAN_WORKER_EXIT_TRAILER}1\n")
     board.tick(failure_limit=5)
     run = board.run(run_id)
     assert run["outcome"] == "crashed" and "protocol violation" in run["error"]

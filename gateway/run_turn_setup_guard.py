@@ -239,12 +239,12 @@ def pending_setup_busy_notice(runner, session_key: str, source) -> Optional[str]
     return t("gateway.busy.setup_waiting", minutes=max(1, int(age // 60)))
 
 
-_TURN_MARKER_ATTRS = ("_gateway_active_turn_session_key", "_gateway_active_turn_token")
+TURN_MARKER_ATTRS = ("_gateway_active_turn_session_key", "_gateway_active_turn_token")
 
 
 def drop_turn_marker_attrs(event: Any) -> None:
-    """Remove process-local durable active-turn ownership attributes from *event*."""
-    for attr in _TURN_MARKER_ATTRS:
+    """Remove durable active-turn marker attributes from *event* (if present)."""
+    for attr in TURN_MARKER_ATTRS:
         with suppress(AttributeError):
             delattr(event, attr)
 
@@ -333,15 +333,16 @@ def _pending_cleanup_map(runner: Any) -> dict[DurableCleanupKey, tuple[asyncio.T
     return pending
 
 
-async def run_bounded_durable_cleanup(
+def schedule_durable_cleanup(
     runner: Any,
     dedup_key: DurableCleanupKey,
     attempt_fn: Callable[[], Coroutine[Any, Any, bool]],
     *,
     label: str = "active-turn marker",
-) -> tuple[bool, bool]:
-    """Run a 3-attempt durable CAS cleanup inside one tracked task (``_retain_background_task``)
-    with a bounded wait and per-target deduplication via ``DurableCleanupKey.covers``."""
+) -> tuple[asyncio.Task[bool], list[bool]]:
+    """Synchronously deduplicate and register a 3-attempt durable CAS cleanup task in
+    ``runner._background_tasks`` so it is guaranteed to run even if the caller is cancelled
+    during an earlier await (e.g. ``adapter.interrupt_session_activity``)."""
     pending = _pending_cleanup_map(runner)
     existing = pending.get(dedup_key)
     if existing is None:
@@ -350,41 +351,47 @@ async def run_bounded_durable_cleanup(
             None,
         )
     if existing is not None and not existing[0].done():
-        task, wedged = existing
-        if wedged[0]:
-            return False, False
-    else:
-        wedged = [False]
+        return existing
+    wedged = [False]
 
-        async def _run_with_retries() -> bool:
-            last_error: Optional[Exception] = None
-            for attempt in range(1, _DURABLE_CLEANUP_ATTEMPTS + 1):
-                try:
-                    return bool(await attempt_fn())
-                except Exception as exc:
-                    last_error = exc
-                    if attempt < _DURABLE_CLEANUP_ATTEMPTS:
-                        logger.debug(
-                            "Retrying %s cleanup for %s (%d/%d): %s",
-                            label, dedup_key.session_key, attempt, _DURABLE_CLEANUP_ATTEMPTS,
-                            exc, exc_info=True,
-                        )
-            logger.warning(
-                "Could not clear %s for %s after %d attempts: %s",
-                label, dedup_key.session_key, _DURABLE_CLEANUP_ATTEMPTS, last_error,
-            )
-            return False
+    async def _run_with_retries() -> bool:
+        last_error: Optional[Exception] = None
+        for attempt in range(1, _DURABLE_CLEANUP_ATTEMPTS + 1):
+            try:
+                return bool(await attempt_fn())
+            except Exception as exc:
+                last_error = exc
+                if attempt < _DURABLE_CLEANUP_ATTEMPTS:
+                    logger.debug(
+                        "Retrying %s cleanup for %s (%d/%d): %s",
+                        label, dedup_key.session_key, attempt, _DURABLE_CLEANUP_ATTEMPTS,
+                        exc, exc_info=True,
+                    )
+        logger.warning(
+            "Could not clear %s for %s after %d attempts: %s",
+            label, dedup_key.session_key, _DURABLE_CLEANUP_ATTEMPTS, last_error,
+        )
+        return False
 
-        task = asyncio.create_task(_run_with_retries())
-        pending[dedup_key] = (task, wedged)
-        runner._retain_background_task(task)
+    task = asyncio.create_task(_run_with_retries())
+    pending[dedup_key] = (task, wedged)
+    runner._retain_background_task(task)
 
-        def _on_done(done_task: asyncio.Task[Any]) -> None:
-            if pending.get(dedup_key, (None, None))[0] is done_task:
-                pending.pop(dedup_key, None)
+    def _on_done(done_task: asyncio.Task[Any]) -> None:
+        if pending.get(dedup_key, (None, None))[0] is done_task:
+            pending.pop(dedup_key, None)
 
-        task.add_done_callback(_on_done)
+    task.add_done_callback(_on_done)
+    return task, wedged
 
+
+async def await_bounded_durable_cleanup(
+    task: asyncio.Task[bool], wedged: list[bool],
+) -> tuple[bool, bool]:
+    """Wait up to ``DURABLE_CLEANUP_WAIT_S`` on a scheduled cleanup task without cancelling it
+    or letting direct background-task cancellation interrupt foreground slot/lease release."""
+    if wedged[0]:
+        return False, False
     current = asyncio.current_task()
     entry_cancelling = current.cancelling() if current is not None else 0
     try:
@@ -400,3 +407,15 @@ async def run_bounded_durable_cleanup(
         if current is not None and current.cancelling() > entry_cancelling:
             raise
         return False, False
+
+
+async def run_bounded_durable_cleanup(
+    runner: Any,
+    dedup_key: DurableCleanupKey,
+    attempt_fn: Callable[[], Coroutine[Any, Any, bool]],
+    *,
+    label: str = "active-turn marker",
+) -> tuple[bool, bool]:
+    """Schedule and bounded-await a 3-attempt durable CAS cleanup task."""
+    task, wedged = schedule_durable_cleanup(runner, dedup_key, attempt_fn, label=label)
+    return await await_bounded_durable_cleanup(task, wedged)

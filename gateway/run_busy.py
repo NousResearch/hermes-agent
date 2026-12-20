@@ -1417,15 +1417,16 @@ class GatewayBusySessionMixin:
         self._revoke_slash_confirm_for_stop(event, quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Hard-kill: a soft interrupt can't reach a truly hung executor thread.
         from gateway.run import _INTERRUPT_REASON_STOP
-        from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+        from gateway.stop_processes import chat_process_ids, stopped_reply
         processes = chat_process_ids(  # before the slot is released: the next turn's stay
             {quick_key}, (getattr(self._running_agents.get(quick_key), "session_id", None),))
         await _busy_accepted()
+        process_kill = self._schedule_chat_process_stop(processes)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await self._interrupt_and_clear_session(
             quick_key, source, interrupt_reason=_INTERRUPT_REASON_STOP, invalidation_reason="stop_command",
         )
         logger.info("STOP for session %s — agent interrupted, session lock released", quick_key)
-        return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+        return stopped_reply("gateway.stop.stopped", await process_kill if process_kill else 0)
 
     async def _busy_new_command(self, event: MessageEvent, quick_key: str, source):
         # /reset and /new bypass the running-agent guard (else they'd queue as user text and replay

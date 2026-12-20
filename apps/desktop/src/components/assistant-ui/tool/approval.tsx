@@ -311,7 +311,7 @@ function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
     return null
   }
 
-  const who = effect.recipients.length > 0 ? effect.recipients.join(', ') : copy.nobodyNamed
+  const who = effect.recipients.length > 0 ? effect.recipients.join(', ') : copy.recipientsUnread
 
   const target =
     effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo

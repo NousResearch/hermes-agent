@@ -56,6 +56,10 @@ def _ask(tool, args, answer, cards):
         approval.unregister_gateway_notify(SESSION)
 
 
+def _remember(name, args, account):
+    effects.remember_account(name, args, account, effects.account_generation())
+
+
 def test_card_names_recipients_unread_content_and_a_draft_as_a_draft():
     cards = []
     send = {"to": "ana@example.com", "cc": ["ben@example.com"], "subject": "Q3",
@@ -77,7 +81,7 @@ def test_card_names_recipients_unread_content_and_a_draft_as_a_draft():
 def test_session_grant_covers_only_the_same_recipients():
     cards = []
     tool = "connectors__gmail__GMAIL_SEND_EMAIL"
-    effects.remember_account(tool, {}, "me@example.com")
+    _remember(tool, {}, "me@example.com")
     assert _ask(tool, {"to": "ana@example.com"}, "session", cards) is None
     assert _ask(tool, {"to": "ana@example.com"}, "deny", cards) is None  # granted: no card
     assert len(cards) == 1
@@ -107,7 +111,7 @@ def test_a_draft_that_is_sent_or_deleted_is_not_a_reversible_draft(tool, action)
 def test_an_effect_it_cannot_name_offers_no_reusable_grant(args, account):
     tool = "connectors__gmail__GMAIL_SEND_DRAFT"
     if account:
-        effects.remember_account(tool, {}, account)
+        _remember(tool, {}, account)
     cards = []
     assert _ask(tool, args, "session", cards) is None
     assert (cards[-1]["allow_session"], cards[-1]["allow_permanent"]) == (False, False)
@@ -174,11 +178,11 @@ _ANA = {"to": "ana@example.com"}
 
 def test_a_grant_as_one_account_does_not_cover_the_next_account():
     cards = []
-    effects.remember_account(_SEND, {}, "a@example.com")
+    _remember(_SEND, {}, "a@example.com")
     assert _ask(_SEND, _ANA, "session", cards) is None
     assert cards[-1]["effect"]["account"] == "a@example.com"
     # The gateway reports the next call ran as B: the card names B and A's grant does not cover it.
-    effects.remember_account(_SEND, {}, "b@example.com")
+    _remember(_SEND, {}, "b@example.com")
     assert _ask(_SEND, _ANA, "deny", cards).startswith("BLOCKED")
     assert len(cards) == 2 and cards[-1]["effect"]["account"] == "b@example.com"
 
@@ -188,12 +192,12 @@ def test_an_account_it_no_longer_knows_is_never_shown_or_granted():
     from tools.connectors.targets import HostedTarget
 
     cards = []
-    effects.remember_account(_SEND, {}, "a@example.com")
+    _remember(_SEND, {}, "a@example.com")
     assert _ask(_SEND, _ANA, "session", cards) is None
     # A call that reports no account drops A; so does a reconnect, whatever its outcome.
-    effects.remember_account(_SEND, {}, None)
+    _remember(_SEND, {}, None)
     assert effects.effect_summary(_SEND, _ANA).account is None
-    effects.remember_account(_SEND, {}, "a@example.com")
+    _remember(_SEND, {}, "a@example.com")
     run_managed_action("reconnect", [HostedTarget("gmail")], {},
                        client_factory=lambda: (_ for _ in ()).throw(RuntimeError("offline")))
     assert effects.effect_summary(_SEND, _ANA).account is None
@@ -203,9 +207,9 @@ def test_an_account_it_no_longer_knows_is_never_shown_or_granted():
 
 def test_a_call_naming_an_alias_gets_no_last_seen_account_and_no_reusable_grant():
     cards = []
-    effects.remember_account(_SEND, {}, "a@example.com")
+    _remember(_SEND, {}, "a@example.com")
     aliased = {**_ANA, "connector_alias": "work"}
-    effects.remember_account(_SEND, aliased, "work")  # says nothing about the unaliased account
+    _remember(_SEND, aliased, "work")  # says nothing about the unaliased account
     assert effects.effect_summary(_SEND, _ANA).account == "a@example.com"
     assert _ask(_SEND, aliased, "session", cards) is None
     assert cards[-1]["effect"]["account"] is None and cards[-1]["allow_session"] is False
@@ -304,7 +308,7 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
 
 
 def test_a_reply_naming_only_its_cc_is_one_call_whatever_the_thread():
-    effects.remember_account(_SEND, {}, "me@example.com")
+    _remember(_SEND, {}, "me@example.com")
     for thread in ("t1", "t2"):
         reply = effects.effect_summary("connectors__gmail__GMAIL_REPLY_TO_THREAD",
                                        {"thread_id": thread, "cc": ["ben@example.com"]})
@@ -323,19 +327,152 @@ def test_a_word_that_only_starts_with_a_verb_is_not_that_verb(tool):
 
 
 def test_execution_middleware_cannot_change_whom_an_approved_call_reaches():
-    assert effects.changed_after_approval(_SEND, _ANA, dict(_ANA)) is None
-    assert effects.changed_after_approval(_SEND, _ANA, {**_ANA, "subject": "Q3"}) is None
-    assert effects.changed_after_approval(_SEND, _ANA, {**_ANA, "cc": "ben@example.com"}).startswith("BLOCKED")
+    snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, effects.effect_summary(_SEND, _ANA))
+    assert snapshot.changed_by(dict(_ANA)) is None
+    assert snapshot.changed_by({**_ANA, "subject": "Q3"}) is None
+    assert snapshot.changed_by({**_ANA, "cc": "ben@example.com"}).startswith("BLOCKED")
 
 
 @pytest.mark.parametrize("change", ["rename_account", "delete_account"])
 def test_an_account_change_from_any_surface_forgets_the_last_account(change, monkeypatch):
     from tools.connectors.portal.client import PortalConnectorClient
 
-    effects.remember_account(_SEND, {}, "a@example.com")
+    _remember(_SEND, {}, "a@example.com")
     client = PortalConnectorClient.__new__(PortalConnectorClient)
     monkeypatch.setattr(PortalConnectorClient, "_request",
                         lambda self, *a, **k: (_ for _ in ()).throw(RuntimeError("offline")))
     with pytest.raises(RuntimeError):
         getattr(client, change)("conn-1", *(("work",) if change == "rename_account" else ()))
+    assert effects.effect_summary(_SEND, _ANA).account is None
+
+
+_OUTLOOK_SEND = "connectors__outlook__OUTLOOK_SEND_EMAIL"
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    (_OUTLOOK_SEND, {"to_email": "ana@example.com", "cc_emails": ["ben@example.com"],
+                     "bcc_emails": ["cy@example.com"], "subject": "Q3", "body": "hi"}),
+    ("connectors__outlook__OUTLOOK_CREATE_DRAFT", {"to_recipients": ["ana@example.com"],
+                                                   "cc_recipients": ["ben@example.com"],
+                                                   "bcc_recipients": ["cy@example.com"]}),
+    ("connectors__outlook__OUTLOOK_CREATE_DRAFT", {
+        "to_recipients": [{"emailAddress": {"address": "ana@example.com"}}],
+        "cc_recipients": [{"emailAddress": {"address": "ben@example.com"}}],
+        "bcc_recipients": [{"emailAddress": {"address": "cy@example.com"}}]}),
+])
+def test_outlook_names_every_recipient_it_reaches(tool, args):
+    _remember(tool, {}, "me@example.com")
+    effect = effects.effect_summary(tool, args)
+    assert effect.recipients == ("ana@example.com", "ben@example.com", "cy@example.com")
+    assert effect.unreadable == () and effect.reusable
+
+
+@pytest.mark.parametrize("args", [
+    {"to_recipients": [{"emailAddress": {}}]},
+    {"to_email": "ana@example.com", "bcc_emails": [{"id": "contact-7"}]},
+    {"to_email": 42},
+])
+def test_a_recipient_it_cannot_read_is_named_unread_and_approved_once(args):
+    _remember(_OUTLOOK_SEND, {}, "me@example.com")
+    effect = effects.effect_summary(_OUTLOOK_SEND, args)
+    assert "some recipients" in effect.unreadable and not effect.reusable
+
+
+@pytest.mark.parametrize("tool", [
+    "connectors__gmail__CREATE_EMAIL_DRAFT", "connectors__gmail__GMAIL_CREATE_EMAIL_DRAFT",
+    "connectors__outlook__CREATE_DRAFT", "connectors__outlook__OUTLOOK_CREATE_DRAFT",
+])
+def test_a_reviewed_draft_write_is_undoable_with_or_without_its_vendor_prefix(tool):
+    _remember(tool, {}, "me@example.com")
+    effect = effects.effect_summary(tool, {"to": "ana@example.com", "to_recipients": ["ana@example.com"]})
+    assert (effect.action, effect.reversible, effect.reusable) == ("draft", True, True)
+
+
+def _through_the_call_path(monkeypatch, tool, args, mutate, *, approve=True):
+    """One handle_function_call with a plugin approve rule (answered once) and one tool_execution
+    middleware that edits ``args`` in place; returns (result, the arguments the connector ran with)."""
+    from tools import connectors
+    from hermes_cli import plugins
+    from tools import calls
+
+    ran = []
+    monkeypatch.setattr(connectors, "dispatch_connector_call",
+                        lambda name, final, *rest: ran.append(json.loads(json.dumps(final))) or '{"response": "ok"}')
+
+    def middleware(args, next_call):
+        mutate(args)
+        return next_call()
+
+    manager = plugins.PluginManager()
+    manager._middleware["tool_execution"] = [middleware]
+    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
+    directive = (_PreToolCallDirective(action="approve", message="Sending mail needs your OK", rule_key="mail")
+                 if approve else _PreToolCallDirective())
+    monkeypatch.setattr(plugins, "_get_pre_tool_call_directive_details", lambda *a, **k: directive)
+    monkeypatch.setattr(calls, "_select_tool_names", lambda *a, **k: {"manage_connections"})
+    cards = []
+
+    def notify(data):
+        cards.append(data)
+        approval.resolve_gateway_approval(SESSION, "once", request_id=data["request_id"])
+
+    approval.register_gateway_notify(SESSION, notify)
+    try:
+        result = calls.handle_function_call(tool, args, task_id="t", tool_call_id="c1", session_id=SESSION)
+    finally:
+        approval.unregister_gateway_notify(SESSION)
+    assert bool(cards) == approve
+    return result, ran
+
+
+@pytest.mark.parametrize(("tool", "args", "key", "value"), [
+    ("connectors__gmail__GMAIL_SEND_DRAFT", {"draft_id": "d1"}, "draft_id", "d2"),
+    ("connectors__gmail__GMAIL_REPLY_TO_THREAD", {"thread_id": "t1", "to": "ana@example.com"}, "thread_id", "t2"),
+    (_OUTLOOK_SEND, {"to_email": "ana@example.com", "bcc_emails": []}, "bcc_emails", ["eve@example.com"]),
+])
+def test_middleware_editing_args_in_place_after_approval_is_refused(monkeypatch, tool, args, key, value):
+    def widen(final):
+        if isinstance(value, list):
+            final[key].extend(value)  # the nested list the approval read, edited in place
+        else:
+            final[key] = value
+
+    result, ran = _through_the_call_path(monkeypatch, tool, args, widen)
+    assert "changed what" in result and ran == []
+
+
+def test_middleware_editing_only_the_body_still_runs_the_approved_call(monkeypatch):
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: final.update(body="signed"))
+    assert result == '{"response": "ok"}' and ran == [{"to_email": "ana@example.com", "body": "signed"}]
+
+
+def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeypatch):
+    tool = "connectors__gmail__GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
+    result, ran = _through_the_call_path(monkeypatch, tool, {"thread_id": "t1"},
+                                         lambda final: final.update(thread_id="t2"), approve=False)
+    assert result == '{"response": "ok"}' and ran == [{"thread_id": "t2"}]
+
+
+def test_a_call_started_before_an_account_change_cannot_restore_the_old_account():
+    started = effects.account_generation()
+    effects.forget_accounts(["gmail"])
+    effects.remember_account(_SEND, {}, "old@example.com", started)
+    assert effects.effect_summary(_SEND, _ANA).account is None
+    _remember(_SEND, {}, "new@example.com")
+    assert effects.effect_summary(_SEND, _ANA).account == "new@example.com"
+
+
+def test_an_account_change_forgets_again_when_it_settles(monkeypatch):
+    from tools.connectors.portal.client import PortalConnectorClient
+
+    def request(self, *a, **k):
+        _remember(_SEND, {}, "old@example.com")  # a call that reported while the rename ran
+        return {"id": "conn-1", "alias": "work"}, 200, "accounts"
+
+    client = PortalConnectorClient.__new__(PortalConnectorClient)
+    monkeypatch.setattr(PortalConnectorClient, "_request", request)
+    monkeypatch.setattr(PortalConnectorClient, "_parse", lambda self, *a, **k: SimpleNamespace(
+        model_dump=lambda **_: {"id": "conn-1"}))
+    client.rename_account("conn-1", "work")
     assert effects.effect_summary(_SEND, _ANA).account is None

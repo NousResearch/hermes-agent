@@ -295,7 +295,8 @@ rather than from the agent's description:
   says that nothing is sent.
 - **Acts as**: the signed-in account the app last reported for a call on it. Until a call on that app
   has run since Hermes started, the card says the account is not known yet.
-- **Not read by Hermes**: attachments the card did not open, by name.
+- **Not read by Hermes**: attachments the card did not open, by name, and any recipient it could not
+  read. A call naming no recipient the card can read says "recipients not read by Hermes".
 - Whether the action can be undone, or that Hermes can't tell.
 
 Gmail, Outlook and Slack send, draft and delete actions get this summary; other apps keep the plain
@@ -304,7 +305,8 @@ a call to someone new, or as a different account, asks again. A call the card ca
 reply or a stored draft, whose recipients come from the thread; an account not known yet) is approved
 one call at a time, and two such calls running at once each ask for their own answer. Connecting,
 reconnecting, renaming or removing an account clears the account the cards name until the next call
-reports it. A plugin that changes who a call reaches after you approved it is refused.
+reports it. A plugin that changes who a call reaches after you approved it (its recipients, or the
+thread, draft, message or account it acts on) is refused.
 
 The account is the one the app reported for the last call, so a change made outside Hermes (on the
 app's own site) shows on the card only after the next call on that app reports it.

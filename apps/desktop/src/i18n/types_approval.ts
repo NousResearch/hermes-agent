@@ -58,11 +58,11 @@ export interface ApprovalEffectCopy {
   draftFor: string
   draftNotSent: string
   deletesIn: string
-  nobodyNamed: string
   actsAs: string
   accountUnknown: string
   undoable: string
   notUndoable: string
+  recipientsUnread: string
   undoUnknown: string
   unread: string
 }

@@ -65,7 +65,7 @@ def find_or_start_operation(
         started = AccountOperationStart(operation=operation, started=True)
         context = contextvars.copy_context()
         thread = threading.Thread(
-            target=lambda: context.run(_run, started, action, initiator),
+            target=lambda: context.run(_run, started, action, initiator, names),
             daemon=True,
             name="connector-account-operation",
         )
@@ -78,7 +78,7 @@ def find_or_start_operation(
     return started
 
 
-def _run(start: AccountOperationStart, action: str, initiator: ConnectorInitiator | None) -> None:
+def _run(start: AccountOperationStart, action: str, initiator: ConnectorInitiator | None, names: list[str]) -> None:
     from hermes_logging import clear_session_context, set_session_context
 
     # Tag this thread's log lines with the operation, the way a turn thread carries its session.
@@ -95,6 +95,9 @@ def _run(start: AccountOperationStart, action: str, initiator: ConnectorInitiato
         live.close(start.operation)
         start.failed = True
     finally:
+        # Settled: a call that reported while the account changed named the account before it.
+        if action in managed.ACCOUNT_CHANGES:
+            forget_accounts(names)
         start.done.set()
         clear_session_context()
 

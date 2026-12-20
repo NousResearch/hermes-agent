@@ -45,11 +45,11 @@ export const enApproval: ApprovalCopy = {
     draftFor: 'Draft for',
     draftNotSent: 'Saved as a draft. Nothing is sent.',
     deletesIn: 'Deletes in',
-    nobodyNamed: 'nobody named in the call',
     actsAs: 'Acts as',
     accountUnknown: 'the signed-in account (not known until a call on this app runs)',
     undoable: 'Can be undone.',
     notUndoable: 'Can’t be undone.',
+    recipientsUnread: 'recipients not read by Hermes',
     undoUnknown: 'Hermes can’t tell whether this can be undone.',
     unread: 'Not read by Hermes'
   },

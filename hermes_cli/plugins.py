@@ -1415,9 +1415,10 @@ def _resolve_block_from_details(
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
+        effect = _connector_effect(tool_name, details, args)
         try:
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
-                                           effect=_connector_effect(tool_name, details, args))
+                                           effect=effect)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1428,6 +1429,10 @@ def _resolve_block_from_details(
         return f"BLOCKED: plugin approval gate failed for {tool_name}"
     if not result.get("approved"):
         return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
+    if effect is not None:
+        # The caller freezes this before execution middleware runs (tools/calls.py).
+        from tools.connectors.effects import note_approved
+        note_approved(effect)
     return None
 
 

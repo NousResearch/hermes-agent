@@ -449,7 +449,10 @@ def run_managed_action(
 
     if connectors_available is not None and not connectors_available():
         return tool_error("Connectors are not available in this session.")
-    if action in ACCOUNT_CHANGES:
+    # Forget the connector's last account when an account change starts and again when it settles:
+    # a call that reported while it ran named the account before it.
+    changes_account = action in ACCOUNT_CHANGES
+    if changes_account:
         forget_accounts(t.name for t in targets)
     try:
         if action == "rename":
@@ -494,3 +497,6 @@ def run_managed_action(
             f"The connector gateway request failed: {exc}. "
             "If this persists, the user can manage connections in the Nous Portal."
         )
+    finally:
+        if changes_account:
+            forget_accounts(t.name for t in targets)

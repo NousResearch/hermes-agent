@@ -7,11 +7,17 @@ field comes from the call's own arguments and from the account the gateway last 
 connector (none for a call naming an alias, or after an account is connected, renamed or removed),
 never from model or plugin prose, and the summary names a field it cannot know as unknown instead of
 guessing. A draft write promises it can be undone only when that vendor tool was reviewed.
+A recipient the card could not read (an address object with no address) leaves the effect
+incomplete and is named among what the card did not read.
 
 An adapter per connector family turns arguments into an :class:`Effect`. A call no adapter knows
 gets no summary: the card stays as it was. ``Effect.fingerprint`` keys the approval, so an
 approval granted for one operation, one set of recipients and one account does not cover another;
 an effect whose recipients or account the card could not name is approved one call at a time.
+
+An approval is consent to what the card showed. :class:`ApprovalSnapshot` freezes that effect and
+the arguments that select whom and what it reaches before ``tool_execution`` middleware runs, so a
+middleware that rewrites the call (in place or not) cannot widen it past the approval.
 """
 
 from __future__ import annotations
@@ -20,8 +26,10 @@ import hashlib
 import json
 import re
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
 
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home
@@ -31,18 +39,27 @@ SEND = "send"
 DRAFT = "draft"
 DELETE = "delete"
 
-_RECIPIENT_KEYS = ("to", "recipient", "recipient_email", "recipients", "cc", "bcc", "extra_recipients")
+# Gmail names its recipients to/cc/bcc; Outlook names them to_email/cc_emails/bcc_emails on a send and
+# to_recipients/cc_recipients/bcc_recipients on a draft.
+_RECIPIENT_KEYS = ("to", "recipient", "recipient_email", "recipients", "cc", "bcc", "extra_recipients",
+                   "to_email", "cc_emails", "bcc_emails", "to_recipients", "cc_recipients", "bcc_recipients")
 _ATTACHMENT_KEYS = ("attachment", "attachments", "file", "files")
 _CHANNEL_KEYS = ("channel", "channel_id", "channel_name", "conversation", "user", "user_id")
 # An email call naming one of these acts on an existing thread, draft or message: its recipients are
 # that object's, partly or wholly unread here, so the recipients the card names may not be all of them.
 _INDIRECT_KEYS = ("thread_id", "threadId", "draft_id", "draftId", "message_id", "messageId", "conversation_id",
                   "in_reply_to", "reply_to_message_id")
-# The draft writes whose "can be undone" was checked against the vendor tool; another tool that reads
-# as a draft write is still a draft, but the card does not promise it can be undone.
+# The draft writes whose "can be undone" was checked against the vendor tool, by connector and the
+# tool name without its vendor prefix: the model calls connectors__gmail__CREATE_EMAIL_DRAFT as often
+# as connectors__gmail__GMAIL_CREATE_EMAIL_DRAFT. Another tool that reads as a draft write is still a
+# draft, but the card does not promise it can be undone.
 _REVIEWED_DRAFT_WRITES = frozenset({
-    "GMAIL_CREATE_EMAIL_DRAFT", "GMAIL_UPDATE_DRAFT", "OUTLOOK_CREATE_DRAFT", "OUTLOOK_CREATE_DRAFT_REPLY",
-    "OUTLOOK_UPDATE_DRAFT"})
+    ("gmail", "CREATE_EMAIL_DRAFT"), ("gmail", "UPDATE_DRAFT"), ("outlook", "CREATE_DRAFT"),
+    ("outlook", "CREATE_DRAFT_REPLY"), ("outlook", "UPDATE_DRAFT")})
+# The arguments that choose whom, what or as whom a call acts on. An approved call whose middleware
+# changes any of them is refused, even when the card's summary of the change would read the same.
+_SELECTOR_KEYS = (_RECIPIENT_KEYS + _ATTACHMENT_KEYS + _CHANNEL_KEYS + _INDIRECT_KEYS
+                  + ("connector_alias", "account", "account_id", "connection_id", "from", "from_email"))
 
 
 @dataclass(frozen=True)
@@ -103,26 +120,44 @@ def redact_effect(effect: Any) -> Optional[dict[str, Any]]:
             "unreadable": _display_list(effect.get("unreadable"))}
 
 
-def _strings(value: Any) -> list[str]:
-    """Addresses as written: a list, or one string split on commas and semicolons."""
+def _address(item: Mapping[str, Any]) -> Any:
+    """One address object: ``{"email": ...}``, ``{"address": ...}`` or Outlook's
+    ``{"emailAddress": {"address": ...}}``."""
+    nested = item.get("emailAddress") or item.get("email_address")
+    if isinstance(nested, Mapping):
+        item = nested
+    return item.get("email") or item.get("address") or item.get("name")
+
+
+def _strings(value: Any) -> tuple[list[str], bool]:
+    """Addresses as written (a list, or one string split on commas and semicolons), and whether
+    every one present was read: an object with no address, or a value of another type, is not."""
+    if value is None:
+        return [], True
     if isinstance(value, str):
-        return [part.strip() for part in re.split(r"[,;]", value) if part.strip()]
-    if isinstance(value, (list, tuple)):
-        found: list[str] = []
-        for item in value:
-            if isinstance(item, Mapping):
-                item = item.get("email") or item.get("address") or item.get("name")
-            found.extend(_strings(item))
-        return found
-    return []
+        return [part.strip() for part in re.split(r"[,;]", value) if part.strip()], True
+    if isinstance(value, Mapping):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return [], False
+    found: list[str] = []
+    read = True
+    for item in value:
+        addresses, item_read = _strings(_address(item) if isinstance(item, Mapping) else item)
+        found.extend(addresses)
+        read = read and item_read and bool(addresses)
+    return found, read
 
 
-def _collect(arguments: Mapping[str, Any], keys: tuple[str, ...]) -> tuple[str, ...]:
+def _collect(arguments: Mapping[str, Any], keys: tuple[str, ...]) -> tuple[tuple[str, ...], bool]:
     seen: dict[str, None] = {}
+    read = True
     for key in keys:
-        for value in _strings(arguments.get(key)):
+        values, key_read = _strings(arguments.get(key))
+        read = read and key_read
+        for value in values:
             seen.setdefault(value, None)
-    return tuple(seen)
+    return tuple(seen), read
 
 
 def _attachment_names(arguments: Mapping[str, Any]) -> tuple[str, ...]:
@@ -165,7 +200,7 @@ def _verbs(tool: str) -> Optional[frozenset[str]]:
     return None if words & _READS else words
 
 
-def _email(tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
+def _email(connector: str, tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
     words = _verbs(tool)
     if words is None:
         return None
@@ -180,33 +215,44 @@ def _email(tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
         if not words & _DRAFT_WRITES:
             return None
         # An unreviewed draft write is still a draft, but nothing checked that it can be undone.
-        action, reversible = DRAFT, (True if tool in _REVIEWED_DRAFT_WRITES else None)
+        action, reversible = DRAFT, (True if (connector, tool) in _REVIEWED_DRAFT_WRITES else None)
     elif words & {"REPLY", "FORWARD"}:
         action, reversible = SEND, False
     else:
         return None
     indirect = "REPLY" in words or any(arguments.get(key) is not None for key in _INDIRECT_KEYS)
     unreviewed_draft = action == DRAFT and reversible is None
-    return Effect(action=action, recipients=_collect(arguments, _RECIPIENT_KEYS), reversible=reversible,
-                  unreadable=_attachment_names(arguments), complete=not (indirect or unreviewed_draft))
+    recipients, read = _collect(arguments, _RECIPIENT_KEYS)
+    unreadable = _attachment_names(arguments) + (() if read else ("some recipients",))
+    return Effect(action=action, recipients=recipients, reversible=reversible, unreadable=unreadable,
+                  complete=read and not (indirect or unreviewed_draft))
 
 
-def _chat(tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
+def _chat(connector: str, tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
     words = _verbs(tool)
     if words is None:
         return None
+    channels, read = _collect(arguments, _CHANNEL_KEYS)
+    unread = () if read else ("some recipients",)
     if "DELETE" in words:
-        return Effect(action=DELETE, recipients=_collect(arguments, _CHANNEL_KEYS), reversible=False)
+        return Effect(action=DELETE, recipients=channels, reversible=False, unreadable=unread, complete=read)
     # A scheduled message is sent later; an edited one changes what its recipients read now.
     if words & {"SEND", "POST"} or ("MESSAGE" in words and words & {"SCHEDULE", "UPDATE"}):
         # A posted message can be deleted later, but the recipients may already have read it.
-        return Effect(action=SEND, recipients=_collect(arguments, _CHANNEL_KEYS), reversible=False,
-                      unreadable=_attachment_names(arguments))
+        return Effect(action=SEND, recipients=channels, reversible=False,
+                      unreadable=_attachment_names(arguments) + unread, complete=read)
     return None
 
 
-# Connector slug -> adapter. A slug not listed gets no summary.
-_ADAPTERS: dict[str, Callable[[str, Mapping[str, Any]], Optional[Effect]]] = {
+def _canonical_tool(connector: str, tool: str) -> str:
+    """The tool name without its vendor prefix (GMAIL_CREATE_EMAIL_DRAFT -> CREATE_EMAIL_DRAFT)."""
+    prefix = f"{connector.upper()}_"
+    return tool.removeprefix(prefix)
+
+
+# Connector slug -> adapter, called with the slug and the vendor-stripped tool name. A slug not
+# listed gets no summary.
+_ADAPTERS: dict[str, Callable[[str, str, Mapping[str, Any]], Optional[Effect]]] = {
     "gmail": _email,
     "outlook": _email,
     "slack": _chat,
@@ -218,6 +264,15 @@ _ADAPTERS: dict[str, Callable[[str, Mapping[str, Any]], Optional[Effect]]] = {
 # drops it, and connecting, reconnecting or renaming an account forgets it.
 _accounts: dict[tuple[str, str], str] = {}
 _accounts_lock = threading.Lock()
+# Bumped by every forget. A call reports its account only if no forget happened since it started, so
+# a call that began before an account change cannot restore the account the change made obsolete.
+_generation = 0
+
+
+def account_generation() -> int:
+    """The forget count a connector call reads before it runs and hands to :func:`remember_account`."""
+    with _accounts_lock:
+        return _generation
 
 
 def _account_key(connector: str) -> tuple[str, str]:
@@ -228,14 +283,17 @@ def _aliased(arguments: Any) -> bool:
     return isinstance(arguments, Mapping) and arguments.get("connector_alias") is not None
 
 
-def remember_account(name: str, arguments: Any, account: Optional[str]) -> None:
+def remember_account(name: str, arguments: Any, account: Optional[str], generation: int) -> None:
     """Record the account the gateway reported a call on this connector ran under. An aliased call
-    says nothing about the account an unaliased one runs as, so it is not recorded."""
+    says nothing about the account an unaliased one runs as, so it is not recorded; nor is a call
+    that started before the last forget (*generation* is :func:`account_generation` at its start)."""
     parsed = parse_connector_name(name)
     if parsed is None or _aliased(arguments):
         return
     key = _account_key(parsed.connector)
     with _accounts_lock:
+        if generation != _generation:
+            return
         if isinstance(account, str) and account.strip():
             _accounts[key] = account.strip()
         else:
@@ -246,8 +304,11 @@ def forget_accounts(connectors: Optional[Iterable[str]] = None) -> None:
     """Drop the recorded account of each connector whose accounts are being connected, repaired,
     renamed or removed: the next call may run as another account, so its card names none until it
     reports. ``None`` (an account change by connection id, connector not yet known) drops every
-    record: forgetting too much only asks again, keeping a stale one would grant as the wrong account."""
+    record: forgetting too much only asks again, keeping a stale one would grant as the wrong account.
+    Called when an account change starts and again when it settles, since a call may report between."""
+    global _generation
     with _accounts_lock:
+        _generation += 1
         if connectors is None:
             _accounts.clear()
             return
@@ -264,7 +325,7 @@ def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
         return None
     connector = parsed.connector.lower()
     adapter = _ADAPTERS.get(connector)
-    effect = adapter(parsed.tool.upper(), arguments) if adapter else None
+    effect = adapter(connector, _canonical_tool(connector, parsed.tool.upper()), arguments) if adapter else None
     if effect is None:
         return None
     account = None
@@ -274,11 +335,57 @@ def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
     return replace(effect, account=account, connector=connector, operation=parsed.tool.upper())
 
 
-def changed_after_approval(name: str, approved: Any, final: Any) -> Optional[str]:
-    """Refusal text when ``tool_execution`` middleware, which runs after the approval card was read
-    from *approved*, passes *final* arguments with another effect (another recipient, operation or
-    attachment); None when the effect is unchanged. The card is consent to what it showed, nothing else."""
-    if final is approved or final == approved or effect_summary(name, approved) == effect_summary(name, final):
-        return None
-    return (f"BLOCKED: a plugin changed what '{name}' does after it was approved (recipients, action or "
-            "attachments differ from the approval). The user has NOT consented to the changed call. Do NOT retry.")
+# The effects the pre_tool_call approval gate approved for the call being checked, bound by the
+# caller around that check (``approvals_checked``); unbound, approvals are not recorded.
+_approved: ContextVar[Optional[list[Effect]]] = ContextVar("connector_approved_effects", default=None)
+
+
+@contextmanager
+def approvals_checked() -> Iterator[list[Effect]]:
+    """Collect the effects approved while the body runs: empty when no approval card was checked."""
+    approved: list[Effect] = []
+    token = _approved.set(approved)
+    try:
+        yield approved
+    finally:
+        _approved.reset(token)
+
+
+def note_approved(effect: Effect) -> None:
+    """Record that a human approved *effect* for the call whose approvals are being collected."""
+    approved = _approved.get()
+    if approved is not None:
+        approved.append(effect)
+
+
+def _selectors(arguments: Mapping[str, Any]) -> str:
+    """The arguments choosing whom, what and as whom, as canonical JSON: an immutable copy no later
+    in-place edit of *arguments* reaches."""
+    chosen = {key: arguments[key] for key in _SELECTOR_KEYS if key in arguments}
+    return json.dumps(chosen, sort_keys=True, ensure_ascii=False, default=repr)
+
+
+@dataclass(frozen=True)
+class ApprovalSnapshot:
+    """What a human approved, frozen before ``tool_execution`` middleware runs. The account is left
+    out: it is the gateway's last report, not part of the call, and may move between the two reads."""
+
+    name: str
+    effect: Effect
+    selectors: str
+
+    @classmethod
+    def capture(cls, name: str, arguments: Mapping[str, Any], approved: Effect) -> ApprovalSnapshot:
+        return cls(name=name, effect=replace(approved, account=None), selectors=_selectors(arguments))
+
+    def changed_by(self, final: Any) -> Optional[str]:
+        """Refusal text when the *final* arguments middleware passes on differ from the approval in
+        effect (recipients, operation, attachments) or in what they select (thread, draft, message,
+        account, recipient lists); None when they are the call the human approved."""
+        effect = effect_summary(self.name, final)
+        if (isinstance(final, Mapping) and effect is not None and replace(effect, account=None) == self.effect
+                and _selectors(final) == self.selectors):
+            return None
+        return (f"BLOCKED: a plugin changed what '{self.name}' does after it was approved (recipients, action, "
+                "attachments or the thread, draft, message or account it acts on differ from the approval). "
+                "The user has NOT consented to the changed call. Do NOT retry.")

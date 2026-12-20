@@ -47,6 +47,26 @@ test('a pending plugin update keeps the reason and command behind Details, witho
   )
 })
 
+test('identical plugin warnings keep one navigation action per backend until cleared', () => {
+  const notice = {
+    key: 'startup-warning.01234567',
+    text: 'Plugin update for a needs your review; nothing was changed. Run `hermes plugins update a` in a terminal. (New hook)'
+  }
+  const owner = (connectionId: string) => ({
+    agent: { connectionId, profile: 'default' }, backend: connectionId, sessionId: 'one'
+  })
+  for (const id of ['local', 'remote', 'local']) {
+    showAgentNotice(notice, owner(id))
+  }
+  expect($notifications.get()).toHaveLength(2)
+  clearAgentNotice(notice.key, { scope: 'account', owner: owner('local') })
+  expect($notifications.get()).toHaveLength(1)
+  $notifications.get()[0]?.action?.onClick()
+  expect($routeRequest.get()?.path).toContain('connection=remote')
+  clearAgentNotice(notice.key)
+  expect($notifications.get()).toHaveLength(0)
+})
+
 test('drops a notice with no text', () => {
   expect(noticeToToast(undefined)).toBeNull()
   expect(noticeToToast({ text: '' })).toBeNull()

@@ -803,7 +803,7 @@ _404_RULES = (
 
 # 400 tail after the deterministic request-shape checks. Some providers return
 # model-not-found / rate-limit / billing as 400 instead of 404/429/402.
-_400_TAIL_RULES = _OVERFLOW_AS_5XX_RULES + (
+_400_TAIL_RULES = ((_OUTPUT_LIMIT_EXCEEDED_PATTERNS, _V_INCOMPLETE_RESPONSE),) + _OVERFLOW_AS_5XX_RULES + (
     (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_BILLING_PATTERNS, _billing_hints),
 )
@@ -859,6 +859,10 @@ _PROVIDER_CODE_VERDICTS: dict[str, dict[str, Verdict]] = {
 # Generic ``invalid_request_error`` is deliberately NOT a 400 validation
 # signal — OpenAI stamps it on genuine overflow 400s too.
 _400_VALIDATION_CODES = {"unknown_parameter", "unsupported_parameter"}
+_400_CODE_VERDICTS = {
+    **dict.fromkeys(_CONTEXT_OVERFLOW_ERROR_CODES, _V_CONTEXT_OVERFLOW),
+    "output_limit_exceeded": _V_INCOMPLETE_RESPONSE,
+}
 _5XX_VALIDATION_CODES = _400_VALIDATION_CODES | {"invalid_request_error"}
 _400_VALIDATION_PATTERNS = tuple(p for p in _REQUEST_VALIDATION_PATTERNS if p != "invalid_request_error")
 
@@ -1605,8 +1609,8 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_FORMAT_ERROR
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
-    if code in _CONTEXT_OVERFLOW_ERROR_CODES:
-        return _V_CONTEXT_OVERFLOW
+    if code in _400_CODE_VERDICTS:
+        return _400_CODE_VERDICTS[code]
     # Malformed message array (litellm/Bedrock errorCode=INVALID_REQUEST_BODY): tiny input, compression can't fix it.
     if any(p in msg for p in _INVALID_MESSAGE_BODY_PATTERNS) or code == "invalid_request_body":
         logger.warning(
@@ -1621,8 +1625,6 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
-    if code == "output_limit_exceeded" or any(p in msg for p in _OUTPUT_LIMIT_EXCEEDED_PATTERNS):
-        return _V_INCOMPLETE_RESPONSE
     verdict = _first_match(size_text, _400_TAIL_RULES)
     if verdict is not None:
         return verdict

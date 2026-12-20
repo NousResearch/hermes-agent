@@ -1,6 +1,6 @@
 name: media-studio
 repo: https://github.com/themacbeth/media-studio
-sha: b920e410540c87e8c8c14ceb9efb4bcff1f6a4d9
+sha: 8bb374f369c799c12234fa93a0acbbecefb82a74
 title: Media Studio
 description: >-
   Generative media workspace for Hermes Desktop (community submission by
@@ -18,7 +18,7 @@ description: >-
 maintainer: themacbeth
 tier: community
 category: desktop
-version: "0.6.1"
+version: "0.6.2"
 platforms: []
 capabilities:
   provides_tools:

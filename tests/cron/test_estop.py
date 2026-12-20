@@ -255,11 +255,31 @@ def test_is_engaged_fails_safe_on_stat_error(hermes_home, monkeypatch):
     hold even when HERMES_HOME is misbehaving, matching the module's
     corrupt-sentinel doctrine."""
     class _BoomPath:
-        def exists(self):
+        def stat(self):
             raise OSError("permission denied")
 
     monkeypatch.setattr(estop, "sentinel_path", lambda: _BoomPath())
     assert estop.is_engaged() is True
+
+
+def test_unreadable_sentinel_dir_still_pauses(hermes_home, monkeypatch):
+    """A home the process cannot search (stat -> PermissionError) must read as PAUSED.
+    Python 3.14's ``Path.exists()`` swallows that error and returned False, so cron,
+    Kanban and plugins kept running through ``hermes pause``."""
+    import os
+
+    real_stat = os.stat
+
+    def _locked_stat(path, *args, **kwargs):
+        if os.fspath(path).endswith(estop.SENTINEL_NAME):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    estop.engage("ops incident")
+    monkeypatch.setattr(os, "stat", _locked_stat)
+    assert estop.is_engaged() is True
+    assert estop.get_state() is not None
+    assert estop.paused_reply() is not None
 
 
 class _FakeCmdEvent(_FakeEvent):

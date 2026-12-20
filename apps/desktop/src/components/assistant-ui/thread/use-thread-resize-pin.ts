@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from 'react'
+import { type RefObject, useEffect, useRef } from 'react'
 import type { StickToBottomInstance, StickToBottomState } from 'use-stick-to-bottom'
 
 import {
@@ -11,7 +11,99 @@ import {
   threadScrollTargetTop
 } from '@/store/thread-scroll'
 
+import { captureReadingAnchor, readingAnchorTop } from './reading-anchor'
 import type { ReaderHold } from './use-reader-hold'
+
+/** The timeline rail: pressing a tick, or Enter/Space on one, jumps the transcript. */
+const TIMELINE_RAIL = '[data-slot="thread-timeline-ticks"], [data-timeline-index]'
+
+/** Pointer travel with a button held that makes a press a drag (scrollbar, rail, selection), not a click. */
+const DRAG_SLOP_PX = 4
+
+/** How long after reader input a scroll still counts as the reader's. */
+export const READER_INTENT_WINDOW_MS = 800
+
+/** Keys that scroll a focused transcript natively, by the way they move it. */
+const TRANSCRIPT_UP_KEYS = new Set(['PageUp', 'ArrowUp', 'Home'])
+const TRANSCRIPT_DOWN_KEYS = new Set(['PageDown', 'ArrowDown', 'End'])
+
+/** Keys that activate a focused timeline tick (which jumps the transcript). */
+const TIMELINE_ACTIVATION_KEYS = new Set(['Enter', ' ', 'Spacebar'])
+
+/** Which way reader input moves the transcript: `any` when the input cannot tell (a scrollbar or rail press). */
+export type ReaderDirection = 'any' | 'down' | 'up'
+
+// Last reader input per transcript scroller. Only reader input changes follow
+// state (#171390), and only input that moves the view that way: an upward move
+// holds only after input that scrolls up, so a downward or no-op gesture (a
+// wheel down at the bottom) never lets a browser clamp stop the follow. Layout
+// (composer growth or shrink, new rows, resizes, browser anchoring) never arms
+// or releases the hold.
+const readerInput = new WeakMap<Element, { at: number; direction: ReaderDirection }>()
+
+/** Record reader input for *scroller*: also called by code that scrolls on the reader's behalf (paging). */
+export function markReaderInput(scroller: Element | null | undefined, direction: ReaderDirection = 'any'): void {
+  if (scroller) {
+    readerInput.set(scroller, { at: performance.now(), direction })
+  }
+}
+
+/** Whether fresh reader input for *scroller* explains a move *toward* (`up`/`down`). */
+function readerMoved(scroller: Element, toward: 'down' | 'up'): boolean {
+  const input = readerInput.get(scroller)
+
+  return (
+    input !== undefined &&
+    performance.now() - input.at <= READER_INTENT_WINDOW_MS &&
+    (input.direction === 'any' || input.direction === toward)
+  )
+}
+
+const EDIT_COMPOSER = '[data-slot="aui_edit-composer-root"]'
+
+/**
+ * A timeline-tick reveal is moving *scroller* (timeline.tsx marks the viewport
+ * from the reveal request through one frame after its final scroll write).
+ * Deliberate navigation is reader input: every scroll it makes is the reader's.
+ */
+function isTimelineJumping(scroller: Element): boolean {
+  return scroller.hasAttribute('data-timeline-jumping')
+}
+
+/**
+ * An inline message editor is open in *scroller*. Read from the live DOM: the
+ * `data-editing` flag alone is cleared by the editor's effect cleanup while it
+ * is still mounted (StrictMode remount), and a re-pin must never move an open editor.
+ */
+function isEditing(scroller: Element): boolean {
+  return scroller.hasAttribute('data-editing') || scroller.querySelector(EDIT_COMPOSER) !== null
+}
+
+/**
+ * Which way a keydown moves *scroller*'s transcript, or null when it is not
+ * reader input: a scroll key with focus inside the transcript (or on nothing,
+ * where the browser scrolls the scroller last clicked), or Enter/Space with
+ * focus inside the timeline.
+ */
+export function readerScrollKey(event: Pick<KeyboardEvent, 'key' | 'target'>, scroller: Element): ReaderDirection | null {
+  const target = event.target as HTMLElement | null
+
+  if (!target || target.isContentEditable || target.closest?.('input, textarea, select')) {
+    return null
+  }
+
+  const inTranscript = scroller.contains(target) || target === target.ownerDocument.body
+
+  if (inTranscript && TRANSCRIPT_UP_KEYS.has(event.key)) {
+    return 'up'
+  }
+
+  if (inTranscript && TRANSCRIPT_DOWN_KEYS.has(event.key)) {
+    return 'down'
+  }
+
+  return TIMELINE_ACTIVATION_KEYS.has(event.key) && target.closest?.(TIMELINE_RAIL) ? 'any' : null
+}
 
 interface ResizePinContext {
   isSelecting: (el: HTMLElement) => boolean
@@ -47,7 +139,7 @@ export function resizeShouldPinBottom(
 
   return (
     (grew || shrank) &&
-    !el.hasAttribute('data-editing') &&
+    !isEditing(el) &&
     threadScrollStateFromMetrics({ ...previous, scrollTop: el.scrollTop }).kind === 'bottom' &&
     !isSelecting(el)
   )
@@ -94,7 +186,7 @@ export function shouldAbsorbViewportGrowClamp(
     next.clientHeight > previous.clientHeight &&
     liveScrollState.kind === 'bottom' &&
     stickState.isAtBottom &&
-    !el.hasAttribute('data-editing') &&
+    !isEditing(el) &&
     !isSelecting(el) &&
     threadScrollStateFromMetrics({ ...next, scrollTop: el.scrollTop }).kind === 'bottom'
   )
@@ -109,6 +201,7 @@ export interface UseThreadResizePinOptions {
   liveScrollStateRef: RefObject<ThreadScrollState>
   loadSettledRef: RefObject<boolean>
   paneVisible: boolean
+  restoringReply?: () => boolean
   stick: Pick<StickToBottomInstance, 'contentRef' | 'scrollRef' | 'scrollToBottom' | 'state'>
 }
 
@@ -133,8 +226,10 @@ export function useThreadResizePin({
   liveScrollStateRef,
   loadSettledRef,
   paneVisible,
+  restoringReply,
   stick
-}: UseThreadResizePinOptions): void {
+}: UseThreadResizePinOptions) {
+  const foldReader = useRef<() => HTMLElement | null>(() => null)
   const { contentRef, scrollRef, scrollToBottom, state: stickState } = stick
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- DOM-event cache (scroll/ResizeObserver callbacks), not an atom mirror
   useEffect(() => {
@@ -193,29 +288,195 @@ export function useThreadResizePin({
       }, 1)
     }
 
+    let lastScrollInput = readerInput.get(el)
+
+    // A completion may fold work above the held answer. Reuse the scroll
+    // owner's input guards; never compensate a navigation or bottom follow.
+    foldReader.current = () =>
+      hold.active &&
+      loadSettledRef.current &&
+      !isHistorical &&
+      !activePress &&
+      !stickState.animation &&
+      (readerInput.get(el) === lastScrollInput || (!readerMoved(el, 'up') && !readerMoved(el, 'down'))) &&
+      !isEditing(el) &&
+      !isSelecting(el) &&
+      !isTimelineJumping(el) &&
+      lastTop === el.scrollTop
+        ? el
+        : null
+
+    const onWheelIntent = (event: WheelEvent) => {
+      if (event.deltaY !== 0) {
+        markReaderInput(el, event.deltaY < 0 ? 'up' : 'down')
+      }
+    }
+    // A finger moving down scrolls the transcript up.
+    let touchY: number | null = null
+    const onTouchStart = (event: TouchEvent) => {
+      touchY = event.touches[0]?.clientY ?? null
+    }
+    const onTouchIntent = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY
+
+      if (y !== undefined && touchY !== null && y !== touchY) {
+        markReaderInput(el, y > touchY ? 'up' : 'down')
+      }
+
+      touchY = y ?? touchY
+    }
+    // A press on the scroller itself (its scrollbar) or the timeline rail is an
+    // ACTIVE gesture from pointerdown until it ends (pointerup/cancel, lost
+    // capture): no timer, so a slow or paused drag stays the reader's. While it
+    // is active every scroll is reader movement; when it ends, follow is simply
+    // recomputed (at the end: following, otherwise held) and nothing stays
+    // armed, so a stationary click leaves no intent behind. A press on text that
+    // drags past the slop (a selection drag) moves the view the way it goes.
+    let pressedAt: { x: number; y: number } | null = null
+    let activePress = false
+    const onPointerIntent = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      pressedAt = { x: event.clientX, y: event.clientY }
+      activePress = target === el || Boolean(target?.closest?.(TIMELINE_RAIL))
+    }
+    const onPressEnd = () => {
+      pressedAt = null
+
+      if (!activePress) {
+        return
+      }
+
+      activePress = false
+
+      if (!loadSettledRef.current || isHistorical || isEditing(el)) {
+        return
+      }
+
+      const metrics = resizeMetrics()
+      const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= 1
+
+      if (atEnd && hold.active) {
+        hold.set(false)
+        void scrollToBottom('instant')
+      } else if (!atEnd && !hold.active) {
+        hold.set(true)
+      }
+    }
+    const onDragIntent = (event: PointerEvent) => {
+      if (event.buttons === 0 || !pressedAt) {
+        pressedAt = null
+
+        return
+      }
+
+      if (!activePress && Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
+        markReaderInput(el, event.clientY < pressedAt.y ? 'up' : 'down')
+      }
+    }
+    const onKeyIntent = (event: KeyboardEvent) => {
+      const direction = readerScrollKey(event, el)
+
+      if (direction) {
+        markReaderInput(el, direction)
+      }
+    }
+
+    const following = () =>
+      loadSettledRef.current &&
+      !isHistorical &&
+      !hold.active &&
+      !isEditing(el) &&
+      !isSelecting(el) &&
+      !isTimelineJumping(el)
+
+    // While following, any layout change re-pins to the bottom, reconciled on
+    // the next frame so resize and scroll events in either order have settled.
+    let reconcileFrame: number | null = null
+    const reconcile = () => {
+      reconcileFrame = null
+
+      if (stickState.animation) {
+        // A smooth jump is moving the view: let it land, then reconcile.
+        scheduleReconcile()
+
+        return
+      }
+
+      if (!following()) {
+        return
+      }
+
+      const metrics = resizeMetrics()
+      const bottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, metrics)
+
+      if (bottom - el.scrollTop > 1) {
+        el.scrollTop = bottom
+        ownPinnedScrollTop = bottom
+        lastTop = bottom
+      }
+
+      liveScrollStateRef.current = THREAD_SCROLL_BOTTOM
+    }
+    const scheduleReconcile = () => {
+      if (reconcileFrame === null) {
+        reconcileFrame = window.requestAnimationFrame(reconcile)
+      }
+    }
+
     let lastTop = el.scrollTop
+
+    // A settled live scroll event: reader input moving the view up from the end
+    // holds it; reader input reaching the end again lets go. Any other movement
+    // is layout and only schedules the re-pin.
+    const trackReader = (next: ThreadScrollRestoreResizeMetrics, top: number): void => {
+      const atEnd = next.scrollHeight - next.clientHeight - top <= 1
+
+      const navigating = activePress || isTimelineJumping(el)
+
+      if (top < lastTop && !atEnd && (navigating || readerMoved(el, 'up'))) {
+        hold.set(true)
+      } else if (hold.active && atEnd && top > lastTop && (navigating || readerMoved(el, 'down'))) {
+        hold.set(false)
+        void scrollToBottom('instant')
+      } else if (!atEnd) {
+        scheduleReconcile()
+      }
+    }
+
+    let previousWidth = el.clientWidth
+    let consumedInput = readerInput.get(el)
+    const pendingInput = () => {
+      const input = readerInput.get(el)
+
+      return input && input !== consumedInput && performance.now() - input.at <= READER_INTENT_WINDOW_MS
+    }
+    const stationaryReader = (top: number, metrics: ThreadScrollRestoreResizeMetrics) =>
+      hold.active &&
+      (top === lastTop || (top < lastTop && Math.abs(metrics.scrollHeight - metrics.clientHeight - top) <= 1)) &&
+      !pendingInput() &&
+      !activePress &&
+      !isEditing(el) &&
+      !isSelecting(el) &&
+      !isTimelineJumping(el) &&
+      !stickState.animation
+
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
       const top = el.scrollTop
-      const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
-      // A one-pixel drop in the same event as a content resize is the browser
-      // rounding the pinned scrollTop while rows grow, not a reader leaving the
-      // end. Holding on it froze follow for the rest of the chat. Any real
-      // scroll-up, however small, still holds.
-      const layoutRounding =
-        lastTop - top <= 1 &&
-        (nextResizeMetrics.scrollHeight !== previousResizeMetrics.scrollHeight ||
-          nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight)
-      if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
-        if (top < lastTop && !atEnd && !layoutRounding) {
-          hold.set(true)
-        } else if (hold.active && atEnd && top > lastTop) {
-          hold.set(false)
-          void scrollToBottom('instant')
-        }
+
+      // Closing the dock can shrink the scroll range past the held top. If
+      // Chrome sends that clamp first, leave the saved reply for onResize.
+      if (top < lastTop && stationaryReader(top, nextResizeMetrics) && el.clientWidth !== previousWidth) {
+        return
       }
+      consumedInput = readerInput.get(el)
+      if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
+        trackReader(nextResizeMetrics, top)
+      }
+
       lastTop = top
+      lastScrollInput = readerInput.get(el)
 
       const isStaleOwnPin =
         ownPinnedScrollTop !== null &&
@@ -244,12 +505,36 @@ export function useThreadResizePin({
       }
 
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      // Reuse this tick's geometry and the scrollTop already read above: re-reading either from
+      // `el` laid the DOM out a second time per scroll event (HADESK-1008).
+      // A programmatic restore scroll is not a new reading position. Once
+      // settled, record fresh intent (including the absence of an anchor).
+      const state = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: top },
+        hold.active ? 1 : undefined,
+        loadSettledRef.current ? undefined : liveScrollStateRef.current
+      )
+      if (state.kind === 'offset' && hold.active && !isHistorical && loadSettledRef.current) {
+        state.anchor = captureReadingAnchor(el)
+      }
+      liveScrollStateRef.current = state
     }
 
+    const shouldRefreshAnchor = (state: ThreadScrollState, settled: boolean, next: ThreadScrollRestoreResizeMetrics) =>
+      hold.active &&
+      !restoringReply?.() &&
+      shouldReapplyFrozenThreadScrollOffset(state, settled, previousResizeMetrics, next)
+
     const onResize = () => {
+      const width = el.clientWidth
+      const reflowed = previousWidth !== width
+      previousWidth = width
       const nextResizeMetrics = resizeMetrics()
       const settledLive = loadSettledRef.current && !isHistorical
+      // The one read of the frame, taken before any write below. Every comparison and the final
+      // live-state record reuse it instead of forcing a fresh layout after the pin.
+      const top = el.scrollTop
+      let resolvedTop = top
 
       // Order A: ResizeObserver fired BEFORE the browser's clamped `scroll`
       // event when the viewport grew back. Tell use-stick-to-bottom to ignore
@@ -269,19 +554,6 @@ export function useThreadResizePin({
         ownPinnedScrollTop = null
       }
 
-      // Extra space under the last row belongs to the draft, not the
-      // transcript. Keep the reading line still until the user catches up
-      // or the draft collapses back to the end.
-      if (settledLive && nextResizeMetrics.clearanceHeight !== previousResizeMetrics.clearanceHeight) {
-        const gap = el.scrollHeight - el.clientHeight - el.scrollTop
-        if (gap > 1 && nextResizeMetrics.clearanceHeight > previousResizeMetrics.clearanceHeight) {
-          hold.set(true)
-        } else if (gap <= 1 && hold.active) {
-          hold.set(false)
-          void scrollToBottom('instant')
-        }
-      }
-
       // Same transcript-only metric as the restore loop (resizeShouldPinBottom);
       // use-stick-to-bottom stays the single scroll owner otherwise. A reader
       // who scrolled up is never pinned: after a prepend lands them at their
@@ -289,6 +561,7 @@ export function useThreadResizePin({
       // the new scrollTop against the old height reads as "at the bottom".
       if (
         !hold.active &&
+        !isTimelineJumping(el) &&
         liveScrollStateRef.current.kind === 'bottom' &&
         resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
           isSelecting,
@@ -296,26 +569,84 @@ export function useThreadResizePin({
           settledLive
         })
       ) {
-        const beforeWrite = el.scrollTop
-        el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
+        const pinnedTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
-        if (el.scrollTop !== beforeWrite) {
-          ownPinnedScrollTop = el.scrollTop
+        if (pinnedTop !== top) {
+          el.scrollTop = pinnedTop
+          ownPinnedScrollTop = pinnedTop
+          resolvedTop = pinnedTop
         }
       }
 
+      // Opening a dock rewraps earlier turns without moving scrollTop. Correct
+      // only a stationary reader, before paint. A pending scroll, a drag or a
+      // jump owns the view; ordinary stream growth needs no scroll correction.
+      if (reflowed && settledLive && stationaryReader(top, nextResizeMetrics)) {
+        const anchored = readingAnchorTop(el, liveScrollStateRef.current)
+        if (anchored !== undefined && Math.abs(top - anchored) > 1) {
+          const maxTop = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight
+          resolvedTop = Math.max(0, Math.min(anchored, maxTop))
+          el.scrollTop = resolvedTop
+          lastTop = resolvedTop
+        }
+      }
+
+      const state = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: resolvedTop },
+        hold.active ? 1 : undefined,
+        liveScrollStateRef.current
+      )
+      // Layout can replace the visible reply without a scroll. Capture before
+      // switch cleanup (which may already see the next transcript), but not
+      // for bottom follow, composer-only resizes or our own restore writes.
+      if (resolvedTop === top && state.kind === 'offset' && shouldRefreshAnchor(state, settledLive, nextResizeMetrics)) {
+        state.anchor = captureReadingAnchor(el)
+      }
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      liveScrollStateRef.current = state
+
+      if (settledLive) {
+        scheduleReconcile()
+      }
     }
 
     el.addEventListener('scroll', update, { passive: true })
+    el.addEventListener('wheel', onWheelIntent, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchIntent, { passive: true })
+    // Document level: the timeline rail sits outside the scroller, and a drag
+    // that started inside it keeps going outside.
+    document.addEventListener('pointerdown', onPointerIntent, { capture: true, passive: true })
+    document.addEventListener('pointermove', onDragIntent, { capture: true, passive: true })
+    document.addEventListener('pointerup', onPressEnd, { capture: true, passive: true })
+    document.addEventListener('pointercancel', onPressEnd, { capture: true, passive: true })
+    document.addEventListener('lostpointercapture', onPressEnd, { capture: true, passive: true })
+    // Chromium can end a native scrollbar drag with a mouseup and no pointerup.
+    document.addEventListener('mouseup', onPressEnd, { capture: true, passive: true })
+    document.addEventListener('keydown', onKeyIntent, { capture: true })
     const observer = new ResizeObserver(onResize)
     observer.observe(content)
     observer.observe(el)
 
     return () => {
       clearPendingGrow()
+
+      if (reconcileFrame !== null) {
+        window.cancelAnimationFrame(reconcileFrame)
+      }
+
       el.removeEventListener('scroll', update)
+      el.removeEventListener('wheel', onWheelIntent)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchIntent)
+      document.removeEventListener('pointerdown', onPointerIntent, { capture: true })
+      document.removeEventListener('pointermove', onDragIntent, { capture: true })
+      document.removeEventListener('pointerup', onPressEnd, { capture: true })
+      document.removeEventListener('pointercancel', onPressEnd, { capture: true })
+      document.removeEventListener('lostpointercapture', onPressEnd, { capture: true })
+      document.removeEventListener('mouseup', onPressEnd, { capture: true })
+      document.removeEventListener('keydown', onKeyIntent, { capture: true })
+      foldReader.current = () => null
       observer.disconnect()
     }
   }, [
@@ -328,8 +659,11 @@ export function useThreadResizePin({
     liveScrollStateRef,
     loadSettledRef,
     paneVisible,
+    restoringReply,
     scrollRef,
     scrollToBottom,
     stickState
   ])
+
+  return foldReader
 }

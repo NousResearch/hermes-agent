@@ -48,6 +48,7 @@ import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlay
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
+import { notePromptSuggestionFrame } from './promptSuggestionStore.js'
 import { forgetServerRequest } from './serverRequestStore.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
@@ -1217,9 +1218,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     })
   }
 
-  // Shared-control settles and the skills.changed catalog refetch need no per-event state.
-  const handledBeforeSwitch = (ev: AnyGatewayEvent) =>
-    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  // Shared-control settles and the skills.changed catalog refetch need no per-event state. The
+  // next-prompt suggestion track only watches the frames, so nothing here stops on it.
+  const handledBeforeSwitch = (ev: AnyGatewayEvent, sid: null | string) => {
+    notePromptSuggestionFrame(ev, sid)
+
+    return settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  }
 
   return (ev: AnyGatewayEvent) => {
     const sid = getUiState().sid
@@ -1235,7 +1240,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
-    if (handledBeforeSwitch(ev)) {
+    if (handledBeforeSwitch(ev, sid)) {
       return
     }
 

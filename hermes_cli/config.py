@@ -50,7 +50,7 @@ from hermes_cli.config_env_refs import _env_ref_lookup, env_snapshot_current, on
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
-    ConfigWriteError, config_cache_version, config_destination, config_exists,
+    ConfigWriteError, config_cache_version, config_destination, config_exists, file_mode_manager,
     get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, versioned_cache_entry, versioned_cache_value,
     write_config_document)
@@ -486,7 +486,7 @@ def _secure_dir(path):
 def _secure_file(path):
     """chmod a file 0600. Skipped when managed (activation sets 0640 group-readable) or in a
     container (mounts often need broader permissions)."""
-    if is_managed() or _container_or_chmod_skipped():
+    if file_mode_manager(Path(path)) or _container_or_chmod_skipped():
         return
     try:
         if os.path.exists(str(path)):
@@ -587,7 +587,7 @@ from hermes_cli.personality import (
 # because callers and tests import these from hermes_cli.config)
 
 from hermes_cli.config_version_stamp import (
-    check_config_version, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config)
+    check_config_version, edit_for_config_set, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config)
 from hermes_cli.config_secret_display import _maskable_secret_text, redact_config_value
 
 
@@ -3010,7 +3010,7 @@ def set_config_value(key: str, value: str, force: bool = False):
 
     from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()
-    with user_config_edit(config_path) as user_config:
+    with edit_for_config_set(config_path, key, value, force) as user_config:
         key, value, _route_notice = _set_user_key(config_path, user_config, key, value, legacy_key, force)
 
     # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.

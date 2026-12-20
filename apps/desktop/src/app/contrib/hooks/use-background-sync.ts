@@ -22,7 +22,7 @@ import {
 } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
-import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
+import { latestSessionTodos } from '@/lib/todos'
 import { pendingSessionReplay } from '@/store/gateway'
 import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
 import {
@@ -74,7 +74,7 @@ import { noteLiveSessionSource } from '@/store/session-unread'
 import {
   clearActiveSessionTodos,
   clearSessionTodos,
-  restoreSessionTodosFromSnapshot,
+  restoreSessionTodosFromHistory,
   setSessionTodos,
   todosForHydration
 } from '@/store/todos'
@@ -627,12 +627,11 @@ export async function hydrateStoredSessionTranscript({
         storedSessionId
       )
       tailRefresh.commit(messagesAtRequest, graftedMessages)
-      const snapshot = latestSessionTodoSnapshot(messages)
 
-      if (snapshot) {
-        // Deferred Desktop resume sends no todo_state on its initial ACK.
-        // The persisted tool result is the first authoritative snapshot.
-        restoreSessionTodosFromSnapshot(runtimeSessionId, snapshot, false)
+      // Deferred resume can supply its first confirmed result here. Never
+      // apply it again as an unversioned update that bypasses revision checks.
+      if (restoreSessionTodosFromHistory(runtimeSessionId, messages)) {
+        return
       }
 
       const latestTodos = latestSessionTodos(messages)
@@ -640,10 +639,7 @@ export async function hydrateStoredSessionTranscript({
 
       if (latestTodos?.length === 0) {
         // An explicit empty result retires the list; missing paged history does not.
-        // A valid older snapshot must not mask a newer legacy clear without a revision.
-        if (!snapshot || snapshot.todos.length > 0) {
-          clearSessionTodos(runtimeSessionId)
-        }
+        clearSessionTodos(runtimeSessionId)
       } else if (restored) {
         setSessionTodos(runtimeSessionId, restored)
       } else {

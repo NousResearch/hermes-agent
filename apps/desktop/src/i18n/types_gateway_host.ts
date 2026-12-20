@@ -25,6 +25,8 @@ export interface UserDeviceSettingsTranslations {
   noGitBash: string
   computerUseOn: string
   computerUseOff: string
+  /** Under the switch while the user has not answered for this agent (it reads Off until then). */
+  notAsked: string
   failed: string
 }
 

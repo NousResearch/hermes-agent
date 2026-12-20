@@ -36,13 +36,21 @@ export interface ApprovalCopy {
   }
   /** A connector call's effect on its card (`ApprovalRequest.effect`). */
   effect: ApprovalEffectCopy
-  /** On a tool row whose call ran on the user's computer (`device: "user"`). */
+  /** The tool row badge for a call that ran on the user's computer, and the first-use card. */
   device: UserDeviceBadgeCopy
 }
 
 export interface UserDeviceBadgeCopy {
+  /** On a tool row whose call ran on the user's computer (`device: "user"`). */
   badge: string
   badgeHint: string
+  /** The card a remote agent's first reach for this computer raises (it has not been asked yet). */
+  /** *agent* is its name, *machine* the saved connection it runs on. */
+  askTitle: (agent: string, machine: string) => string
+  askBody: string
+  allow: string
+  deny: string
+  askFailed: string
 }
 
 export interface ApprovalEffectCopy {

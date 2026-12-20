@@ -14,8 +14,45 @@ export const RESULT_QUIET_AFTER_MOUTH_MS = 600
 export const RESULT_QUIET_AFTER_USER_MS = 1_500
 /** A delegation this long with nobody speaking gets one spoken progress line... */
 export const PROACTIVE_PROGRESS_FIRST_MS = 12_000
-/** ...and at most one more per this interval after that. */
+/** ...and at most one more per this interval after that while the status changes. */
 export const PROACTIVE_PROGRESS_EVERY_MS = 20_000
+/** On an unchanged status the interval doubles per line said on it, up to this many times (20 → 40 → 80 s). */
+export const PROACTIVE_PROGRESS_MAX_DOUBLINGS = 2
+
+/** When a silent delegation's next spoken progress line is due. On an unchanged status the voice can
+ *  only rephrase the same line ("I'm searching…", "still searching…"), which users hear as Hermes
+ *  repeating itself, so each further line on that status waits twice as long; a new status resets it. */
+export class ProgressCadence {
+  private lastAt = 0
+  private note: null | string = null
+  private linesOnNote = 0
+
+  reset(): void {
+    this.lastAt = 0
+    this.note = null
+    this.linesOnNote = 0
+  }
+
+  due(now: number, quietMs: number, note: null | string): boolean {
+    if (quietMs < PROACTIVE_PROGRESS_FIRST_MS) {
+      return false
+    }
+
+    if (this.lastAt === 0) {
+      return true
+    }
+
+    const doublings = note === this.note ? Math.min(this.linesOnNote + 1, PROACTIVE_PROGRESS_MAX_DOUBLINGS) : 0
+
+    return now - this.lastAt >= PROACTIVE_PROGRESS_EVERY_MS * 2 ** doublings
+  }
+
+  said(now: number, note: null | string): void {
+    this.linesOnNote = this.lastAt !== 0 && note === this.note ? this.linesOnNote + 1 : 0
+    this.lastAt = now
+    this.note = note
+  }
+}
 
 export class VoiceFloor {
   private userSpeaking = false
@@ -60,12 +97,5 @@ export class VoiceFloor {
   /** How long nobody has spoken (0 while someone does). */
   quietFor(now: number): number {
     return this.userTalking(now) || this.mouthSpeaking ? 0 : now - Math.max(this.lastUserAt, this.lastMouthAt)
-  }
-
-  /** A delegation still without a result is due a spoken progress line. `lastAt` 0 = none yet. */
-  progressDue(now: number, lastAt: number): boolean {
-    return (
-      this.quietFor(now) >= PROACTIVE_PROGRESS_FIRST_MS && (lastAt === 0 || now - lastAt >= PROACTIVE_PROGRESS_EVERY_MS)
-    )
   }
 }

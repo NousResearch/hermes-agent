@@ -275,7 +275,7 @@ def dispatch_goal_command(
         # A count, signed or not, is a count: `continue -1` is refused, never a bare resume.
         if verb in _RESUME_VERBS and _TURN_COUNT.fullmatch(rest):
             return _resume(mgr, rest, render)
-        if verb in _BARE_CONTROL_VERBS:
+        if verb in _BARE_CONTROL_VERBS and mgr.has_goal():
             return _bare_control(mgr, verb, rest, render)
         if verb == "wait":
             prefix = "/goal wait"

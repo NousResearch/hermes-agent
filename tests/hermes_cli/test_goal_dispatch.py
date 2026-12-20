@@ -142,6 +142,31 @@ def test_control_verb_with_trailing_words_never_replaces_the_goal(command, pause
     assert f"(ignored {command.split(' ', 1)[1]!r}" in result.output
 
 
+@pytest.mark.parametrize('command', [
+    'continue to walk through the MatterIQ system',
+    'show me all open bugs and fix them',
+    'pause the nightly cron during maintenance',
+    'status page needs a health endpoint',
+])
+def test_control_verb_with_trailing_words_sets_goal_when_no_goal_exists(command):
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='no-goal-verb-' + command.split()[0])
+    result = _dispatch(mgr, command)
+    state = goals.load_goal(mgr.session_id)
+    assert state is not None
+    assert (state.goal, state.status) == (command, 'active')
+    assert result.kickoff and result.prompt
+
+
+def test_bare_resume_without_goal_still_reports_no_goal_to_resume():
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='no-goal-bare-resume')
+    for cmd in ('continue', 'resume', 'continue 5'):
+        result = _dispatch(mgr, cmd)
+        assert 'No goal to resume' in result.output
+        assert goals.load_goal(mgr.session_id) is None
+
+
 
 def test_continue_gives_a_budget_spent_goal_another_round(monkeypatch):
     """A goal that used its whole budget pauses; /goal continue [N] runs it N more turns (default: its budget)."""

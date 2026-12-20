@@ -164,12 +164,17 @@ function snapshotSlots(parts: ChatMessagePart[], projectedText: boolean) {
   }
 }
 
-function snapshotMatch(part: ChatMessagePart, candidate?: ChatMessagePart) {
-  if (part.type === 'tool-call') { return candidate }
-  if ((part.type !== 'text' && part.type !== 'reasoning') || candidate?.type !== part.type) { return }
+// Only grow a thought at its own slot. History and the journal can each
+// be the newer side; keep the durable occurrence and its metadata.
+function mergeSnapshotSlot(part: ChatMessagePart, candidate: ChatMessagePart): ChatMessagePart | undefined {
+  if (part.type === 'tool-call' && candidate.type === 'tool-call') { return mergeToolCall(candidate, part) }
+  if ((part.type !== 'text' && part.type !== 'reasoning') || candidate.type !== part.type) { return }
   if (part.type === 'reasoning' && candidate.type === 'reasoning' && part.parentId !== candidate.parentId) { return }
   if (part.sourceRowId != null && candidate.sourceRowId != null && part.sourceRowId !== candidate.sourceRowId) { return }
-  return normalizedText(part.text).startsWith(normalizedText(candidate.text)) ? candidate : undefined
+  const current = normalizedText(part.text)
+  const saved = normalizedText(candidate.text)
+  if (current.startsWith(saved)) { return part }
+  if (part.type === 'reasoning' && saved.startsWith(current)) { return { ...part, text: candidate.text } }
 }
 
 export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
@@ -181,11 +186,18 @@ export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
   const covered = new Map<ChatMessagePart, { row: number; anchor: ChatMessagePart }>()
   const stored = rows.map((row, i) => ({
     ...row,
-    parts: row.parts.map(part => {
-      const match = snapshotMatch(part, slot(part))
-      if (!match) { return part }
-      const anchor = part.type === 'tool-call' && match.type === 'tool-call' ? mergeToolCall(match, part) : part
-      covered.set(match, { row: i, anchor })
+    parts: row.parts.flatMap(part => {
+      const candidate = slot(part)
+      if (!candidate) { return part }
+      const anchor = mergeSnapshotSlot(part, candidate)
+      if (!anchor) {
+        // Preserve incompatible thoughts separately. The journal occurrence
+        // occupies its own slot so the next replay finds it there.
+        if (i === last || part.type !== 'reasoning') { return part }
+        covered.set(candidate, { row: i, anchor: candidate })
+        return [candidate, part]
+      }
+      covered.set(candidate, { row: i, anchor })
       return anchor
     })
   }))

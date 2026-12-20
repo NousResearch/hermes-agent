@@ -1069,12 +1069,13 @@ function* journalLayouts() {
         }
         stored.push(reply)
         live.splice(proseAt * 2, 0, ...reply.parts)
-        const cuts = journalCuts([prompt], live)
+        const cuts: ChatMessage[][] = []
         // A thought absent from the journal cannot shift later rounds.
         if (rounds > 1) {
           const first = live.findIndex(part => part.type === 'reasoning')
           cuts.push(...journalCuts([prompt], live.toSpliced(first, 1)))
         }
+        cuts.push(...journalCuts([prompt], live))
         yield { stored, cuts }
       }
     }
@@ -1084,10 +1085,12 @@ function* journalLayouts() {
 describe('mid-turn redirect corrections', () => {
   it('renders every stored part once at every journal cut, including mid-thought and mid-answer', () => {
     const view = renderHook((rows: ChatMessage[]) => useRuntimeMessageRepository(rows), { initialProps: [] as ChatMessage[] })
+    const options = { sameActiveTurn: true, keepPending: true }
     for (const { stored, cuts } of journalLayouts()) {
       for (const cut of cuts) {
-        const { messages } = mergeInFlightMessages(stored, cut, { sameActiveTurn: true, keepPending: true })
+        const { messages } = mergeInFlightMessages(stored, cut, options)
         expect(messages).toEqual(stored)
+        expect(mergeInFlightMessages(messages, cut, options).messages).toEqual(stored)
         view.rerender(messages)
         const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
           p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
@@ -1106,6 +1109,25 @@ describe('mid-turn redirect corrections', () => {
           ]))
         }
       }
+      // The journal may also be ahead of a durable tool round. Extending
+      // that thought in place must be stable on subsequent recovery.
+      const earlier = stored.map(row => row.durableComplete === false ? {
+        ...row, parts: row.parts.map(part => part.type === 'reasoning' ? { ...part, text: part.text.slice(0, 4) } : part)
+      } : row)
+      const full = cuts.at(-1)!
+      const recovered = mergeInFlightMessages(earlier, full, options).messages
+      expect.soft(recovered).toEqual(stored)
+      expect(mergeInFlightMessages(recovered, full, options).messages).toEqual(recovered)
+      // Unrelated thoughts in that slot are separate occurrences, not
+      // extensions. Neither can be deleted or added again on replay.
+      const distinct = earlier.map(row => row.durableComplete === false ? {
+        ...row, parts: row.parts.map(part => part.type === 'reasoning' ? { ...part, text: 'Different' } : part)
+      } : row)
+      const combined = mergeInFlightMessages(distinct, full, options).messages
+      expect(mergeInFlightMessages(combined, full, options).messages).toEqual(combined)
+      expect(combined.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
+        ...distinct.flatMap(row => row.parts), ...stored.flatMap(row => row.parts)
+      ]))
     }
     view.unmount()
   })

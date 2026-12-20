@@ -29,7 +29,7 @@ export function rememberSessionTileStack(active: string) {
   }
 
   const anchor = group.panes.includes('workspace') ? 'workspace' : active
-  const inGroup = (paneId?: string) => Boolean(paneId && group.panes.includes(paneId))
+  const inGroup = (paneId?: null | string) => Boolean(paneId && group.panes.includes(paneId))
   const externalHint =
     anchor === 'workspace'
       ? undefined

@@ -72,9 +72,62 @@ def _wsl_windows_path_to_posix(path: str) -> str:
     drive = (win.drive or "").rstrip(":").lower()
     return "/".join(["/mnt", drive, *win.parts[1:]]) if wsl and drive else path
 
+def _profile_driver_override() -> Optional[str]:
+    """``HERMES_CUA_DRIVER_CMD`` as the ACTIVE profile holds it, profile-scoped.
+
+    Under the multiplexed gateway the routed profile's ``.env`` is deliberately kept out of
+    ``os.environ`` (hermes_cli.env_loader's multiplex guard — credential isolation between
+    profiles), so a bare environ read misses the override and resolution silently falls back
+    to the host driver. The gateway instead binds the routed profile's secret scope per turn
+    (gateway.run's ``_profile_runtime_scope``), and that scope carries the profile's ``.env``
+    keys (hermes_cli.secret_snapshot's PROFILE_DOTENV layer), so the override is read from
+    there — never from the shared environ, which holds the launch profile's values.
+
+    Returns the override when a bound profile context holds one; ``""`` when the bound context
+    is authoritative but holds none (callers must NOT fall back to the shared environ — same
+    fail-closed semantics as ``agent.secret_scope.get_secret``); ``None`` when no profile
+    context is bound at all (CLI, single-profile process, or a launch-profile task whose
+    ``.env`` is already in ``os.environ``) — callers then use the bare environ read.
+    Never raises: a scope read failure degrades to ``None`` (the historical environ path).
+    """
+    try:
+        from agent.secret_scope import (current_secret_scope, is_multiplex_active,
+                                        override_home_secret, serves_routed_profile)
+
+        scope = current_secret_scope()
+        if scope is not None:
+            value = scope.get(_CUA_DRIVER_CMD_ENV)
+            if value is not None:
+                return value.strip()
+            return "" if serves_routed_profile() else None
+        if is_multiplex_active():
+            from hermes_constants import (get_hermes_home_override, get_routing_process_hermes_home,
+                                          hermes_home_key)
+
+            override = get_hermes_home_override()
+            if (override is not None
+                    and hermes_home_key(override) != hermes_home_key(get_routing_process_hermes_home())):
+                # Routed context with no bound scope (dashboard/desktop-backend/cron paths):
+                # that profile's own .env and sources, never the launch profile's environ.
+                return (override_home_secret(_CUA_DRIVER_CMD_ENV) or "").strip()
+            # Multiplex, no scope, no foreign override: a launch-profile task — its .env is
+            # already in os.environ; the historical read applies.
+            return None
+        return None
+    except Exception:  # health: allow BLE001 -- resolver must not raise into tool dispatch
+        return None
+
+
+def _effective_driver_override() -> str:
+    """The configured ``HERMES_CUA_DRIVER_CMD`` for the active profile: profile-scoped when a
+    profile context is bound, the bare environ read otherwise (CLI / single-profile semantics)."""
+    scoped = _profile_driver_override()
+    return (scoped if scoped is not None else os.environ.get(_CUA_DRIVER_CMD_ENV, "")).strip()
+
+
 def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
     """Read PM's selected binary without installing; never replace an explicit override."""
-    configured = (override if override is not None else os.environ.get(_CUA_DRIVER_CMD_ENV, "")).strip()
+    configured = override.strip() if override is not None else _effective_driver_override()
     if configured:
         expanded = os.path.expanduser(configured)
         resolved = shutil.which(expanded)
@@ -83,6 +136,13 @@ def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
 
     installed = installed_package("cua-driver")
     return str(installed.binary) if installed and installed.binary else None
+
+
+def cua_driver_override_configured() -> bool:
+    """True when an explicit driver command is configured for the ACTIVE profile — the bare
+    environ (CLI/single-profile) or the profile-scoped path (multiplexed gateway). Callers use
+    it to skip host-driver acquisition when a profile override is in force."""
+    return bool(_effective_driver_override())
 
 def cua_driver_binary_available() -> bool:
     """True if PM or an explicit override selects a local driver."""

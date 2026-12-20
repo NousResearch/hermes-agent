@@ -184,10 +184,12 @@ def test_mint_gui_gateway_launcher_runs_relocated_and_maps_exit_codes(payload_tr
     (payload_tree["repo"] / "hermes_cli" / "main.py").write_text(
         "import json, os, pathlib, sys\n"
         "def main():\n"
+        "    import stubdep\n"
         f"    pathlib.Path({str(marker)!r}).write_text(json.dumps({{\n"
         "        'argv': sys.argv,\n"
         "        'hermes_home': os.environ.get('HERMES_HOME'),\n"
-        "        'virtual_env': os.environ.get('VIRTUAL_ENV'),\n"
+        "        'stubdep': stubdep.__file__,\n"
+        "        'pythonhome': os.environ.get('PYTHONHOME'),\n"
         "    }), encoding='utf-8')\n"
         f"    return int(pathlib.Path({str(code_file)!r}).read_text(encoding='utf-8').strip())\n",
         encoding="utf-8",
@@ -247,4 +249,7 @@ def test_mint_gui_gateway_launcher_runs_relocated_and_maps_exit_codes(payload_tr
         assert os.path.normcase(os.path.abspath(recorded["argv"][0])) == os.path.normcase(str(cli_exe))
         assert recorded["argv"][1:] == ["gateway", "run"]
         assert recorded["hermes_home"] == str(home)
-        assert os.path.normcase(os.path.abspath(recorded["virtual_env"])) == os.path.normcase(str(moved / "venv"))
+        assert recorded["pythonhome"] is None
+        assert os.path.normcase(os.path.abspath(recorded["stubdep"])).startswith(
+            os.path.normcase(str(moved / "venv" / "Lib" / "site-packages"))
+        )

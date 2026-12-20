@@ -64,7 +64,7 @@ import { type ReaderHold, useReaderHold } from './use-reader-hold'
 import { useScrollbackRelease } from './use-scrollback-release'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useThreadBottomFollow } from './use-thread-bottom-follow'
-import { isEditing as isThreadEditing, useThreadResizePin } from './use-thread-resize-pin'
+import { hasInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
@@ -1276,7 +1276,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     /** Apply the restore target; returns the top it applied, or null when the hold kept it back. */
     const applyTarget = (node: HTMLElement, metrics?: { clientHeight: number; scrollHeight: number }) => {
-      if ((hold.active && target.kind === 'bottom') || isThreadEditing(node)) {
+      if ((hold.active && target.kind === 'bottom') || hasInlineEditor(node)) {
         return null
       }
       const box = metrics ?? { clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }

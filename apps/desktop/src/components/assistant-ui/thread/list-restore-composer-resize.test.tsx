@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rescopeConnectionScopedStores } from '@/lib/connection-scoped'
 import { setActiveProfile } from '@/store/profile'
-import { saveThreadScrollPosition, threadScrollTargetTop } from '@/store/thread-scroll'
+import { notifyThreadEditOpen, saveThreadScrollPosition, threadScrollTargetTop } from '@/store/thread-scroll'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
@@ -760,6 +760,18 @@ describe('only reader input changes follow (#171390)', () => {
 
     clock.mockRestore()
     expect(failures).toEqual([])
+  })
+
+  it('restores another session after an edit gesture that never mounted an editor', () => {
+    const { container, rerender } = render(<ScrollHarness messages={sessionMessages('from')} sessionKey="from" />)
+    const vp = viewportEl(container)
+    // Pointerdown broadcasts this intent even if a selection prevents the click.
+    act(() => notifyThreadEditOpen())
+    expect(vp.hasAttribute('data-editing')).toBe(true)
+
+    saveThreadScrollPosition('to', { fromBottom: FROM_BOTTOM, kind: 'offset' })
+    rerender(<ScrollHarness messages={sessionMessages('to')} sessionKey="to" />)
+    expect(viewportEl(container).scrollTop).toBe(SCROLL_H - CLIENT_H - FROM_BOTTOM)
   })
 
   it('never re-pins an open inline editor, in StrictMode (the real UserEditComposer)', async ({ onTestFinished }) => {

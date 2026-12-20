@@ -21,6 +21,7 @@ from agent.compaction.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
+from gateway.run_watchers_idle import IDLE_ACTION, RecoveredIdle, claim_idle_dispatch
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
@@ -906,11 +907,16 @@ class GatewaySessionCommandsMixin:
         from gateway.run import _platform_config_key
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        recovered_idle = session_agent if isinstance(session_agent, RecoveredIdle) else None
+        if recovered_idle is not None:
+            session_agent = None
         # Platform + stable gateway session key bind this agent (for external context engines) to
         # the original conversation, not a default "cli" host.
         platform_key = _platform_config_key(source.platform) if source.platform else None
         model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, session_key=session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
+            if recovered_idle is not None:
+                return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
             # has none (and finally-eviction would destroy the real context).
             return await _compress_codex_app_server_outcome(
@@ -929,20 +935,28 @@ class GatewaySessionCommandsMixin:
         # the transport applies its default effort — a 400 on non-reasoning models.
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
+        if recovered_idle is not None and not recovered_idle.available():
+            return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
         started_id, tell_viewers = session_entry.session_id, None
         # The live agent is evicted below: this compaction splices (or waits for) what it prepared ahead, as
         # hygiene does, instead of paying for a second summary. Another session's agent keeps its own.
         live = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if getattr(live, "session_id", None) == started_id:
+        if recovered_idle is None and getattr(live, "session_id", None) == started_id:
             hand_over(live, tmp_agent)
         try:
-            # Not a bare run_in_executor: the profile secret scope is a contextvar the default
-            # executor hop would drop, failing aux-client credential resolution closed.
-            result = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                lambda: compress_now(tmp_agent, msgs, request, system_message="", skip_without_window=True,
-                                     task_id=session_entry.session_id or "default", trigger=trigger))
-            if result.status == "nothing_to_do":
+            def dispatch():
+                if recovered_idle is not None and not recovered_idle.admit_dispatch(history, tmp_agent):
+                    return None
+                if trigger == IDLE_ACTION and not claim_idle_dispatch(
+                        self, source, session_entry, started_id, history, recovered_idle):
+                    return None
+                return compress_now(tmp_agent, msgs, request, system_message="", skip_without_window=True,
+                                    task_id=started_id or "default", trigger=trigger)
+
+            # Carry the profile's secret scope across the executor hop.
+            result = await self._run_in_executor_with_context(dispatch)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if result is None or result.status == "nothing_to_do":
                 return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
             if result.status != "compressed":
                 return ManualCompressionOutcome("\n".join(render_compress_result(result)), "noop")
@@ -966,7 +980,10 @@ class GatewaySessionCommandsMixin:
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
             cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:
+            # A cache entry created during cold recovery belongs to a newer turn.
+            if recovered_idle is None and (cached is None or getattr(cached, "session_id", None) in {
+                started_id, tmp_agent.session_id,
+            }):
                 self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files  # ty: ignore[missing-attribute]
             # else a /resume or /new took the key mid-summary: the cached agent is the new session's
             if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows

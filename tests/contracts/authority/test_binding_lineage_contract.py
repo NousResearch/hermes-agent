@@ -156,6 +156,33 @@ def test_compression_steps_of_another_identity_are_not_adoptable(backend, scope_
     assert store_a.bindings.compression_adoptable(store_a.bindings.receipt(sid)) is False
 
 
+def test_claim_idle_fences_the_target_and_retires_the_attempt(backend, scope_a):
+    # CONTRACT: claim_idle refuses a changed or closing conversation, then records one attempt per user.
+    from persistence.authority.bindings import IDLE_ATTEMPT_PREFIX
+    from tests.contracts._scopes import MEDIA_ROOT
+
+    store = backend.open(scope_a)
+    epoch, sid, _ = _local(store)
+    store.messages.append(sid, NewMessage(role="user", content="hello"))
+    last = store.sessions.last_active(sid)
+    assert last is not None
+    key = IDLE_ATTEMPT_PREFIX + sid
+
+    def claim(stamp):
+        return store.bindings.claim_idle(epoch=epoch, session_id=sid, target_id=sid, last_active=stamp, user_at=last)
+
+    assert not claim(last - 1)
+    store.runtime.store_viewer_close(epoch, session_id=sid, record="closing")
+    assert not claim(last)
+    assert store.runtime.forget_viewer_close(epoch, session_id=sid, record="closing")
+    assert store.state_meta.get(key) is None
+    assert claim(last)
+    assert not claim(last)
+    assert store.state_meta.get(key) == str(last)
+    assert sid in store.sessions.delete(sid, media_root=MEDIA_ROOT)
+    assert store.state_meta.get(key) is None
+
+
 def test_end_idle_stamps_only_an_idle_open_target(backend, scope_a):
     # CONTRACT: ``end_idle``: 0 for an ended row; 1 for the idle open target, stamped with the reason.
     store_a = backend.open(scope_a)

@@ -5,6 +5,7 @@ import json
 import threading
 from collections import OrderedDict
 
+from persistence.authority.bindings import IDLE_ATTEMPT_PREFIX
 from persistence.sqlite._schema_ddl import (
     LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
 )
@@ -48,6 +49,7 @@ def retire_local_receipts(conn, session_ids):
     gone += [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
                                                 (API_DECLARED_PREFIX + '*',)) if value in targets]
     gone += [API_BINDING_PREFIX + sid for sid in targets]
+    gone += [IDLE_ATTEMPT_PREFIX + sid for sid in targets]
     conn.executemany('DELETE FROM state_meta WHERE key=?', [(key,) for key in gone])
 
 

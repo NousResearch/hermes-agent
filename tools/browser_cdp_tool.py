@@ -132,6 +132,36 @@ def _resolve_cdp_endpoint() -> str:
     return (get_cdp_override() or "").strip()
 
 
+def _session_cdp_endpoint(task_id: str) -> str:
+    """The task's session endpoint, resolved for a connect: a provider's per-session ``cdp_url`` (a cloud
+    browser's WebSocket, or a host's own CDP root — the SAME browser its supervisor is attached to).
+    "" when the task has no session or it publishes an endpoint this host cannot dial as CDP
+    (``is_cdp_endpoint``)."""
+    # health: allow PLC0415 -- browser.session loads the config module; tool registration imports this file
+    from browser.session import session_for_task
+    # health: allow PLC0415 -- the resolver lives with the session layer; only a call about to connect needs it
+    from browser.session_cdp import is_cdp_endpoint, resolve_cdp_override
+    try:
+        cdp_url = str((session_for_task(task_id) or {}).get("cdp_url") or "").strip()
+    except Exception as exc:  # health: allow BLE001 -- an unreadable session record is no endpoint
+        logger.debug("browser_cdp: session endpoint lookup for task=%s failed: %s", task_id, exc)
+        return ""
+    if not cdp_url or not is_cdp_endpoint(cdp_url):
+        return ""
+    return (resolve_cdp_override(cdp_url) or "").strip()
+
+
+def _endpoint_for_call(task_id: str) -> str:
+    """Where this call talks to: the configured override, else the task's own session endpoint.
+
+    The override (``/browser connect``, ``BROWSER_CDP_URL``, ``browser.cdp_url``) wins, so an
+    operator-set endpoint is never displaced; with none set, a session that published a real
+    ``cdp_url`` (a cloud provider's per-session browser) is the browser this task drives — the SAME one
+    its CDP supervisor is attached to, so a raw CDP call and a vault fill never reach two browsers.
+    """
+    return _resolve_cdp_endpoint() or _session_cdp_endpoint(task_id or "default")
+
+
 def _blocked(message: str, method: str) -> str:
     return tool_error(message, method=method, cdp_docs=CDP_DOCS_URL)
 
@@ -383,7 +413,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     if frame_id:
         # An OOPIF's frame id is its iframe target id, so the guard judges that frame (or fails closed).
         blocked = _browser_cdp_private_guard(method=method, params=params or {}, target_id=frame_id,
-                                             endpoint=_resolve_cdp_endpoint() if _WS_AVAILABLE else "")
+                                             endpoint=_endpoint_for_call(effective_task_id) if _WS_AVAILABLE else "")
         if blocked:
             return blocked
         return _browser_cdp_via_supervisor(task_id=effective_task_id, frame_id=frame_id, method=method,
@@ -394,10 +424,11 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     if not _WS_AVAILABLE:
         return tool_error("The 'websockets' Python package is required but not installed. "
                           "Run: hermes pm repair")
-    endpoint = _resolve_cdp_endpoint()
+    endpoint = _endpoint_for_call(effective_task_id)
     if not endpoint:
         return tool_error("No CDP endpoint is available. Run '/browser connect' to attach to a running Chrome, "
-                          "Brave, Chromium, or Edge browser, or set 'browser.cdp_url' in config.yaml.", cdp_docs=CDP_DOCS_URL)
+                          "Brave, Chromium, or Edge browser, set 'browser.cdp_url' in config.yaml, or run "
+                          "browser_exec first so the session's browser publishes its endpoint.", cdp_docs=CDP_DOCS_URL)
     if not endpoint.startswith(("ws://", "wss://")):
         return tool_error(f"CDP endpoint is not a WebSocket URL: {redact_cdp_url(endpoint)!r}. Expected ws://... or wss://... — "
                           "the /browser connect resolver should have rewritten this. Check that a Chromium-family "
@@ -497,13 +528,26 @@ BROWSER_CDP_SCHEMA: dict[str, Any] = {
 
 
 def _browser_cdp_check() -> bool:
-    """Availability check: offered only when a static CDP URL is set (a launched or cloud per-session
-    ``cdp_url`` isn't surfaced) and the browser surface exists (browser-harness importable). Raw (no-I/O)
-    gate: check_fns run at every startup, and resolving the endpoint over HTTP here would block launch on
-    a stale endpoint."""
+    """Availability check: the browser surface exists (browser-harness importable) AND a CDP endpoint is
+    in play — a static one (``/browser connect``, ``BROWSER_CDP_URL``, ``browser.cdp_url``) or a cloud
+    provider, whose per-session browser publishes its own ``cdp_url`` (``_endpoint_for_call`` resolves
+    it once a session exists). Raw (no-I/O) gate: check_fns run at every startup, and resolving the
+    endpoint over HTTP here would block launch on a stale endpoint. A configured provider whose
+    endpoint is not up yet is offered rather than hidden: the call that resolves it reports what is
+    missing, which is more useful than a tool the model cannot see."""
     from browser.session_cdp import get_cdp_override_raw
     from tools.browser_use_cli import browser_exec_available
-    return bool(browser_exec_available() and get_cdp_override_raw())
+    if not browser_exec_available():
+        return False
+    if get_cdp_override_raw():
+        return True
+    # health: allow PLC0415 -- the provider config is read at gate time, not at tool discovery
+    from browser.session_cloud import get_cloud_provider
+    try:
+        return get_cloud_provider() is not None
+    except Exception as exc:  # health: allow BLE001 -- an unreadable provider config is "no provider"
+        logger.debug("browser_cdp: cloud provider lookup failed: %s", exc)
+        return False
 
 
 registry.register(

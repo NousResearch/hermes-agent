@@ -26,8 +26,9 @@ BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
         "happens when a second dialog fires while the first is still open), "
         "pass ``dialog_id`` (the error lists the candidates) to disambiguate.\n\n"
         "**Availability:** only present when a CDP endpoint is attached — "
-        "a local Chromium-family browser via ``/browser connect``, or "
-        "``browser.cdp_url`` in config.yaml."
+        "a local Chromium-family browser via ``/browser connect``, "
+        "``browser.cdp_url`` in config.yaml, or the per-session browser a "
+        "cloud provider publishes."
     ),
     "parameters": {
         "type": "object",

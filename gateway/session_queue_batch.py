@@ -26,7 +26,7 @@ def _viewer_key(row):
             or display.get('reply_to')):
         return None
     cli = payload.get('cli_turn_v1', {})
-    if 'model_override' in cli:
+    if 'model_override' in cli or cli.get('observe_computer'):
         return None
     return (row['principal_id'], payload.get('local_operator_v1'), payload.get('surface_v1'),
             cli.get('turn_author'), cli.get('clarify_batch'))

@@ -51,6 +51,13 @@ just because the last step failed.
 
 ### Desktop notebook
 
+For a dedicated local session, start `hermes chat -t computer_use`. In a fresh
+interactive session with one unambiguous device, Hermes can include the first
+window image with your first message. If you do not want an opening screenshot,
+use a regular chat instead. Mixed sessions, resumed chats, and one-shot queries
+wait for an explicit tool call. On supported drivers the model gets the
+notebook directly in a dedicated session, without searching for tools first.
+
 On supported installations `computer_use` can run short JavaScript programs.
 The notebook starts with `shot()` and returns an updated screenshot, window
 list and current target after each program by default. A program plans actions

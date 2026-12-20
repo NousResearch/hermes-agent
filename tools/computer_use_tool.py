@@ -17,9 +17,7 @@ registry.register(
     check_fn=check_computer_use_requirements,
     requires_env=[],
     description=(
-        "Universal desktop control via cua-driver (macOS, Windows, Linux). Works with any "
-        "tool-capable model (Anthropic, OpenAI, OpenRouter, local vLLM, "
-        "etc.). Background computer-use: does NOT steal the user's cursor "
-        "or keyboard focus."
+        "Desktop control via cua-driver on macOS, Windows and Linux. Background first; "
+        "foreground input may change focus and requires permission."
     ),
 )

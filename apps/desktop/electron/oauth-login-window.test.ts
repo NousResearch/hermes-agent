@@ -10,6 +10,7 @@ const GATEWAY = 'https://fedora.example.ts.net'
 /** A login window double that records visibility and lets a test fire events. */
 function fakeWindow() {
   const closed: Array<() => void> = []
+  const crashes: Array<() => void> = []
   const navigations: Array<(event: unknown, url: string) => void> = []
 
   const state = { destroyed: false, focused: 0, loaded: '', shown: false, visible: false }
@@ -35,6 +36,8 @@ function fakeWindow() {
       on: (event, listener) => {
         if (event === 'did-navigate') {
           navigations.push(listener)
+        } else if (event === 'render-process-gone') {
+          crashes.push(listener)
         }
       }
     }
@@ -42,6 +45,7 @@ function fakeWindow() {
 
   return {
     close: () => closed.forEach(listener => listener()),
+    crash: () => crashes.forEach(listener => listener()),
     navigate: (url = `${GATEWAY}/`) => navigations.forEach(listener => listener({}, url)),
     state,
     win
@@ -81,6 +85,16 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   adoptShellPreference(null)
+})
+
+test.each([true, false])('renderer death stops sign-in polling (background=%s)', async background => {
+  const h = harness()
+  const attempt = h.start({ silent: background, background })
+  h.windows[0].crash()
+  expect(h.windows[0].state.destroyed).toBe(true)
+  expect(vi.getTimerCount()).toBe(0)
+  await expect(attempt.result).rejects.toThrow(/sign-in window/i)
+  expect(h.deps.onLanded).not.toHaveBeenCalled()
 })
 
 test('an unattended sign-in never shows its window and gives up after the deadline', async () => {

@@ -719,7 +719,7 @@ import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
 import { isAppSized, registerWindowSizing } from './window-growth'
 import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
-import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
+import { installWindowRendererLifecycle, peerRendererCallbacks } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
 import {
   bindGeometryPersistence,
@@ -6825,7 +6825,6 @@ function openOauthLoginWindow(
         log: rememberLog,
         // #61457: mirror the fresh cookies before the jar can drop them again.
         onLanded: () => void captureRemoteSessionCookiesIntoMirror(sess, partition, baseUrl),
-        // A crashed sign-in renderer never settles the promise; log it (#81290).
         onWindowCreated: win =>
           installWindowRendererLifecycle(win as BrowserWindow, { kind: 'oauth', callbacks: { log: rememberLog } })
       }
@@ -11378,6 +11377,20 @@ function focusWindow(win) {
   }
 }
 
+function loadPeerWindow(win: BrowserWindow, kind: 'secondary' | 'browser' | 'instance', url: string, label: string) {
+  installWindowRendererLifecycle(win, {
+    kind,
+    callbacks: peerRendererCallbacks(win, url, rememberLog),
+    isIntentionalTeardown: rendererTeardownInProgress,
+    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
+    reloadMax: RENDERER_RELOAD_MAX,
+    recentReloadTimesRef: rendererReloadTimesRef,
+    reloadOnFailedLoad: true,
+    onRendererGone: kind === 'secondary' ? reason => desktopMetrics.recordRendererGone(win.webContents.id, reason) : undefined
+  })
+  loadWindowUrl(win, url, label)
+}
+
 function spawnSecondaryWindow({
   connectionId,
   sessionId,
@@ -11429,27 +11442,9 @@ function spawnSecondaryWindow({
     registryScoped: false
   })
 
-  // Renderer lifecycle diagnostics + recovery (#81290): a dead session-window
-  // renderer used to log nothing and stay black; now it logs with its window
-  // kind and reloads under the shared crash-loop budget, exactly like the
-  // primary window, without touching any other window.
-  installWindowRendererLifecycle(win, {
-    kind: 'secondary',
-    callbacks: {
-      log: rememberLog,
-      reload: () => {
-        win.webContents.reload()
-      }
-    },
-    isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
-    recentReloadTimesRef: rendererReloadTimesRef,
-    onRendererGone: reason => desktopMetrics.recordRendererGone(win.webContents.id, reason)
-  })
-
-  loadWindowUrl(
+  loadPeerWindow(
     win,
+    'secondary',
     buildSessionWindowUrl(sessionId ?? '', {
       connectionId,
       devServer: DEV_SERVER,
@@ -11517,20 +11512,6 @@ function spawnBrowserWindow(tabId) {
   wireCommonWindowHandlers(win, zoomWiringForWindowKind('chat'))
   attachRendererConsoleCapture(win, 'browser-window', rememberLog)
 
-  installWindowRendererLifecycle(win, {
-    kind: 'browser',
-    callbacks: {
-      log: rememberLog,
-      reload: () => {
-        win.webContents.reload()
-      }
-    },
-    isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
-    recentReloadTimesRef: rendererReloadTimesRef
-  })
-
   minimizeToTray.registerWindow(win)
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
@@ -11539,8 +11520,9 @@ function spawnBrowserWindow(tabId) {
     setImmediate(quitIfNoSurfaceLeft)
   })
 
-  loadWindowUrl(
+  loadPeerWindow(
     win,
+    'browser',
     buildBrowserWindowUrl(tabId, {
       devServer: DEV_SERVER,
       rendererIndexPath: DEV_SERVER ? undefined : resolveRendererIndex()
@@ -11631,30 +11613,14 @@ function createInstanceWindow(
   streamThrottle.register(win)
   wireCommonWindowHandlers(win, zoomWiringForWindowKind('chat'))
 
-  // Renderer lifecycle diagnostics + recovery (#81290), same policy as the
-  // primary and session windows: a crashed instance renderer logs with its
-  // window kind and reloads under the shared crash-loop budget.
-  installWindowRendererLifecycle(win, {
-    kind: 'instance',
-    callbacks: {
-      log: rememberLog,
-      reload: () => {
-        win.webContents.reload()
-      }
-    },
-    isIntentionalTeardown: rendererTeardownInProgress,
-    reloadWindowMs: RENDERER_RELOAD_WINDOW_MS,
-    reloadMax: RENDERER_RELOAD_MAX,
-    recentReloadTimesRef: rendererReloadTimesRef
-  })
-
   win.on('closed', () => {
     instanceWindows.delete(win)
   })
 
   attachRendererConsoleCapture(win, 'instance', rememberLog)
-  loadWindowUrl(
+  loadPeerWindow(
     win,
+    'instance',
     buildInstanceWindowUrl({
       ...route,
       devServer: DEV_SERVER,
@@ -12941,11 +12907,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           try {
             relaunchApp(relauncher, { args: buildDisableGpuRelaunchArgs(process.argv.slice(1)) })
             void exitAfterBackendShutdown(0)
+
+            return true
           } catch (err) {
             rememberLog(`[renderer] GPU-disable relaunch failed: ${errorMessage(err)}`)
           }
 
-          return
+          return false
         }
 
         if (shouldSurfaceErrorForRendererStackCookieCrashLoop(stackCookieCrashLoop)) {
@@ -12959,7 +12927,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
           }) }
 
-          return
+          return true
         }
 
         // #38216 renderer flavor (same recovery as #56726, credit @Sahil-SS9):
@@ -12994,6 +12962,8 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         try {
           relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
           void exitAfterBackendShutdown(0)
+
+          return true
         } catch (err) {
           rememberLog(`[renderer] --no-sandbox relaunch failed: ${errorMessage(err)}`)
         }

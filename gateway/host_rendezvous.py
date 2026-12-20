@@ -40,10 +40,12 @@ import logging
 import os
 import stat
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Optional, Sequence
+from hermes_dir_acl import make_user_dir
 
 from utils import atomic_json_write
 
@@ -175,7 +177,7 @@ def ensure_host_state_dir() -> Path:
     Ownership of the dir is ours, so widening is repaired rather than refused.
     """
     directory = host_state_dir()
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    make_user_dir(directory, parents=True, exist_ok=True, mode=0o700)
     if sys.platform != "win32":
         with contextlib.suppress(OSError):
             if stat.S_IMODE(directory.stat().st_mode) & 0o077:
@@ -478,8 +480,9 @@ def _write_private_text(path: Path, text: str) -> None:
 
         write_private_file(path, text.encode("utf-8"))
         return
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # A fresh, exclusively created temp (mkstemp: O_CREAT|O_EXCL, 0o600): an inode left at a
+    # predictable name cannot carry its own permissions into the token file.
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)

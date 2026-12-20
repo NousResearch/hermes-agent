@@ -1,12 +1,14 @@
 name: hermes-plugin-chrome-profiles
 repo: https://github.com/anpicasso/hermes-plugin-chrome-profiles
-sha: 03d24e95e7b14125c5227797a3a6682c3d890c84
-description: Switch Hermes browser tools to a named Chromium-family profile (Chrome, Edge, Brave), local or remote, over CDP.
+sha: 2c0a9111a6e1a779a6f20a72e2be70574c974641
+description: "Switch every Hermes browser surface — browser_exec, the built-in browser_* tools, and browser_vault_* — to a named Chromium-family profile (Chrome, Chromium, Brave, Brave Origin, Edge), local or remote, over CDP. The endpoint is published as the active Hermes profile's live CDP override, cleanup and the CDP supervisor are profile-scoped, and a browser the plugin launched is terminated on unload. Disclosure — A launched browser holds live logged-in sessions. Remote profiles connect to an endpoint you run. Local launches reduce background throttling by default, potentially increasing CPU and battery use; set unthrottled: false to opt out."
 maintainer: anpicasso
 tier: community
 category: web
 docs_url: https://github.com/anpicasso/hermes-plugin-chrome-profiles
-version: "2.0.0"
+version: "2.1.0"
+requires_hermes: ">=0.23.1,<2.0.0"
+image: https://raw.githubusercontent.com/anpicasso/hermes-plugin-chrome-profiles/2c0a9111a6e1a779a6f20a72e2be70574c974641/docs/banner.png
 platforms: []
 capabilities:
   provides_tools:

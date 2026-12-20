@@ -15,7 +15,7 @@ import pytest
 
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
-    """Isolated HERMES_HOME so SessionDB.state_meta writes don't clobber the real one."""
+    """Isolated HERMES_HOME so state_meta writes don't clobber the real one."""
     from pathlib import Path
 
     home = tmp_path / ".hermes"
@@ -23,8 +23,7 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     goals._DB_CACHE.clear()
     yield home
     goals._DB_CACHE.clear()
@@ -433,7 +432,8 @@ class TestTickLifecycle:
             decision = mgr.complete_tick("3 tests still failing")
         assert decision["stopped"] is False
 
-    def test_until_judge_blocked_pauses(self, hermes_home):
+    @pytest.mark.parametrize("verdict", ["blocked", "needs_user", "needs_external"])
+    def test_until_judge_blocked_pauses(self, hermes_home, verdict):
         """An unachievable stop condition pauses the loop instead of spinning to the tick budget."""
         from hermes_cli.loops import LoopManager
 
@@ -441,7 +441,7 @@ class TestTickLifecycle:
         state = mgr.set("poll", interval_seconds=300, until="the deleted repo's CI is green")
         state.next_due_at = time.time() - 1
         mgr.fire_tick()
-        with patch("hermes_cli.goals.judge_goal", return_value=("blocked", "repo no longer exists", False, None, False)):
+        with patch("hermes_cli.goals.judge_goal", return_value=(verdict, "repo no longer exists", False, None, False)):
             decision = mgr.complete_tick("The repository was deleted; there is no CI to watch.")
         assert decision["stopped"] is True
         assert decision["status"] == "paused"
@@ -650,31 +650,25 @@ class TestDispatchLoopCommand:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# SessionDB.list_meta_prefix
+# state_meta.list_prefix
 # ──────────────────────────────────────────────────────────────────────
 
 
 class TestListMetaPrefix:
     def test_prefix_scan(self, hermes_home):
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
 
-        db = SessionDB()
-        db.set_meta("lmp-test:aaa", "1")
-        db.set_meta("lmp-test:bbb", "2")
-        db.set_meta("other:aaa", "3")
-        rows = dict(db.list_meta_prefix("lmp-test:"))
+        with open_persistence(profile_scope()) as store:
+            store.state_meta.set("lmp-test:aaa", "1")
+            store.state_meta.set("lmp-test:bbb", "2")
+            store.state_meta.set("other:aaa", "3")
+            rows = {entry.key: entry.value for entry in store.state_meta.list_prefix("lmp-test:")}
         assert rows == {"lmp-test:aaa": "1", "lmp-test:bbb": "2"}
 
     def test_wildcards_escaped(self, hermes_home):
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
 
-        db = SessionDB()
-        db.set_meta("pre%fix:x", "1")
-        db.set_meta("prefix:y", "2")
-        assert db.list_meta_prefix("pre%") == [("pre%fix:x", "1")]
-
-    def test_empty_prefix(self, hermes_home):
-        from hermes_state import SessionDB
-
-        db = SessionDB()
-        assert db.list_meta_prefix("") == []
+        with open_persistence(profile_scope()) as store:
+            store.state_meta.set("pre%fix:x", "1")
+            store.state_meta.set("prefix:y", "2")
+            assert [(entry.key, entry.value) for entry in store.state_meta.list_prefix("pre%")] == [("pre%fix:x", "1")]

@@ -14,15 +14,20 @@ them, not because there are none: it is treated as a failed read and never cache
 from __future__ import annotations
 
 import logging
+import queue
 import threading
+import uuid
 
+from hermes_cli.commands import registered_command_key, resolve_command
 from hermes_cli.gateway_client import GatewayClientError
 
 logger = logging.getLogger(__name__)
 
 _CATEGORY = "Plugin commands"  # tui_gateway/command_discovery.py
 GONE = object()  # run(): the gateway no longer has the command; the caller dispatches the name again
+STOPPED = object()  # call_unbounded(): Ctrl+C stopped the wait (the stopped line is printed)
 _GONE_LINE = "  /{}: the gateway no longer has this plugin command; nothing was run."
+_CHOICE_POLL_S = 0.1  # how often a running command's clarify requests are looked for
 _STOPPED_LINE = "  /{}: stopped waiting. The command keeps running in the gateway and its reply will not be shown."
 
 
@@ -63,6 +68,8 @@ def _read(cli, connection):
     served = (connection, epoch, session)
     if _boundary(cli, connection) == served:
         cli._gateway_plugin_commands = (served, found)
+        cli._gateway_busy_plugin_commands = (served, frozenset(
+            name.lstrip("/") for name in catalog.get("plugin_busy_commands") or () if isinstance(name, str)))
         cli._gateway_skills = (served, skills, str(catalog.get("warning") or ""))
     return found
 
@@ -82,7 +89,7 @@ def _catalog(cli, connection, session):
 
 
 def invalidate(cli):
-    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload-skills``, ``/skills
+    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload skills``, ``/skills
     install``): the next read asks the gateway again."""
     cli._gateway_plugin_commands = cli._gateway_skills = None
 
@@ -126,8 +133,8 @@ def skill_notes(cli):
     if notice is not None:
         return [notice] if notice else []
     from agent.skill_commands import skill_command_collision_note
-    from tools.skills_tool import _find_all_skills
-    return list(filter(None, (skill_command_collision_note(s["name"]) for s in _find_all_skills())))
+    from tools.skills_tool import find_all_skills
+    return list(filter(None, (skill_command_collision_note(s["name"]) for s in find_all_skills())))
 
 
 def run_skill(cli, base_cmd, rest):
@@ -172,9 +179,20 @@ def toolsets(cli):
         return [], set()
     rows = [(str(r.get("key")), str(r.get("label") or r.get("key")), str(r.get("description") or ""))
             for r in reply.get("toolsets") or [] if isinstance(r, dict) and isinstance(r.get("key"), str)]
+    scoped = {str(r["key"]): frozenset(map(str, r["default_platforms"])) for r in reply.get("toolsets") or []
+              if isinstance(r, dict) and isinstance(r.get("key"), str) and isinstance(r.get("default_platforms"), list)
+              and r["default_platforms"]}
     found = (rows, {str(n) for n in reply.get("portable_mcp_servers") or [] if isinstance(n, str)})
     cli._gateway_plugin_toolsets = (boundary, found)
+    cli._gateway_plugin_toolset_platforms = scoped
     return found
+
+
+def toolset_default_platforms(cli):
+    """``{toolset: platforms it defaults on for}`` from the same ``plugins.list`` read as :func:`toolsets`
+    (an older gateway or a failed read: none, so every plugin toolset defaults on everywhere)."""
+    toolsets(cli)
+    return getattr(cli, "_gateway_plugin_toolset_platforms", None) or {}
 
 
 def names(cli):
@@ -193,8 +211,37 @@ def names(cli):
     return found
 
 
+def runs_mid_turn(cli, name):
+    """Whether plugin command ``/name`` registered with ``busy_policy="dispatch"``, so the classic CLI
+    runs it while the turn runs instead of queueing it: the gateway's catalog on its session (an
+    unreadable catalog or an older gateway: False, main's queueing), this process's registry off it.
+    The typed *name* resolves to the registered one exactly as idle dispatch resolves it
+    (:func:`registered_command_key` over the same names), so every spelling that runs between turns
+    runs mid-turn."""
+    from hermes_cli.gateway_side import connection_for
+    from hermes_cli.plugins import get_plugin_commands, plugin_command_runs_mid_turn
+    connection = connection_for(cli)
+    if connection is None:
+        return plugin_command_runs_mid_turn(registered_command_key(get_plugin_commands(), name))
+    found = names(cli) or {}  # reads the catalog once per session and gateway life, which fills the busy set too
+    if name not in found and resolve_command(name) is None:
+        try:  # folded or missing: read it again, as resolve() does (a sibling or a plugin enabled since)
+            found = _read(cli, connection)
+        except GatewayClientError:
+            return False
+    boundary, busy = getattr(cli, "_gateway_busy_plugin_commands", None) or (None, frozenset())
+    return boundary == _boundary(cli, connection) and registered_command_key(found, name) in busy
+
+
 def lookup(cli, name):
-    """Whether ``/name`` is one of the gateway's plugin commands; None off the gateway. A name the
+    """Whether ``/name`` is one of the gateway's plugin commands (:func:`resolve`); None off the gateway."""
+    registered = resolve(cli, name)
+    return None if registered is None else bool(registered)
+
+
+def resolve(cli, name):
+    """The gateway's plugin command typed as ``/name`` (exact spelling, then case-insensitive, then
+    ``_``/``-``: :func:`registered_command_key`), ``""`` when none, None off the gateway. A name the
     cached list lacks re-reads it once. A failed read is not evidence the name is no plugin: it is
     printed and :class:`CatalogUnavailable` raised, so no skill, bundle or expansion stands in."""
     from hermes_cli.gateway_side import connection_for
@@ -203,13 +250,104 @@ def lookup(cli, name):
         return None
     found = _cached(cli, connection)
     if found is not None and name in found:
-        return True
-    try:
-        return name in _read(cli, connection)
+        return name
+    try:  # a folded match is read fresh: a sibling registered since (`my_tool` beside `my-tool`) wins it
+        return registered_command_key(_read(cli, connection), name) or ""
     except GatewayClientError as exc:
         from cli import _cprint
         _cprint(f"  /{name}: the gateway's command list is unavailable ({exc}); nothing was run.")
         raise CatalogUnavailable(name) from exc
+
+
+def call_unbounded(cli, connection, name, command):
+    """``slash.exec`` of *command* with no answer deadline, on a socket of its own so the session's prompts
+    and interrupts never queue behind it (GatewayConnection.call_until). Ctrl+C stops waiting: the stopped
+    line is printed and :data:`STOPPED` returned (a KeyboardInterrupt still propagates after it). The
+    command's own asks carry an owner token back (``slash.exec ask_owner`` -> clarify ``owner``) that the
+    connection routes to its waiter alone, so the turn's clarify and the command's never swap. A gateway
+    older than ``ask_owner`` refuses the key before it runs anything; the command is then sent without it."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    try:
+        return _exec(cli, connection, name, command, uuid.uuid4().hex)
+    except GatewayRPCError as exc:
+        if str(exc) != "invalid_params":
+            raise
+    return _exec(cli, connection, name, command, None)
+
+
+def _exec(cli, connection, name, command, owner):
+    from cli import _cprint
+    from hermes_cli.gateway_connection import CallStopped, hold_wait, release_wait
+    wake = threading.Event()
+    hold_wait(cli, wake)  # Ctrl+C stops the newest held wait (cli_tui_mixin), never another command's
+    from agent.memory_provider import spawn_context_thread
+    answering: list = []  # [request id, asking thread] of the clarify the panel answers, while it is open
+    inbox = connection.owned_requests(owner) if owner else queue.Queue()
+    spawn_context_thread(_answer_choices, args=(cli, connection, wake, answering, inbox),
+                         name="hermes-command-choices").start()
+    try:
+        return connection.call_until("slash.exec", wake, session_id=cli.session_id, command=command,
+                                     **({"ask_owner": owner} if owner else {}))
+    except (CallStopped, KeyboardInterrupt) as exc:
+        _cprint(_STOPPED_LINE.format(name))
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        return STOPPED
+    finally:
+        release_wait(cli, wake)
+        if owner:
+            connection.drop_owned_requests(owner)
+        if answering:  # the command is over: its picker (only ever its own ask) must not keep the input
+            cli._withdraw_gateway_modal("clarify", owner=answering[1])
+
+
+def _next_ask(cli, events, inbox):
+    """The command's next ``clarify`` request, or None after one poll. A gateway older than ``ask_owner``
+    tags none and runs no command mid-turn: between turns, when no pump reads the session's frames, its
+    untagged ask is taken from the queue as before."""
+    try:
+        return inbox.get(timeout=_CHOICE_POLL_S)
+    except queue.Empty:
+        pass
+    if getattr(cli, "_agent_running", False):
+        return None  # an untagged clarify now is the turn's own
+    with events.mutex:
+        for frame in events.queue:
+            params = frame.get("params") if isinstance(frame, dict) else None
+            if isinstance(params, dict) and frame.get("method") == "clarify" and "id" in frame \
+                    and params.get("session_id") == cli.session_id and params.get("owner") is None:
+                events.queue.remove(frame)
+                return frame
+    return None
+
+
+def _answer_choices(cli, connection, wake, answering, inbox):
+    """While the command runs, answer the ``clarify`` server requests its handler sends to this session
+    (``ctx.ask_choice``, ``gateway/plugin_command_choice.py``) with the CLI's clarify panel: only its own
+    (:func:`_next_ask`); every other frame stays queued, in order, for the turn that owns it."""
+    from hermes_cli.gateway_agent import clarify_reply
+    state = connection.state(cli.session_id)
+
+    def withdrawn(payload):
+        # ``request.cancel`` for the request the panel is answering (another viewer picked, or the gateway's
+        # wait ended): close the panel, as GatewayAgent does for a turn's modal.
+        if answering and payload.get("id") == answering[0]:
+            cli._withdraw_gateway_modal("clarify", owner=answering[1])
+
+    state.request_listeners.append(withdrawn)
+    try:
+        while not wake.is_set():
+            frame = _next_ask(cli, connection.events, inbox)
+            if frame is None:
+                continue
+            answering[:] = [frame["id"], threading.get_ident()]
+            try:
+                reply = clarify_reply(cli._clarify_callback, frame["params"])
+            finally:
+                answering.clear()
+            connection.reply(frame["id"], reply)
+    finally:
+        state.request_listeners.remove(withdrawn)
 
 
 def run(cli, name, arg):
@@ -223,18 +361,9 @@ def run(cli, name, arg):
         return False
     from cli import _cprint
     from hermes_cli.gateway_client import GatewayRPCError
-    from hermes_cli.gateway_connection import CallStopped
-    # No answer deadline: main's CLI waited for the handler, which may wait minutes (ctx.call_mcp). On
-    # a socket of its own, so the session's prompts and interrupts never queue behind it.
-    wake = cli._plugin_command_wait = threading.Event()  # set by Ctrl+C (cli_tui_mixin)
+    # No answer deadline: main's CLI waited for the handler, which may wait minutes (ctx.call_mcp).
     try:
-        reply = connection.call_until("slash.exec", wake, session_id=cli.session_id,
-                                      command=name + (" " + arg if arg else ""))
-    except (CallStopped, KeyboardInterrupt) as exc:
-        _cprint(_STOPPED_LINE.format(name))
-        if isinstance(exc, KeyboardInterrupt):
-            raise
-        return True
+        reply = call_unbounded(cli, connection, name, name + (" " + arg if arg else ""))
     except GatewayRPCError as exc:
         if str(exc) != "unsupported_command":
             _cprint(f"  /{name}: {exc}")
@@ -243,8 +372,8 @@ def run(cli, name, arg):
     except GatewayClientError as exc:
         _cprint(f"  /{name}: {exc}")
         return True
-    finally:
-        cli._plugin_command_wait = None
+    if reply is STOPPED:
+        return True
     reply = reply or {}
     if reply.get("type", "exec") != "exec":  # it lost the plugin since lookup: a refusal or skill reply
         if _dropped(cli, connection, name):
@@ -298,7 +427,7 @@ def observe(cli, name, arg, *, runs=True):
     try:
         connection.call("command.observe", session_id=cli.session_id, name=name, arg=arg)
     except GatewayRPCError as exc:
-        if exc.code != -32601 and str(exc) != "unknown_method":
+        if not exc.unknown_method:
             logger.debug("command.observe /%s refused: %s", name, exc)
             return True
         cli._observe_unsupported = (connection, epoch)
@@ -326,7 +455,7 @@ def loaded(cli):
     try:
         rows = (connection.call("plugins.list") or {}).get("plugins") or []
     except GatewayRPCError as exc:
-        older = exc.code == -32601 or str(exc) == "unknown_method"
+        older = exc.unknown_method
         _cprint("  This gateway doesn't report its loaded plugins (it predates this CLI); restart it for load details."
                 if older else f"  The gateway's plugin list is unavailable ({exc}).")
         return {}

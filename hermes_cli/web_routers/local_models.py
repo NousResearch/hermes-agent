@@ -30,16 +30,19 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import config as config_mod, web_deps
-from hermes_cli.web_routers._common import _CONFIG_MUTATION_LOCK, _config_profile_scope
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.web_routers._common import (
+    _config_profile_scope, config_scoped_to_thread, config_write_allowed_or_409,
+)
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
-    load_progress, presets, supervisor,
+    load_progress, presets, sideload, supervisor,
 )
 from agent.memory_provider import spawn_context_thread
 from pm.downloader import Download, DownloadPaused, Source
 
 from hermes_cli.local_runtime.endpoint import _state_endpoint, child_query
-from hermes_cli.local_runtime.gguf import split_parts
+from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, model_id_from_stem, split_parts
 
 logger = logging.getLogger(__name__)
 
@@ -318,7 +321,8 @@ def _set_runtime_enabled(enabled: bool) -> dict:
     """Persist ``local_runtime.enabled`` and return the config written."""
     # Runs on quickstart/activate/stop job threads; the RMW span races the dashboard's
     # debounced PUT /api/config autosave without the lock.
-    with _CONFIG_MUTATION_LOCK:
+    with CONFIG_MUTATION_LOCK:
+        config_write_allowed_or_409("save the local runtime setting")
         config = config_mod.load_config()
         config.setdefault("local_runtime", {})["enabled"] = enabled
         config_mod.save_config(config)
@@ -512,10 +516,20 @@ def _loaded_models(running: dict[str, Any]) -> tuple[dict[str, str], dict[str, A
     return loaded, placement
 
 
-def _staged_row(gguf: Path) -> dict[str, Any]:
+def _staged_row(gguf: Path) -> dict[str, Any] | None:
     model_id = _model_id_for(gguf)
     # A split model is every part on disk; its first file can be a metadata stub of a few MB.
-    size = sum(p.stat().st_size for p in split_parts(gguf) or [gguf])
+    # Discovery is only a snapshot: volumes and individual shards can disappear before sizing.
+    try:
+        parts = split_parts(gguf) or [gguf]
+        split = SPLIT_PART_RE.search(gguf.name)
+        if split is not None and len(parts) != int(split.group(2)):
+            logger.warning("local model unavailable: %s has missing split parts", gguf)
+            return None
+        size = sum(p.stat().st_size for p in parts)
+    except OSError as exc:
+        logger.warning("local model unavailable: %s: %s", gguf, exc)
+        return None
     return {"id": model_id, "size_bytes": size, "size_label": _human_gb(size)}
 
 
@@ -561,7 +575,8 @@ def local_models_status():
         # The chat's loading bar and the picker rows poll this; garnish, never a 500.
         "loading": _quiet(load_progress.get_loading_progress, {}),
         "placement": placement,
-        "models": [_staged_row(gguf) for gguf in bootstrap.staged_models()] if mdir.exists() else [],
+        "models": [row for gguf in bootstrap.staged_models() if (row := _staged_row(gguf)) is not None]
+        if mdir.exists() else [],
         "models_dir": str(mdir),
     }
 
@@ -592,7 +607,9 @@ def local_models_hardware():
         "ram_total_bytes": ram_total, "ram_available_bytes": ram_avail, "vram_label": _human_gb(budget.total_device_bytes),
         "gpu_name": None, "gpu_util_percent": None, "vram_used_bytes": None,
     }
-    out.update(_quiet(_nvidia_smi_facts, {}))
+    # The CPU engine's budget is system RAM: the card's memory reading would be set against it.
+    if not budget.cpu_engine:
+        out.update(_quiet(_nvidia_smi_facts, {}))
     return out
 
 
@@ -799,6 +816,10 @@ async def local_models_delete(model_id: str):
     files = _variant_files_on_disk(model_id)
     if not files:
         raise HTTPException(status_code=404, detail="model not found")
+    # A sideloaded model's companions stay on disk: only its declaration entry goes (sideload.py).
+    # A catalog model's delete is main's: its files, nothing else.
+    if catalog.find_entry_for_model(model_id) is None:
+        sideload.forget(model_id)
     for path in files:
         path.unlink(missing_ok=True)
     # Growth state dies with the model: a re-download starts back at its zero-spill window, not a stale grown one.
@@ -852,6 +873,10 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
     missing), make it the default. Each leg uses the same code as the individual setup routes.
     Preflight rejects (no automatic recommendation or no servable choice) fail the POST
     synchronously so the button can explain itself; everything slow runs in the job with phase/byte progress."""
+    with _config_profile_scope(profile):
+        # Refuse before the job can install an engine, download a model or bounce the
+        # server; queuing first left all that work done behind a failed config write.
+        config_write_allowed_or_409("set up the local model")
     entry, variant = _quickstart_target(body, hardware.probe_budget(planning=True))
     _tag, backend = _runtime_target()
     need_runtime = binaries.installed_engine(backend) is None
@@ -921,6 +946,9 @@ async def local_models_server(body: ServerActionBody):
     action = (body.action or "").strip().lower()
     if action not in _SERVER_ACTIONS:
         raise HTTPException(status_code=400, detail="action must be 'stop' or 'start'")
+    # Refuse before touching the runtime: stopping/starting first left a managed
+    # install's server down (or up) and only then answered 409 for the config write.
+    config_write_allowed_or_409("change the local server state")
     try:
         await asyncio.to_thread(_SERVER_ACTIONS[action])
     except HTTPException:
@@ -954,6 +982,8 @@ async def local_models_activate(body: ModelActivateBody, profile: Optional[str] 
     """Make a downloaded model the default for new chats: a config write via the same machinery as
     /api/model/set plus making sure the server is up. NO model loading (residency v2: models load on first
     inference; an empty router costs nothing). Kept as a job for UI continuity."""
+    # Refuse before queuing the job: it starts the server and writes the default.
+    await config_scoped_to_thread(profile, lambda: config_write_allowed_or_409("activate a local model"))
     # Split variants stage under their first part — resolve like the other routes.
     if body.model_id not in bootstrap.staged_model_ids():
         raise HTTPException(status_code=404, detail=f"{body.model_id} is not downloaded")
@@ -1032,9 +1062,36 @@ async def local_models_download_browsed(body: BrowsedDownloadBody):
 
     def _fetch():
         _run_download_plan(job, plan, model_id)
+        _fetch_browsed_companions(job, body.repo, paths[0], model_id)
 
     _spawn_job(job, "lm-download-browsed", _fetch, download_label=model_id, resumable=True)
     return {"job_id": job["job_id"], "model_id": model_id}
+
+
+def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, model_id: str) -> None:
+    """The repo's vision projector and MTP head for a browsed model, fetched into assets/ and
+    declared for it (sideload.py). Optional: the model is already usable text-only, so a listing or
+    download failure is logged, never fails the job."""
+    try:
+        listing = [str(f.get("path", "")) for f in hf_browse.list_repo_tree(repo)]
+    except (OSError, ValueError) as exc:  # network and JSON failures
+        logger.warning("companion listing for %s skipped: %s", repo, exc)
+        return
+    picked = sideload.pick_repo_companions(listing, model_path)
+    if not picked:
+        return
+    rows = {kind: (_hf_url(repo, urllib.parse.quote(path)),
+                   bootstrap.assets_dir() / f"{model_id}.{path.rsplit('/', 1)[-1]}", 0)
+            for kind, path in picked.items()}
+    with _JOBS_LOCK:
+        job.update(done_bytes=0, total_bytes=None, ranges={})
+    _step(job, "downloading", "Downloading the vision projector and MTP head")
+    _download_optional(job, list(rows.values()))
+    if not (bootstrap.models_dir() / model_path.rsplit("/", 1)[-1]).is_file():
+        return  # deleted while its companions downloaded: declare nothing for a model that is gone
+    for kind, (_, dest, _) in rows.items():
+        if dest.is_file():
+            sideload.declare(model_id, kind, dest.name)
 
 
 @router.post("/api/local-models/sideload")
@@ -1050,10 +1107,13 @@ async def local_models_sideload(body: SideloadBody):
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.link(src, dest)          # hardlink: instant, no extra disk
-    except OSError:
+    except (OSError, AttributeError):
         try:
             os.symlink(src, dest)   # cross-volume fallback
         except OSError:
             await run_in_threadpool(shutil.copyfile, src, dest)
+    # A projector or MTP head beside the original is declared by absolute path, so it stays
+    # attached however the model was linked in.
+    companions = sideload.adopt_beside(src, model_id_from_stem(dest.stem))
     _refresh_runtime("post-sideload runtime refresh skipped")
-    return {"ok": True, "model_id": dest.stem}
+    return {"ok": True, "model_id": dest.stem, "companions": sorted(companions)}

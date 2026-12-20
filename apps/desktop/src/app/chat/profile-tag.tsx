@@ -4,7 +4,7 @@ import { ProfileGlyph } from '@/components/ui/profile-glyph'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { resolveProfileColor } from '@/lib/profile-color'
-import { $profileColors, normalizeProfileKey } from '@/store/profile'
+import { $profileColors, defaultAgentDisplayName, normalizeProfileKey } from '@/store/profile'
 
 /** Owning-profile chip: the shared {@link ProfileGlyph}, resolved against the
  *  live profile colors and labelled with the full name. Identity, not status —
@@ -13,7 +13,7 @@ export function ProfileTag({ className, profile }: { className?: string; profile
   const { t } = useI18n()
   const colors = useStore($profileColors)
   const key = normalizeProfileKey(profile)
-  const label = t.sidebar.row.ownedByProfile(key)
+  const label = t.sidebar.row.ownedByProfile(defaultAgentDisplayName(key))
 
   return (
     <Tip label={label}>

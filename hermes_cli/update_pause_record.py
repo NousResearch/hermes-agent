@@ -341,7 +341,10 @@ def _deps_hold_resume(root: Path) -> bool:
     recovery runs, so a deferred set comes back on the next launch. Anywhere else nothing a launch
     does makes them current (a developer checkout owns its own venv): the set resumes now, as it
     did before the pause was durable, and a currency the probe cannot establish never holds it
-    either — the restarted gateway's own launch syncs or reports the remedy.
+    either — the restarted gateway's own launch syncs or reports the remedy. Nor once a sync of
+    these inputs has failed (the update's dependency step or a launch's): the next launch only
+    retries it, and a launch whose sync fails runs on the previous dependency generation, so the set
+    resumes on that generation instead of staying stopped where no other command runs (#145470).
     """
     if (os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists() or not (root / "pyproject.toml").is_file()):
@@ -350,10 +353,41 @@ def _deps_hold_resume(root: Path) -> bool:
         from hermes_cli.steward import read_install_stamp
         if read_install_stamp(root).get("updateMechanism") != "self":
             return False
+        from hermes_cli.venv_sync import dependency_sync_failed
+        if dependency_sync_failed(root):
+            return False
         import pm
         return not pm.venv_is_current(project_root=root)
     except Exception:  # health: allow BLE001 -- unknown currency must not strand the set: resume, the gateway's own launch syncs or names the remedy
         return False
+
+
+def runs_on_previous_dependencies(root: Path | None = None) -> bool:
+    """A sync of the checkout's current inputs is on record as failed and they are still not
+    current, so a gateway started now may run on the previous dependency generation (#145470)."""
+    root = root or install_root()
+    try:
+        from hermes_cli.venv_sync import dependency_sync_failed
+        if not dependency_sync_failed(root):
+            return False
+        import pm
+        return not pm.venv_is_current(project_root=root)
+    except Exception:  # health: allow BLE001 -- feeds a notice only: an unknown currency prints none
+        return False
+
+
+def _paused_on_unreadable_head(token: dict) -> bool:
+    """Every pause in the set already found HEAD unreadable and none bound a tree move since.
+
+    The gateways were serving exactly this tree when they stopped, and no step of the update wrote
+    a file (``_checkout_move`` records its targets/paths before git writes), so restarting them
+    leaves the tree as they knew it. Without this a ``.git`` git rejects (an empty ``HEAD``) kept
+    the set stopped on every later launch, since no update can fetch until the checkout is repaired.
+    """
+    baselines = token.get("baselines") or []
+    return bool(baselines) and all(
+        b.get("pre_sha") is None and not (b.get("move_targets") or b.get("move_paths") or b.get("landed"))
+        for b in baselines)
 
 
 def tree_is_whole(token: dict, root: Path | None = None) -> tuple[bool, str]:
@@ -365,6 +399,8 @@ def tree_is_whole(token: dict, root: Path | None = None) -> tuple[bool, str]:
             return False, "the checkout is mid-pull (interrupted-pull marker present)"
         head = head_sha(root)
         if head is None:
+            if _paused_on_unreadable_head(token):
+                return True, ""
             return False, "the checkout HEAD is unreadable"
         baselines = token.get("baselines") or []
         at_head = [b for b in baselines if b.get("pre_sha") == head]
@@ -456,6 +492,16 @@ def mark_stop_requested(token: dict, pids, markers: dict | None = None) -> None:
     token["stop_sent"] = sorted(map(str, token.get("stop_sent") or []))
     token["stopper_pid"] = os.getpid()
     token["stop_markers"] = {**(token.get("stop_markers") or {}), **{str(int(p)): str(m) for p, m in (markers or {}).items()}}
+    write(token, owner=identity())
+
+
+def mark_stop_prepared(token: dict, pid: int) -> None:
+    """Commit socket custody before dispatch. A timed-out RPC can still run on the gateway loop.
+
+    Unlike a marker, the pipe leaves no evidence on disk. Never send if this checkpoint failed.
+    This is after the Cancel gate, never during the read-only wait.
+    """
+    token["stop_prepared"] = sorted({*token.get("stop_prepared", []), str(pid)})
     write(token, owner=identity())
 
 
@@ -756,7 +802,7 @@ def record_pause(token: dict, adopted: dict | None, claims: list[Path]) -> dict:
     return token
 
 
-_CARRIED = ("pause_id", "baselines", "identities", "stop_requested", "stop_sent", "stopper_pid",
+_CARRIED = ("pause_id", "baselines", "identities", "stop_requested", "stop_prepared", "stop_sent", "stopper_pid",
             "stop_markers", "absorbed")
 
 
@@ -790,6 +836,25 @@ def _without(token: dict, pids: set[str]) -> dict:
     if "posix_units" in token:  # supervised POSIX entries (update_cmd_posix_pause) are judged like the rest
         token["posix_units"] = [u for u in token["posix_units"] or [] if str(u.get("pid")) not in pids]
     return token
+
+
+def retire_restored(adopted: dict, intended: dict, restored: set[int]) -> dict | None:
+    """Verified readiness settles the profile even if an earlier unverified launch changed PID.
+    For unmapped gateways only the exact incarnation proves which obligation was restored."""
+    identities = adopted.get("identities") or {}
+    done = {p for p in map(str, restored) if identities.get(p) and identities[p] == intended["identities"].get(p)}
+    done.update(str(old) for name, old in adopted.get("profiles", {}).items()
+                if intended["profiles"].get(name) in restored)
+    if not done:
+        return adopted
+    _without(adopted, done)
+    for key in ("identities", "stop_markers"):
+        if key in adopted:
+            adopted[key] = {p: v for p, v in adopted[key].items() if str(p) not in done}
+    for key in ("stop_requested", "stop_prepared", "stop_sent", "unmapped_pids"):
+        if key in adopted:
+            adopted[key] = [p for p in adopted[key] if str(p) not in done]
+    return adopted if _has_work(adopted) or adopted.get("unmapped") else None
 
 
 def _request_on_disk(token: dict, pid: str) -> bool | None:
@@ -851,18 +916,34 @@ def drop_never_stopped(token: dict) -> dict:
         return token
     asked, unknown = _asked(token)
     token["stop_sent"] = sorted(asked)
-    return _without(token, _live_pids(token) - asked - unknown)
+    return _without(token, _live_pids(token) - asked - unknown - set(token.get("stop_prepared") or []))
 
 
 def split_draining(token: dict) -> dict:
     """Remove and return ``{"profiles", "unmapped", "posix_units"}`` whose recorded process is still
-    running: it was asked to stop and has not exited yet, so it can only be restarted once it has."""
+    running: it was asked to stop and has not exited yet, so it can only be restarted once it has.
+    A supervised unit whose ``--force`` stop did not settle is held while its stop job still runs
+    (its gateway PID may be gone already): a start now would queue behind that job."""
     live = _live_pids(token)
     draining = {"profiles": {p: pid for p, pid in (token.get("profiles") or {}).items() if str(pid) in live},
                 "unmapped": [u for u in (token.get("unmapped") or []) if str(u.get("pid")) in live],
                 "posix_units": [u for u in (token.get("posix_units") or []) if str(u.get("pid")) in live]}
+    if token.get("stop_prepared"):
+        # _hand_back reunites the entries with the original token. A standalone merge of the
+        # draining subset also needs the birth and evidence, without promoting intent to sent.
+        draining["identities"] = {pid: token["identities"][pid] for pid in live}
+        for key in ("stop_requested", "stop_prepared", "stop_sent"):
+            draining[key] = sorted(live.intersection(token.get(key) or []))
     _without(token, live)
+    if stopping := [u for u in token.get("posix_units") or [] if u.get("stop_unsettled") and _unit_stop_pending(u)]:
+        draining["posix_units"] += stopping
+        token["posix_units"] = [u for u in token["posix_units"] if u not in stopping]
     return draining
+
+
+def _unit_stop_pending(unit: dict) -> bool:
+    from hermes_cli.update_cmd_posix_pause import unit_stop_pending
+    return unit_stop_pending(unit)
 
 
 def merge_into(token: dict | None, adopted: dict) -> dict:
@@ -891,6 +972,10 @@ def merge_into(token: dict | None, adopted: dict) -> dict:
             requested = sent = list(adopted.get("identities") or {})
         token["stop_requested"] = sorted({*map(str, token.get("stop_requested") or []), *map(str, requested)})
         token["stop_sent"] = sorted({*map(str, token.get("stop_sent") or []), *map(str, sent or [])})
+    if adopted.get("stop_prepared"):
+        prepared = {str(p) for p in adopted["stop_prepared"]
+                    if identities.get(str(p)) == (adopted.get("identities") or {}).get(str(p))}
+        token["stop_prepared"] = sorted({*token.get("stop_prepared", []), *prepared})
     cold = token.setdefault("cold_start_profiles", {})
     for name, generation in (adopted.get("cold_start_profiles") or {}).items():
         cold.setdefault(name, generation)

@@ -1,10 +1,13 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import {
   clearInFlightTurnJournal,
   type JournalableSessionState,
+  journalFallbackAnchors,
   mergeInFlightMessages,
+  ownerPendingTurns,
   persistInFlightTurnState,
   purgeInFlightTurnJournals,
   readInFlightTurnJournal,
@@ -149,6 +152,43 @@ describe('persistInFlightTurnState', () => {
     const entry = readInFlightTurnJournal('stored-1')
     const tail = entry?.messages.find(m => m.role === 'assistant')
     expect(tail?.parts).toEqual([{ type: 'text', text: 'partial answer grew' }])
+  })
+
+  it('checkpoints overdue commits without timer delivery and retains quiet-tail and settle behavior', () => {
+    let now = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+
+    const commit = (text: string) =>
+      persistInFlightTurnState(
+        journalState({
+          messages: [user('u1', 'do the thing'), assistant('assistant-stream-1', text, { pending: true })]
+        })
+      )
+
+    commit('first')
+    for (now = 1; now < 400; now += 1) {
+      commit(`progress-${now}`)
+    }
+    expect(window.localStorage.getItem(sessionStorageKey('stored-1'))).toBeNull()
+
+    // Time passed, but Chromium has not delivered the trailing timer.
+    commit('checkpoint')
+    expect(recoverInFlightTurnJournal('stored-1', [user('u1', 'do the thing')]).messages.map(chatMessageText)).toEqual([
+      'do the thing',
+      'checkpoint'
+    ])
+
+    now = 401
+    commit('quiet tail')
+    expect(chatMessageText(readInFlightTurnJournal('stored-1')!.messages[1])).toBe('checkpoint')
+    vi.advanceTimersByTime(400)
+    expect(chatMessageText(readInFlightTurnJournal('stored-1')!.messages[1])).toBe('quiet tail')
+
+    commit('pending before settle')
+    persistInFlightTurnState(journalState({ busy: false, streamId: null }))
+    expect(readInFlightTurnJournal('stored-1')).toBeNull()
+    vi.advanceTimersByTime(400)
+    expect(readInFlightTurnJournal('stored-1')).toBeNull()
   })
 
   it('preserves a long user prompt exactly so recovery still matches its transcript row', () => {
@@ -739,6 +779,184 @@ describe('recoverInFlightTurnJournal', () => {
     expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
   })
 
+  // ── The owner's pending list decides whether a journaled turn finished ──────
+  // A browser that died mid-turn keeps that turn's journal. When the session
+  // moves on elsewhere, resume folds against the newest REST page only: the
+  // journaled prompt can be older than that page, no base user matches, and
+  // the whole old turn used to be appended below the newest reply. The reopen
+  // snapshot lists every admission the owner has not finished (queued,
+  // running, or lost in a crash) under the client's submission id.
+
+  const SUBMISSION = '5e0c1a2b-7d3f-4c8e-9a1b-2c3d4e5f6a7b'
+
+  it('does not retire a new send against a legacy answer behind a different submission', () => {
+    const base = [
+      { ...user('legacy', 'again'), rowId: 1 },
+      assistant('old-answer', 'done', { rowId: 2 }),
+      { ...user('db-u', 'again'), rowId: 3, submissionId: 'a1ae35d2-1d86-4cf4-87c2-f1cda3461b23' },
+      assistantWithTool('db-a', 'checking', { rowId: 4, durableComplete: false })
+    ]
+    journalEntry([
+      user(`user-${SUBMISSION}`, 'again'),
+      assistant('assistant-stream-1', 'new progress', { pending: true })
+    ])
+
+    const anchors = journalFallbackAnchors('stored-1', base)
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true })
+
+    expect(result.streamId).toBe('assistant-stream-1')
+    expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
+    expect([...anchors.submissionIds]).toEqual([SUBMISSION])
+  })
+
+  it('prefers the completed submission over a later text-only repeat', () => {
+    const base = [
+      { ...user('db-u', 'again'), rowId: 1, submissionId: SUBMISSION },
+      assistant('db-a', 'done', { rowId: 2 }),
+      { ...user('repeat', 'again'), rowId: 3 }
+    ]
+    journalEntry([user(`user-${SUBMISSION}`, 'again'), assistant('assistant-stream-1', 'checking', { pending: true })])
+
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true })
+
+    expect(result.messages).toEqual(base)
+    expect(readInFlightTurnJournal('stored-1')).toBeNull()
+  })
+
+  it('keeps the stored image when a live preview and the saved prompt share a submission', () => {
+    const stored = {
+      ...user('db-u1', 'describe it'),
+      rowId: 1,
+      submissionId: SUBMISSION,
+      attachmentRefs: ['@image:/native-inputs/retained.png']
+    }
+    journalEntry([
+      { ...user(`user-${SUBMISSION}`, 'describe it'), attachmentRefs: ['![image.png](blob:null/preview)'] },
+      assistant('assistant-stream-1', 'checking', { pending: true })
+    ])
+
+    const result = recoverInFlightTurnJournal('stored-1', [stored], { keepPending: true })
+
+    expect(result.messages).toEqual([stored, expect.objectContaining({ id: 'assistant-stream-1', pending: true })])
+    expect(result.streamId).toBe('assistant-stream-1')
+  })
+
+  it.each([
+    assistant('db-a1', 'done', { rowId: 2 }),
+    assistant('db-a1', 'checking', { rowId: 2 }),
+    assistantWithTool('db-a1', 'checking', { rowId: 2, durableComplete: false })
+  ])('keeps a repeated send even when its progress matches a different submission (case %#)', previous => {
+    const base = [
+      { ...user('db-u1', 'again'), rowId: 1, submissionId: 'a1ae35d2-1d86-4cf4-87c2-f1cda3461b23' },
+      previous
+    ]
+    journalEntry([user(`user-${SUBMISSION}`, 'again'), assistant('assistant-stream-1', 'checking', { pending: true })])
+
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true })
+
+    expect(result.messages.map(m => m.id)).toEqual(['db-u1', 'db-a1', `user-${SUBMISSION}`, 'assistant-stream-1'])
+    expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
+  })
+
+  /** The dead tab's journal as a live send leaves it: the prompt under its
+   *  submission id, the reply up to the moment the socket dropped. */
+  function journalSentTurn(promptId = `user-${SUBMISSION}`) {
+    journalEntry([
+      user(promptId, 'Summarize the open issues.'),
+      assistantWithTool('assistant-stream-1', 'Reading the issue list:', { pending: true })
+    ])
+  }
+
+  /** The newest stored page after two newer turns; the journaled prompt is older. */
+  const newerPage = (): ChatMessage[] => [
+    { ...user('db-u300', 'group them by area'), rowId: 300 },
+    { ...assistant('db-a301', 'Grouped.'), rowId: 301 },
+    { ...user('db-u400', 'draft a note for the team'), rowId: 400 },
+    { ...assistant('db-a401', 'Drafted the note.'), rowId: 401 }
+  ]
+
+  const listed = (status: string, inputId = SUBMISSION) =>
+    ownerPendingTurns([{ admission_id: 'adm-1', input_id: inputId, status }])
+
+  it('retires a journaled turn the owner no longer lists, though its prompt is outside the loaded page', () => {
+    journalSentTurn()
+    const base = newerPage()
+
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: false, owner: ownerPendingTurns([]) })
+
+    expect(result.applied).toBe(false)
+    expect(result.caughtUp).toBe(true)
+    expect(result.messages).toBe(base)
+    // Cleared, so the next open does not fold it again.
+    expect(readInFlightTurnJournal('stored-1')).toBeNull()
+  })
+
+  it('retires a journaled turn the owner no longer lists while another turn runs', () => {
+    journalSentTurn()
+    const base = newerPage()
+
+    const result = recoverInFlightTurnJournal('stored-1', base, {
+      keepPending: true,
+      owner: listed('started', '0b6f3c1e-5d2a-4e8f-9c7b-1a2b3c4d5e6f')
+    })
+
+    expect(result.caughtUp).toBe(true)
+    expect(result.messages).toBe(base)
+    expect(result.streamId).toBeNull()
+    expect(readInFlightTurnJournal('stored-1')).toBeNull()
+  })
+
+  it('recovers a journaled turn the owner lists as lost in a crash', () => {
+    journalSentTurn()
+    // The prompt was stored at admission; the streamed reply died with the backend.
+    const base = [{ ...user('db-u1', 'Summarize the open issues.'), rowId: 1 }]
+
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: false, owner: listed('unknown') })
+
+    expect(result.applied).toBe(true)
+    expect(result.messages.map(message => message.id)).toEqual(['db-u1', 'assistant-stream-1'])
+    expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
+  })
+
+  it('keeps folding a journaled turn the owner is still running', () => {
+    journalSentTurn()
+    const base = [{ ...user('db-u1', 'Summarize the open issues.'), rowId: 1 }]
+
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true, owner: listed('started') })
+
+    expect(result.applied).toBe(true)
+    expect(result.streamId).toBe('assistant-stream-1')
+    expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
+  })
+
+  it('leaves the transcript to judge when the owner sends no pending list', () => {
+    journalSentTurn()
+
+    const result = recoverInFlightTurnJournal('stored-1', newerPage(), {
+      keepPending: false,
+      owner: ownerPendingTurns(undefined)
+    })
+
+    expect(result.applied).toBe(true)
+    expect(result.messages.at(-1)?.id).toBe('assistant-stream-1')
+  })
+
+  it.each([
+    ['nothing is listed', [], true],
+    ['another admission is listed', [{ admission_id: 'adm-2', input_id: SUBMISSION, status: 'started' }], false]
+  ])('judges a prompt that names no admission finished only when %s', (_case, pending, finished) => {
+    // A tile action or a session's first message has an id that is no submission id.
+    journalSentTurn('user-1793499069406-k3x9q2')
+
+    const result = recoverInFlightTurnJournal('stored-1', newerPage(), {
+      keepPending: false,
+      owner: ownerPendingTurns(pending)
+    })
+
+    expect(result.caughtUp).toBe(finished)
+    expect(readInFlightTurnJournal('stored-1') === null).toBe(finished)
+  })
+
   it('does not resurrect the journal streamId on a not-running resume (journal self-clear)', () => {
     // The fold used to carry the stale entry's streamId onto the resumed state
     // even when the backend reported the session idle. persistInFlightTurnState
@@ -755,6 +973,21 @@ describe('recoverInFlightTurnJournal', () => {
 })
 
 describe('mergeInFlightMessages', () => {
+  it('does not recover a submitted prompt twice when its ID belongs to the same durable batch', () => {
+    const first = { ...user('first', 'Read this'), submissionId: 'first-send' }
+    const second = { ...user('second', 'Summarize it'), submissionId: 'second-send' }
+    const batch = {
+      ...user('batch', 'Read this\n\nSummarize it'),
+      submissionId: 'first-send',
+      submissionIds: ['first-send', 'second-send']
+    }
+    const partial = assistant('assistant-stream', 'Reading', { pending: true })
+
+    const result = mergeInFlightMessages([batch], [first, second, partial])
+
+    expect(result.messages.map(chatMessageText)).toEqual(['Read this\n\nSummarize it', 'Reading'])
+  })
+
   it('treats an error-bearing assistant row as recoverable content', () => {
     const tail = [user('u1', 'do the thing'), assistant('a-err', '', { error: 'provider exploded' })]
     const result = mergeInFlightMessages([user('db-u1', 'do the thing')], tail)
@@ -779,6 +1012,205 @@ describe('mid-turn redirect corrections', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it.each([
+    { sameActiveTurn: undefined, live: 'New image', expected: 'New image analysis' },
+    { sameActiveTurn: true, live: 'Updated', expected: 'Updated' }
+  ])('keeps corrected reply progress on resume: $live', ({ sameActiveTurn, live, expected }) => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const steer = user('steer', 'hurry up')
+    const saved = assistantWithTool('saved', 'New image analysis')
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking the image' })
+    const result = mergeInFlightMessages(
+      [{ ...prompt, rowId: 1 }, { ...steer, rowId: 2 }, assistant('live', live, { pending: true })],
+      [prompt, steer, saved],
+      { keepPending: true, sameActiveTurn }
+    )
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'hurry up', expected])
+    expect(result.streamId).toBe('live')
+    expect(result.messages.at(-1)).toMatchObject({
+      id: 'live', pending: true, parts: [...saved.parts.slice(0, 2), { type: 'text', text: expected }]
+    })
+  })
+
+  it('merges ordered snapshots without losing progress or duplicating stable identities', () => {
+    let seed = 938
+    const choose = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed > 0x7fffffff
+    }
+    for (let n = 0; n < 96; n++) {
+      const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+      const active = choose()
+      const corrected = choose()
+      const rewrite = choose()
+      const sameId = choose()
+      const storedB = { ...user('dbB', 'B'), submissionId: choose() ? 'second' : undefined }
+      const run = corrected ? [user('a', 'A'), { ...storedB, id: 'b' }, user('c', 'C')] : []
+      const stored = corrected ? [storedB, user('dbC', 'C')] : []
+      const live = assistantWithTool('assistant-stream-runtime', rewrite ? 'Updated reply' : 'New image', { pending: true })
+      const saved = assistantWithTool(sameId ? live.id : 'saved', 'New image analysis')
+      const checking = { type: 'reasoning' as const, text: 'Checking' }
+      saved.parts[0] = { type: 'tool-call', toolName: 'terminal', toolCallId: 'tc-1', args: {} }
+      saved.parts.unshift(checking)
+      saved.parts.splice(2, 0, checking)
+      const completed = { ...live.parts[0], result: 'done', completedAt: 100, isError: false }
+      live.parts = [checking, completed, live.parts[1]]
+      const preface = n % 2 ? [{ type: 'text' as const, text: 'preface' }] : []
+      live.parts.unshift(...preface)
+      saved.parts.unshift(...preface)
+      const tail = [prompt, ...run, saved, ...(choose() ? [user('user-queued-runtime', 'Next')] : [])]
+      const options = { sameActiveTurn: active, keepPending: true }
+      const merged = mergeInFlightMessages([prompt, ...stored, live], tail, options)
+      const replies = merged.messages.filter(m => m.role === 'assistant')
+      const ambiguous = corrected && !active && rewrite && sameId
+      if (ambiguous) {
+        expect.soft(replies.map(chatMessageText)).toEqual([saved, live].map(chatMessageText))
+      } else if (!rewrite || active || !corrected) {
+        expect.soft(replies).toHaveLength(1)
+        expect.soft(replies[0].parts.slice(preface.length, preface.length + 3)).toEqual([checking, completed, checking])
+      }
+      if (active && corrected) {
+        expect.soft(merged.messages.slice(0, 4).map(chatMessageText)).toEqual(['Look', 'A', 'B', 'C'])
+      }
+      expect.soft(merged.streamId).toBe(live.id)
+      expect.soft(merged.messages.at(-1)?.parts).toContainEqual(completed)
+      const replay = mergeInFlightMessages(merged.messages, tail, options)
+      expect.soft(replay).toEqual(merged)
+      if (corrected) {
+        const final = assistant('final', 'New image analysis', { rowId: 23, durableComplete: true })
+        const next = { ...user('next', ['B', 'C'][n % 2]), submissionId: n % 3 ? 'later-send' : undefined }
+        const history = [prompt, ...stored, final, next, live]
+        expect.soft(mergeInFlightMessages(history, tail).messages).toEqual(history)
+
+        // A steer can also follow an already streamed segment. Exercise the
+        // write path: the nearest user alone cannot identify this turn.
+        const segment = assistant('inflight-assistant-segment-0-runtime', 'First.', { interim: true })
+        const steer = user('user-inflight-correction-0-runtime', chatMessageText(next))
+        const messages = [prompt, segment, steer, saved]
+        persistInFlightTurnState(journalState({ messages, streamId: saved.id }))
+        vi.advanceTimersByTime(400)
+        expect.soft(readInFlightTurnJournal('stored-1')?.messages[0]).toEqual(prompt)
+        const later = [
+          prompt,
+          assistant('db-start', 'First.', { rowId: 21, durableComplete: [undefined, false][n % 2] }),
+          { ...steer, id: 'db-steer', rowId: 22 },
+          final,
+          next,
+          assistant(live.id, 'New answer', { pending: true })
+        ]
+        expect.soft(recoverInFlightTurnJournal('stored-1', later, { keepPending: true }).messages).toEqual(later)
+      }
+    }
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const progress = assistantWithTool('saved', '')
+    const dump = assistant('live', 'thinking chatter\nRan terminal', { pending: true })
+    const result = mergeInFlightMessages([prompt, dump], [prompt, user('a', 'A'), progress], { sameActiveTurn: true })
+    expect(chatMessageText(result.messages.at(-1)!)).toBe('')
+  })
+
+  it('anchors repeated corrections on the latest stored occurrence on REST fallback', async () => {
+    const { recoverFallbackInFlightTurn } = await import('@/app/session/hooks/use-session-actions/fallback-journal-recovery')
+    const prompt = user('user-00000000-0000-0000-0000-000000000001', 'Look')
+    const messages = [prompt, user('a', 'A'), user('b', 'B'), user('a2', 'A'), assistant('assistant-stream-1', 'reply')]
+    persistInFlightTurnState(journalState({ messages }))
+    vi.advanceTimersByTime(400)
+    const base = [prompt, user('dbA', 'A'), user('dbB', 'B')]
+    const result = await recoverFallbackInFlightTurn('stored-1', null, { messages: [] }, base, () => true, () => base)
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'A', 'B', 'A', 'reply'])
+  })
+
+  it('keeps divergent snapshots separate without active confirmation', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [{ ...prompt, rowId: 1 }, assistant('live', 'Updated', { pending: true })],
+      [prompt, user('steer', 'hurry up'), assistantWithTool('saved', 'New image analysis')],
+      { keepPending: true }
+    )
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'New image analysis', 'Updated'])
+    expect(result.messages[1]).toMatchObject({ pending: false, parts: [{ type: 'tool-call' }, { type: 'text' }] })
+    expect(result.streamId).toBe('live')
+  })
+
+  it.each(['Updated', 'Original continued'])('keeps folded progress once alongside %s', text => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistantWithTool('saved', 'Original')
+    const live = assistantWithTool('live', text, { pending: true })
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking' })
+    live.parts.unshift({ type: 'reasoning', text: 'Checking' })
+    live.parts.push({ type: 'tool-call', toolCallId: 'tc-2', toolName: 'search', args: {} })
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual(live.parts)
+  })
+
+  it.each(['first', 'second'])('restores an earlier missing correction (%s) before a stored one', first => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const second = user('stored', 'second')
+    const result = mergeInFlightMessages(
+      [prompt, second, assistant('live', 'reply', { pending: true })],
+      [prompt, user('missing', first), user('local', 'second'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'missing', 'stored', 'live'])
+  })
+
+  it('matches stored corrections in order when the final correction repeats an earlier one', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [prompt, user('dbA', 'A'), user('dbB', 'B'), assistant('live', 'reply', { pending: true })],
+      [prompt, user('a1', 'A'), user('b', 'B'), user('a2', 'A'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'dbA', 'dbB', 'a2', 'live'])
+    expect(result.streamId).toBe('live')
+  })
+
+  it.each(['Original continued', 'Updated'])('extends reasoning in place on resume: %s', text => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistantWithTool('saved', 'Original')
+    const live = assistantWithTool('live', text, { pending: true })
+    const reasoning = appendReasoningPart([], 'Checking')
+    saved.parts.unshift(...reasoning)
+    live.parts.unshift(...appendReasoningPart(reasoning, ' the image'))
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual(live.parts)
+  })
+
+  it('aligns repeated corrections inside a stored run without skipping the middle row', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [prompt, user('dbA', 'A'), user('dbB', 'B'), user('dbC', 'C'), assistant('live', 'reply', { pending: true })],
+      [prompt, user('a1', 'A'), user('b', 'B'), user('a2', 'A'), user('c', 'C'), assistant('saved', 'reply')],
+      { sameActiveTurn: true, keepPending: true }
+    )
+    expect(result.messages.map(m => m.id)).toEqual(['prompt', 'dbA', 'dbB', 'a2', 'dbC', 'live'])
+  })
+
+  it('recovers a split batch exactly like its consolidated prompt', () => {
+    const first = { ...user('first', 'A'), submissionId: 'one' }
+    const second = { ...user('second', 'B'), submissionId: 'two' }
+    const batch = { ...user('batch', 'A B'), submissionId: 'one', submissionIds: ['one', 'two'] }
+    const resume = (users: ChatMessage[]) => mergeInFlightMessages(
+      [batch, assistant('live', 'Updated', { pending: true })], [...users, assistant('saved', 'Original analysis')]
+    )
+    expect(resume([first, second])).toEqual(resume([batch]))
+  })
+
+  it('keeps equal reasoning from different parents', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const saved = assistant('saved', 'Original')
+    const live = assistant('live', 'Updated', { pending: true })
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'A' })
+    live.parts.unshift({ type: 'reasoning', text: 'Checking', parentId: 'B' })
+    const result = mergeInFlightMessages([prompt, live], [prompt, user('steer', 'first'), saved], {
+      sameActiveTurn: true, keepPending: true
+    })
+    expect(result.messages.at(-1)?.parts).toEqual([saved.parts[0], ...live.parts])
   })
 
   // A redirect inserts its correction as a second user row directly before the

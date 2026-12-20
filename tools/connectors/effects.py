@@ -4,7 +4,7 @@ An approval for a connector write (a plugin ``approve`` rule on ``connectors__gm
 used to show only a label. The card now carries an effect summary built here: who receives it,
 which signed-in account acts, whether it can be undone, and what the card could not read. Every
 field comes from the call's own arguments and from the account the gateway last reported for the
-connector, never from model or plugin prose, and the summary names a field it cannot know as
+connector (none for a call naming an alias, or after an account is connected or renamed), never from model or plugin prose, and the summary names a field it cannot know as
 unknown instead of guessing.
 
 An adapter per connector family turns arguments into an :class:`Effect`. A call no adapter knows
@@ -20,7 +20,7 @@ import json
 import re
 import threading
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home
@@ -126,21 +126,45 @@ def _attachment_names(arguments: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(names)
 
 
-_DRAFT_WRITES = ("CREATE", "UPDATE", "SAVE")
+# The words a tool name is read by. A plural or third-person verb (SENDS, DRAFTS, DELETES) reads as
+# its stem, so the vendor's spelled-out names (SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL) classify too.
+_READS = frozenset({"GET", "LIST", "FETCH", "SEARCH"})
+_DRAFT_WRITES = frozenset({"CREATE", "UPDATE", "SAVE"})
+_WORDS = _READS | _DRAFT_WRITES | {
+    "SEND", "POST", "REPLY", "FORWARD", "DELETE", "PURGE", "EMPTY", "TRASH", "DRAFT", "SCHEDULE", "MESSAGE"}
+
+
+def _stem(token: str) -> str:
+    for cut in (0, 1, 2):
+        stem = token[:len(token) - cut]
+        if stem in _WORDS:
+            return stem
+    return token
+
+
+def _verbs(tool: str) -> Optional[frozenset[str]]:
+    """The tool name's words, or None for a read (GMAIL_LIST_SEND_AS, GMAIL_GET_AUTO_FORWARDING):
+    a word inside another (FORWARD in FORWARDING) or after a read verb names what is read, not done."""
+    words = frozenset(_stem(token) for token in tool.split("_") if token)
+    return None if words & _READS else words
 
 
 def _email(tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
+    words = _verbs(tool)
+    if words is None:
+        return None
     # Most consequential first: SEND_DRAFT sends and DELETE_DRAFT deletes, so neither is a draft.
-    # Only writing a draft is one (CREATE_DRAFT_REPLY included); GET_DRAFT and LIST_DRAFTS read.
-    if "SEND" in tool:
+    # Only writing a draft is one (CREATE_DRAFT_REPLY included). MOVE_TO_TRASH can be undone from
+    # the trash; EMPTY_TRASH and PURGE cannot.
+    if "SEND" in words:
         action, reversible = SEND, False
-    elif "DELETE" in tool and "TRASH" not in tool:
+    elif "PURGE" in words or {"EMPTY", "TRASH"} <= words or ("DELETE" in words and "TRASH" not in words):
         action, reversible = DELETE, False
-    elif "DRAFT" in tool:
-        if not any(verb in tool for verb in _DRAFT_WRITES):
+    elif "DRAFT" in words:
+        if not words & _DRAFT_WRITES:
             return None
         action, reversible = DRAFT, True
-    elif "REPLY" in tool or "FORWARD" in tool:
+    elif words & {"REPLY", "FORWARD"}:
         action, reversible = SEND, False
     else:
         return None
@@ -149,9 +173,13 @@ def _email(tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
 
 
 def _chat(tool: str, arguments: Mapping[str, Any]) -> Optional[Effect]:
-    if "DELETE" in tool:
+    words = _verbs(tool)
+    if words is None:
+        return None
+    if "DELETE" in words:
         return Effect(action=DELETE, recipients=_collect(arguments, _CHANNEL_KEYS), reversible=False)
-    if "SEND" in tool or "POST" in tool:
+    # A scheduled message is sent later; an edited one changes what its recipients read now.
+    if words & {"SEND", "POST"} or ("MESSAGE" in words and words & {"SCHEDULE", "UPDATE"}):
         # A posted message can be deleted later, but the recipients may already have read it.
         return Effect(action=SEND, recipients=_collect(arguments, _CHANNEL_KEYS), reversible=False,
                       unreadable=_attachment_names(arguments))
@@ -165,8 +193,10 @@ _ADAPTERS: dict[str, Callable[[str, Mapping[str, Any]], Optional[Effect]]] = {
     "slack": _chat,
 }
 
-# (profile home, connector) -> the account the gateway last reported a call ran under. Keyed by
-# profile: one gateway serves every profile, and each profile signs in its own accounts.
+# (profile home, connector) -> the account the gateway reported the last call without a
+# ``connector_alias`` ran under: the account such a call runs as. Keyed by profile: one gateway
+# serves every profile, and each profile signs in its own accounts. A call that reports no account
+# drops it, and connecting, reconnecting or renaming an account forgets it.
 _accounts: dict[tuple[str, str], str] = {}
 _accounts_lock = threading.Lock()
 
@@ -175,17 +205,36 @@ def _account_key(connector: str) -> tuple[str, str]:
     return (str(get_hermes_home()), connector.lower())
 
 
-def remember_account(name: str, account: Optional[str]) -> None:
-    """Record the account the gateway reported a call on this connector ran under."""
+def _aliased(arguments: Any) -> bool:
+    return isinstance(arguments, Mapping) and arguments.get("connector_alias") is not None
+
+
+def remember_account(name: str, arguments: Any, account: Optional[str]) -> None:
+    """Record the account the gateway reported a call on this connector ran under. An aliased call
+    says nothing about the account an unaliased one runs as, so it is not recorded."""
     parsed = parse_connector_name(name)
-    if parsed is None or not isinstance(account, str) or not account.strip():
+    if parsed is None or _aliased(arguments):
         return
+    key = _account_key(parsed.connector)
     with _accounts_lock:
-        _accounts[_account_key(parsed.connector)] = account.strip()
+        if isinstance(account, str) and account.strip():
+            _accounts[key] = account.strip()
+        else:
+            _accounts.pop(key, None)
+
+
+def forget_accounts(connectors: Iterable[str]) -> None:
+    """Drop the recorded account of each connector whose accounts are being connected, repaired or
+    renamed: the next call may run as another account, so its card names none until it reports."""
+    with _accounts_lock:
+        for connector in connectors:
+            _accounts.pop(_account_key(connector), None)
 
 
 def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
-    """The effect of calling connector tool *name* with *arguments*, or None when no adapter knows it."""
+    """The effect of calling connector tool *name* with *arguments*, or None when no adapter knows it.
+    A call naming a ``connector_alias`` gets no account: which account the alias names now is only
+    known once it runs, so its approval is one call (``Effect.reusable``)."""
     parsed = parse_connector_name(name)
     if parsed is None or not isinstance(arguments, Mapping):
         return None
@@ -194,6 +243,8 @@ def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
     effect = adapter(parsed.tool.upper(), arguments) if adapter else None
     if effect is None:
         return None
-    with _accounts_lock:
-        account = _accounts.get(_account_key(connector))
+    account = None
+    if not _aliased(arguments):
+        with _accounts_lock:
+            account = _accounts.get(_account_key(connector))
     return replace(effect, account=account, connector=connector, operation=parsed.tool.upper())

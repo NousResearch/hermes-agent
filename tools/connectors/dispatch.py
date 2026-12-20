@@ -21,7 +21,7 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     record_data_use(entry.get("data_use") or ())
     if entry.get("untrusted"):
         record_untrusted(name)
-    remember_account(name, entry.get("account"))
+    remember_account(name, arguments, entry.get("account"))
     return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
                       ensure_ascii=False)
 

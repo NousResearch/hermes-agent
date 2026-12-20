@@ -5,6 +5,8 @@ did not read are named, a draft is a draft, and a session grant covers only the 
 recipients and account; one whose recipients or account the card could not name is one call.
 """
 
+import io
+import json
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -75,7 +77,7 @@ def test_card_names_recipients_unread_content_and_a_draft_as_a_draft():
 def test_session_grant_covers_only_the_same_recipients():
     cards = []
     tool = "connectors__gmail__GMAIL_SEND_EMAIL"
-    effects.remember_account(tool, "me@example.com")
+    effects.remember_account(tool, {}, "me@example.com")
     assert _ask(tool, {"to": "ana@example.com"}, "session", cards) is None
     assert _ask(tool, {"to": "ana@example.com"}, "deny", cards) is None  # granted: no card
     assert len(cards) == 1
@@ -105,7 +107,7 @@ def test_a_draft_that_is_sent_or_deleted_is_not_a_reversible_draft(tool, action)
 def test_an_effect_it_cannot_name_offers_no_reusable_grant(args, account):
     tool = "connectors__gmail__GMAIL_SEND_DRAFT"
     if account:
-        effects.remember_account(tool, account)
+        effects.remember_account(tool, {}, account)
     cards = []
     assert _ask(tool, args, "session", cards) is None
     assert (cards[-1]["allow_session"], cards[-1]["allow_permanent"]) == (False, False)
@@ -144,3 +146,115 @@ def test_every_transport_sends_the_same_redacted_effect():
     assert canonical == tui == api == effects.redact_effect(_EFFECT)
     assert _TOKEN not in canonical["recipients"][0] and "\u202e" not in canonical["account"]
     assert canonical["unreadable"] == ["report.pdf"] and canonical["action"] == "send"
+
+
+@pytest.mark.parametrize("tool, action", [
+    ("GMAIL_LIST_SEND_AS", None), ("GMAIL_GET_AUTO_FORWARDING", None), ("GMAIL_FETCH_EMAILS", None),
+    ("GMAIL_EMPTY_TRASH", "delete"), ("OUTLOOK_PURGE_FOLDER", "delete"), ("GMAIL_MOVE_TO_TRASH", None),
+    ("GMAIL_FORWARD_MESSAGE", "send"),
+])
+def test_email_reads_by_word_and_names_an_unrecoverable_purge_a_delete(tool, action):
+    effect = effects.effect_summary(f"connectors__gmail__{tool}", {"to": "ana@example.com"})
+    assert (effect.action if effect else None) == action
+
+
+@pytest.mark.parametrize("tool, action", [
+    ("SLACK_SCHEDULE_MESSAGE", "send"), ("SLACK_UPDATE_MESSAGE", "send"),
+    ("SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL", "send"), ("SLACK_DELETES_A_MESSAGE_FROM_A_CHAT", "delete"),
+    ("SLACK_LIST_SCHEDULED_MESSAGES", None), ("SLACK_SEARCH_MESSAGES", None), ("SLACK_UPDATE_CHANNEL_TOPIC", None),
+])
+def test_chat_sends_a_scheduled_or_edited_message_and_reads_nothing_it_lists(tool, action):
+    effect = effects.effect_summary(f"connectors__slack__{tool}", {"channel": "C1"})
+    assert (effect.action if effect else None) == action
+
+
+_SEND = "connectors__gmail__GMAIL_SEND_EMAIL"
+_ANA = {"to": "ana@example.com"}
+
+
+def test_a_grant_as_one_account_does_not_cover_the_next_account():
+    cards = []
+    effects.remember_account(_SEND, {}, "a@example.com")
+    assert _ask(_SEND, _ANA, "session", cards) is None
+    assert cards[-1]["effect"]["account"] == "a@example.com"
+    # The gateway reports the next call ran as B: the card names B and A's grant does not cover it.
+    effects.remember_account(_SEND, {}, "b@example.com")
+    assert _ask(_SEND, _ANA, "deny", cards).startswith("BLOCKED")
+    assert len(cards) == 2 and cards[-1]["effect"]["account"] == "b@example.com"
+
+
+def test_an_account_it_no_longer_knows_is_never_shown_or_granted():
+    from tools.connectors.managed import run_managed_action
+    from tools.connectors.targets import HostedTarget
+
+    cards = []
+    effects.remember_account(_SEND, {}, "a@example.com")
+    assert _ask(_SEND, _ANA, "session", cards) is None
+    # A call that reports no account drops A; so does a reconnect, whatever its outcome.
+    effects.remember_account(_SEND, {}, None)
+    assert effects.effect_summary(_SEND, _ANA).account is None
+    effects.remember_account(_SEND, {}, "a@example.com")
+    run_managed_action("reconnect", [HostedTarget("gmail")], {},
+                       client_factory=lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+    assert effects.effect_summary(_SEND, _ANA).account is None
+    assert _ask(_SEND, _ANA, "deny", cards).startswith("BLOCKED")
+    assert (cards[-1]["allow_session"], cards[-1]["effect"]["account"]) == (False, None)
+
+
+def test_a_call_naming_an_alias_gets_no_last_seen_account_and_no_reusable_grant():
+    cards = []
+    effects.remember_account(_SEND, {}, "a@example.com")
+    aliased = {**_ANA, "connector_alias": "work"}
+    effects.remember_account(_SEND, aliased, "work")  # says nothing about the unaliased account
+    assert effects.effect_summary(_SEND, _ANA).account == "a@example.com"
+    assert _ask(_SEND, aliased, "session", cards) is None
+    assert cards[-1]["effect"]["account"] is None and cards[-1]["allow_session"] is False
+    assert _ask(_SEND, aliased, "deny", cards).startswith("BLOCKED")
+    assert len(cards) == 2
+
+
+def test_a_once_only_call_is_asked_even_when_its_key_was_granted():
+    effect = effects.effect_summary(_SEND, {"draft_id": "d1"})
+    assert not effect.reusable
+    approval.approve_session(SESSION, f"plugin_rule:mail#{effect.fingerprint()}")
+    cards = []
+    assert _ask(_SEND, {"draft_id": "d1"}, "deny", cards).startswith("BLOCKED")
+    assert len(cards) == 1
+
+
+def test_a_worker_relayed_effect_reaches_an_older_client_with_its_one_call_choices():
+    from agent.managed_worker import WorkerChannel, WorkerControls, read_frame
+    from gateway.session_managed_worker import _prompt_frame
+    from gateway.session_pending_controls import PendingControls
+    from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+
+    stream = io.BytesIO()
+    worker = WorkerControls.__new__(WorkerControls)
+    worker.route, worker.channel = "connector-effect-relay", WorkerChannel(stream)
+    effect = effects.Effect(action="send", recipients=("ana@example.com",), reversible=False,
+                            unreadable=("report.pdf",)).to_wire()
+    worker.approval({"request_id": "r1", "command": "<gmail>", "description": "Send mail",
+                     "allow_session": False, "allow_permanent": False, "effect": effect, "pattern_key": "x"})
+    stream.seek(0)
+    frame = read_frame(stream)
+    assert frame["type"] == "approval" and "pattern_key" not in frame["data"]
+
+    published = []
+    events = SimpleNamespace(lock=threading.RLock(),
+                             publish=lambda sid, prompt, event_type: published.append((event_type, prompt)))
+    controls = PendingControls(events)
+    owner = SimpleNamespace(sessions={"s1": SimpleNamespace(controls=controls, route=worker.route,
+                                                            event_stream=events)})
+    owner.register_approval = lambda sid, gen, route, data: controls.register(sid, route, gen, data)
+    assert _prompt_frame(owner, SimpleNamespace(session_id="s1"), {"generation": 1},
+                         SimpleNamespace(respond=lambda *a: None), json.loads(json.dumps(frame)))
+
+    (prompt,) = controls.snapshot("s1", 1)
+    assert prompt["effect"] == effects.redact_effect(effect) and prompt["choices"] == ["once", "deny"]
+    wire = OldPromptWire()
+    wire.mark_old()
+    event_type, payload = published[-1]
+    sent = json.loads(wire.to_client(json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+        "type": event_type, "session_id": "s1", "payload": payload}})))
+    assert sent["method"] == "approval"
+    assert sent["params"]["effect"] == prompt["effect"] and sent["params"]["choices"] == ["once", "deny"]

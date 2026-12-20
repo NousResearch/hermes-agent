@@ -1,5 +1,6 @@
 """Native AX-only projections and read-only change reports for exact windows."""
 
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,7 +41,12 @@ def parse_read(sc: dict[str, Any], args: dict[str, Any]) -> AXRead:
     snapshot = sc.get("snapshot_id")
     if not isinstance(snapshot, str) or not snapshot or snapshot == args.get("since"):
         raise ValueError("No fresh AX snapshot")
-    if sc.get("truncated") is not False or sc.get("elements_complete") is not True:
+    # The Mac driver reports false even for a full walk. Only an unfiltered,
+    # non-diff response can prove coverage by the row and token checks below.
+    mac_full = (sys.platform == "darwin" and sc.get("elements_complete") is False
+                and "query" not in args and "since" not in args and "filtered_element_count" not in sc
+                and sc.get("element_count") == sc.get("total_element_count"))
+    if sc.get("truncated") is not False or not (sc.get("elements_complete") is True or mac_full):
         raise ValueError("Incomplete AX walk; narrow the query or capture again")
     if "since" in args:
         status = sc.get("since_status")

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tools.computer_use import cua_backend, cua_backend_session
+from tools.computer_use.native_ax import parse_read
 
 
 _FORMAT = {"type": "string", "enum": ["markdown", "elements", "both"]}
@@ -75,6 +76,7 @@ def test_elements_only_capture_keeps_title_frames_and_driver_tokens(monkeypatch,
 
 
 @pytest.mark.parametrize("mode", ["ax", "som", "vision"])
+@pytest.mark.platforms("windows", "posix")
 @pytest.mark.parametrize("maximum", [None, 2000, 4000])
 def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode, maximum):
     backend = _backend(monkeypatch)
@@ -112,6 +114,45 @@ def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode, maximum):
     assert requests == [expected, expected]
     assert cap.png_b64 == "cG5n"
     assert all(not shot.exists() for shot in shot_files)
+
+
+@pytest.mark.platforms("windows")
+def test_windows_sequence_checks_live_owner_and_foreground_before_dispatch():
+    import os
+
+    import win32gui
+
+    # A hidden, enabled window belongs to this process but cannot own foreground input.
+    hwnd = win32gui.CreateWindow("STATIC", "Hermes sequence test", 0, 0, 0, 100, 50, 0, 0, 0, None)
+    target = {"pid": os.getpid(), "window_id": hwnd}
+    backend = cua_backend.CuaDriverBackend()
+    try:
+        assert not backend.sequence_blocked(target, foreground=False)
+        assert backend.sequence_blocked(target, foreground=True)
+        assert backend.sequence_blocked({**target, "pid": os.getpid() + 1}, foreground=False)
+        win32gui.EnableWindow(hwnd, False)
+        assert backend.sequence_blocked(target, foreground=False)
+    finally:
+        win32gui.DestroyWindow(hwnd)
+    assert backend.sequence_blocked(target, foreground=False)
+
+
+@pytest.mark.platforms("posix", "windows")
+def test_only_mac_full_untruncated_snapshot_can_substitute_counts_for_completion():
+    target = {"pid": 101, "window_id": 202}
+    data = dict(_elements_result()["structuredContent"], **target, truncated=False, elements_complete=False,
+                element_count=2, total_element_count=2, returned_element_count=2)
+    if sys.platform == "darwin":
+        assert len(parse_read(data, target).capture.elements) == 2
+    else:
+        with pytest.raises(ValueError):
+            parse_read(data, target)
+    for delta in ({"truncated": True}, {"returned_element_count": 1}, {"total_element_count": 3},
+                  {"filtered_element_count": 2}, {"snapshot_id": "stale"}):
+        with pytest.raises(ValueError):
+            parse_read({**data, **delta}, target)
+    with pytest.raises(ValueError):
+        parse_read(data, {**target, "query": "Increment"})
 
 
 def test_vision_ignores_elements_without_cli_refetch(monkeypatch):

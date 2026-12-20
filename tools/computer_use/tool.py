@@ -27,7 +27,7 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
 from tools.computer_use import observation, program
-from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
 from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
 
@@ -822,7 +822,8 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
         response = _do_capture(backend, "capture", options, fence, session_id)
         fence()
         if not book.target or (target and target != book.target):
-            return _observation_failure(backend, report, "No matching window capture")
+            return _observation_failure(backend, report, "No matching window capture" + (
+                f": {MAC_EMPTY_CAPTURE_HINT}" if MAC_EMPTY_CAPTURE_HINT in str(response) else ""))
         if target != original:
             windows = observation.inventory(backend)
             fence()

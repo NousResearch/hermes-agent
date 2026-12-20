@@ -294,9 +294,12 @@ def _win_dialog(parent: dict[str, int]) -> dict[str, int] | None:
         if win32gui.IsWindowEnabled(hwnd):
             return None
         child = _win_active(parent)
-        if (child and child != hwnd and win32gui.IsWindowEnabled(child) and win32gui.IsWindowVisible(child)
-                and win32gui.GetWindow(child, win32con.GW_OWNER) == hwnd
-                and win32process.GetWindowThreadProcessId(child)[1] == parent["pid"]):
+        if not child or child == hwnd:
+            return None
+        owner = win32process.GetWindowThreadProcessId(hwnd)
+        if (owner[0] and owner[1] == parent["pid"] and win32gui.IsWindowEnabled(child)
+                and win32gui.IsWindowVisible(child) and win32gui.GetWindow(child, win32con.GW_OWNER) == hwnd
+                and win32process.GetWindowThreadProcessId(child) == owner):
             return {"pid": parent["pid"], "window_id": child}
     except win32gui.error:
         pass
@@ -469,7 +472,14 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def sequence_blocked(self, target: dict[str, int], *, foreground: bool) -> bool:
         if self._local_windows():
-            return not win32gui.IsWindowEnabled(target["window_id"])
+            hwnd = target["window_id"]
+            try:
+                thread, pid = win32process.GetWindowThreadProcessId(hwnd)
+                if not thread or pid != target["pid"] or not win32gui.IsWindowEnabled(hwnd):
+                    return True
+                return foreground and (win32gui.GetForegroundWindow() != hwnd or _win_active(target) != hwnd)
+            except win32gui.error:
+                return True
         # Foreground keys can land in a different window even within the same PID.
         if foreground:
             return self._local_x11() and _linux_x11_active_window_id() != target["window_id"]

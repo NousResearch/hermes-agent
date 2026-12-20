@@ -29,6 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from hermes_cli.kanban_board_resolution import (
+    _CURRENT_BOARD_OVERRIDE, _PIN_FIRST_BOARD_RESOLUTION,
+    pin_first_board_resolution, project_board_for_path, scoped_current_board,
+    session_project_board, session_project_board_slug,
+)
 from hermes_cli.kanban_constants import (
     DEFAULT_CLAIM_TTL_SECONDS,
     VALID_BLOCK_KINDS,
@@ -328,110 +333,6 @@ def _resolve_rate_limit_cooldown_seconds() -> int:
 # --- Paths ---
 
 DEFAULT_BOARD = "default"
-_CURRENT_BOARD_OVERRIDE: ContextVar[str | None] = ContextVar(
-    "hermes_kanban_current_board_override", default=None,
-)
-_SESSION_PROJECT_BOARD: ContextVar[str | None] = ContextVar(
-    "hermes_kanban_session_project_board", default=None,
-)
-# Machine flows that enumerate boards (gateway notifier / watcher / dispatcher
-# ticks) resolve board paths env-pin-first — see pin_first_board_resolution().
-_PIN_FIRST_BOARD_RESOLUTION: ContextVar[bool] = ContextVar(
-    "hermes_kanban_pin_first_board_resolution", default=False,
-)
-
-
-@contextlib.contextmanager
-def pin_first_board_resolution():
-    """Resolve board paths env-pin-first for machine flows that enumerate boards.
-
-    The gateway notifier, per-subscription cursor writes and the embedded
-    dispatcher poll every board slug from ``list_boards()`` — the slug is not
-    caller intent, it is an iteration variable. On a box whose environment pins
-    ``HERMES_KANBAN_DB`` (the dispatcher default) every slug must map to that
-    one pinned file: the notifier dedupes resolved DB paths, and per-slug
-    paths read empty boards nobody writes, silently killing wake
-    notifications. Explicit cross-board intent (CLI ``--board``, a model
-    tool's ``board=``) is a USER property and must never run inside this
-    context; with no pin set this context changes nothing.
-    """
-    token = _PIN_FIRST_BOARD_RESOLUTION.set(True)
-    try:
-        yield
-    finally:
-        _PIN_FIRST_BOARD_RESOLUTION.reset(token)
-
-
-@contextlib.contextmanager
-def scoped_current_board(slug: str):
-    """Pin the active board for the current context only."""
-    token: Token[str | None] = _CURRENT_BOARD_OVERRIDE.set(slug)
-    try:
-        yield
-    finally:
-        _CURRENT_BOARD_OVERRIDE.reset(token)
-
-
-@contextlib.contextmanager
-def session_project_board(slug: str | None):
-    """Bind a Project board as this local session's non-explicit fallback."""
-    token: Token[str | None] = _SESSION_PROJECT_BOARD.set(slug)
-    try:
-        yield
-    finally:
-        _SESSION_PROJECT_BOARD.reset(token)
-
-
-def project_board_for_path(path: str, *, home=None, profile: str | None = None) -> str | None:
-    """Read the owning profile's Project board for *path* without creating or migrating a DB.
-
-    Missing, unreadable, archived, malformed, or nonexistent boards deliberately return None.
-    """
-    try:
-        from hermes_cli.projects_db import project_for_path, projects_db_path
-        db_path = projects_db_path(home)
-        if not db_path.is_file():
-            return None
-        import sqlite3
-        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            project = project_for_path(conn, path, profile=profile)
-        finally:
-            conn.close()
-        if project is None or not project.board_slug:
-            return None
-        slug = _normalize_board_slug(project.board_slug)
-        if not slug or not board_exists(slug) or read_board_metadata(slug).get("archived"):
-            return None
-        return slug
-    except Exception:
-        # Project lookup is a convenience fallback; it must never prevent a session from running.
-        return None
-
-
-def session_project_board_slug() -> str | None:
-    """The current local session's valid Project board, unless a stronger pin/fence applies."""
-    if _PIN_FIRST_BOARD_RESOLUTION.get() or os.environ.get("HERMES_KANBAN_DB", "").strip():
-        return None
-    try:
-        from agent.delegation_context import explicit_board_intent_is_pinned
-        if explicit_board_intent_is_pinned():
-            return None
-    except Exception:
-        # If delegation state cannot be inspected, fail closed rather than crossing a worker fence.
-        return None
-    slug = _SESSION_PROJECT_BOARD.get()
-    if not slug:
-        return None
-    try:
-        if not board_exists(slug) or read_board_metadata(slug).get("archived"):
-            return None
-        return _normalize_board_slug(slug)
-    except Exception:
-        return None
-
-
 # Slug = directory name: strict enough to stop traversal / separators, loose
 # enough for kebab-case. Display names (spaces, emoji) live in board.json.
 _BOARD_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9\-_]{0,63}$")

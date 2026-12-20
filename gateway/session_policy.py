@@ -1450,10 +1450,12 @@ def policy_scope(policy, *, authority=None, home=None):
     if authority is not None:
         try:
             from gateway.session_persistence import authority_persistence
-            from hermes_cli.kanban_db import project_board_for_path
+            from hermes_cli.kanban_board_resolution import project_board_for_path
+            from hermes_cli.projects_db import shared_projects_root
             profile_home = authority_persistence(authority).scope.profile_dir
+            project_name = shared_projects_root(profile_home)[1]
             project_board = project_board_for_path(
-                policy.cwd, home=profile_home, profile=getattr(authority, 'profile_id', None))
+                policy.cwd, home=profile_home, profile=project_name)
         except Exception:
             logger.debug("Could not resolve session Project board", exc_info=True)
     if policy.config_secret_ref is not None:

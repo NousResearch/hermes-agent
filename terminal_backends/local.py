@@ -26,7 +26,7 @@ from agent.terminal_env_provider import HostLaunch
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
-from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
+from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE\nfrom hermes_cli.kanban_board_resolution import session_project_board_slug
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
@@ -998,7 +998,6 @@ def _make_run_env(env: dict) -> dict:
     # the persistent login-shell snapshot, which is shared by later commands.
     if not run_env.get("HERMES_KANBAN_BOARD"):
         try:
-            from hermes_cli.kanban_db import session_project_board_slug
             project_board = session_project_board_slug()
             if project_board:
                 run_env["HERMES_KANBAN_BOARD"] = project_board

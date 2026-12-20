@@ -1538,11 +1538,17 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
     ``model`` is the model the caller must send.
     """
     from hermes_cli.auth import AuthError, primary_failure_wording
+    from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
     try:
-        return resolve_runtime_provider(requested=requested, target_model=target_model,
-                                        explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
+        primary = resolve_runtime_provider(requested=requested, target_model=target_model,
+                                           explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key)
+        # Explicit URLs and OpenRouter can resolve to a URL without a usable key. With no
+        # chain, leave the caller's endpoint-specific missing-key diagnostic intact.
+        if not runtime_has_credentials(primary) and get_fallback_chain(config):
+            provider = str(primary.get("provider") or requested or "auto")
+            raise AuthError(f"No usable credentials for provider '{provider}'.", provider=provider, code="missing_credentials")
+        return primary, None
     except AuthError as primary_exc:
-        from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
         for entry in get_fallback_chain(config):
             provider = (entry.get("provider") or "").strip().lower()
             model = (entry.get("model") or "").strip()

@@ -653,8 +653,8 @@ def load_permanent_allowlist() -> set:
     try:
         patterns = _read_permanent_allowlist()
         with _lock:
-            key = _baseline_key()
-            unsaved = _unsaved_permanent_by_home.get(key, set())
+            approved, key = _governing_set()
+            unsaved = _unsaved_permanent_by_home.get(key, set()) & approved
             load_permanent(patterns | unsaved)
             _permanent_baseline_by_home[key] = set(patterns)
         return patterns
@@ -684,6 +684,8 @@ def save_permanent_allowlist(patterns: set):
     install's ``save_config`` prints an error and returns) stays in memory only, outside the
     baseline, so the next check keeps honouring it instead of reading it as a removal.
     """
+    saved = False
+    grants = set(patterns)
     try:
         config = _hermes_config.load_config()
         with _lock:
@@ -710,6 +712,7 @@ def save_permanent_allowlist(patterns: set):
             else:
                 _hermes_config.save_config(config, edit_base={
                     "command_allowlist": live.get("command_allowlist", _ABSENT)})
+            saved = True
             if live is None and _current_policy() is not None:
                 return  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
             _unsaved_permanent_by_home.get(key, set()).difference_update(merged)
@@ -717,8 +720,9 @@ def save_permanent_allowlist(patterns: set):
             after = _worker_live_config()
             _sync_permanent_from_disk(governing, key, _allowlist_of(after if after is not None else _hermes_config.load_config()))
     except Exception as e:
-        with _lock:
-            _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
+        if not saved and grants:
+            with _lock:
+                _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
         logger.warning("Could not save allowlist: %s", e)
 
 

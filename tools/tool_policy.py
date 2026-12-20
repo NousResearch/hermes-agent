@@ -33,6 +33,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from email.utils import parseaddr
 from typing import Any
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 _VERBS = ("allow", "ask", "deny")
 _STRICTNESS = {"allow": 0, "ask": 1, "deny": 2}
 _DISPLAY_ARGS_CHARS = 600
-_TARGETED = re.compile(r"(?P<tool>[^()=]+)\((?P<arg>[A-Za-z_]\w*)=(?P<value>[^()]*)\)")
+_TARGETED = re.compile(r"(?P<tool>[^()=]+)\((?P<arg>[A-Za-z_]\w*)=(?P<value>.*)\)")
 _RECIPIENT_SEPARATORS = re.compile(r"[,;]")
 
 
@@ -67,7 +68,7 @@ class ToolRule:
             return True
         raw = args.get(self.arg) if isinstance(args, dict) else None
         normalize = _HANDLER_ARG_NORMALIZERS.get((tool_name.lower(), self.arg))
-        texts = [normalize(raw)] if normalize else _arg_texts(raw)
+        texts = (normalize(raw),) if normalize else _arg_texts(raw)
         return any(fnmatch.fnmatchcase(text.lower(), self.value) for text in texts)
 
 
@@ -80,30 +81,46 @@ def _send_message_action(raw: Any) -> str:
 _HANDLER_ARG_NORMALIZERS = {("send_message", "action"): _send_message_action}
 
 
-def _arg_texts(value: Any) -> list[str]:
-    """Every text a rule value glob is tried against for one argument value."""
+def _arg_texts(value: Any) -> Iterator[str]:
+    """Every text a rule value glob is tried against for one argument value, cheapest first.
+
+    Lazy so a match stops at the first hit: the whole value is serialized once at the top, nested
+    items only yield their own texts.
+    """
     if value is None:
-        return [""]
+        yield ""
+    elif isinstance(value, str):
+        yield from _string_texts(value)
+    else:
+        yield json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+        yield from _nested_texts(value)
+
+
+def _nested_texts(value: Any) -> Iterator[str]:
     if isinstance(value, str):
-        return _string_texts(value)
-    texts = [json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)]
-    nested = value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else ()
-    for item in nested:
-        texts.extend(_arg_texts(item))
-    return texts
+        yield from _string_texts(value)
+    elif isinstance(value, (dict, list, tuple)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _nested_texts(item)
+    elif value is None:
+        yield ""
+    else:
+        yield json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _string_texts(text: str) -> list[str]:
-    texts = [text, text.strip()]
-    for item in _RECIPIENT_SEPARATORS.split(text):
+def _string_texts(text: str) -> Iterator[str]:
+    yield text
+    yield text.strip()
+    pieces = _RECIPIENT_SEPARATORS.split(text) if _RECIPIENT_SEPARATORS.search(text) else (text,)
+    for item in pieces:
         item = item.strip()
         if not item:
             continue
-        texts.append(item)
-        address = parseaddr(item)[1].strip()
-        if address:
-            texts.append(address)
-    return texts
+        yield item
+        if "<" in item or "(" in item:  # display name or RFC 5322 comment around the address
+            address = parseaddr(item)[1].strip()
+            if address:
+                yield address
 
 
 def _parse_rule(key: Any, value: Any) -> ToolRule:

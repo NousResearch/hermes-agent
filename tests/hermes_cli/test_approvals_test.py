@@ -159,6 +159,14 @@ class TestOutputAndWiring:
         rc = at.approvals_test_command(_args([]))
         assert rc == 1
 
+    def test_omitted_tool_args_allow_but_empty_tool_args_are_usage_error(self, isolated_approvals, capsys):
+        def tool_args(raw):
+            return argparse.Namespace(tool="zz_no_policy_tool", tool_args=raw, command_words=[], json=False)
+
+        assert at.approvals_test_command(tool_args(None)) == 0
+        assert at.approvals_test_command(tool_args("")) == 1
+        assert "--args must be a JSON object" in capsys.readouterr().out
+
     def test_dispatcher_routes_test_subcommand(self, isolated_approvals, capsys):
         from hermes_cli.approvals_suggest import approvals_command
         args = _args(["ls"])

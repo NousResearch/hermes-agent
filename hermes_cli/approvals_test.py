@@ -137,7 +137,8 @@ def _tool_test_command(args) -> int:
     from tools.tool_policy import explain_tool_call
 
     try:
-        call_args = json.loads(getattr(args, "tool_args", None) or "{}")
+        raw_args = getattr(args, "tool_args", None)
+        call_args = {} if raw_args is None else json.loads(raw_args)
     except json.JSONDecodeError as exc:
         print(f"--args must be a JSON object: {exc}")
         return EXIT_USAGE

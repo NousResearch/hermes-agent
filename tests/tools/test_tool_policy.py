@@ -157,6 +157,29 @@ def test_recipient_splitting_keeps_unrelated_and_exact_values_apart():
     assert explain_tool_call(_TOOL, {"path": "notes.txt.bak"})["verdict"] == "allow"
 
 
+def test_rule_value_glob_may_contain_parentheses():
+    from tools.tool_policy import ToolPolicyUnavailable, _parse_rule, explain_tool_call
+
+    _write_policy("    \"read_file(path=file(1).txt)\": deny\n")
+    assert explain_tool_call("read_file", {"path": "file(1).txt"})["verdict"] == "deny"
+    assert explain_tool_call("read_file", {"path": "file.txt"})["verdict"] == "allow"
+    assert explain_tool_call("write_file", {"path": "file(1).txt"})["verdict"] == "allow"
+    for malformed in ("foo(", "foo(path=x", "foo)"):
+        with pytest.raises(ToolPolicyUnavailable):
+            _parse_rule(malformed, "deny")
+
+
+def test_arg_matching_stops_at_the_first_hit_on_large_text():
+    from tools.tool_policy import _arg_texts, explain_tool_call
+
+    big = "x" * 2_000_000 + ", bad@blocked.example"
+    texts = _arg_texts("ok@a.example")
+    assert next(texts) == "ok@a.example"  # lazy: nothing beyond the raw text is computed yet
+    _write_policy(_BLOCKED)
+    assert explain_tool_call(_TOOL, {"to": big})["verdict"] == "deny"
+    assert explain_tool_call(_TOOL, {"to": "bad@blocked.example (Bob)"})["verdict"] == "deny"
+
+
 def test_send_message_rules_read_arguments_as_the_handler_does():
     """An omitted or unrecognised action is a send in send_message_tool, so a send rule covers it."""
     from tools.tool_policy import explain_tool_call

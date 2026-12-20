@@ -2,9 +2,21 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `d5cef077f57c2c7be7f30e7e710d281fbdc19e09`
+Pinned commit: `1a58f0916756f0d91688f363e3fba24e8f45ae8e`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `1a58f091675`
+
+The interval `d5cef077f57c2c7be7f30e7e710d281fbdc19e09..1a58f0916756f0d91688f363e3fba24e8f45ae8e` contains **13 commits** (**13 non-merge commits** and **0 merge commits**). Net tree delta: **44 files**, **`+1146/-221`** (**net `+925`**). Changed paths are confined to Electron Desktop TypeScript sources and tests, the Desktop locale catalogs and their key manifest, one Desktop user-guide page, and one contributor metadata file. No upstream `.rs`, `crates/`, `src/`, root `Cargo.toml`, `Cargo.lock`, `*.tui.yaml`, `skills/`, or `optional-skills/` path changed.
+
+| Upstream group | Commits | Disposition | Rust accounting |
+|---|---:|---|---|
+| Desktop reconnect gating, blocked-Enter feedback, painted-chat retention, and shared composer/snapshot guard refactors (`ce9e4834de9`, `bb787f583e3`, `8e05b451133`, `e86beb0ee90`, `e958ee8e2d1` — `apps/desktop/src/app/chat/`, `apps/desktop/src/i18n/`, `locales/_keys.desktop.json`) | 5 | N/A | The workspace ships an independent `web/` dashboard with no Electron Desktop composer, reconnect notice, or locale key-manifest counterpart. |
+| Desktop draft and outbox preservation, quote-only drafts, and attachment-staging ownership (`6400b0fd4a7`, `f07de8fe014`, `a06d7549671` — `apps/desktop/src/store/composer-outbox.ts`, `apps/desktop/src/app/chat/composer/`) | 3 | N/A | No Rust Desktop composer outbox or attachment-staging store exists; the independent dashboard keeps its own client-side draft state. |
+| Desktop painted-history retention, resume ownership, and replacement-runtime transcript provenance (`51145c2ee24`, `5bf2e85f897`, `fef68838232`, `84c00fc9286`, `1a58f091675` — `apps/desktop/src/app/session/`, `apps/desktop/src/app/contrib/hooks/`) | 5 | N/A | No Rust Desktop paint layer, resume-owner marker, or transcript-provenance handshake exists to port. |
+
+The Desktop user-guide page and the cross-locale key manifest changed only to describe and name the reconnect, draft-recovery, and attachment-staging behavior above; one contributor metadata file was added. No Rust source or regression coverage changed for this interval.
 
 ## Synchronization through `d5cef077f57`
 

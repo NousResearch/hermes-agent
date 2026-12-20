@@ -3,7 +3,7 @@
 import type { GatewayRpc } from './app/interfaces.js'
 import { t } from './i18n/runtime.js'
 
-export function localCreationOptions(env = process.env): Record<string, unknown> {
+export function localCreationOptions(env = process.env, initial = true): Record<string, unknown> {
   const fields: Record<string, string | undefined> = {
     model: env.HERMES_MODEL, provider: env.HERMES_TUI_PROVIDER, cwd: env.HERMES_CWD
   }
@@ -21,7 +21,10 @@ export function localCreationOptions(env = process.env): Record<string, unknown>
   // values and tool PATH/venv on the shared gateway, as main's own process had them.
   const clientEnv = parseClientEnv(env.HERMES_TUI_CLIENT_ENV)
 
-  if (clientEnv) { options.client_env = clientEnv }
+  if (clientEnv) {
+    if (!initial) { delete clientEnv.HERMES_APPEND_SYSTEM_PROMPT }
+    options.client_env = clientEnv
+  }
 
   // The launcher exports `--max-turns 5` as the string "5": numbers ride as
   // ints (0 / -1 = unlimited), and a word ("none", "unlimited") stays text

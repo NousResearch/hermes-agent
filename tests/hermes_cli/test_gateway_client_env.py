@@ -168,7 +168,7 @@ def test_append_system_prompt_flags_reach_this_launchs_client_env(monkeypatch, t
     _apply_append_system_prompt(args)
     assert shell_client_env()['HERMES_APPEND_SYSTEM_PROMPT'] == 'Be terse.\n\nNever push.'
     assert 'HERMES_APPEND_SYSTEM_PROMPT' in DAEMON_STRIPPED_ENV
-    for content in (None, 'bad\x00text', 'x' * 204800):
+    for content in (None, 'bad\x00text', 'x' * 204800, ' ' * 204800):
         if content is None:
             extra.unlink()
         else:
@@ -177,6 +177,20 @@ def test_append_system_prompt_flags_reach_this_launchs_client_env(monkeypatch, t
             _apply_append_system_prompt(parser.parse_args([
                 'chat', '-c', 'new', '--create-if-missing', '--append-system-prompt-file', str(extra)]))
         assert error.value.code == 2
+
+
+def test_append_prompt_requires_gateway_support_only_on_launch(monkeypatch):
+    from hermes_cli.gateway_chat import GatewayClientError, client_env_policy
+    from hermes_cli.main_launch_env import APPEND_PROMPT_ENV
+
+    monkeypatch.setenv(APPEND_PROMPT_ENV, 'launch only')
+    monkeypatch.setenv('HERMES_SAFE_MODE', '1')
+    for parameters in ([], ['client_env']):
+        with pytest.raises(GatewayClientError, match='--append-system-prompt'):
+            client_env_policy(parameters)
+    policy = client_env_policy(['client_env'], capabilities=['append-system-prompt-v1'])
+    assert policy['client_env'][APPEND_PROMPT_ENV] == 'launch only'
+    assert APPEND_PROMPT_ENV not in client_env_policy(['client_env'], initial=False)['client_env']
 
 
 def test_resuming_does_not_read_unneeded_append_prompt_file(monkeypatch, tmp_path, capsys):

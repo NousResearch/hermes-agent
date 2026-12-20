@@ -9,11 +9,12 @@ import os
 import sys
 
 APPEND_PROMPT_ENV = "HERMES_APPEND_SYSTEM_PROMPT"
+_PROMPT_LIMIT = 128 * 1024
 
 
 def check_prompt_env_size(name: str, value: str) -> None:
     # A Linux exec environment entry includes the name, equals sign and trailing NUL.
-    if len(os.fsencode(value)) + len(name) + 2 > 128 * 1024:
+    if len(os.fsencode(value)) + len(name) + 2 > _PROMPT_LIMIT:
         print(f"Error: --append-system-prompt makes {name} exceed the 128 KiB launch limit; "
               "shorten the instructions.", file=sys.stderr)
         sys.exit(2)
@@ -50,8 +51,13 @@ def _apply_append_system_prompt(args) -> None:
     parts = [text]
     if path:
         try:
-            with open(os.path.expanduser(path), "r", encoding="utf-8-sig", errors="replace") as fh:
-                parts.append(fh.read())
+            with open(os.path.expanduser(path), "rb") as fh:
+                raw = fh.read(_PROMPT_LIMIT + 1)
+            if len(raw) > _PROMPT_LIMIT:
+                print("Error: --append-system-prompt-file exceeds the 128 KiB launch limit; "
+                      "shorten the instructions.", file=sys.stderr)
+                sys.exit(2)
+            parts.append(raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n"))
         except OSError as exc:
             print(f"Error: cannot read --append-system-prompt-file {path}: {exc}", file=sys.stderr)
             sys.exit(2)

@@ -7,7 +7,7 @@ import { randomUuid } from './session-http-mutations.js'
 export interface SharedControl { session_id: string; execution_generation: number; prompt_id: string }
 export const sharedControlParams = (prompt?: { sharedControl?: SharedControl } | null) => prompt?.sharedControl ?? {}
 
-export interface CreationContract { sources: string[]; parameters: string[] }
+export interface CreationContract { sources: string[]; parameters: string[]; capabilities?: string[] }
 
 /** A `session.create` policy label the gateway may offer (`runtime.describe` `session_create.sources`). */
 export type LaunchSource = NonNullable<CanonicalCreateParams['source']>
@@ -41,6 +41,14 @@ export function canonicalRequest(
 
     if (!contract?.sources.includes(source)) {
       throw new Error(neutral ? text('canonical.launch.noSourcePolicy', source) : text('canonical.launch.noTuiPolicy'))
+    }
+
+    // Older gateways may accept client_env but filter unknown keys. Never drop explicit instructions.
+    const env = params.client_env as Record<string, string> | undefined
+    if (env?.HERMES_APPEND_SYSTEM_PROMPT && (!contract.parameters.includes('client_env') ||
+      !contract.capabilities?.includes('append-system-prompt-v1'))) {
+      throw new Error(text(neutral ? 'canonical.launch.unsupportedSessionOptions' : 'canonical.launch.unsupportedOptions',
+        '--append-system-prompt'))
     }
 
     // The shell's environment is context, not a launch option: a gateway predating it runs the session

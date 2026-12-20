@@ -901,6 +901,14 @@ class PoolChoice:
             logger.info("Credential pool entry %s left the pool before its first request", self.picked.entry.id)
 
 
+def _optional_runtime_pool(provider: str) -> Optional[CredentialPool]:
+    """Preview and execution both continue to the singleton if the pool cannot be loaded."""
+    try:
+        return load_pool(provider)
+    except Exception:  # health: allow BLE001 -- preserve the runtime's optional pool fallback
+        return None
+
+
 def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[str, Any], explicit_api_key, explicit_base_url,
                        target_model) -> Optional[dict[str, Any]]:
     """Runtime from the provider's credential pool, or None to continue down the ladder."""
@@ -913,10 +921,7 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
     cfg_url = _anthropic_cfg_base_url(model_cfg) if provider == "anthropic" else ""
     should_use_pool = provider != "openrouter" or _openrouter_should_use_pool(requested_provider, model_cfg, explicit_api_key,
                                                                              explicit_base_url)
-    try:
-        pool = load_pool(provider) if should_use_pool else None
-    except Exception:
-        pool = None
+    pool = _optional_runtime_pool(provider) if should_use_pool else None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
     picked = choose_pool_key(pool, provider, model=target_model)
@@ -1318,15 +1323,37 @@ def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_
     return None
 
 
+def nous_welcome_selected(model: str, *, auto: bool = False) -> bool:
+    """Preview the Nous endpoint without selecting, consuming or refreshing a pool key."""
+    from hermes_cli.anon_auth import free_tier_route, has_free_tier_account, route_is_welcome_host
+
+    if auto and not free_tier_route():
+        return False
+    override = _nous_inference_env_override()
+    if override:
+        return route_is_welcome_host(override)
+    try:
+        picked = choose_pool_key(_optional_runtime_pool("nous"), "nous", model=model, mode="choose")
+    except (OSError, ValueError):
+        return False
+    if picked is not None:
+        return route_is_welcome_host(_pool_entry_base_url(picked.entry))
+    return auto or has_free_tier_account()
+
+
+def uses_local_endpoint(model_cfg: dict[str, Any]) -> bool:
+    """Whether this profile bypasses auto provider selection for a non-cloud endpoint."""
+    url = str(model_cfg.get("base_url") or "").strip()
+    return bool(url and _cfg_provider(model_cfg) in ("auto", "")
+                and not any(base_url_host_matches(url, host) for host in _LOCAL_BYPASS_CLOUD_HOSTS))
+
+
 def _local_endpoint_bypass(requested_provider: str, explicit_api_key, explicit_base_url) -> Optional[dict[str, Any]]:
     """provider "auto"/unset with a config base_url at a custom/local endpoint routes through the
     OpenAI-compatible resolver, so resolve_provider() cannot pick up an env ANTHROPIC/OPENAI key
     and send the request to a cloud API. Only non-cloud roots take the bypass; match on HOST, not
     substring, so a look-alike (api.anthropic.com.attacker.test) cannot leak a cloud credential."""
-    model_cfg = _get_model_config()
-    cfg_base_url = str(model_cfg.get("base_url") or "").strip()
-    if (not cfg_base_url or _cfg_provider(model_cfg) not in ("auto", "")
-            or any(base_url_host_matches(cfg_base_url, host) for host in _LOCAL_BYPASS_CLOUD_HOSTS)):
+    if not uses_local_endpoint(_get_model_config()):
         return None
     return _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url)
 

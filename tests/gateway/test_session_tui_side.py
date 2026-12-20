@@ -188,6 +188,62 @@ def test_preview_restart_runs_a_hidden_terminal_agent_and_reports_on_the_session
         asyncio.run(probe())
 
 
+PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII='
+
+
+def _image_seen(requests, marker):
+    """Check the actual PNG bytes in the model request, not a mention of a path or tool."""
+    return any(marker in json.dumps(r['messages']) and f'data:image/png;base64,{PNG_B64}' in json.dumps(r['messages'])
+               for r in requests)
+
+
+@pytest.mark.platforms("linux")
+def test_side_verbs_deliver_explicit_attachments_and_never_take_the_staged_queue(tmp_path):
+    """Desktop sends /bg and /btw with ``attachments: [{path, mime}]`` (``prompt.submit``'s shape):
+    the named upload is captured like /steer's and reaches the side agent's model request; an
+    unstaged path, a bad shape or a missing file is refused, and nothing joins the parent FIFO."""
+    import base64
+    from pathlib import Path
+    config = {'agent': {'image_input_mode': 'native'},
+              'providers': {'custom': {'models': {'controls-fixture': {'supports_vision': True}}}}}
+    with owner(tmp_path, config=config) as (home, peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                sid = (await rpc(ws, 'session.create', request_id='att', source='tui', toolsets=[]))['result']['session_id']
+                upload = (await rpc(ws, 'image.attach_bytes', session_id=sid, filename='side.png',
+                                    content_base64=PNG_B64))['result']
+                path = Path(upload['path'])
+                files = [{'path': str(path), 'mime': 'image/png'}]
+                # A fresh chat has no cached agent. Its side question still gets the image.
+                receipt, cold = await call_and_await_event(ws, 'prompt.btw', 'btw.complete',
+                                                      session_id=sid, text='COLD_WITH_IMAGE', attachments=files)
+                assert cold and _image_seen(peer.requests, 'COLD_WITH_IMAGE'), (receipt, cold, peer.requests)
+                await rpc(ws, 'prompt.submit', session_id=sid, input_id='warm', text='WARM_TURN')
+                await settled(home)
+                reply, event = await call_and_await_event(ws, 'prompt.background', 'background.complete',
+                                                          session_id=sid, text='BG_WITH_IMAGE', attachments=files)
+                assert event and event['payload']['text'] == 'CONTROL_ACK', (reply, event)
+                assert _image_seen(peer.requests, 'BG_WITH_IMAGE'), peer.requests
+                reply, event = await call_and_await_event(ws, 'prompt.btw', 'btw.complete',
+                                                          session_id=sid, text='BTW_WITH_IMAGE', attachments=files)
+                assert event and event['payload']['question'] == 'BTW_WITH_IMAGE', (reply, event)
+                assert _image_seen(peer.requests, 'BTW_WITH_IMAGE'), peer.requests
+                # A plain side verb never picks up the staged upload.
+                peer.requests.clear()
+                await call_and_await_event(ws, 'prompt.background', 'background.complete',
+                                           session_id=sid, text='BG_PLAIN')
+                assert not _image_seen(peer.requests, 'BG_PLAIN'), peer.requests
+                outside = tmp_path / 'outside.png'
+                outside.write_bytes(base64.b64decode(PNG_B64))
+                for bad in ([{'path': str(outside), 'mime': 'image/png'}], [{'path': str(path), 'mime': 'text/plain'}],
+                            [{'path': str(path)}], [], [{'path': str(path.with_name('gone.png')), 'mime': 'image/png'}]):
+                    for method in ('prompt.background', 'prompt.btw'):
+                        denied = await rpc(ws, method, session_id=sid, text='x', attachments=bad)
+                        assert denied.get('error', {}).get('message') == 'invalid_params', (method, bad, denied)
+                assert [r[0] for r in admissions(home)] == ['warm']
+        asyncio.run(probe())
+
+
 def test_preview_restart_history_trims_a_plain_message_list():
     """TUI-12: the trimming helper takes a message snapshot, not a session-shaped dict, so the
     owner passes its stored transcript directly (the legacy sidecar snapshots under its lock)."""

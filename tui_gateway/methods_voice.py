@@ -201,20 +201,26 @@ def _tts_stream_begin() -> Optional[queue.Queue]:
 
 
 def _tts_stream_stop(user_barge: bool = True) -> None:
-    """Cut in-flight streaming TTS. *user_barge* latches the interruption for the next turn's
-    model note; ``False`` for mode changes (/voice off)."""
+    """Cut in-flight streaming TTS and every ``voice.tts`` reply being read (a shared-gateway TUI
+    speaks through that RPC). *user_barge* latches the interruption for the next turn's model note;
+    ``False`` for mode changes (/voice off)."""
     global _tts_stream_state
     with _tts_stream_lock:
         state, _tts_stream_state = _tts_stream_state, None
-    if state is None:
+    with _fd_listener_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        reading = [stop for stop, done in _fd_speak_pipelines if not done.is_set()]  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    if state is None and not reading:
         return
-    if user_barge and not state["done"].is_set():
+    for stop in reading:
+        stop.set()
+    if user_barge and (reading or not state["done"].is_set()):
         import traceback
         from speech.synthesis.streaming import mark_speech_interrupted
         logger.debug("TTS CUT: _tts_stream_stop(user_barge=True) — new turn or "
                      "interrupt cutting in-flight TTS\n%s", "".join(traceback.format_stack()))
         mark_speech_interrupted()
-    state["stop"].set()
+    if state is not None:
+        state["stop"].set()
     with contextlib.suppress(Exception):
         from speech.voice.mode import stop_playback
         stop_playback()
@@ -325,13 +331,12 @@ def _persist_wake_enabled(enabled: bool) -> str:
     """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off).
     ``""`` on success, else why the write failed (the caller reports it to the user)."""
     try:
-        from hermes_cli.config_backend import write_config_key
+        from hermes_cli.config_backend import finish_interactive_config_save, write_config_key
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
         path = get_hermes_home() / "config.yaml"
         mkdir_under_hermes_home(path.parent)
         write_config_key(path, "wake_word.enabled", enabled)
-        with contextlib.suppress(OSError, NotImplementedError):
-            os.chmod(path, 0o600)  # owner-only: config files contain API keys
+        finish_interactive_config_save(path)
         return ""
     except Exception as e:
         logger.warning("wake: failed to persist wake_word.enabled=%s: %s", enabled, e)
@@ -649,7 +654,7 @@ def _voice_toggle_status(rid, params: dict) -> dict:
     payload = _voice_status_payload()
     try:
         from speech.voice.mode import check_voice_requirements
-        reqs = check_voice_requirements()
+        reqs = check_voice_requirements(list_devices=True)
         payload.update({k: bool(reqs.get(k)) for k in ("available", "audio_available", "stt_available")},
                        details=reqs.get("details") or "")
     except Exception as e:
@@ -670,6 +675,9 @@ def _voice_toggle_mode(rid, params: dict) -> dict:
         # Speech output already on → warm the engine now, not on the first reply.
         if _voice_tts_enabled():
             _tts_lease_async("tui:voice-tts", True)
+        # CLI parity (_enable_voice_mode): voice.auto_tts turns speech output on with the mode.
+        elif is_truthy_value(_voice_cfg_dict().get("auto_tts"), default=False):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            _set_voice_tts(True)
     else:
         # The continuous loop holds the microphone; tear it down with the mode.
         try:
@@ -820,6 +828,9 @@ def _(rid, params: dict) -> dict:
 @method("voice.tts")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
+    if params.get("stop"):  # the client turned its read-aloud off: the reply being read stops too
+        _tts_stream_stop(user_barge=False)
+        return _ok(rid, {"status": "stopped"})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     text = params.get("text", "")
     if not text:
         return _err(rid, 4020, "text required")

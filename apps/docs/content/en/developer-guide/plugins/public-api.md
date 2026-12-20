@@ -59,6 +59,7 @@ with a name allows that one name only.
 | `hermes_cli.plugin_provider_requests` | whole module | developer-guide / plugins docs |
 | `hermes_constants` | whole module | developer-guide / plugins docs |
 | `hermes_platform` | whole module | developer-guide / plugins docs |
+| `hermes_secret_port` | whole module | developer-guide / plugins docs |
 | `hermes_state` | `AsyncSessionDB` | developer-guide / plugins docs |
 | `hermes_state` | `DEFAULT_DB_PATH` | developer-guide / plugins docs |
 | `hermes_state` | `DeletedWalGenerationError` | developer-guide / plugins docs |
@@ -236,3 +237,4 @@ with a name allows that one name only.
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
+| `agent.estop` | `check_paused` | plugins/index.md § Hold new work while Hermes is paused |

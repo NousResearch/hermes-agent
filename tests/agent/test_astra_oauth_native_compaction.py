@@ -177,24 +177,28 @@ def test_policy_tracks_the_current_destination_not_the_starting_provider(tmp_pat
         assert (native is not None) is expected
 
 
-def test_old_false_is_preserved_and_offered_auto_once_per_profile(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform", ["cli", "desktop", "tui"])
+def test_old_false_is_preserved_and_offered_auto_once_per_profile(tmp_path, monkeypatch, platform):
     from agent.status_output import deliver_kept_startup_notices
     from hermes_cli import config
 
     agent = _native_codex_agent("gpt-6.3-astra-900k", tmp_path, monkeypatch, mode="false")
-    notices = []
-    agent.notice_callback = notices.append
+    messages = []
+    agent.notice_callback = lambda notice: messages.append(notice.text)
+    agent.status_callback = lambda kind, text: messages.append(text)
     agent.platform = "cron"
     deliver_kept_startup_notices(agent)
     agent.platform = "cli"
     agent._oneshot_session = True
     deliver_kept_startup_notices(agent)
-    assert not notices
+    assert not messages
     agent._oneshot_session = False
-    agent.platform = "desktop"
+    agent.platform = platform
     deliver_kept_startup_notices(agent)
     deliver_kept_startup_notices(agent)
-    assert len([n for n in notices if "hermes config set compression.codex_responses_native auto" in n.text]) == 1
+    offers = [text for text in messages if "hermes config set compression.codex_responses_native auto" in text]
+    assert len(offers) == 1
+    assert ("gateway host" in offers[0]) is (platform != "cli")
     assert config.read_user_config_raw()["compression"]["codex_responses_native"] is False
     assert native_compaction_context_management(agent, is_codex_backend=True) is None
 

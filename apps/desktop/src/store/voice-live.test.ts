@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { VoiceLiveStatus } from '@/lib/voice-live'
+import type * as GrantModule from '@/lib/voice-live-grant'
 
 const { fetches, request, requestAgent, route } = vi.hoisted(() => ({
   fetches: [] as Array<{ resolve: (status: null | VoiceLiveStatus) => void }>,
@@ -27,13 +28,29 @@ vi.mock('@/lib/voice-live', async importOriginal => ({
     })
 }))
 
+const clearGrants = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/voice-live-grant', async importOriginal => {
+  const real = await importOriginal<typeof GrantModule>()
+
+  return {
+    ...real,
+    clearLiveGrants: () => (clearGrants(), real.clearLiveGrants())
+  }
+})
+
+const { $desktopOnboarding } = await import('@/store/onboarding')
+
 const {
   $voiceLiveStatus,
+  autoFallbackMode,
+  liveEngineToStart,
   configuredVoiceChatMode,
   engineStatusFor,
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
-  setVoiceChatMode
+  setVoiceChatMode,
+  signInForLiveEngine
 } = await import('./voice-live')
 
 function status(mode: VoiceLiveStatus['mode'], extra: Partial<VoiceLiveStatus> = {}): VoiceLiveStatus {
@@ -133,9 +150,27 @@ describe('engine selection helpers', () => {
     fetches[0].resolve(
       status('grok-live', {
         engines: {
-          'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, voice: 'Aoede' },
-          'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' },
-          'grok-live': { available: true, model: 'grok-voice-latest', reason: null, voice: 'eve' }
+          'gemini-live': {
+            available: true,
+            model: 'gemini-3.8-live',
+            reason: null,
+            source: null,
+            voice: 'Aoede'
+          },
+          'gpt-live': {
+            available: false,
+            model: 'gpt-live-1',
+            reason: 'no OpenAI API key',
+            source: null,
+            voice: 'marin'
+          },
+          'grok-live': {
+            available: true,
+            model: 'grok-voice-latest',
+            reason: null,
+            source: null,
+            voice: 'eve'
+          }
         },
         selected: 'auto'
       })
@@ -157,5 +192,64 @@ describe('engine selection helpers', () => {
     expect(selectedVoiceChatMode(null)).toBe('chained')
     expect(configuredVoiceChatMode(null)).toBe('chained')
     expect(engineStatusFor(null, 'gpt-live')).toBeNull()
+  })
+})
+
+describe('autoFallbackMode', () => {
+  const ready = {
+    available: true,
+    model: '',
+    reason: null,
+    source: null,
+    voice: ''
+  }
+
+  it('moves Auto onto the next engine that can start, GPT-Live on Nous credits included', () => {
+    expect(
+      autoFallbackMode(
+        status('grok-live', {
+          engines: { 'gpt-live': ready, 'grok-live': ready }
+        }),
+        ['grok-live']
+      )
+    ).toBe('gpt-live')
+  })
+})
+
+describe('liveEngineToStart', () => {
+  it('starts a chosen GPT-Live on an expired Nous login the call will refresh', () => {
+    const refreshable = {
+      available: true,
+      credentials: { apiKey: false, nous: true, subscription: false },
+      model: 'gpt-live-1.1',
+      nousLogin: 'refresh' as const,
+      reason: null,
+      source: 'Nous subscription',
+      voice: 'cedar'
+    }
+
+    expect(liveEngineToStart(status('gpt-live', { engines: { 'gpt-live': refreshable } }))).toBe('gpt-live')
+  })
+
+  it('falls back to Voice Chat for a chosen engine that cannot start', () => {
+    const missing = { available: false, model: '', reason: 'no key', source: null, voice: '' }
+
+    expect(liveEngineToStart(status('gpt-live', { engines: { 'gpt-live': missing } }))).toBeNull()
+    expect(liveEngineToStart(status('chained'))).toBeNull()
+  })
+})
+
+describe('signInForLiveEngine', () => {
+  it('signs in the agent whose settings are open, then drops grants minted before the sign-in', async () => {
+    clearGrants.mockClear()
+    signInForLiveEngine('xai-oauth', { profile: 'research' })
+    expect($desktopOnboarding.get()).toMatchObject({
+      requested: true,
+      targetScope: { profile: 'research' }
+    })
+    expect(clearGrants).not.toHaveBeenCalled()
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), requested: false })
+    expect(clearGrants).toHaveBeenCalledTimes(1)
+    await drainFetches()
   })
 })

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess as sp
+import time
 from argparse import Namespace
 from pathlib import Path
 
@@ -86,6 +87,8 @@ def world(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(pc_cat, "load_catalog", lambda catalog_dir=None: _entries())
     monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: None)  # in-tree only, no network
+    # ...and that shipped catalog is the newer one: its pin moves after the install, as `hermes update` moves it.
+    monkeypatch.setattr(pc_cat, "in_tree_catalog_time", lambda: time.time() + 60)
     monkeypatch.setattr(pc_cat, "load_removed_list", lambda catalog_dir=None: list(state["removed"]))
     return {"repo": repo, "sha1": sha1, "sha2": sha2, "plugins_dir": plugins_dir, "state": state}
 
@@ -304,6 +307,7 @@ def test_update_of_a_subdir_install_keeps_files_the_user_created_or_edited(world
     (src / "dashboard" / "manifest.json").write_text("{}")
     (src / "hooks").mkdir()
     (src / "hooks" / "run.cjs").write_text("module.exports = 1\n")
+    (mono / "unrelated.txt").write_text("Other monorepo content\n")
     sp.run(["git", "init", "-q"], cwd=mono, check=True, env=_GIT_ENV)
     pin = {"sha": _commit(mono, "v1")}
 
@@ -324,6 +328,17 @@ def test_update_of_a_subdir_install_keeps_files_the_user_created_or_edited(world
         target = pc._install_plugin_core(f"{mono.as_uri()}#plugins/sub-plugin", force=False)[0]
     assert not (target / ".git").exists()
 
+    update_checkouts = []
+    clone_plugin = pc._clone_plugin_repo
+
+    def observe_clone(clone_root, *args, **kwargs):
+        revision = clone_plugin(clone_root, *args, **kwargs)
+        update_checkouts.append((clone_root / "unrelated.txt").exists())
+        return revision
+
+    if via == "catalog":
+        monkeypatch.setattr(pc, "_clone_plugin_repo", observe_clone)
+
     (target / "config.yaml").write_text("endpoint: mine\n")
     (target / "data").mkdir()
     (target / "data" / "state.json").write_text("{}")
@@ -343,6 +358,8 @@ def test_update_of_a_subdir_install_keeps_files_the_user_created_or_edited(world
     assert not (target / "desktop").exists()
     assert not (target / "server.js").exists()
     assert not (target / "dashboard").exists() and not (target / "hooks" / "run.cjs").exists()
+    if via == "catalog":
+        assert update_checkouts == [False], "The update clones the pin once, as a sparse checkout"
 
 
 def test_repin_keeps_a_wholly_ignored_data_dir_in_a_git_checkout(world):
@@ -687,25 +704,25 @@ def test_catalog_rows_maps_resolves_the_live_catalog_once(monkeypatch):
     """``_plugin_rows`` needs pins, versions and titles together; taking them via the three single-map
     helpers pays the whole ``load_catalog_live()`` pass — git probe, ~300 catalog YAMLs, prefer-in-tree
     merges — three times per inventory request (#125683). ``catalog_rows_maps`` must resolve once and
-    stay best effort like the per-map helpers: an empty triple on failure."""
+    stay best effort like the per-map helpers: empty maps and no defaults on failure."""
     calls = []
 
     def fake_live():
         calls.append(1)
         return [pc_cat.PluginCatalogEntry(name="a", repo="https://github.com/o/r", sha="a" * 40,
-                                          description="d", maintainer="t", version="1.2.3", title="Alpha"),
+                                          description="d", maintainer="t", version="1.2.3", title="Alpha", default=True),
                 pc_cat.PluginCatalogEntry(name="b", repo="https://github.com/o/r2", sha="b" * 40,
                                           description="d", maintainer="t")]
 
     monkeypatch.setattr(cat, "load_catalog_live", fake_live)
-    assert cat.catalog_rows_maps() == ({"a": "a" * 40, "b": "b" * 40}, {"a": "1.2.3"}, {"a": "Alpha"})
+    assert cat.catalog_rows_maps() == ({"a": "a" * 40, "b": "b" * 40}, {"a": "1.2.3"}, {"a": "Alpha"}, {"a"})
     assert len(calls) == 1
 
     def boom():
         raise RuntimeError("catalog unavailable")
 
     monkeypatch.setattr(cat, "load_catalog_live", boom)
-    assert cat.catalog_rows_maps() == ({}, {}, {})
+    assert cat.catalog_rows_maps() == ({}, {}, {}, set())
 
 
 @pytest.mark.parametrize("gateway_pid", [None, 4242], ids=["no-gateway", "gateway-running"])

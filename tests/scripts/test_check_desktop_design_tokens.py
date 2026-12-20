@@ -378,3 +378,82 @@ def test_shell_ancestor_has_flags_subtree_scanners(css):
 )
 def test_shell_ancestor_has_allows_sibling_and_leaf_selectors(css):
     assert GUARD.shell_has_findings("app/redesign/portal-shell.css", css) == []
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        # The +20 ms/key regression: a negated :has() on the landing surface relating to the dock.
+        "[data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty)))) [data-slot='composer-dock'] { top: 0; }",
+        "[data-slot='composer-dock']:has(.status-row) [data-slot='composer-root'] { margin: 0; }",
+        "[data-slot='composer-surface']:has([data-slot='composer-attachments']) ~ .hint { opacity: 0; }",
+        ":is([data-redesigned-composer], .x):has(.chip) .row { gap: 0; }",
+        "[data-chat-surface] { &:has(.drawer) .dock { gap: 0; } }",
+        # A flat child argument still walks the subtree once it descends further.
+        "[data-slot='thread']:has(> .viewport .message) .footer { gap: 0; }",
+    ],
+)
+def test_editor_ancestor_has_flags_relations_that_restyle_per_keystroke(css):
+    found = GUARD.editor_has_findings("app/chat/chat.css", css)
+    assert [f.kind for f in found] == ["editor-ancestor-has"]
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        # The :has() is the subject: only the anchor restyles.
+        "[data-slot='composer-surface']:has(> .portal-composer-edge) { border: 0; }",
+        "[data-slot='composer-dock']:has(.status-row) { margin: 0; }",
+        # Flat arguments, and arguments waiting on a pointer/focus state typing never flips.
+        "[data-redesigned-composer]:has(> [data-portal-composer]) [data-slot='composer-status-stack'] > div { gap: 0; }",
+        "[data-redesigned-composer]:has([data-slot='composer-surface']:focus-within) .stack { gap: 0; }",
+        "[data-pane-shell]:has([data-suppress-pane-reveal]:hover) [data-pane-reveal-trigger] { opacity: 0; }",
+        # Anchored on a small element that is not an ancestor of the editor.
+        "[data-slot='composer-status-drawer']:has(.stack) ~ [data-slot='composer-root'] { margin: 0; }",
+        # An editor ancestor named only inside the argument, or as an earlier plain ancestor.
+        ".drawer:has([data-chat-surface]) ~ .root { margin: 0; }",
+        "[data-chat-surface] .row:has(.badge) .icon { opacity: 1; }",
+    ],
+)
+def test_editor_ancestor_has_allows_subjects_flat_and_off_ancestor_relations(css):
+    assert GUARD.editor_has_findings("app/chat/chat.css", css) == []
+
+
+def test_tailwind_has_variants_are_flagged_outside_comments():
+    tsx = "// group-has-[x]:hidden is banned\nconst c = 'flex group-has-[[data-open]]:hidden'\n"
+    found = GUARD.tailwind_has_variant_findings("app/chat/x.tsx", tsx)
+    assert [(f.line, f.kind) for f in found] == [(2, "editor-ancestor-has")]
+
+
+@pytest.mark.parametrize(
+    ("css", "flagged"),
+    [
+        # #168688: the reduced-motion blanket rule turned on `transition: all` for every element.
+        ("@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; } }", True),
+        (":root * { transition: 120ms ease; }", True),
+        ("* { transition: 120ms ease !important; }", True),
+        ("* { TRANSITION: 120MS !IMPORTANT; }", True),
+        ("* { transition: 120MS; }", True),
+        ("* { transition: 120ms cubic-bezier(.2, 0, .2, 1); }", True),
+        ("* { transition: 120ms cubic-bezier(var(--a), 0, .2, 1); }", True),
+        ("* { transition-property: all !important; transition-property: opacity; transition-duration: 120ms; }", True),
+        ("* { transition: opacity 1s; transition-property: all; }", True),
+        (":root * { transition-duration: var(--portal-motion-fast); }", True),
+        ("* { transition: all var(--portal-motion-fast); }", True),
+        ("@media (prefers-reduced-motion: reduce) { *, *::after { transition-duration: 0s !important; } "
+         "[class*='transition'] { transition-duration: 0.01ms !important; } }", False),
+        (".row * { transition-duration: 0ms; }", False),
+        (".row * { transition: none; }", False),
+        ("* { transition: opacity var(--fast, 120ms); }", False),
+        ("* { transition: all 0s, opacity 120ms; }", False),
+        ("* { transition-property: all, opacity; transition-duration: 0s, 120ms; }", False),
+        ("* { transition: 120ms; transition-property: opacity; }", False),
+        ("* { transition: opacity 0s; transition-duration: 120ms; }", False),
+        ("* { transition-property: opacity; transition-duration: var(--fast); }", False),
+        (".routines-runs-action > * { transition: opacity var(--portal-motion-fast) var(--portal-ease); }", False),
+        (".row *.x { transition: opacity 120ms; }", False),
+    ],
+)
+def test_a_nonzero_transition_on_every_element_is_flagged(css, flagged):
+    found = GUARD.universal_transition_findings("styles.css", css)
+    assert [f.kind for f in found] == (["universal-transition"] if flagged else [])

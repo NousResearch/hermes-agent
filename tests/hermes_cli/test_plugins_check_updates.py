@@ -536,7 +536,7 @@ def test_explicit_catalog_update(warm_catalog, action, monkeypatch):
     _, download = warm_catalog
     pins = []
 
-    def preview(target, url, sha):
+    def preview(target, url, sha, subdir=None):
         pins.append(sha)
         raise plugins_cmd.PluginOperationError("stop at preview")
 

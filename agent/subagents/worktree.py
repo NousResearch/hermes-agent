@@ -78,6 +78,11 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
     repo_root = resolve_repo_root(parent_cwd)
     if not repo_root:
         return None
+    from hermes_cli.worktree_space import shortfall_summary, worktree_space_shortfall
+    shortfall = worktree_space_shortfall(repo_root)
+    if shortfall is not None:
+        logger.warning("subagent worktree: %s The child runs in the parent's directory.", shortfall_summary(shortfall))
+        return None
     wt_name = f"subagent-{(subagent_id or uuid.uuid4().hex[:8]).replace('/', '-')}"
     branch = f"hermes-subagent/{wt_name}"
     wt_path = Path(repo_root) / ".worktrees" / wt_name

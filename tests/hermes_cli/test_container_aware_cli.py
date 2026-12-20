@@ -53,6 +53,33 @@ def test_get_container_exec_info_returns_metadata(container_env):
     assert info["hermes_bin"] == "/data/current-package/bin/hermes"
 
 
+def test_a_home_spelled_through_a_file_has_no_container_mode(tmp_path, monkeypatch):
+    """HERMES_HOME as <root>/profiles/f/../w with f a regular file: no ``.container-mode`` can be there, so the
+    command is not routed and reaches the CLI's own error for that home, instead of a NotADirectoryError
+    traceback at entry for every command."""
+    from hermes_cli import _startup_fast, main_container
+
+    profiles = tmp_path / "profiles"
+    (profiles / "w").mkdir(parents=True)
+    (profiles / "f").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", os.path.join(str(profiles), "f", "..", "w"))
+    monkeypatch.delenv("HERMES_DEV", raising=False)
+    monkeypatch.setattr(_startup_fast, "ROOT_CONTAINER_MODE", str(tmp_path / "no-root-copy"), raising=False)
+    with patch("hermes_platform.host.runtime._container_files_present", return_value=False, create=True):
+        assert get_container_exec_info() is None
+        assert main_container.container_exec_info() is None
+
+
+def test_a_container_mode_that_cannot_be_read_still_raises(container_env):
+    """Only a missing file means "not routed": a ``.container-mode`` that is there but cannot be read is not."""
+    (container_env / ".container-mode").unlink()
+    (container_env / ".container-mode").mkdir()
+    with patch("hermes_platform.host.runtime._container_files_present", return_value=False, create=True):
+        with pytest.raises(OSError) as raised:
+            get_container_exec_info()
+    assert not isinstance(raised.value, (FileNotFoundError, NotADirectoryError))
+
+
 # =============================================================================
 # exec_in_container (hermes_cli/main_container.py)
 # =============================================================================

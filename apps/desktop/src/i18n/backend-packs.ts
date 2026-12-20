@@ -88,13 +88,14 @@ async function tolerant<T>(call: () => Promise<T>): Promise<T | null> {
  * Pull the backend's language list plus the desktop pack for `lang` and swap
  * them into the registry's `backend` layer. `isCurrent` guards the apply: a
  * profile switch or a newer language pick mid-flight must not write a stale
- * pack over the winner's.
+ * pack over the winner's. Resolves whether the backend answered (and its
+ * layer is now the registry's).
  */
 export async function syncBackendLocalePacks(
   request: BackendLocaleRequest,
   lang: null | string,
   isCurrent: () => boolean = () => true
-): Promise<void> {
+): Promise<boolean> {
   const wanted = lang ? normalizeLocaleId(lang) : ''
 
   const [languages, catalog] = await Promise.all([
@@ -103,12 +104,12 @@ export async function syncBackendLocalePacks(
   ])
 
   if (!isCurrent()) {
-    return
+    return false
   }
 
   if (languages === null && catalog === null) {
     // Nothing answered (old backend, socket dropped): keep the current layer.
-    return
+    return false
   }
 
   const registrations = new Map<string, { id: string } & AppLocaleRegistration>()
@@ -133,4 +134,6 @@ export async function syncBackendLocalePacks(
   }
 
   replaceAppLocaleSource('backend', [...registrations.values()])
+
+  return true
 }

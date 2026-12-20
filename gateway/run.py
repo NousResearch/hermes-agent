@@ -38,15 +38,17 @@ from agent.conversation_compression import (
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
     PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
+import gateway.profile_scope_prefetch as _prefetch
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
-from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
+from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
 from hermes_cli.terminal_env import apply_terminal_env
 from gateway.run_common import _csv_or_list_to_set
+from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import _UnboundedThreadExecutor
@@ -1029,14 +1031,14 @@ def _is_fresh_gateway_interruption(
 
 
 def build_resume_recovery_note(reason: Optional[str], message: str = "", *, interactive: bool = True,
-                               history: Any = ()) -> str:
+                               history: Any = (), shown: Any = None) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
     An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
     ack; non-interactive platforms (``interactive_resume = False``) also stay silent (#57056). A real new
     message comes first, but a "continue" or a correction resumes the task (the restart notice promises
     that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
-    ``history`` names the calls sequence repair drops unseen; who can be asked is ``interactive``, never message text.
+    ``history`` and ``shown`` (the replay, default ``history``) decide which calls are named; who can be asked is ``interactive``, never message text.
     """
     reason_phrase = (
         "a gateway restart" if reason == "restart_timeout"
@@ -1066,12 +1068,12 @@ def build_resume_recovery_note(reason: Optional[str], message: str = "", *, inte
         f"irreversible action, {unverifiable}")
     return (f"[System note: The previous turn was interrupted by {reason_phrase}; the gateway is now back online. "
             f"Any restart/shutdown command in the history has already run — do NOT re-execute or verify it. "
-            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history)}]"
+            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history, shown)}]"
             + (f"\n\n{message}" if message else ""))
 
 
 def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str], *, interactive: bool = True,
-                                    history: Any = ()) -> tuple[str, str]:
+                                    history: Any = (), shown: Any = None) -> tuple[str, str]:
     """Return the recovery message and the user text to persist.
 
     Empty original: persist the note (a "" user row trips the pre-call sanitizer). Real text: persist clean.
@@ -1083,7 +1085,7 @@ def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str
     words: the transcript stays scaffold-free (the model still receives the wrapped note), and a non-empty
     row never trips the sanitizer.
     """
-    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history)
+    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history, shown=shown)
     persist_message = message if isinstance(message, str) and message.strip() else recovery_message
     return recovery_message, persist_message
 
@@ -1153,8 +1155,8 @@ def _build_replay_entry(
         entry["_db_persisted"] = True
     # A merged user dict lost that stamp; this one is what ties it to its durable rows at compaction.
     # The other counts the rows the repair dropped behind a dict or folded into an assistant turn,
-    # which this view cannot name either; the last names them for the commit.
-    for stamp in (MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS):
+    # which this view cannot name either. Preserve the merge prefix for memory reads too.
+    for stamp in (MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, MERGED_TURN_PREFIX):
         if msg.get(stamp):
             entry[stamp] = msg[stamp]
     return entry
@@ -1242,9 +1244,7 @@ def _build_gateway_agent_history(
     Observed context stays out of ``conversation_history`` so consecutive-user repair can't merge it in."""
     from hermes_time import get_timezone as _get_msg_tz
     from gateway.message_timestamps import (
-        render_user_content_with_timestamp as _render_msg_ts,
-        strip_leading_message_timestamps as _strip_msg_ts,
-    )
+        render_user_content_with_timestamp as _render_msg_ts, strip_leading_message_timestamps as _strip_msg_ts)
 
     _msg_tz = _get_msg_tz()
     agent_history: list[dict[str, Any]] = []
@@ -1258,6 +1258,8 @@ def _build_gateway_agent_history(
             continue
 
         content = msg.get("content")
+        if msg.get("observed") and role == "user" and isinstance(content, str):
+            content = observed_media_text(content, msg.get("display_metadata"))
         if separate_observed_context and msg.get("observed") and role == "user" and content:
             if inject_timestamps and isinstance(content, str):
                 content = _render_msg_ts(content, msg.get("timestamp"), tz=_msg_tz)
@@ -1311,24 +1313,21 @@ def _build_gateway_agent_history(
 
 def _select_cached_agent_history(
     persisted_history: list[dict[str, Any]], live_history: Any) -> list[dict[str, Any]]:
-    """Prefer the cached live transcript only when it is longer AND has a real, non-ephemeral unpersisted row.
+    """Prefer longer cached history with real unpersisted rows (#50502).
 
-    Guards FTS write-corruption amnesia (stale reload while the cached agent holds unpersisted rows). Length
-    alone is not enough: a longer all-durable list can be an expected replay-filtering delta.
-
-    Guards the FTS write-corruption case (#50502): when message writes fail silently through corrupt FTS
-    triggers, the next turn reloads a stale/empty ``conversation_history`` from disk even though the same
-    cached ``AIAgent`` still holds unpersisted real rows in ``_session_messages``. Replacing those rows with
-    the shorter persisted copy causes immediate same-session amnesia. Length alone does not trigger
-    retention.
+    Compare real rows only: a projected warning can hide a missing durable receipt.
+    A longer all-durable list can instead be an expected replay-filtering delta.
     """
-    if isinstance(live_history, list) and len(live_history) > len(persisted_history):
+    def real_length(rows):
+        return sum(not (isinstance(m, dict) and m.get("_projected_orphan")) for m in rows)
+
+    if isinstance(live_history, list):
         from session_rules.turns import _is_ephemeral_scaffolding
 
         has_unpersisted_row = any(
             isinstance(message, dict) and not message.get("_db_persisted")
             and not _is_ephemeral_scaffolding(message) for message in live_history)
-        if has_unpersisted_row:
+        if has_unpersisted_row and real_length(live_history) > real_length(persisted_history):
             return list(live_history)
     return persisted_history
 
@@ -1678,9 +1677,8 @@ def _profile_runtime_scope(
 
 
 @_asynccontextmanager
-async def _async_profile_runtime_scope(profile_home: Path):
-    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope  # file reads off the loop (#144883)
-    async with prepared_profile_runtime_scope(profile_home):
+async def _async_profile_runtime_scope(profile_home: Path):  # file reads off the loop (#144883)
+    async with _prefetch.prepared_profile_runtime_scope(profile_home):
         yield
 
 
@@ -1745,7 +1743,7 @@ async def _discover_gateway_mcp_tools(config: object) -> None:
             started = time.monotonic()
             logger.info("MCP tool discovery starting for profile '%s'", profile_name)
             try:
-                with _profile_runtime_scope(Path(profile_home)):
+                async with _async_profile_runtime_scope(Path(profile_home)):  # also leaves each scope prepared (#152902)
                     await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             except Exception:
                 logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
@@ -1961,8 +1959,7 @@ from gateway.cwd_placeholder import CWD_PLACEHOLDERS, resolve_placeholder_termin
 from gateway.config import (
     ChannelOverride, Platform, GatewayConfig, PlatformConfig, _getenv, load_gateway_config)
 from gateway.session import (
-    AsyncSessionStore, SessionStore, SessionSource, SessionContext, build_session_key,
-    profile_from_session_key_namespace)
+    AsyncSessionStore, SessionStore, SessionSource, SessionContext, build_session_key)
 # Telegram topic routing (#22773, regression fixed #52060): a
 # ``telegram:<positive_chat_id>:<numeric_thread_id>`` cron target is ambiguous — a forum-style topic in a
 # private chat and a genuine Bot API channel Direct-Messages topic share the same shape and need OPPOSITE
@@ -1988,6 +1985,7 @@ from gateway.run_startup import GatewayStartupMixin, _own_policy_envs
 from gateway.run_watchers import GatewaySessionWatchersMixin
 from gateway.run_notifications import GatewayNotificationsMixin
 from gateway.run_inbound import GatewayInboundMixin
+from gateway.run_inbound_media import observed_media_text
 from gateway.run_goals import GatewayGoalsMixin
 from gateway.run_agent_cache import GatewayAgentCacheMixin
 from gateway.run_profile_reconcile import GatewayProfileReconcileMixin
@@ -2301,25 +2299,24 @@ def _event_media_is_video(event, index: int) -> bool:
 def _build_media_placeholder(event) -> str:
     """Text placeholder for media-only events (later replaced by vision enrichment).
     Queued media is dequeued via .text only, so a caption-less event would otherwise be lost."""
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+    kinds = ((_event_media_is_image, "an image"), (_event_media_is_audio, "audio"), (_event_media_is_video, "a video"))
     parts = []
-    media_urls = getattr(event, "media_urls", None) or []
-    for i, url in enumerate(media_urls):
-        if _event_media_is_image(event, i):
-            parts.append(f"[User sent an image: {url}]")
-        elif _event_media_is_audio(event, i):
-            parts.append(f"[User sent audio: {url}]")
-        elif _event_media_is_video(event, i):
-            parts.append(f"[User sent a video: {url}]")
-        else:
-            parts.append(f"[User sent a file: {url}]")
+    for i, url in enumerate(getattr(event, "media_urls", None) or []):
+        kind = next((name for matches, name in kinds if matches(event, i)), "a file")
+        location = url if to_agent_visible_cache_path(url, host_spill=os.path.isabs(url)) else "unavailable in this sandbox"
+        parts.append(f"[User sent {kind}: {location}]")
     return "\n".join(parts)
 
 
 def _build_document_context_note(
-    display_name: str, agent_path: str, mtype: str, *, content_inlined: bool = True) -> str:
+    display_name: str, agent_path: str | None, mtype: str, *, content_inlined: bool = True) -> str:
     """Context note prepended to a user turn when they attach a document.
     ``content_inlined=False`` = cached without content, so tell the agent to read it. Binary docs must
     say *extract* the text; "ask the user" made it punt."""
+    if agent_path is None:
+        inline = " Its content has been included below." if content_inlined else ""
+        return f"[The user sent a document: '{display_name}'. File unavailable in this sandbox.{inline}]"
     if mtype.startswith("text/") and content_inlined:
         return (
             f"[The user sent a text document: '{display_name}'. Its content has been included below. "
@@ -2720,33 +2717,6 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
     return None
 
 
-def _parse_session_key(session_key: str) -> dict | None:
-    """Parse a session key (``agent:{ns}:{platform}:{chat_type}:{chat_id}[:{extra}...]``).
-
-    ``{ns}`` is ``main`` for the default profile, ``main~`` for a profile literally named ``main``
-    (``gateway.session._session_key_namespace``), or a named-profile id (profile ids match
-    ``[a-z0-9][a-z0-9_-]{0,63}`` — never contain ``:`` — so a plain split stays unambiguous).
-    For group/channel sessions the suffix may be a user_id, not a thread_id, so ``thread_id``
-    is omitted. Named profiles are reported as ``profile``; ``main`` keys keep their historical
-    shape exactly (no ``profile`` key) so equality assertions on parsed dicts stay stable.
-    """
-    from hermes_constants import PROFILE_ID_RE
-
-    parts = session_key.split(":")
-    if (
-        len(parts) >= 5
-        and parts[0] == "agent"
-        and (parts[1] in ("main", "main~") or PROFILE_ID_RE.match(parts[1]))
-    ):
-        result = {"platform": parts[2], "chat_type": parts[3], "chat_id": parts[4]}
-        if parts[1] != "main":
-            result["profile"] = profile_from_session_key_namespace(parts[1])
-        if len(parts) > 5 and parts[3] in {"dm", "thread"}:
-            result["thread_id"] = parts[5]
-        return result
-    return None
-
-
 def _shorten_command_for_display(command: str, limit: int = 80) -> str:
     """Collapse a shell command onto one line and cap its length for display."""
     one_line = " ".join((command or "").split())
@@ -2812,8 +2782,8 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
         text += "]"
         return text
 
-    if evt_type in ("async_delegation", "heartbeat"):
-        from agent.completion_notices.rendering import format_process_notification
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS, format_process_notification
+    if evt_type in ("async_delegation", "heartbeat", *WAKE_NOTICE_KINDS):
         return format_process_notification(evt)
 
     return None
@@ -2824,6 +2794,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
     still holds them, so a stop gate counting pending notices never sees one as gone."""
     from agent.completion_notices.awaiting import release, take_ready
     from gateway.session_finite import held_for_finite_turn
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
     from terminal_backends.hosted_scope import event_visible
     watch_events: list[dict] = []
     ready = take_ready(completion_queue, 0)
@@ -2833,7 +2804,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
             if not event_visible(evt) or evt_type == "async_delegation" or held_for_finite_turn(str(evt.get("session_id") or "")):
                 completion_queue.put(evt)  # its own scope / watcher / one-shot turn delivers it; other completions: the watcher task
             elif evt_type in {"watch_match", "watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
-                              "heartbeat"}:
+                              "heartbeat", *WAKE_NOTICE_KINDS}:
                 watch_events.append(evt)
     finally:
         release(ready)
@@ -2871,9 +2842,7 @@ def _normalize_empty_agent_response(
         # Persistence failures: suggesting /reset would destroy context without fixing storage.
         failure_reason = str(agent_result.get("failure_reason") or "")
         if failure_reason.startswith("session_persistence_failed") or "session storage" in error_str:
-            if failure_reason.endswith(":disk") or "disk" in error_str:
-                return t("gateway.errors.session_storage_unavailable_disk")
-            return t("gateway.errors.session_storage_unavailable")
+            return storage_failure_reply(agent_result, failure_reason, error_str)
         if is_overflow:
             return _context_overflow_reply()
         # Raw exception text (class names, JSON bodies, URLs) stays in the gateway log.
@@ -3504,19 +3473,15 @@ class GatewayRunner(
                 return self._is_user_authorized(source)
             return self._is_user_authorized(source, allow_adapter_delegation=False)
 
-        return self._under_authorization_profile(source, _check)
+        return self._under_authorization_profile(source, _check, settle=True)
 
     def _admit_bot_message_for_source(self, source: SessionSource) -> bool:
         """Count a bot message under the profile that authorized it, so the guard's peek, count and
         config all read the transport profile's ``gateway.bot_loop_guard``."""
         return self._under_authorization_profile(source, lambda: self._admit_bot_message(source))
 
-    def _under_authorization_profile(self, source: SessionSource, check):
-        authorization_home = self._authorization_home_for_source(source)
-        if authorization_home is None:
-            return check()
-        with _profile_runtime_scope(Path(authorization_home)):
-            return check()
+    def _under_authorization_profile(self, source: SessionSource, check, settle: bool = False):
+        return _prefetch.under_authorization_home(self._authorization_home_for_source(source), check, settle=settle)
 
     def _cache_session_source(self, session_key: str, source) -> None:
         if not session_key or source is None:
@@ -4039,13 +4004,13 @@ def _housekeeping_curator(idle_fence=None) -> None:
 
 
 def _housekeeping_plugin_update_check() -> None:
-    """Plugin update-check cadence (plugins_cadence): due-gated by
-    plugins.auto_update_check_hours, read-only, receipt-surfaced; the
-    opt-in auto-apply rides the manual update pipeline. A network error
-    costs one warning and a stamped marker — never an apply."""
+    """Plugin update-check cadence (plugins_cadence): due-gated, receipt-surfaced, auto-apply via the
+    manual update pipeline. Skipped (stays due) while the checkout moved under this gateway: an
+    applied update would hot-load new plugin code into the pre-update process (#168534)."""
+    from gateway.code_skew import detect_code_skew
     from hermes_cli.plugins_cadence import maybe_run_gateway_check
-
-    maybe_run_gateway_check(log=logger)
+    if detect_code_skew() is None:
+        maybe_run_gateway_check(log=logger)
 
 
 def _launch_sessions_dir(config) -> Optional[tuple[Path, Path]]:
@@ -4141,8 +4106,8 @@ def _housekeeping_checkpoint_prune() -> None:
 
 
 def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-    """Drain each profile's worker queue through its matching live adapters. A credential-less satellite
-    profile (no bot of its own) drains through the primary's adapters routed by its own profile routes."""
+    """Drain each profile's worker queue through its own bots or, on platforms it doesn't own,
+    through the primary's routed native bots or the shared Relay."""
     from cron import scheduler as cron_scheduler
     from cron import scheduler_preflight as sched_preflight
 
@@ -4174,7 +4139,7 @@ def _start_gateway_housekeeping(
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
         housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
-        housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
+        housekeeping_scratch_prune, maybe_post_auto_prune_prompt, tend_reserve)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
         # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
@@ -4189,7 +4154,7 @@ def _start_gateway_housekeeping(
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", housekeeping_paste_sweep)]
+        (60, "Paste sweep", housekeeping_paste_sweep), (1, "Disk reserve", tend_reserve)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
@@ -4872,20 +4837,20 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
     PID/lock release, CPU profile and bounded log drain (``QueueListener`` thread) are done here explicitly.
     The atexit ``remove_pid_file`` / ``release_gateway_runtime_lock`` (``start_gateway``) never run either:
     ``_stop_impl`` releases both on full shutdown, but the EARLY exits (clean-fatal-config #51228,
-    startup-aborted) raise ``SystemExit`` without it, so this idempotent backstop does (#53107).
-    """
+    startup-aborted) raise ``SystemExit`` without it, so this idempotent backstop does (#53107)."""
     for stream in (sys.stdout, sys.stderr):
         with suppress(Exception):
             stream.flush()
-    def _release_locks() -> None:
-        # BEFORE the log drain (bounded, but could take its full timeout on a wedged disk); idempotent.
+    def _stop_shell_hooks() -> None:  # a turn that outlived the drain may have started one after the sweep
+        from terminal_backends.environment_foreground import stop_shell_hook_runs
+        stop_shell_hook_runs(fence=True)
+    def _release_locks() -> None:  # BEFORE the log drain (bounded, but may take its full timeout on a wedged disk)
         from gateway.status import remove_pid_file, release_gateway_runtime_lock
         remove_pid_file()
         release_gateway_runtime_lock()
 
-    def _mark_exited() -> None:
-        # Single funnel every graceful exit passes through, so the next boot's unclean-death detector
-        # fires only for genuine SIGKILL/OOM/VM deaths. Ownership-guarded against an old --replace life.
+    def _mark_exited() -> None:  # the one funnel every graceful exit passes: the next boot's unclean-death
+        # detector fires only for real SIGKILL/OOM/VM deaths. Ownership-guarded against an old --replace life.
         from hermes_cli.observability.shared_metrics_process import stamp_exit
         stamp_exit("clean")  # the exit-metrics marker too: os._exit skips its atexit stamp (never raises)
         from gateway.lifecycle_ledger import mark_exited
@@ -4899,13 +4864,12 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
         from hermes_cli.cpu_profile import write_cpu_profile
         write_cpu_profile()
 
-    def _drain_logs() -> None:
-        # os._exit bypasses the listener's atexit drain. Bounded, no restart — NOT flush_log_queue():
-        # a listener wedged on the rotation lock would re-freeze shutdown in an unbounded stop() join.
+    def _drain_logs() -> None:  # os._exit bypasses the listener's atexit drain. Bounded, no restart, NOT
+        # flush_log_queue(): a listener wedged on the rotation lock would re-freeze shutdown in an unbounded stop() join.
         from hermes_logging import drain_log_queue
         drain_log_queue(timeout=1.0)
 
-    for _step in (_release_locks, _mark_exited, _flush_metrics, _write_cpu_profile, _drain_logs):
+    for _step in (_stop_shell_hooks, _release_locks, _mark_exited, _flush_metrics, _write_cpu_profile, _drain_logs):
         _best_effort(_step)
     os._exit(exit_code)
 

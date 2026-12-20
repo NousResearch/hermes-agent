@@ -32,7 +32,16 @@ type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => P
  *  Delete a field once no supported backend predates it. */
 const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier', 'project_id'] as const
 
-export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number]
+export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number] | 'reasoning_effort'
+
+// The main pane's sticky effort may belong to another model. Let the gateway
+// decide eligibility (including the account catalog and profile default), and
+// only fall back on a definite pre-admission refusal of that override.
+function refusedPersistent(params: Record<string, unknown>, error: unknown): boolean {
+  const data = (error as { data?: { reason?: unknown; field?: unknown } } | null)?.data
+
+  return params.reasoning_effort === 'persistent' && data?.reason === 'invalid_params' && data.field === 'reasoning'
+}
 
 function rejectedField(params: Record<string, unknown>, error: unknown): DroppableCreateField | undefined {
   const message = error instanceof Error ? error.message : String(error)
@@ -111,7 +120,7 @@ export async function createGatewaySession(
     try {
       return await send(requestParams)
     } catch (error) {
-      const field = rejectedField(requestParams, error)
+      const field = refusedPersistent(requestParams, error) ? 'reasoning_effort' : rejectedField(requestParams, error)
 
       if (!field) {
         throw error

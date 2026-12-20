@@ -4,8 +4,9 @@ Tests for Google Chat platform adapter.
 Covers: platform registration, env config loading, adapter init, connect
 validation, Pub/Sub callback routing (message / membership / card / error),
 outbound send with typing patch-in-place and chunking, attachment send paths,
-SSRF guard on attachment download, supervisor reconnect, and authorization
-(including the user_id_alt email match for GOOGLE_CHAT_ALLOWED_USERS).
+SSRF guard on attachment download, and authorization (including the
+user_id_alt email match for GOOGLE_CHAT_ALLOWED_USERS). Supervisor reconnect
+lives in ``test_google_chat_supervisor.py``.
 
 Note: the Google libraries may not be installed in the test environment.
 We shim the imports at module load so collection doesn't fail.
@@ -1725,48 +1726,6 @@ class TestADCFallback:
         assert "google_chat_service_account_json" in msg
 
 
-
-
-# ===========================================================================
-# Supervisor reconnect (backoff + fatal)
-# ===========================================================================
-
-
-class TestSupervisorReconnect:
-    @pytest.mark.asyncio
-    async def test_unauthenticated_status_does_not_guess_credential_cause(
-        self, adapter
-    ):
-        """An auth rejection may have causes other than a revoked SA key."""
-        adapter._subscriber.subscribe.side_effect = (
-            _gc_mod.gax_exceptions.Unauthenticated("request rejected")
-        )
-
-        await adapter._run_supervisor()
-
-        assert adapter.fatal_error_code == "pubsub_auth"
-        assert adapter.fatal_error_message == (
-            "Pub/Sub authentication failed; check service-account credentials and gateway logs"
-        )
-
-    @pytest.mark.asyncio
-    async def test_fatal_after_max_retries(self, adapter, monkeypatch):
-        """Simulate 10+ failing subscribe() calls and assert fatal error set."""
-        # Stub out sleep so the test doesn't actually wait minutes.
-        async def _instant(*args, **kwargs):
-            return None
-        monkeypatch.setattr(
-            "plugins.platforms.google_chat.adapter.asyncio.sleep", _instant
-        )
-
-        def _fail(*args, **kwargs):
-            raise RuntimeError("stream died")
-        adapter._subscriber.subscribe = _fail
-
-        # Keep the test fast — run supervisor until it exhausts retries.
-        await adapter._run_supervisor()
-        assert adapter.has_fatal_error is True
-        assert adapter.fatal_error_code == "pubsub_reconnect_exhausted"
 
 
 # ===========================================================================

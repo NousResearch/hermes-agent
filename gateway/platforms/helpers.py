@@ -654,6 +654,18 @@ def _gate_stt_scope(adapter: Any, source: Any) -> Any:
     return enter(source)
 
 
+async def authorization_ready(adapter: Any) -> bool:
+    """Wait, off the loop, for the runner-registered authorization check's transport policy
+    (``check.prepare``: a cold or reloading secret-source pull) before an async adapter entry calls
+    the synchronous predicate, so a button tap or inline query is judged on the loaded policy
+    (#152902). Always True: it only waits; a failed pull leaves the predicate to answer as before."""
+    prepare = getattr(getattr(adapter, "_authorization_check", None), "prepare", None)
+    if callable(prepare):
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- the predicate meets it
+            await prepare()
+    return True
+
+
 async def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
     """The runner's own allowlist verdict for *source*, checked BEFORE gate STT: a sender the turn
     would refuse must not spend the operator's STT provider. True outside a runner. Waits for the

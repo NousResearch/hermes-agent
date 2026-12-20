@@ -46,6 +46,8 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms import webhook_replay
+from gateway.platforms.webhook_batch import (
+    CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -297,6 +299,8 @@ class WebhookAdapter(BasePlatformAdapter):
         self._route_processor = WebhookRouteProcessor(script_timeout_seconds=self._script_timeout_seconds)
         # Opt-in per-route debounce of rapid same-entity events (route ``coalesce`` block). #92066
         self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
+        # Opt-in queue of distinct events for one cron job run (cron_job route ``batch`` block).
+        self._batcher = CronEventBatcher(run=lambda key, events: run_cron_batch(self, key, events), clock=time.time)
 
     @property
     def token(self):
@@ -331,6 +335,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                  f"exclusive: deliver_only pushes the rendered template as a message, cron_job fires "
                                  f"an existing cron job (which handles its own delivery).")
         validate_coalesce_config(name, route)
+        validate_batch_config(name, route)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         self._reload_dynamic_routes()
@@ -341,6 +346,8 @@ class WebhookAdapter(BasePlatformAdapter):
         app = web.Application(client_max_size=self._max_body_bytes)
         app.router.add_get("/health", self._handle_health)
         app.router.add_post("/webhooks/{route_name}", self._handle_webhook)
+        app.router.add_post("/webhooks/{route_name}/batch", self._handle_batch_control)
+        app.router.add_post("/p/{profile}/webhooks/{route_name}/batch", self._handle_batch_control)
         # /p/<profile>/ routes the event to that profile (honored only under gateway.multiplex_profiles).
         app.router.add_post("/p/{profile}/webhooks/{route_name}", self._handle_webhook)
         # Without an api_server listener this port is the shared listener: forward a secondary's
@@ -364,12 +371,18 @@ class WebhookAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
-        await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
-        if self._runner:
-            await self._runner.cleanup()
-            self._runner = None
-        self._mark_disconnected()
-        logger.info("[webhook] Disconnected")
+        runner = self._runner
+        self._runner = None
+        try:
+            # Stop accepting new HTTP ingress and release the listening port first so disconnect
+            # cannot time out and leak the socket while flushes run.
+            if runner:
+                await runner.cleanup()
+        finally:
+            await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
+            await self._batcher.flush_all()
+            self._mark_disconnected()
+            logger.info("[webhook] Disconnected")
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -536,6 +549,7 @@ class WebhookAdapter(BasePlatformAdapter):
         try:
             # Hot-reloaded from the request handler: a malformed block must skip the route, not 500 the request.
             validate_coalesce_config(name, route)
+            validate_batch_config(name, route)
         except ValueError as e:
             logger.warning("[webhook] Dynamic route '%s' skipped: %s", name, e)
             return False
@@ -722,26 +736,31 @@ class WebhookAdapter(BasePlatformAdapter):
                          f"(not the schedule).\n\n{prompt}")
         logger.info("[webhook] cron-trigger event=%s route=%s job=%s delivery=%s", event_type, route_name, job_ref,
                     delivery_id)
-
-        async def _fire_cron_job() -> None:
-            try:
-                from tools.cronjob_tools import execute_job_for_event
-                # The job store (cron/jobs.json) and the run belong to the ROUTED profile, not the gateway's
-                # default home; to_thread copies contextvars so the scope follows. A cron job is a full agent
-                # run (minutes) — keep it off the gateway event loop.
-                with self._profile_scope(profile):
-                    result = await asyncio.to_thread(execute_job_for_event, job_ref, event_context)
-                if not result.get("success"):
-                    logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
-                                   route_name, result.get("error"))
-            except Exception:
-                logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
-
-        task = asyncio.create_task(_fire_cron_job())
+        task = asyncio.create_task(self._fire_cron_job(job_ref, event_context, route_name, profile))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref, "event": event_type,
                                   "delivery_id": delivery_id}, status=202)
+
+    async def _fire_cron_job(self, job_ref: str, event_context: str, route_name: str,
+                             profile: Optional[str]) -> Optional[dict]:
+        try:
+            from tools.cronjob_tools import execute_job_for_event
+            # The job store (cron/jobs.json) and the run belong to the ROUTED profile, not the gateway's
+            # default home; to_thread copies contextvars so the scope follows. A cron job is a full agent
+            # run (minutes) — keep it off the gateway event loop.
+            with self._profile_scope(profile):
+                result = await asyncio.to_thread(execute_job_for_event, job_ref, event_context)
+            if not result.get("success"):
+                logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
+                               route_name, result.get("error"))
+            return result
+        except Exception:
+            logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
+            return None
+
+    async def _handle_batch_control(self, request):
+        return await handle_batch_control(self, request)
 
     def _resolve_route(self, request: web.Request) -> tuple[str, Optional[dict], Any, Optional[web.Response]]:
         """Route + profile lookup for a POST; ``(route_name, route_config, profile, error_response)``."""
@@ -853,7 +872,9 @@ class WebhookAdapter(BasePlatformAdapter):
                            or isinstance(coalesce, dict))
         if non_durable and (refused := await self._claim_non_durable_delivery(delivery_identity, receipt_home, now)):
             return refused
-        if route_config.get("cron_job"):
+        if route_config is not None and route_config.get("cron_job"):
+            if isinstance(route_config.get("batch"), dict):
+                return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt)
             return self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
         if route_config.get("deliver_only"):
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,

@@ -225,10 +225,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         from gateway.systemd_notify import extend_start_timeout
         extend_start_timeout(timeout + _SYSTEMD_BOOT_STEP_MARGIN_SECS)
 
-    async def _connect_initial_adapter_with_timeout(self, adapter, platform) -> bool:
-        """Cold-start connect with replace intent visible ONLY during this await, so a later
-        network recovery can never evict a healthy token holder."""
-        adapter._platform_lock_takeover_allowed = bool(self._platform_lock_takeover_on_start) or (
+    async def _connect_initial_adapter_with_timeout(self, adapter, platform, takeover: Optional[bool] = None) -> bool:
+        """Cold-start connect with replace intent visible ONLY during this await, so a later network recovery
+        can never evict a healthy token holder. *takeover*: boot's ``--replace``, kept by a deferred start."""
+        adapter._platform_lock_takeover_allowed = bool(takeover or self._platform_lock_takeover_on_start) or (
             platform in (getattr(self, "_deferred_takeover_platforms", None) or ()))  # boot's, deferred
         try:
             return await self._connect_adapter_with_timeout(adapter, platform, initial=True)
@@ -1021,7 +1021,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         transient_failed: set[str], profile_serve_signature, config_error_cls,
     ) -> int:
         """Prepare all secondary profiles sequentially, then connect staged adapters in conflict-free waves."""
-        batch = _SecondaryConnectBatch()
+        batch = _SecondaryConnectBatch(defer_installs=True)  # boot's: the reconcile's builds stay inline
         try:
             for profile_name, profile_home in profile_homes:
                 if profile_name == active:
@@ -1343,9 +1343,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     async def _prepare_one_profile_platform(
         self, profile_name: str, profile_home: Path, platform: Platform, platform_config: Any,
-        multiplex: bool, profile_map: dict,
+        multiplex: bool, profile_map: dict, *, defer_install: bool = False,
     ) -> Optional[BasePlatformAdapter]:
-        """Validate and instantiate one eligible secondary platform adapter without connecting."""
+        """Validate and instantiate one eligible secondary platform adapter without connecting. *defer_install*
+        (boot's batch): a platform that must install its dependencies first does so in the background."""
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
         from gateway.run_sessions_only import runner_sessions_only
         if not platform_config.enabled or runner_sessions_only(self):
@@ -1376,6 +1377,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             build_print = await self._run_in_executor_with_context(
                 self._secondary_build_print, profile_home, platform, platform_config)
+            if defer_install and await self._defer_secondary_install(profile_name, profile_home, platform,
+                                                                     platform_config, build_print):
+                return None
             try:  # an install waits behind a boot install still running in the background (one dependency lock)
                 async with self._install_turn(platform):  # ty: ignore[missing-attribute]
                     adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
@@ -1415,7 +1419,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     self._renew_systemd_boot_during_prep(batch, platform)
                 adapter = await self._prepare_one_profile_platform(
                     profile_name, profile_home, platform, platform_config, multiplex, profile_map,
-                )
+                    defer_install=batch.defer_installs)
                 if adapter is not None:
                     self._stage_or_defer_adapter(
                         _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch,
@@ -1930,7 +1934,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         back to os.environ (the default profile's env) and denies the secondary's own allowlisted
         callers (#120639).
         """
-        from gateway.run import get_hermes_home
+        from gateway.run import _prefetch, get_hermes_home
         transport_home = Path(get_hermes_home()) if self._multiplex_on() and profile_name is None else None
         # Resolved once; the scope is entered per call so an ``.env`` allowlist edit reaches the next
         # tap, matching the message path's per-message re-read.
@@ -1955,16 +1959,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             if adapter is not None:
                 source._transport_adapter_ref = _weakref.ref(adapter)
             if transport_home is None:
-                # Sync, on the adapter's event loop (per tap, per inline-query keystroke): never
-                # hydrate external secret sources here — that takes the process-global source lock
-                # (#99519). Startup and the message path hydrate off-loop; this reads their cache.
-                from gateway.profile_scope_prefetch import authorization_scope  # a reload's pull: last policy (#152902)
-                with self._scope_or_null(
-                        functools.partial(authorization_scope, hydrate_secrets=False), profile_home):
+                # Sync, on the adapter's event loop (per tap, per inline-query keystroke): async
+                # entries await the pull off-loop first (``prepare``), so this reads the loaded cache;
+                # only an unawaited deny while a pull is pending waits for it here (#99519, #152902).
+                if profile_home is None:
                     return self._is_user_authorized(source)
+                return _prefetch.authorize_under(  # never denies on pending policy (#152902)
+                    profile_home, lambda: self._is_user_authorized(source), hydrate_secrets=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Canonicalize FIRST (callback sources never went through ``build_source``): the routed
             # profile's pairing store is consulted, allowlists read under the transport home.
             if self._canonicalize(source, primary_home=transport_home) is None:
                 return False  # fail-closed, like the ``_handle_message`` ingress gate
             return self._is_user_authorized_for_source(source)
-        return check
+        return _prefetch.with_authorization_prepare(check, profile_home or transport_home)  # async entries await it

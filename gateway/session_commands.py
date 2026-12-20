@@ -612,6 +612,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         # The client submits the turn with its own durable input id; the gateway never does.
         notice = '\n'.join(filter(None, [*sink.notices, str(output or '')]))
         return {'type': 'send', 'message': prompt, 'display': sink.display or typed,
+                **({'goal_resume': sink.goal_resume} if sink.goal_resume else {}),
                 **({'notice': notice} if notice else {})}
     used = {'attachments_used': sink.attachments_used} if canonical in _ATTACHMENT_COMMANDS else {}
     return {'type': 'exec', 'output': '\n'.join(filter(None, [*sink.notices, _text(output)])), **used}

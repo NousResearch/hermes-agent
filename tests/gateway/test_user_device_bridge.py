@@ -886,3 +886,110 @@ async def test_a_desktop_chat_handed_off_to_messaging_lets_go_of_its_computer(de
             user_device_bridge.release_turn(token)
     finally:
         await _close(chat)
+
+
+def test_handoff_eagerly_withdraws_retained_route_and_enforces_request_boundary(monkeypatch):
+    """Pre-handoff retained routes are withdrawn immediately at follow_hand_off / name_lane and
+    refused at SessionDeviceRoute.request() even before any subsequent session_route() lookup."""
+    from types import SimpleNamespace
+    from gateway import user_device_bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.user_device.routes import DeviceRequestError
+
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(user_device_bridge, "ask_transport", lambda *a, **kw: (asked.append((a[1], a[2])), ({}, None))[1])
+
+    class _Fanout:
+        def __init__(self, transports):
+            self._transports = transports
+
+        def transports(self):
+            return list(self._transports)
+
+    class _AuthorityStub(SessionAuthority):
+        def __init__(self):
+            self.profile_id = "test-handoff-eager"
+            self.runner = SimpleNamespace(adapters={}, _adapters={})
+            self.sessions = {}
+
+        def _publish_route(self, source, owner, route):
+            self.name_lane(route, owner, source)
+
+    transport = SimpleNamespace(
+        closed=False,
+        user_device={"device_id": "dev-eager", "connection_id": "conn-1", "mode": "on", "os": "linux"},
+    )
+    auth = _AuthorityStub()
+    local_src = SessionSource(platform=Platform.LOCAL, chat_id="local-1", user_id="op")
+    auth.sessions["owner-1"] = SimpleNamespace(source=local_src, route="local:owner-1", detached=False,
+                                               event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    auth.sessions["local-prev"] = SimpleNamespace(source=local_src, route="local:prev", detached=False,
+                                                  event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    user_device_bridge.note_connection(auth, "owner-1", transport)
+    user_device_bridge.note_connection(auth, "local-prev", transport)
+    owner_route = user_device_bridge.session_route(auth, "owner-1")
+    prev_route = user_device_bridge.session_route(auth, "local-prev")
+    assert owner_route is not None and prev_route is not None
+
+    # 1. Handoff with local_owner != owner withdraws BOTH routes eagerly before any session_route() call.
+    slack_src = SessionSource(platform=Platform.SLACK, chat_id="slack-1", user_id="other", chat_type="channel")
+    follow_hand_off(auth, slack_src, "slack:slack-1", "owner-1", "local-prev")
+    assert owner_route.withdrawn is True and prev_route.withdrawn is True
+    for r in (owner_route, prev_route):
+        with pytest.raises(DeviceRequestError):
+            r.request("device.exec", {"command": "noop"}, timeout=1.0)
+    assert asked == []
+
+    # 2. Direct execution-boundary enforcement: even if a route was not withdrawn ahead of time,
+    # SessionDeviceRoute.request() re-checks live LOCAL ownership before invoking ask_transport.
+    auth.sessions["direct-flip"] = SimpleNamespace(source=local_src, route="local:direct", detached=False,
+                                                   event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    user_device_bridge.note_connection(auth, "direct-flip", transport)
+    direct_route = user_device_bridge.session_route(auth, "direct-flip")
+    assert direct_route is not None
+    auth.sessions["direct-flip"].source = slack_src
+    with pytest.raises(DeviceRequestError, match="local chats"):
+        direct_route.request("device.exec", {"command": "noop"}, timeout=1.0)
+    assert direct_route.withdrawn is True
+    assert asked == []
+
+
+def test_sourceless_and_unregistered_authority_sessions_fail_closed_while_sidecar_stays_allowed():
+    """Authority sessions with source=None or missing registration fail closed; legacy sidecar stays allowed."""
+    from types import SimpleNamespace
+    from gateway import user_device_bridge
+    from tui_gateway.user_device_sidecar import _OWNER as SIDECAR_OWNER
+
+    class _Fanout:
+        def __init__(self, transports):
+            self._transports = transports
+
+        def transports(self):
+            return list(self._transports)
+
+    transport = SimpleNamespace(
+        closed=False,
+        user_device={"device_id": "dev-fc", "connection_id": "conn-fc", "mode": "on", "os": "linux"},
+    )
+    auth = SimpleNamespace(
+        profile_id="test-fail-closed",
+        sessions={
+            "history-mount": SimpleNamespace(
+                source=None,
+                event_stream=SimpleNamespace(fanout=_Fanout([transport])),
+            ),
+        },
+    )
+    for sid in ("history-mount", "unregistered-sid"):
+        user_device_bridge.note_connection(auth, sid, transport)
+        assert user_device_bridge.session_route(auth, sid) is None
+
+    # Legacy sidecar owner explicitly opts in (empty sessions table, local-only transport).
+    user_device_bridge.note_connection(SIDECAR_OWNER, "sidecar-sid-1", transport)
+    try:
+        assert user_device_bridge.session_route(SIDECAR_OWNER, "sidecar-sid-1") is not None
+    finally:
+        user_device_bridge.release_session_devices(SIDECAR_OWNER, ["sidecar-sid-1"])

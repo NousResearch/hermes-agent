@@ -1,5 +1,6 @@
 """Session-scoped busy preferences and controls of the existing execution only."""
 import asyncio
+import time
 from functools import partial
 from pathlib import Path
 
@@ -277,6 +278,7 @@ async def steer_attachments(authority, attachments):
 
 
 async def correct(connection, ref, params, *, verb):
+    interrupted_at = time.time()
     attachments = params.get('attachments')
     if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside', 'attachments'}
             or not isinstance(params.get('text'), str)
@@ -299,6 +301,8 @@ async def correct(connection, ref, params, *, verb):
         return {'voice_stopped': True}
     authority = connection.authority
     generation = params['execution_generation']
+    from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
+    yield_goal = verb == 'steer' and not voice and await asyncio.to_thread(has_running_goal, authority, ref)
     delivered_text = params['text']
     if attachments is not None:
         # Captured before delivery: the agent reads bytes no later staging-file change can alter.
@@ -331,11 +335,17 @@ async def correct(connection, ref, params, *, verb):
         method = getattr(agent, verb, None)
         if not callable(method):
             raise AuthorityRefusal('execution_not_ready')
-        accepted = method(delivered_text, **spoken)
+        # During a request, discard the unfinished draft. Between requests redirect refuses;
+        # preserve steer delivery in that gap. During tools redirect already steers and yields.
+        redirect = getattr(agent, 'redirect', None) if yield_goal else None
+        accepted = (callable(redirect) and redirect(delivered_text)) or method(delivered_text, **spoken)
         if accepted:
             notify_person_joined(authority, ref, connection)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
                 'authority_epoch': authority.epoch}
 
-    return await authority.with_running_generation_async(ref.session_id, generation, apply)
+    result = await authority.with_running_generation_async(ref.session_id, generation, apply)
+    if result['status'] in ('queued', 'redirected') and not voice:
+        await pause_interrupted_goal(authority, ref, interrupted_at)
+    return result

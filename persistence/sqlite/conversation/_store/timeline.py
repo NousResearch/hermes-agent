@@ -4,9 +4,10 @@
 from __future__ import annotations
 import re
 from contextlib import contextmanager
+from functools import partial
 from itertools import takewhile
 from session_rules.turns import (
-    STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
+    HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
     user_originated_turn_view,
 )
 from persistence.sqlite.conversation._store.compaction_display import (
@@ -20,13 +21,14 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _DISPLAY_ACTIVE_CLAUSE, DISPLAY_VISIBLE_SQL, _lineage_rows_sql,
 )
 from persistence.sqlite.conversation._store.sql_common import _placeholders
+from persistence.sqlite.conversation._store.uid_projection import shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp
 from persistence.sqlite.conversation._store.tool_preview import (
     build_tool_preview_select, fetch_rows_by_ids_with_preview,
 )
 
 
 _SYNTHETIC_PROMPT = re.compile(
-    r"^\s*(?:\[IMPORTANT: Background process |\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE\b|"
+    r"^\s*(?:\[IMPORTANT: Background process |" + re.escape(HOOK_WAKE_PREFIX) + r"|\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE\b|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\.)",
     re.IGNORECASE,
@@ -94,26 +96,33 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
     # stored before its sidecar was keyed shares the prompt's display slot; a group of such rows alone has no
     # representative, so it lists nothing).
     prompts = " AND NOT timeline_steer_without_marker({0}content, {0}display_kind)" if users_only else ""
-    if indexed:
-        return f"""WITH display_rows AS (
+    # One message per uid (uid_projection): only its first occurrence takes a slot, showing its live row.
+    copies = legacy_copy_filter(conn, users_only=users_only)
+    admit = partial(uid_admit_sql, conn, sid=":sid", users_only=users_only, indexed=indexed)
+    if indexed and copies:
+        return f"""WITH display_slots AS (
             SELECT (SELECT candidate.id FROM messages candidate
                     WHERE candidate.session_id = :sid
-                      AND candidate.display_order = m.display_order
-                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('candidate', users_only=users_only)}{prompts.format('candidate.')}
-                    ORDER BY {display_copy_order_sql('candidate')} LIMIT 1) AS row_id,
-                   m.display_order AS sort_id
-            FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_copy_sql('m', users_only=users_only)}
-            GROUP BY m.display_order
-        )"""
-    copies = legacy_copy_filter(conn, users_only=users_only)
+                      AND candidate.display_order = m.display_order AND {slot_sql("candidate")} = {slot_sql("m")}
+                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('candidate', users_only=users_only)}{admit('candidate')}{prompts.format('candidate.')}
+                    ORDER BY {display_copy_order_sql('candidate')} LIMIT 1) AS slot_id,
+                   {slot_sql("m")} AS sort_id
+            FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_copy_sql('m', users_only=users_only)}{admit('m')}
+            GROUP BY sort_id
+        ), display_rows AS (SELECT {shown_id_sql('display_slots.slot_id', users_only=users_only)} AS row_id, sort_id FROM display_slots)"""
+    # Pre-UID stores retain payload ranking and direct physical row ids.
+    if copies:
+        copies += admit("messages")
+    shown = shown_id_sql("ranked.id", users_only=users_only, indexed=False) if copies else "ranked.id"
+    tools = "" if users_only else ", tool_call_id, tool_calls, tool_name"
     return f"""WITH ranked AS (
         SELECT id, MIN(id) OVER identity AS sort_id,
                ROW_NUMBER() OVER (identity ORDER BY active DESC, id DESC) AS preference
         FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{copies}{prompts.format('')}
-        WINDOW identity AS (PARTITION BY role,
+        WINDOW identity AS (PARTITION BY {"id, " if copies else ""}role,
             CASE WHEN role = 'user' THEN timeline_identity_content(content, display_kind) ELSE content END,
-            timestamp, tool_call_id, tool_calls, tool_name)
-    ), display_rows AS (SELECT id AS row_id, sort_id FROM ranked WHERE preference = 1)"""
+            timestamp{tools})
+    ), display_rows AS (SELECT {shown} AS row_id, sort_id FROM ranked WHERE preference = 1)"""
 
 
 # What the shared display dedupe reads of a row: never reasoning or other payload columns. ``api_content`` only
@@ -176,10 +185,11 @@ def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, ex
                 f"SELECT * FROM messages WHERE id IN ({_placeholders(ids)})", ids) if tool_preview_chars is None
                 else fetch_rows_by_ids_with_preview(conn, ids, tool_preview_chars=tool_preview_chars,
                                                     extra_whole_tool_names=extra_whole_tool_names))}
+        stamps = {row["id"]: row["timestamp"] for row in shown[at:at + limit]}
         if len(full) == len(ids):
-            return [full[i] for i in ids], at, len(shown)
+            return [with_timestamp(full[i], stamps[i]) for i in ids], at, len(shown)
     run = list(takewhile(lambda i: i in full, ids))
-    return ([full[i] for i in run], at, len(shown)) if run else None
+    return ([with_timestamp(full[i], stamps[i]) for i in run], at, len(shown)) if run else None
 
 
 def _register_functions(db, conn):
@@ -258,6 +268,8 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
                             WHERE sort_id >= :start ORDER BY sort_id LIMIT :limit) AS page
             JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
         """, row_params).fetchall()
+        if legacy_copy_filter(conn):
+            rows = with_earliest_timestamps(conn, session_id, rows)
     return rows, counts["offset"], counts["total"]
 
 
@@ -311,4 +323,18 @@ def _segment_timeline(db, session_id, *, limit, after_row_id):
         """, params).fetchall()
         total = rows[0]["total"] if rows else conn.execute(
             sql + "SELECT COUNT(*) FROM eligible", params).fetchone()[0]
+        if legacy_copy_filter(conn, users_only=True):
+            rows = _at_earliest_timestamps(conn, session_id, rows)
     return rows, total
+
+
+def _at_earliest_timestamps(conn, session_id, entries):
+    """Timeline *entries* (``row_id``, ``timestamp`` ...) at their message's earliest timestamp (uid_projection)."""
+    if not entries:
+        return entries
+    ids = [entry["row_id"] for entry in entries]
+    shown = {row["id"]: row for row in with_earliest_timestamps(conn, session_id, conn.execute(
+        "SELECT id, timestamp, active, compacted, message_uid, _compressed_summary, display_metadata, content "
+        f"FROM messages WHERE id IN ({_placeholders(ids)})", ids).fetchall(), users_only=True)}
+    return [dict(entry) | {"timestamp": shown[entry["row_id"]]["timestamp"]} if entry["row_id"] in shown else entry
+            for entry in entries]

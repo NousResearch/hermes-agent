@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { getPendingModelPicks, noteQueuedLaunchPick, trackPendingModelPick } from './composer-queued-pick'
+import { clearPendingModelPicks, getPendingModelPicks, noteQueuedLaunchPick, trackPendingModelPick } from './composer-queued-pick'
 import { getComposerSelectionScope, setComposerSelectionOwner, setConnection } from './session'
 import { dropTilesForProfile, migrateTilesForProfile } from './session-states'
 
@@ -13,6 +13,7 @@ function queueOn(profile: string) {
 }
 
 afterEach(() => {
+  clearPendingModelPicks()
   setConnection(null)
   window.localStorage.clear()
 })

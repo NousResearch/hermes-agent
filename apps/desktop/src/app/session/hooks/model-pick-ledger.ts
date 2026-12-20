@@ -8,6 +8,14 @@ export interface ModelPickSnapshot {
   reasoningEffortWire: string
 }
 
+const NOUS_PROVIDER_RE = /^(?:nous|nous-portal|nousresearch)$/i
+const CLAUDE_SNAPSHOT_DATE_RE = /-[0-9]{8}(?=$|[:[])/
+const CLAUDE_MINOR_VERSION_RE = /^(?:anthropic\/)?(claude-(?:[a-z]+-)*[0-9]+)[-.]([0-9]{1,2})(?=$|[-:[])(.*)$/i
+
+function sameModelProvider(a: string, b: string): boolean {
+  return a === b || (NOUS_PROVIDER_RE.test(a) && NOUS_PROVIDER_RE.test(b))
+}
+
 /** Classic session.info and older commit frames carry only the effective route. */
 export function matchesCommittedModelPick(
   target: { model: string; provider: string },
@@ -15,13 +23,14 @@ export function matchesCommittedModelPick(
   provider: string,
   requested?: { target_model?: unknown; target_provider?: unknown }
 ): boolean {
-  if (typeof requested?.target_model === 'string') {
-    return target.model === requested.target_model && target.provider === (requested.target_provider || provider)
+  if (typeof requested?.target_model === 'string' && requested.target_model) {
+    const requestedProvider =
+      typeof requested.target_provider === 'string' && requested.target_provider ? requested.target_provider : provider
+
+    return target.model === requested.target_model && sameModelProvider(target.provider, requestedProvider)
   }
 
-  const nous = /^(?:nous|nous-portal|nousresearch)$/
-
-  if (target.provider !== provider && !(nous.test(target.provider) && nous.test(provider))) {
+  if (!sameModelProvider(target.provider, provider)) {
     return false
   }
 
@@ -36,9 +45,12 @@ export function matchesCommittedModelPick(
     return true
   }
 
-  const claude = /^(?:anthropic\/)?(claude-(?:\d+|[a-z]+-\d+))[-.](\d+)(?!\d)(.*)$/i
-  const requestedClaude = claude.exec(targetBase)
-  const applied = claude.exec(committedBase)
+  if (CLAUDE_SNAPSHOT_DATE_RE.test(targetBase) || CLAUDE_SNAPSHOT_DATE_RE.test(committedBase)) {
+    return false
+  }
+
+  const requestedClaude = CLAUDE_MINOR_VERSION_RE.exec(targetBase)
+  const applied = CLAUDE_MINOR_VERSION_RE.exec(committedBase)
 
   return !!requestedClaude && !!applied && requestedClaude.slice(1).join('-') === applied.slice(1).join('-')
 }

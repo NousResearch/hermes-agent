@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
@@ -15,6 +15,7 @@ import {
   $currentProvider,
   $currentReasoningEffortWire,
   getComposerModelSelection,
+  getComposerSelectionGeneration,
   getCurrentModelSource,
   saveComposerModelSelection,
   setComposerSelectionOwner,
@@ -169,6 +170,7 @@ describe('useModelControls', () => {
 
   afterEach(() => {
     cleanup()
+    QueuedPicks.clearPendingModelPicks()
     vi.restoreAllMocks()
     $activeGatewayProfile.set('default')
     $activeSessionId.set(null)
@@ -481,12 +483,18 @@ describe('useModelControls', () => {
         'secondary session': commit,
         delete: () => SessionStates.dropSessionState(sessionId),
         reset: SessionStates.clearAllSessionStates,
-        unmount
+        unmount: async () => {
+          unmount()
+          await Promise.resolve()
+          expect(stillPending).not.toHaveBeenCalled()
+          expect(getComposerModelSelection()).toMatchObject(previous)
+          commit()
+        }
       }
 
       await settle[outcome]()
       const applied = [
-        'commit', 'confirm', 'classic', 'classic alias', 'older commit', 'secondary session',
+        'commit', 'confirm', 'classic', 'classic alias', 'older commit', 'secondary session', 'unmount',
         'rejected newer pick', 'late drop', 'legacy vendor prefix', 'legacy stripped vendor prefix'
       ].includes(outcome)
       await vi.waitFor(() => expect(stillPending).toHaveBeenCalledWith(applied ? canonical : null), { timeout: 500 })
@@ -572,6 +580,43 @@ describe('useModelControls', () => {
       expect(getComposerModelSelection()).toEqual(followDefault ? beforeCommit : { ...second, source: 'manual' })
     }
   )
+
+  it('cancels an in-flight pick when unmounted before the deferred receipt', async () => {
+    $activeSessionId.set('in-flight')
+    const receipt = deferred<{ deferred: boolean }>()
+    const requestGateway = vi.fn().mockReturnValue(receipt.promise)
+    const { result, unmount } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+    const answering = result.current.selectModel({ model: 'picked', provider: 'nous' })
+
+    unmount()
+    receipt.resolve({ deferred: true })
+    const answer = await answering
+    assert(typeof answer === 'object')
+    await expect(answer.committed).resolves.toBeNull()
+  })
+
+  it('rejects a deferred receipt overtaken by a newer commit without advancing composer intent', async () => {
+    const sessionId = 'overtaken'
+    $activeSessionId.set(sessionId)
+    const queryClient = new QueryClient()
+    const receipt = deferred<{ deferred: boolean; revision: number }>()
+    const requestGateway = vi.fn().mockReturnValue(receipt.promise)
+    const { result } = renderHook(() => useModelControls({ queryClient, requestGateway }))
+    const answering = result.current.selectModel({ model: 'picked', provider: 'nous' })
+    const pick = QueuedPicks.getPendingModelPick(modelPickKey(sessionId, undefined, undefined))!
+    const acknowledge = vi.spyOn(pick, 'acknowledgeDeferred')
+
+    emitModelEvent(queryClient, sessionId, sessionId, 'session.updated', {
+      model: 'external', provider: 'nous', operation: 'model', revision: 3
+    })
+    const generation = getComposerSelectionGeneration()
+    receipt.resolve({ deferred: true, revision: 2 })
+    const answer = await answering
+    assert(typeof answer === 'object')
+    await expect(answer.committed).resolves.toBeNull()
+    expect(acknowledge).toHaveReturnedWith(false)
+    expect(getComposerSelectionGeneration()).toBe(generation)
+  })
 
   it.each(['applied', 'declined', 'refused', 'retry failed', 'immediate'] as const)(
     'hands off the guarded model pick when confirmation is %s',
@@ -820,6 +865,7 @@ describe('useModelControls', () => {
 
     expect($currentModel.get()).toBe('grok-4.5')
     expect($currentProvider.get()).toBe('xai')
+    expect(getComposerModelSelection()).toMatchObject({ model: 'grok-4.5', provider: 'xai' })
     expect(notifyError).not.toHaveBeenCalled()
   })
 

@@ -627,7 +627,7 @@ export function useModelControls({
         pending(hasPendingModelPick(pickKey))
 
         if (settlement.kind !== 'reconcile') {
-          if (confirmsPick(settlement) && result && !result.deferred) {
+          if (confirmsPick(settlement) && !result?.deferred) {
             saveAcceptedPick(receipt?.model ?? selection.model, receipt?.provider ?? selection.provider)
           }
 
@@ -657,7 +657,7 @@ export function useModelControls({
           settlement.revision
         )
 
-        if (result && !result.deferred) {
+        if (!result?.deferred) {
           saveAcceptedPick(settlement.model, settlement.provider)
         }
 

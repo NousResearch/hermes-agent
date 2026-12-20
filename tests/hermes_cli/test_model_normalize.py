@@ -236,6 +236,30 @@ def test_aggregator_keeps_exact_catalog_id(monkeypatch):
     assert normalize_model_for_provider(native, "nous") == native
 
 
+@pytest.mark.parametrize("model", [" claude-opus-5-5 ", "ANTHROPIC/CLAUDE-OPUS-5-5"])
+@pytest.mark.parametrize(("catalogue", "expected"), [
+    (["anthropic/claude-opus-5.5", " Anthropic/Claude-Opus-5-5 "], "Anthropic/Claude-Opus-5-5"),
+    ([" Anthropic/Claude-Opus-5.5 "], "Anthropic/Claude-Opus-5.5"),
+    ([], "anthropic/claude-opus-5.5"),
+    (None, "anthropic/claude-opus-5.5"),
+])
+def test_aggregator_claude_preserves_catalog_spelling(monkeypatch, model, catalogue, expected):
+    from hermes_cli import models
+
+    monkeypatch.setattr(models, "static_catalog", lambda provider: catalogue)
+    assert normalize_aggregator_claude_model(model, "nous") == expected
+
+
+def test_aggregator_claude_uses_dotted_id_when_catalog_fails(monkeypatch):
+    from hermes_cli import models
+
+    def unavailable(provider):
+        raise RuntimeError("catalog unavailable")
+
+    monkeypatch.setattr(models, "static_catalog", unavailable)
+    assert normalize_aggregator_claude_model("claude-opus-5-5", "nous") == "anthropic/claude-opus-5.5"
+
+
 @pytest.mark.parametrize("provider", ["nous-portal", "nousresearch"])
 def test_nous_aliases_normalize_aggregator_routes(provider):
     assert normalize_aggregator_claude_model("anthropic/claude-opus-5-5", provider) == "anthropic/claude-opus-5.5"

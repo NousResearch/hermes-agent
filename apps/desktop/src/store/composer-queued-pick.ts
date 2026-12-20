@@ -127,6 +127,14 @@ export function trackPendingModelPick(
         return false
       }
 
+      pick.baseRevision = revision ?? baseRevision
+
+      if (pick.settled || (competingRevision !== undefined && competingRevision > (pick.baseRevision ?? -1))) {
+        finish(null)
+
+        return false
+      }
+
       // Overlapping RPCs can start at the same generation. Only the queue
       // this pick replaced can pass its newer composer intent on to it.
       const currentGeneration = getComposerSelectionGeneration()
@@ -135,13 +143,9 @@ export function trackPendingModelPick(
         pick.intentGeneration = noteComposerSelectionIntent()
       }
 
-      pick.baseRevision = revision ?? baseRevision
-
-      if (pick.settled || (competingRevision !== undefined && competingRevision > (pick.baseRevision ?? -1))) {
-        finish(null)
-      } else {
-        picks.queued = pick
-      }
+      // Once queued, the gateway owns the pick across composer unmounts.
+      lifetime.removeEventListener('abort', fail)
+      picks.queued = pick
 
       return true
     },

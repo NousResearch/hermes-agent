@@ -1,7 +1,7 @@
 import { tileOwnerRoute } from '@/app/chat/session-tile-owner'
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
-import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
+import { modelOptionsQueryKey, queueCatalogPick, releaseCatalogPick } from '@/lib/model-options'
 import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { clearPendingModelPick, getPendingModelPick, getPendingModelPicks, releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
@@ -41,7 +41,13 @@ function repaintCommitted(
   provider: string
 ) {
   const matches = (shownModel: unknown, shownProvider: unknown) =>
-    shownModel === target && (!targetProvider || shownProvider === targetProvider)
+    (shownModel === target && (!targetProvider || shownProvider === targetProvider)) ||
+    (typeof shownModel === 'string' && typeof shownProvider === 'string' && typeof target === 'string' &&
+      matchesCommittedModelPick(
+        { model: shownModel, provider: shownProvider },
+        target,
+        typeof targetProvider === 'string' && targetProvider ? targetProvider : shownProvider
+      ))
   deps.updateSessionState(sessionId!, state =>
     matches(state.model, state.provider) ? { ...state, model, ...(provider ? { provider } : {}) } : state
   )
@@ -144,7 +150,14 @@ function releaseAndInvalidateCatalog(
   provider?: unknown
 ): void {
   const filters = { queryKey: modelOptionsQueryKey(profile, sessionId, event.connectionId), exact: true }
-  releaseCatalogPick(deps.queryClient.getQueryCache?.().find(filters), model, provider)
+  const targetProvider = typeof provider === 'string' && provider ? provider : undefined
+  releaseCatalogPick(
+    deps.queryClient.getQueryCache?.().find(filters),
+    model,
+    targetProvider,
+    undefined,
+    (target, committedModel, committedProvider) => matchesCommittedModelPick(target, committedModel, committedProvider)
+  )
   void deps.queryClient.invalidateQueries(filters)
 }
 
@@ -152,38 +165,47 @@ function refuseDeferredModelPick(ctx: GatewayEventContext, update: Record<string
   const { event, sessionId } = ctx
   const { catalogProfile, key, ownSource, setupProfile } = pickOwner(ctx)
   const picks = getPendingModelPicks(key)
-  const refused = picks.find(pick => pick.target.model === update.target_model &&
-    (typeof update.target_provider !== 'string' || pick.target.provider === update.target_provider))
+  const targetModel = typeof update.target_model === 'string' && update.target_model ? update.target_model : undefined
+  const targetProvider =
+    typeof update.target_provider === 'string' && update.target_provider ? update.target_provider : undefined
+  const refused = targetModel
+    ? picks.find(pick => matchesCommittedModelPick(pick.target, targetModel, targetProvider ?? pick.target.provider))
+    : undefined
+  const refusedModel = refused?.target.model ?? update.target_model
+  const refusedProvider = refused?.target.provider ?? targetProvider
 
   refused?.finish(null)
 
-  releaseQueuedLaunchPick(sessionId!, update.target_model, queuedPickScope(ownSource, event, setupProfile), update.target_provider)
+  releaseQueuedLaunchPick(sessionId!, refusedModel, queuedPickScope(ownSource, event, setupProfile), refusedProvider)
 
   if (typeof update.model === 'string' && ownSource && (!picks.length || (refused && refused === picks[0]))) {
-    repaintCommitted(ctx, update.target_model, update.target_provider, update.model, typeof update.provider === 'string' ? update.provider : '')
+    repaintCommitted(ctx, refusedModel, refusedProvider, update.model, typeof update.provider === 'string' ? update.provider : '')
   }
 
-  releaseAndInvalidateCatalog(ctx, catalogProfile, update.target_model, update.target_provider)
+  releaseAndInvalidateCatalog(ctx, catalogProfile, refusedModel, refusedProvider)
   const error = Object.assign(new Error(String(update.reason ?? 'refused')), { data: update })
   notifyModelSwitchError(error, translateNow('desktop.modelSwitchFailed'), { connectionId: event.connectionId, profile: setupProfile })
 }
 
 function confirmDeferredModelPick(ctx: GatewayEventContext, update: Record<string, unknown>): void {
-  const { event, sessionId } = ctx
+  const { deps, event, sessionId } = ctx
   const { catalogProfile, key, ownSource, setupProfile: profile } = pickOwner(ctx)
   const pending = getPendingModelPick(key)
   const pick = (update.payload ?? {}) as { model?: string; provider?: string; reasoning?: string }
   const target = String(update.target_model ?? pick.model ?? '')
   const requestedModel = pick.model ?? target
+  const requestedProvider = typeof pick.provider === 'string' && pick.provider ? pick.provider : undefined
 
-  if (pending && (pending.target.model !== requestedModel || (pick.provider && pending.target.provider !== pick.provider))) {
+  if (pending && !matchesCommittedModelPick(pending.target, requestedModel, requestedProvider ?? pending.target.provider)) {
     return
   }
 
+  const targetModel = pending?.target.model ?? requestedModel
+  const targetProvider = pending?.target.provider ?? requestedProvider
   const connectionId = event.connectionId ?? activeGatewayConnectionId()
   const scope = queuedPickScope(ownSource, event, profile)
   const before = { model: $currentModel.get(), provider: $currentProvider.get() }
-  const invalidate = () => releaseAndInvalidateCatalog(ctx, catalogProfile, requestedModel, pick.provider)
+  const invalidate = () => releaseAndInvalidateCatalog(ctx, catalogProfile, targetModel, targetProvider)
   const isStale = () => pending
     ? getPendingModelPick(key) !== pending
     : $currentModel.get() !== before.model || $currentProvider.get() !== before.provider
@@ -201,10 +223,37 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, update: Record<strin
         deferred?: boolean
         model?: string
         provider?: string
+        revision?: number
         status?: string
       }>(connectionId, profile, 'session.model', { confirm: update.confirm, payload: pick, session_id: sessionId }),
     finish: result => {
-      if (result?.model && result.provider && !result.deferred) {
+      if (result?.status === 'refused') {
+        pending?.finish(null)
+        invalidate()
+
+        return
+      }
+
+      if (result?.deferred) {
+        if (typeof result.revision === 'number') {
+          if (pending) {
+            pending.baseRevision = result.revision
+          }
+
+          if (targetProvider) {
+            const queryKey = modelOptionsQueryKey(catalogProfile, sessionId, event.connectionId)
+            queueCatalogPick(
+              deps.queryClient.getQueryCache?.().find({ queryKey, exact: true }),
+              { model: targetModel, provider: targetProvider },
+              result.revision
+            )
+          }
+        }
+
+        return
+      }
+
+      if (result?.model && result.provider) {
         pending?.finish({ model: result.model, provider: result.provider })
       }
 
@@ -217,10 +266,10 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, update: Record<strin
 
     const repaint = !isStale()
     pending?.finish(null)
-    releaseQueuedLaunchPick(sessionId!, requestedModel, scope, pick.provider)
+    releaseQueuedLaunchPick(sessionId!, targetModel, scope, targetProvider)
 
     if (typeof update.committed_model === 'string' && ownSource && repaint) {
-      repaintCommitted(ctx, requestedModel, pick.provider, update.committed_model,
+      repaintCommitted(ctx, targetModel, targetProvider, update.committed_model,
         typeof update.committed_provider === 'string' ? update.committed_provider : '')
     }
     if (repaint) {

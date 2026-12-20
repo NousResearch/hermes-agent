@@ -2343,38 +2343,57 @@ impl TelegramPoller {
         };
         let chat_id = message.chat.id.to_string();
         let session_id = self.turn_session_id(message, sender.id);
+        let actor_id = sender.id.to_string();
         let (accepted, acknowledgement) = if let Some((choice, request_id)) =
             query.data.as_deref().and_then(parse_approval_callback_data)
         {
             let safe_approval = crate::server::sanitize_audit_identifier(request_id);
-            let settled = self.approval_broker.respond_for_sessions_matching_settled(
-                |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
-                request_id,
-                choice,
-            );
-            if let Some(effective) = settled {
-                tracing::info!(
-                    target: "hermes::audit::telegram_approval",
-                    session_key = session_id.as_str(),
-                    approval_id = safe_approval,
-                    decision = ?choice,
-                    effective = ?effective,
-                    responder_id = sender.id,
-                    chat_id = message.chat.id,
-                    "Telegram callback approval decision accepted"
+            let response = self
+                .approval_broker
+                .respond_for_sessions_matching_settled_by_actor(
+                    |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
+                    request_id,
+                    choice,
+                    Some(actor_id.as_str()),
                 );
-                (true, approval_ack(effective))
-            } else {
-                tracing::warn!(
-                    target: "hermes::audit::telegram_approval",
-                    session_key = session_id.as_str(),
-                    approval_id = safe_approval,
-                    decision = ?choice,
-                    responder_id = sender.id,
-                    chat_id = message.chat.id,
-                    "Telegram callback approval decision rejected because no matching prompt is pending"
-                );
-                (false, "No matching approval prompt is pending.")
+            match response {
+                crate::server::ApprovalResponse::Settled(effective) => {
+                    tracing::info!(
+                        target: "hermes::audit::telegram_approval",
+                        session_key = session_id.as_str(),
+                        approval_id = safe_approval,
+                        decision = ?choice,
+                        effective = ?effective,
+                        responder_id = sender.id,
+                        chat_id = message.chat.id,
+                        "Telegram callback approval decision accepted"
+                    );
+                    (true, approval_ack(effective))
+                }
+                crate::server::ApprovalResponse::ActorDenied => {
+                    tracing::warn!(
+                        target: "hermes::audit::telegram_approval",
+                        session_key = session_id.as_str(),
+                        approval_id = safe_approval,
+                        decision = ?choice,
+                        responder_id = sender.id,
+                        chat_id = message.chat.id,
+                        "Telegram callback approval decision refused by the configured actor allowlist"
+                    );
+                    (false, "Only configured approvers may answer this approval.")
+                }
+                crate::server::ApprovalResponse::NotFound => {
+                    tracing::warn!(
+                        target: "hermes::audit::telegram_approval",
+                        session_key = session_id.as_str(),
+                        approval_id = safe_approval,
+                        decision = ?choice,
+                        responder_id = sender.id,
+                        chat_id = message.chat.id,
+                        "Telegram callback approval decision rejected because no matching prompt is pending"
+                    );
+                    (false, "No matching approval prompt is pending.")
+                }
             }
         } else {
             tracing::warn!(
@@ -3390,6 +3409,7 @@ impl TelegramPoller {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn resolve_approval(
         &self,
         message: &TelegramIncomingMessage,
@@ -3424,10 +3444,36 @@ impl TelegramPoller {
                         .await;
                 }
             };
-            let settled = self.approval_broker.respond_all_for_sessions_matching(
-                |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
-                choice,
-            );
+            let actor_id = sender.id.to_string();
+            let response = self
+                .approval_broker
+                .respond_all_for_sessions_matching_by_actor(
+                    |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
+                    choice,
+                    Some(actor_id.as_str()),
+                );
+            let settled = match response {
+                crate::server::ApprovalResponse::Settled(settled) => settled,
+                crate::server::ApprovalResponse::ActorDenied => {
+                    tracing::warn!(
+                        target: "hermes::audit::telegram_approval",
+                        session_key = session_id.as_str(),
+                        decision = ?choice,
+                        responder_id = sender.id,
+                        chat_id = message.chat.id,
+                        "Telegram batch approval decision refused by the configured actor allowlist"
+                    );
+                    return self
+                        .adapter
+                        .send_chunked_in_thread(
+                            &chat_id,
+                            "Only configured approvers may answer this approval.",
+                            message.message_thread_id,
+                        )
+                        .await;
+                }
+                crate::server::ApprovalResponse::NotFound => Vec::new(),
+            };
             if settled.is_empty() {
                 tracing::warn!(
                     target: "hermes::audit::telegram_approval",
@@ -3490,33 +3536,61 @@ impl TelegramPoller {
                 .send_chunked_in_thread(&chat_id, "Invalid approval ID.", message.message_thread_id)
                 .await;
         }
-        let settled = self.approval_broker.respond_for_sessions_matching_settled(
-            |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
-            approval_id,
-            choice,
-        );
-        if let Some(effective) = settled {
-            tracing::info!(
-                target: "hermes::audit::telegram_approval",
-                session_key = session_id.as_str(),
-                approval_id = safe_approval,
-                decision = ?choice,
-                effective = ?effective,
-                responder_id = sender.id,
-                chat_id = message.chat.id,
-                "Telegram approval decision accepted"
+        let actor_id = sender.id.to_string();
+        let response = self
+            .approval_broker
+            .respond_for_sessions_matching_settled_by_actor(
+                |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
+                approval_id,
+                choice,
+                Some(actor_id.as_str()),
             );
-        } else {
-            tracing::warn!(
-                target: "hermes::audit::telegram_approval",
-                session_key = session_id.as_str(),
-                approval_id = safe_approval,
-                decision = ?choice,
-                responder_id = sender.id,
-                chat_id = message.chat.id,
-                "Telegram approval decision rejected because no matching session prompt is pending"
-            );
-        }
+        let settled = match response {
+            crate::server::ApprovalResponse::Settled(effective) => {
+                tracing::info!(
+                    target: "hermes::audit::telegram_approval",
+                    session_key = session_id.as_str(),
+                    approval_id = safe_approval,
+                    decision = ?choice,
+                    effective = ?effective,
+                    responder_id = sender.id,
+                    chat_id = message.chat.id,
+                    "Telegram approval decision accepted"
+                );
+                Some(effective)
+            }
+            crate::server::ApprovalResponse::ActorDenied => {
+                tracing::warn!(
+                    target: "hermes::audit::telegram_approval",
+                    session_key = session_id.as_str(),
+                    approval_id = safe_approval,
+                    decision = ?choice,
+                    responder_id = sender.id,
+                    chat_id = message.chat.id,
+                    "Telegram approval decision refused by the configured actor allowlist"
+                );
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        &chat_id,
+                        "Only configured approvers may answer this approval.",
+                        message.message_thread_id,
+                    )
+                    .await;
+            }
+            crate::server::ApprovalResponse::NotFound => {
+                tracing::warn!(
+                    target: "hermes::audit::telegram_approval",
+                    session_key = session_id.as_str(),
+                    approval_id = safe_approval,
+                    decision = ?choice,
+                    responder_id = sender.id,
+                    chat_id = message.chat.id,
+                    "Telegram approval decision rejected because no matching session prompt is pending"
+                );
+                None
+            }
+        };
         self.adapter
             .send_chunked_in_thread(
                 &chat_id,
@@ -6761,6 +6835,156 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("1 for this session"))
         );
+        assert_eq!(fixture.broker.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn configured_approvers_gate_telegram_callbacks_and_commands_without_consumption() {
+        let mut fixture = gated_fixture(
+            "approvals:\n  approvers: ['12345']\ngroup_sessions:\n  recall_scope: sender\n",
+        )
+        .await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .allowed_users
+            .extend(["12345".to_owned(), "99999".to_owned()]);
+        let restricted = || {
+            ApprovalAudience::for_chat_type("supergroup")
+                .with_approvers(vec!["12345".to_owned()], true)
+        };
+        let group_callback = |update_id, user_id, data: &str| {
+            let mut callback = callback_update(update_id, user_id, -100, data, 601, None);
+            callback
+                .callback_query
+                .as_mut()
+                .unwrap()
+                .message
+                .as_mut()
+                .unwrap()
+                .chat
+                .chat_type = Some("supergroup".to_owned());
+            callback
+        };
+
+        let mut by_callback = fixture.broker.register_scoped_for_audience(
+            "restricted-callback",
+            "telegram--100-12345",
+            true,
+            true,
+            "",
+            restricted(),
+        );
+        let unauthorized = group_callback(1, 99999, "approve_once:restricted-callback");
+        fixture.poller.process_update(&unauthorized).await.unwrap();
+        assert_approval_pending(&mut by_callback);
+        assert_eq!(fixture.broker.pending_count(), 1);
+        assert!(
+            fixture
+                .api
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, payload)| {
+                    method == "answerCallbackQuery"
+                        && payload["text"] == "Only configured approvers may answer this approval."
+                })
+        );
+
+        let mut anonymous = group_callback(2, 99999, "approve_once:restricted-callback");
+        anonymous.callback_query.as_mut().unwrap().from = None;
+        fixture.poller.process_update(&anonymous).await.unwrap();
+        assert_approval_pending(&mut by_callback);
+        assert_eq!(fixture.broker.pending_count(), 1);
+
+        let allowed = group_callback(3, 12345, "approve_once:restricted-callback");
+        fixture.poller.process_update(&allowed).await.unwrap();
+        assert_eq!(by_callback.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert_eq!(fixture.broker.pending_count(), 0);
+
+        let mut by_command = fixture.broker.register_scoped_for_audience(
+            "restricted-command",
+            "telegram--100-12345",
+            true,
+            true,
+            "",
+            restricted(),
+        );
+        fixture
+            .poller
+            .process_update(&group_update(4, 99999, -100, "/approve restricted-command"))
+            .await
+            .unwrap();
+        assert_approval_pending(&mut by_command);
+        assert_eq!(fixture.broker.pending_count(), 1);
+        assert_eq!(
+            fixture.api.sent_texts().last().map(String::as_str),
+            Some("Only configured approvers may answer this approval.")
+        );
+
+        fixture
+            .poller
+            .process_update(&group_update(5, 12345, -100, "/approve restricted-command"))
+            .await
+            .unwrap();
+        assert_eq!(by_command.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert_eq!(fixture.broker.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn approve_all_refuses_unlisted_actor_and_preserves_the_batch() {
+        let mut fixture = gated_fixture(
+            "approvals:\n  approvers: ['12345']\ngroup_sessions:\n  recall_scope: sender\n",
+        )
+        .await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .allowed_users
+            .extend(["12345".to_owned(), "99999".to_owned()]);
+        let restricted = || {
+            ApprovalAudience::for_chat_type("supergroup")
+                .with_approvers(vec!["12345".to_owned()], true)
+        };
+        let mut first = fixture.broker.register_scoped_for_audience(
+            "batch-call-1",
+            "telegram--100-12345",
+            true,
+            true,
+            "",
+            restricted(),
+        );
+        let mut second = fixture.broker.register_scoped_for_audience(
+            "batch-call-2",
+            "telegram--100-12345",
+            true,
+            true,
+            "",
+            restricted(),
+        );
+        assert_eq!(fixture.broker.pending_count(), 2);
+
+        fixture
+            .poller
+            .process_update(&group_update(1, 99999, -100, "/approve all"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.api.sent_texts().last().map(String::as_str),
+            Some("Only configured approvers may answer this approval.")
+        );
+        assert_eq!(fixture.broker.pending_count(), 2);
+        assert_approval_pending(&mut first);
+        assert_approval_pending(&mut second);
+
+        fixture
+            .poller
+            .process_update(&group_update(2, 12345, -100, "/approve all"))
+            .await
+            .unwrap();
+        assert_eq!(first.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert_eq!(second.await.unwrap(), ApprovalChoice::ApproveOnce);
         assert_eq!(fixture.broker.pending_count(), 0);
     }
 

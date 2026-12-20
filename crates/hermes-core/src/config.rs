@@ -358,6 +358,36 @@ pub struct ApprovalConfig {
     /// kinds offer at most a session-scoped grant. Defaults to true.
     #[serde(default = "default_true")]
     pub shared_chat_always: bool,
+    /// Transport actor identifiers allowed to answer shared-chat approvals.
+    ///
+    /// The wildcard `*` admits every otherwise-authorized chat member. An
+    /// explicitly empty list refuses every shared-chat actor. Entries are
+    /// trimmed, empty entries are discarded, and duplicates are removed.
+    #[serde(
+        default = "default_approval_approvers",
+        deserialize_with = "deserialize_approval_approvers"
+    )]
+    pub approvers: Vec<String>,
+}
+
+fn default_approval_approvers() -> Vec<String> {
+    vec!["*".to_owned()]
+}
+
+fn deserialize_approval_approvers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let configured = Vec::<String>::deserialize(deserializer)?;
+    let mut seen = BTreeSet::new();
+    let mut approvers = Vec::new();
+    for entry in configured {
+        let entry = entry.trim();
+        if !entry.is_empty() && seen.insert(entry.to_owned()) {
+            approvers.push(entry.to_owned());
+        }
+    }
+    Ok(approvers)
 }
 
 impl Default for ApprovalConfig {
@@ -367,6 +397,7 @@ impl Default for ApprovalConfig {
             allow_patterns: Vec::new(),
             deny_patterns: Vec::new(),
             shared_chat_always: true,
+            approvers: default_approval_approvers(),
         }
     }
 }

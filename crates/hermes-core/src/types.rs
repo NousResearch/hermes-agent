@@ -587,8 +587,8 @@ pub struct SessionMetadata {
 /// Unknown surfaces never receive shared-chat wording, and they withhold the
 /// permanent `Always` tier whenever `shared_chat_always` is disabled, because
 /// no participant list exists to prove the chat is private. Direct chats keep
-/// the full choice set. The approver fields are advisory transport hints: the
-/// gateway does not enforce them, so they never narrow the card wording.
+/// the full choice set. Shared chats enforce the configured approver list while
+/// preserving the transport's normal chat-member authorization.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApprovalAudience {
@@ -598,12 +598,9 @@ pub struct ApprovalAudience {
     pub requester_id: Option<String>,
     /// Requester's display name, when known.
     pub requester_name: Option<String>,
-    /// Identifiers the transport advertises as approvers (`*` = any member).
-    ///
-    /// The gateway does not enforce this hint; it is kept so a transport can
-    /// describe its own admission policy.
+    /// Configured actor identifiers allowed to answer (`*` = any member).
     pub approvers: Vec<String>,
-    /// Transport hint that only the advertised approvers should answer.
+    /// Transport hint retained for compatibility; `approvers` is authoritative.
     pub approvers_only: bool,
 }
 
@@ -665,22 +662,41 @@ impl ApprovalAudience {
         !kind.is_empty() && !matches!(kind.as_str(), "dm" | "direct" | "private")
     }
 
-    /// Whether the transport supplied an approver restriction hint.
-    ///
-    /// The gateway does not enforce approver lists today, so this hint never
-    /// changes [`Self::audience_line`] or the offered tiers. It is retained so
-    /// a transport that gates before prompting can advertise its own policy.
+    /// Whether shared-chat answers are restricted to configured approvers.
     #[must_use]
     pub fn declares_approver_restriction(&self) -> bool {
-        if !self.is_shared_chat() {
-            return false;
-        }
-        self.approvers_only
-            || !self
+        self.is_shared_chat()
+            && !self
                 .approvers
                 .iter()
                 .map(|approver| approver.trim())
                 .any(|approver| approver == "*")
+    }
+
+    /// Whether an actor may answer this approval without consuming it.
+    ///
+    /// Direct and unidentified chats retain their normal authorization rules.
+    /// Shared chats accept the wildcard or an exact, trimmed actor-ID match.
+    /// An empty allowlist and a missing actor fail closed.
+    #[must_use]
+    pub fn actor_allowed(&self, actor_id: Option<&str>) -> bool {
+        if !self.is_shared_chat()
+            || self
+                .approvers
+                .iter()
+                .map(|approver| approver.trim())
+                .any(|approver| approver == "*")
+        {
+            return true;
+        }
+        actor_id.map(str::trim).is_some_and(|actor_id| {
+            !actor_id.is_empty()
+                && self
+                    .approvers
+                    .iter()
+                    .map(|approver| approver.trim())
+                    .any(|approver| !approver.is_empty() && approver == actor_id)
+        })
     }
 
     /// Whether a permanent grant may be offered for this approval.
@@ -695,17 +711,14 @@ impl ApprovalAudience {
 
     /// The card line naming who may answer, or an empty string when the
     /// default audience wording already applies.
-    ///
-    /// Only shared chats receive this line, and it states the audience the
-    /// gateway actually enforces: every member admitted to the chat may answer.
-    /// Approver lists are not enforced by the gateway, so the card never claims
-    /// that only a listed approver or an admin can respond.
     #[must_use]
     pub fn audience_line(&self) -> String {
-        if self.is_shared_chat() {
-            "Shared chat approval — any authorized member of this chat can answer.".to_owned()
-        } else {
+        if !self.is_shared_chat() {
             String::new()
+        } else if self.declares_approver_restriction() {
+            "Shared chat approval — only configured approvers can answer.".to_owned()
+        } else {
+            "Shared chat approval — any authorized member of this chat can answer.".to_owned()
         }
     }
 }
@@ -875,48 +888,71 @@ mod tests {
     }
 
     #[test]
-    fn shared_chat_audience_wording_matches_approval_enforcement() {
-        let unrestricted = shared(&[], false);
+    fn shared_chat_actor_allowlist_is_exact_and_fails_closed() {
+        let unrestricted = shared(&["*"], false);
+        assert!(unrestricted.actor_allowed(Some("99999")));
+        assert!(unrestricted.actor_allowed(None));
+        assert!(!unrestricted.declares_approver_restriction());
+        assert!(!unrestricted.allows_permanent_always(false));
+        assert!(unrestricted.allows_permanent_always(true));
+
+        let empty = shared(&[], false);
+        assert!(!empty.actor_allowed(Some("12345")));
+        assert!(!empty.actor_allowed(None));
+        assert!(empty.declares_approver_restriction());
+
+        let restricted = shared(&[" 12345 ", "CaseID"], true);
+        assert!(restricted.actor_allowed(Some("12345")));
+        assert!(restricted.actor_allowed(Some(" 12345 ")));
+        assert!(restricted.actor_allowed(Some("CaseID")));
+        assert!(!restricted.actor_allowed(Some("caseid")));
+        assert!(!restricted.actor_allowed(Some("99999")));
+        assert!(!restricted.actor_allowed(Some("123")));
+        assert!(!restricted.actor_allowed(None));
+        assert!(!restricted.actor_allowed(Some("")));
+
+        let wildcard_hint = shared(&["*"], true);
+        assert!(wildcard_hint.actor_allowed(Some("99999")));
+        assert!(!wildcard_hint.declares_approver_restriction());
+    }
+
+    #[test]
+    fn shared_chat_card_wording_matches_approver_enforcement() {
+        let unrestricted = shared(&["*"], false);
         assert_eq!(
             unrestricted.audience_line(),
             "Shared chat approval — any authorized member of this chat can answer."
         );
-        assert!(unrestricted.declares_approver_restriction());
-        assert!(!unrestricted.allows_permanent_always(false));
-        assert!(unrestricted.allows_permanent_always(true));
 
-        // Approver restrictions are transport hints the gateway does not
-        // enforce; the card must not claim otherwise.
-        for (approvers, approvers_only) in [(&["carol"][..], true), (&["*"][..], false)] {
-            let hinted = shared(approvers, approvers_only);
+        for restricted in [shared(&["carol"], true), shared(&[], false)] {
             assert_eq!(
-                hinted.audience_line(),
-                "Shared chat approval — any authorized member of this chat can answer."
+                restricted.audience_line(),
+                "Shared chat approval — only configured approvers can answer."
             );
-            assert!(!hinted.allows_permanent_always(false));
+            assert!(restricted.declares_approver_restriction());
+            assert!(!restricted.allows_permanent_always(false));
         }
     }
 
     #[test]
-    fn direct_chats_keep_the_permanent_choice_and_unknown_chats_fail_closed() {
+    fn direct_chats_bypass_actor_restrictions_and_unknown_chats_fail_closed() {
         let direct = ApprovalAudience::for_chat_type("private")
             .with_approvers(vec!["carol".to_owned()], true);
         assert!(!direct.declares_approver_restriction());
+        assert!(direct.actor_allowed(Some("99999")));
+        assert!(direct.actor_allowed(None));
         assert_eq!(direct.audience_line(), "");
         assert!(direct.allows_permanent_always(false));
         assert!(direct.allows_permanent_always(true));
 
-        let open = shared(&["*"], false);
-        assert_eq!(
-            open.audience_line(),
-            "Shared chat approval — any authorized member of this chat can answer."
-        );
-        assert!(!open.allows_permanent_always(false));
+        let direct_empty = ApprovalAudience::for_chat_type("dm").with_approvers(Vec::new(), true);
+        assert!(direct_empty.actor_allowed(None));
 
         // An unknown gateway chat type cannot prove the audience is private,
         // so a narrowed policy withholds the permanent tier.
         let unknown = ApprovalAudience::default();
         assert!(unknown.is_unknown_chat());
+        assert!(unknown.actor_allowed(None));
         assert_eq!(unknown.audience_line(), "");
         assert!(!unknown.allows_permanent_always(false));
         assert!(unknown.allows_permanent_always(true));
@@ -957,5 +993,26 @@ mod tests {
         let aliased: crate::HermesConfig =
             serde_yaml_ng::from_str("approvals:\n  shared_chat_always: false\n").unwrap();
         assert!(!aliased.approval.shared_chat_always);
+    }
+
+    #[test]
+    fn approval_approvers_default_normalize_and_preserve_explicit_empty() {
+        let defaults = ApprovalConfig::default();
+        assert_eq!(defaults.approvers, vec!["*".to_owned()]);
+        let omitted: ApprovalConfig = serde_yaml_ng::from_str("mode: smart").unwrap();
+        assert_eq!(omitted.approvers, vec!["*".to_owned()]);
+
+        let normalized: ApprovalConfig =
+            serde_yaml_ng::from_str("approvers: [' 12345 ', '', '12345', '   ', '99999']").unwrap();
+        assert_eq!(
+            normalized.approvers,
+            vec!["12345".to_owned(), "99999".to_owned()]
+        );
+
+        let empty: ApprovalConfig = serde_yaml_ng::from_str("approvers: []").unwrap();
+        assert_eq!(empty.approvers, [] as [String; 0]);
+        let aliased: crate::HermesConfig =
+            serde_yaml_ng::from_str("approvals:\n  approvers: [' 12345 ', '12345']").unwrap();
+        assert_eq!(aliased.approval.approvers, vec!["12345".to_owned()]);
     }
 }

@@ -168,12 +168,29 @@ struct BrokerEntry {
     allow_always: bool,
     allow_session: bool,
     audience: String,
+    audience_policy: ApprovalAudience,
     sender: oneshot::Sender<ApprovalChoice>,
 }
 
 impl BrokerEntry {
     fn settled(&self, requested: ApprovalChoice) -> ApprovalChoice {
         requested.settled_for(self.allow_always, self.allow_session)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ApprovalResponse<T> {
+    Settled(T),
+    ActorDenied,
+    NotFound,
+}
+
+impl<T> ApprovalResponse<T> {
+    fn into_settled(self) -> Option<T> {
+        match self {
+            Self::Settled(settled) => Some(settled),
+            Self::ActorDenied | Self::NotFound => None,
+        }
     }
 }
 
@@ -367,6 +384,45 @@ impl GatewayApprovalBroker {
         allow_session: bool,
         audience: impl Into<String>,
     ) -> oneshot::Receiver<ApprovalChoice> {
+        self.register_scoped_with_policy(
+            approval_id,
+            session_id,
+            allow_always,
+            allow_session,
+            audience,
+            ApprovalAudience::default(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_scoped_for_audience(
+        &self,
+        approval_id: impl Into<String>,
+        session_id: impl Into<String>,
+        allow_always: bool,
+        allow_session: bool,
+        audience: impl Into<String>,
+        audience_policy: ApprovalAudience,
+    ) -> oneshot::Receiver<ApprovalChoice> {
+        self.register_scoped_with_policy(
+            approval_id,
+            session_id,
+            allow_always,
+            allow_session,
+            audience,
+            audience_policy,
+        )
+    }
+
+    fn register_scoped_with_policy(
+        &self,
+        approval_id: impl Into<String>,
+        session_id: impl Into<String>,
+        allow_always: bool,
+        allow_session: bool,
+        audience: impl Into<String>,
+        audience_policy: ApprovalAudience,
+    ) -> oneshot::Receiver<ApprovalChoice> {
         let (sender, receiver) = oneshot::channel();
         let entry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let approval_id = approval_id.into();
@@ -394,6 +450,7 @@ impl GatewayApprovalBroker {
                 allow_always,
                 allow_session,
                 audience: audience.into(),
+                audience_policy,
                 sender,
             },
         );
@@ -508,7 +565,13 @@ impl GatewayApprovalBroker {
             let ambiguous = candidates.len() > 1;
             if candidates.len() == 1 {
                 let key = candidates.remove(0);
-                if let Some(entry) = inner.remove_entry(&key) {
+                if inner
+                    .pending
+                    .get(&key)
+                    .is_some_and(|entry| !entry.audience_policy.actor_allowed(None))
+                {
+                    (None, None, false)
+                } else if let Some(entry) = inner.remove_entry(&key) {
                     let session_id = entry.session_id.clone();
                     (Some(entry), Some(session_id), false)
                 } else {
@@ -602,7 +665,13 @@ impl GatewayApprovalBroker {
             let ambiguous = candidates.len() > 1;
             if candidates.len() == 1 {
                 let key = candidates.remove(0);
-                if let Some(entry) = inner.remove_entry(&key) {
+                if inner
+                    .pending
+                    .get(&key)
+                    .is_some_and(|entry| !entry.audience_policy.actor_allowed(None))
+                {
+                    (None, None, false)
+                } else if let Some(entry) = inner.remove_entry(&key) {
                     let session_id = entry.session_id.clone();
                     (Some(entry), Some(session_id), false)
                 } else {
@@ -666,6 +735,17 @@ impl GatewayApprovalBroker {
         approval_id: &str,
         choice: ApprovalChoice,
     ) -> Option<ApprovalChoice> {
+        self.respond_for_session_settled_by_actor(session_id, approval_id, choice, None)
+            .into_settled()
+    }
+
+    pub(crate) fn respond_for_session_settled_by_actor(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        choice: ApprovalChoice,
+        actor_id: Option<&str>,
+    ) -> ApprovalResponse<ApprovalChoice> {
         let safe_session = sanitize_audit_identifier(session_id);
         let safe_approval = sanitize_audit_identifier(approval_id);
         if session_id.is_empty()
@@ -682,8 +762,9 @@ impl GatewayApprovalBroker {
                 decision = ?choice,
                 "Approval decision rejected because the session-scoped identifier is invalid"
             );
-            return None;
+            return ApprovalResponse::NotFound;
         }
+        let mut actor_denied = false;
         let entry = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
@@ -711,7 +792,16 @@ impl GatewayApprovalBroker {
                     .get(&target)
                     .is_some_and(|entry| entry.session_id == session_id);
                 if matches_session {
-                    inner.remove_entry(&target)
+                    if inner
+                        .pending
+                        .get(&target)
+                        .is_some_and(|entry| !entry.audience_policy.actor_allowed(actor_id))
+                    {
+                        actor_denied = true;
+                        None
+                    } else {
+                        inner.remove_entry(&target)
+                    }
                 } else {
                     if !inner.pending.contains_key(&target) {
                         inner.aliases.retain(|_, key| key != &target);
@@ -720,6 +810,16 @@ impl GatewayApprovalBroker {
                 }
             })
         };
+        if actor_denied {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision refused by the configured actor allowlist"
+            );
+            return ApprovalResponse::ActorDenied;
+        }
         let settled = entry.and_then(|entry| {
             let settled = entry.settled(choice);
             entry.sender.send(settled).ok().map(|()| settled)
@@ -733,6 +833,7 @@ impl GatewayApprovalBroker {
                 effective = ?effective,
                 "Approval decision accepted"
             );
+            ApprovalResponse::Settled(effective)
         } else {
             tracing::warn!(
                 target: "hermes::audit::approval",
@@ -741,8 +842,8 @@ impl GatewayApprovalBroker {
                 decision = ?choice,
                 "Approval decision rejected because the prompt is missing or belongs to another session"
             );
+            ApprovalResponse::NotFound
         }
-        settled
     }
 
     /// Deliver `choice` to the single pending approval whose session belongs to
@@ -758,6 +859,17 @@ impl GatewayApprovalBroker {
         approval_id: &str,
         choice: ApprovalChoice,
     ) -> Option<ApprovalChoice> {
+        self.respond_for_sessions_matching_settled_by_actor(matches, approval_id, choice, None)
+            .into_settled()
+    }
+
+    pub(crate) fn respond_for_sessions_matching_settled_by_actor<F: Fn(&str) -> bool>(
+        &self,
+        matches: F,
+        approval_id: &str,
+        choice: ApprovalChoice,
+        actor_id: Option<&str>,
+    ) -> ApprovalResponse<ApprovalChoice> {
         let safe_approval = sanitize_audit_identifier(approval_id);
         if approval_id.is_empty()
             || approval_id.eq_ignore_ascii_case("current")
@@ -770,8 +882,9 @@ impl GatewayApprovalBroker {
                 decision = ?choice,
                 "Approval decision rejected because the scoped-set identifier is invalid"
             );
-            return None;
+            return ApprovalResponse::NotFound;
         }
+        let mut actor_denied = false;
         let (entry, session_key, ambiguous) = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
@@ -803,7 +916,17 @@ impl GatewayApprovalBroker {
             let ambiguous = candidates.len() > 1;
             if candidates.len() == 1 {
                 let key = candidates.remove(0);
-                if let Some(entry) = inner.remove_entry(&key) {
+                actor_denied = inner
+                    .pending
+                    .get(&key)
+                    .is_some_and(|entry| !entry.audience_policy.actor_allowed(actor_id));
+                if actor_denied {
+                    let session_id = inner
+                        .pending
+                        .get(&key)
+                        .map(|entry| entry.session_id.clone());
+                    (None, session_id, false)
+                } else if let Some(entry) = inner.remove_entry(&key) {
                     let session_id = entry.session_id.clone();
                     (Some(entry), Some(session_id), false)
                 } else {
@@ -816,6 +939,16 @@ impl GatewayApprovalBroker {
         let safe_session = session_key
             .as_deref()
             .map_or("[unknown]", sanitize_audit_identifier);
+        if actor_denied {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision refused by the configured actor allowlist"
+            );
+            return ApprovalResponse::ActorDenied;
+        }
         let settled = entry.and_then(|entry| {
             let effective = entry.settled(choice);
             entry.sender.send(effective).ok().map(|()| effective)
@@ -829,6 +962,7 @@ impl GatewayApprovalBroker {
                 effective = ?effective,
                 "Approval decision accepted"
             );
+            ApprovalResponse::Settled(effective)
         } else {
             tracing::warn!(
                 target: "hermes::audit::approval",
@@ -838,8 +972,8 @@ impl GatewayApprovalBroker {
                 ambiguous,
                 "Approval decision rejected because no unambiguous prompt is pending in scope"
             );
+            ApprovalResponse::NotFound
         }
-        settled
     }
 
     /// Deliver `choice` only to an approval registered under a non-empty `call_id` alias.
@@ -850,6 +984,17 @@ impl GatewayApprovalBroker {
     /// sessions recorded the same call ID the alias is ambiguous and the
     /// decision is rejected rather than answering a foreign prompt.
     pub fn respond_by_call_id(&self, call_id: &str, choice: ApprovalChoice) -> bool {
+        self.respond_by_call_id_for_actor(call_id, choice, None)
+            .into_settled()
+            .is_some()
+    }
+
+    pub(crate) fn respond_by_call_id_for_actor(
+        &self,
+        call_id: &str,
+        choice: ApprovalChoice,
+        actor_id: Option<&str>,
+    ) -> ApprovalResponse<ApprovalChoice> {
         let safe_call = sanitize_audit_identifier(call_id);
         if call_id.is_empty() || call_id.eq_ignore_ascii_case("current") || safe_call == "[invalid]"
         {
@@ -860,8 +1005,9 @@ impl GatewayApprovalBroker {
                 decision = ?choice,
                 "Approval decision rejected because the call-ID-only identifier is invalid"
             );
-            return false;
+            return ApprovalResponse::NotFound;
         }
+        let mut actor_denied = false;
         let (entry, session_key, ambiguous) = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
@@ -877,7 +1023,17 @@ impl GatewayApprovalBroker {
             let ambiguous = targets.len() > 1;
             if targets.len() == 1 {
                 let target = targets.remove(0);
-                if let Some(entry) = inner.remove_entry(&target) {
+                actor_denied = inner
+                    .pending
+                    .get(&target)
+                    .is_some_and(|entry| !entry.audience_policy.actor_allowed(actor_id));
+                if actor_denied {
+                    let session_id = inner
+                        .pending
+                        .get(&target)
+                        .map(|entry| entry.session_id.clone());
+                    (None, session_id, false)
+                } else if let Some(entry) = inner.remove_entry(&target) {
                     let session_id = entry.session_id.clone();
                     (Some(entry), Some(session_id), false)
                 } else {
@@ -890,18 +1046,30 @@ impl GatewayApprovalBroker {
         let safe_session = session_key
             .as_deref()
             .map_or("[unknown]", sanitize_audit_identifier);
-        let accepted = entry.is_some_and(|entry| {
+        if actor_denied {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_call,
+                decision = ?choice,
+                "Approval decision refused by the configured actor allowlist"
+            );
+            return ApprovalResponse::ActorDenied;
+        }
+        let settled = entry.and_then(|entry| {
             let settled = entry.settled(choice);
-            entry.sender.send(settled).is_ok()
+            entry.sender.send(settled).ok().map(|()| settled)
         });
-        if accepted {
+        if let Some(effective) = settled {
             tracing::info!(
                 target: "hermes::audit::approval",
                 session_key = safe_session,
                 approval_id = safe_call,
                 decision = ?choice,
+                effective = ?effective,
                 "Approval decision accepted through a call-ID alias"
             );
+            ApprovalResponse::Settled(effective)
         } else {
             tracing::warn!(
                 target: "hermes::audit::approval",
@@ -911,8 +1079,8 @@ impl GatewayApprovalBroker {
                 ambiguous,
                 "Approval decision rejected because no unambiguous prompt is pending for the call-ID alias"
             );
+            ApprovalResponse::NotFound
         }
-        accepted
     }
 
     /// Fail closed to deny every approval parked under `session_id`.
@@ -1002,14 +1170,32 @@ impl GatewayApprovalBroker {
         session_id: &str,
         choice: ApprovalChoice,
     ) -> Vec<ApprovalChoice> {
+        self.respond_all_for_session_by_actor(session_id, choice, None)
+            .into_settled()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn respond_all_for_session_by_actor(
+        &self,
+        session_id: &str,
+        choice: ApprovalChoice,
+        actor_id: Option<&str>,
+    ) -> ApprovalResponse<Vec<ApprovalChoice>> {
         let entries = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            inner
-                .keys_for_session(session_id)
-                .into_iter()
+            let keys = inner.keys_for_session(session_id);
+            if keys.iter().any(|key| {
+                inner
+                    .pending
+                    .get(key)
+                    .is_some_and(|entry| !entry.audience_policy.actor_allowed(actor_id))
+            }) {
+                return ApprovalResponse::ActorDenied;
+            }
+            keys.into_iter()
                 .filter_map(|key| inner.remove_entry(&key))
                 .collect::<Vec<_>>()
         };
@@ -1020,7 +1206,11 @@ impl GatewayApprovalBroker {
                 settled.push(effective);
             }
         }
-        settled
+        if settled.is_empty() {
+            ApprovalResponse::NotFound
+        } else {
+            ApprovalResponse::Settled(settled)
+        }
     }
 
     /// Settle every pending approval whose session belongs to the caller-selected
@@ -1033,6 +1223,17 @@ impl GatewayApprovalBroker {
         matches: F,
         choice: ApprovalChoice,
     ) -> Vec<ApprovalChoice> {
+        self.respond_all_for_sessions_matching_by_actor(matches, choice, None)
+            .into_settled()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn respond_all_for_sessions_matching_by_actor<F: Fn(&str) -> bool>(
+        &self,
+        matches: F,
+        choice: ApprovalChoice,
+        actor_id: Option<&str>,
+    ) -> ApprovalResponse<Vec<ApprovalChoice>> {
         let entries = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
@@ -1046,6 +1247,14 @@ impl GatewayApprovalBroker {
                 .map(|(key, entry)| (entry.entry_id, key.clone()))
                 .collect();
             keys.sort_by_key(|(entry_id, _)| *entry_id);
+            if keys.iter().any(|(_, key)| {
+                inner
+                    .pending
+                    .get(key)
+                    .is_some_and(|entry| !entry.audience_policy.actor_allowed(actor_id))
+            }) {
+                return ApprovalResponse::ActorDenied;
+            }
             keys.into_iter()
                 .filter_map(|(_, key)| inner.remove_entry(&key))
                 .collect::<Vec<_>>()
@@ -1057,7 +1266,11 @@ impl GatewayApprovalBroker {
                 settled.push(effective);
             }
         }
-        settled
+        if settled.is_empty() {
+            ApprovalResponse::NotFound
+        } else {
+            ApprovalResponse::Settled(settled)
+        }
     }
 
     async fn park(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
@@ -1071,6 +1284,7 @@ impl GatewayApprovalBroker {
         let allow_always = request.allow_always;
         let allow_session = request.allow_session;
         let audience = request.audience_line();
+        let audience_policy = request.audience.clone();
         let entry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         {
@@ -1095,6 +1309,7 @@ impl GatewayApprovalBroker {
                     allow_always,
                     allow_session,
                     audience,
+                    audience_policy,
                     sender,
                 },
             );
@@ -6551,15 +6766,37 @@ async fn dispatch_webhook_message(
             .await);
         }
         ControlAction::Approve(choice) => {
-            let effective = state.approval_broker.as_ref().and_then(|broker| {
-                broker.respond_for_session_settled(session_id.as_str(), session_id.as_str(), choice)
-            });
-            let resolved =
-                effective.is_some() || state.agent.respond_approval(session_id.as_str(), choice);
+            let response =
+                state
+                    .approval_broker
+                    .as_ref()
+                    .map_or(ApprovalResponse::NotFound, |broker| {
+                        broker.respond_for_session_settled_by_actor(
+                            session_id.as_str(),
+                            session_id.as_str(),
+                            choice,
+                            Some(sender_id),
+                        )
+                    });
+            let actor_denied = matches!(&response, ApprovalResponse::ActorDenied);
+            let effective = response.into_settled();
+            let resolved = !actor_denied
+                && (effective.is_some()
+                    || state.agent.respond_approval(session_id.as_str(), choice));
             if let Err(error) =
                 finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
             {
                 return Err(hermes_error(&error, state.secrets()));
+            }
+            if actor_denied {
+                return Ok((
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "accepted": false,
+                        "resolved": false,
+                        "error": "Only configured approvers may answer this approval"
+                    }),
+                ));
             }
             return Ok((
                 StatusCode::OK,
@@ -6567,18 +6804,37 @@ async fn dispatch_webhook_message(
             ));
         }
         ControlAction::ApproveAll(choice) => {
-            let effective = state
-                .approval_broker
-                .as_ref()
-                .map_or_else(Vec::new, |broker| {
-                    broker.respond_all_for_session(session_id.as_str(), choice)
-                });
-            let resolved =
-                !effective.is_empty() || state.agent.respond_approval(session_id.as_str(), choice);
+            let response =
+                state
+                    .approval_broker
+                    .as_ref()
+                    .map_or(ApprovalResponse::NotFound, |broker| {
+                        broker.respond_all_for_session_by_actor(
+                            session_id.as_str(),
+                            choice,
+                            Some(sender_id),
+                        )
+                    });
+            let actor_denied = matches!(&response, ApprovalResponse::ActorDenied);
+            let effective = response.into_settled().unwrap_or_default();
+            let resolved = !actor_denied
+                && (!effective.is_empty()
+                    || state.agent.respond_approval(session_id.as_str(), choice));
             if let Err(error) =
                 finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
             {
                 return Err(hermes_error(&error, state.secrets()));
+            }
+            if actor_denied {
+                return Ok((
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "accepted": false,
+                        "resolved": false,
+                        "settled": 0,
+                        "error": "Only configured approvers may answer this approval"
+                    }),
+                ));
             }
             return Ok((
                 StatusCode::OK,
@@ -8935,6 +9191,161 @@ mod security_hardening_tests {
         assert_eq!(reply["result"]["accepted"], true);
         assert_eq!(victim_rx.await.unwrap(), ApprovalChoice::ApproveOnce);
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn webhook_actor_denial_leaves_restricted_approval_pending() {
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let restricted = || {
+            ApprovalAudience::for_chat_type("group")
+                .with_approvers(vec!["allowed-actor".to_owned()], true)
+        };
+        let denied_session = webhook_session(
+            "webhook",
+            "disallowed-actor",
+            Some("shared-room"),
+            Some("group"),
+        );
+        let mut denied_pending = broker.register_scoped_for_audience(
+            "restricted-approval",
+            denied_session.as_str(),
+            true,
+            true,
+            "",
+            restricted(),
+        );
+        assert_eq!(broker.pending_count(), 1);
+
+        let (addr, server) = spawn_test_router(TestRouterOptions {
+            approval_broker: Some(Arc::clone(&broker)),
+            webhook_secret: Some(Zeroizing::new("shared-sec".to_owned())),
+            config: GatewayConfig {
+                allow_from: vec![
+                    "webhook:disallowed-actor".to_owned(),
+                    "webhook:allowed-actor".to_owned(),
+                ],
+                ..GatewayConfig::default()
+            },
+            ..TestRouterOptions::default()
+        })
+        .await;
+        let timestamp = OffsetDateTime::now_utc().unix_timestamp().to_string();
+        let denied_request = json!({
+            "sender_id": "disallowed-actor",
+            "event_id": "approval-denied-1",
+            "chat_id": "shared-room",
+            "chat_type": "group",
+            "text": "/approve"
+        })
+        .to_string();
+        let denied_headers = canonical_headers(
+            "shared-sec",
+            "webhook",
+            &timestamp,
+            Some("approval-denied-1"),
+            &denied_request,
+        );
+        let (status, denied_response) =
+            raw_http_post(addr, "/webhooks/webhook", &denied_request, &denied_headers).await;
+        assert_eq!(status, 403);
+        let denied: Value = serde_json::from_str(&denied_response).unwrap();
+        assert_eq!(denied["resolved"], false, "{denied}");
+        assert_eq!(broker.pending_count(), 1);
+        assert!(matches!(
+            denied_pending.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+
+        // Webhook sessions are sender-scoped, so the allowed actor's signed
+        // request parks its own prompt after the denied one is dropped.
+        drop(denied_pending);
+        let allowed_session = webhook_session(
+            "webhook",
+            "allowed-actor",
+            Some("shared-room"),
+            Some("group"),
+        );
+        let mut allowed_pending = broker.register_scoped_for_audience(
+            "restricted-approval",
+            allowed_session.as_str(),
+            true,
+            true,
+            "",
+            restricted(),
+        );
+        assert_eq!(broker.pending_count(), 1);
+        let allowed_request = json!({
+            "sender_id": "allowed-actor",
+            "event_id": "approval-allowed-1",
+            "chat_id": "shared-room",
+            "chat_type": "group",
+            "text": "/approve"
+        })
+        .to_string();
+        let allowed_headers = canonical_headers(
+            "shared-sec",
+            "webhook",
+            &timestamp,
+            Some("approval-allowed-1"),
+            &allowed_request,
+        );
+        let (status, allowed_response) = raw_http_post(
+            addr,
+            "/webhooks/webhook",
+            &allowed_request,
+            &allowed_headers,
+        )
+        .await;
+        assert_eq!(status, 200);
+        let allowed: Value = serde_json::from_str(&allowed_response).unwrap();
+        assert_eq!(allowed["resolved"], true, "{allowed}");
+        assert_eq!(
+            allowed_pending.try_recv().unwrap(),
+            ApprovalChoice::ApproveOnce
+        );
+        assert_eq!(broker.pending_count(), 0);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn actorless_ws_approval_respond_denial_leaves_restricted_approval_pending() {
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let mut pending = broker.register_scoped_for_audience(
+            "restricted-approval",
+            "ws-shared-session",
+            true,
+            true,
+            "",
+            ApprovalAudience::for_chat_type("group")
+                .with_approvers(vec!["allowed-actor".to_owned()], true),
+        );
+        let (addr, server) = spawn_test_router(TestRouterOptions {
+            approval_broker: Some(Arc::clone(&broker)),
+            ..TestRouterOptions::default()
+        })
+        .await;
+        let (mut ws, head, mut incoming) = ws_handshake(addr, &addr.to_string(), "").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        let reply = ws_rpc_call(
+            &mut ws,
+            &mut incoming,
+            1,
+            "approval.respond",
+            json!({
+                "session_id": "ws-shared-session",
+                "approval_id": "restricted-approval",
+                "choice": "approve_once"
+            }),
+        )
+        .await;
+        assert_eq!(reply["result"]["accepted"], false, "{reply}");
+        assert!(matches!(
+            pending.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(broker.pending_count(), 1);
+        drop(ws);
         server.abort();
     }
 

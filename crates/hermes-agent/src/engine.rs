@@ -2545,7 +2545,14 @@ impl AIAgent {
     ///
     /// Transports call this after admitting a message and before executing the
     /// turn, so a shared chat never borrows a previous direct-chat audience.
+    /// The configured actor allowlist is attached centrally for every transport.
     pub fn set_approval_audience(&self, session_id: SessionId, audience: ApprovalAudience) {
+        let approvers = self.config.config.approval.approvers.clone();
+        let approvers_only = !approvers
+            .iter()
+            .map(|approver| approver.trim())
+            .any(|approver| approver == "*");
+        let audience = audience.with_approvers(approvers, approvers_only);
         let mut audiences = match self.approval_audiences.lock() {
             Ok(audiences) => audiences,
             Err(poisoned) => poisoned.into_inner(),
@@ -4998,6 +5005,37 @@ mod tests {
         assert_eq!(
             tiers(&terminal_call("call-terminal", "ls"), "terminal", false),
             (true, true)
+        );
+    }
+
+    #[test]
+    fn approval_audience_uses_the_configured_actor_allowlist() {
+        let mut config = HermesConfig::default();
+        config.approval.approvers = vec!["12345".to_owned()];
+        let (agent, _dir) = agent_with_tools(config, ToolRegistry::new(), Vec::new());
+        let session = SessionId("configured-approvers".to_owned());
+        agent.set_approval_audience(
+            session.clone(),
+            hermes_core::ApprovalAudience::for_chat_type("group").with_requester("99999", None),
+        );
+
+        let request = agent.emit_approval_request(
+            &session,
+            "terminal",
+            &terminal_call("call-configured-approvers", "ls"),
+            "test",
+            super::RiskLevel::Medium,
+            false,
+            None,
+        );
+        assert_eq!(request.audience.approvers, vec!["12345".to_owned()]);
+        assert!(request.audience.approvers_only);
+        assert_eq!(request.audience.requester_id.as_deref(), Some("99999"));
+        assert!(request.audience.actor_allowed(Some("12345")));
+        assert!(!request.audience.actor_allowed(Some("99999")));
+        assert_eq!(
+            request.audience_line(),
+            "Shared chat approval — only configured approvers can answer."
         );
     }
 

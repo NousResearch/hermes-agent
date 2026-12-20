@@ -1135,7 +1135,16 @@ impl SlackActionHandler for SlackApprovalActionHandler {
                 "Slack approval requires a registered call ID".to_owned(),
             ));
         }
-        let accepted = self.broker.respond_by_call_id(approval_id, choice);
+        let response = self.broker.respond_by_call_id_for_actor(
+            approval_id,
+            choice,
+            Some(event.user_id.as_str()),
+        );
+        let (accepted, actor_denied) = match response {
+            crate::server::ApprovalResponse::Settled(_) => (true, false),
+            crate::server::ApprovalResponse::ActorDenied => (false, true),
+            crate::server::ApprovalResponse::NotFound => (false, false),
+        };
         tracing::info!(
             target: "hermes::audit::approval",
             platform = "slack",
@@ -1144,8 +1153,14 @@ impl SlackActionHandler for SlackApprovalActionHandler {
             channel_id = crate::server::sanitize_audit_identifier(&event.channel_id),
             decision = ?choice,
             accepted,
+            actor_denied,
             "Slack approval action resolved"
         );
+        if actor_denied {
+            return Err(HermesError::Validation(
+                "Only configured approvers may answer this approval".to_owned(),
+            ));
+        }
         if !accepted {
             return Err(HermesError::Validation(
                 "Slack approval action has no matching pending approval".to_owned(),
@@ -1747,6 +1762,39 @@ mod tests {
         assert_eq!(response, json!({"ok": true}));
         assert_eq!(pending.await.unwrap(), ApprovalChoice::ApproveOnce);
         assert!(handler.handle_action(&event, &action).await.is_err());
+        assert_eq!(broker.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn slack_approval_refuses_unlisted_actor_without_consuming_the_prompt() {
+        let broker = Arc::new(crate::server::GatewayApprovalBroker::new());
+        let handler = SlackApprovalActionHandler::new(Arc::clone(&broker));
+        let mut pending = broker.register_scoped_for_audience(
+            "slack-call",
+            "slack-session",
+            true,
+            true,
+            "",
+            hermes_core::ApprovalAudience::for_chat_type("channel")
+                .with_approvers(vec!["12345".to_owned()], true),
+        );
+        broker.associate_call_id("slack-session", "slack-call");
+        let (mut event, action) = approval_action("slack-call");
+        event.user_id = "99999".to_owned();
+
+        let error = handler.handle_action(&event, &action).await.unwrap_err();
+        assert!(error.to_string().contains("Only configured approvers"));
+        assert!(pending.try_recv().is_err());
+        assert_eq!(broker.pending_count(), 1);
+
+        event.user_id = "12345".to_owned();
+        let response = handler
+            .handle_action(&event, &action)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response, json!({"ok": true}));
+        assert_eq!(pending.await.unwrap(), ApprovalChoice::ApproveOnce);
         assert_eq!(broker.pending_count(), 0);
     }
 

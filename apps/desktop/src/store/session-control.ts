@@ -88,6 +88,7 @@ export interface SessionControlSnapshot {
 
 export type SessionControlAction =
   | 'goal.clear'
+  | 'goal.edit'
   | 'goal.pause'
   | 'goal.resume'
   | 'goal.unwait'
@@ -101,7 +102,7 @@ export type SessionControlAction =
   | 'subgoal.clear'
   | 'subgoal.remove'
 
-export type SessionControlActionArgs = { index: number } | { text: string }
+export type SessionControlActionArgs = { index: number } | { text: string; expected_title?: string }
 
 export interface SessionControlDispatch {
   display: string | null

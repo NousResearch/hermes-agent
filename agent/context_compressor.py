@@ -4447,21 +4447,13 @@ Write only the summary body. Do not include any preamble or prefix."""
             # The handoff can restate text, but cannot replace an audio, image,
             # or unknown structured input with its text-only projection.
             and _is_text_only_content(messages[last_user_idx].get("content"))
-            # A single oversized user message is indivisible and must stay verbatim in the tail; this
-            # exception is only for aggregate turn growth after a normally sized opening request.
-            and _estimate_msg_budget_tokens(messages[last_user_idx]) <= soft_ceiling
-            # The token ceiling is the only size guard: the request is restated verbatim after the
-            # handoff, so a character cap only pinned long requests (e.g. /goal prompts) in place.
             # Only split when there is real turn body to summarize: if the oversized weight is the
             # active turn's own newest group, the pre-anchor cut retains it anyway, so taking the
             # active request out of the tail buys no reclaim and loses the #10896 anchor.
             and any(messages[i].get("tool_calls") for i in range(last_user_idx, cut_idx))
-            # ...and only when the anchored region really is over the ceiling: a short transcript
-            # (whole session under the budget) anchors for free, so the exception must not fire.
-            # Measured with the walk's own accounting (#84371), not a second thought-charge rule.
-            and self._walk_tail_budget(
-                messages, user_anchored_cut, soft_ceiling, 0, cut_at_break=False
-            )[0] > user_anchored_cut
+            and self._active_turn_exceeds_budget(
+                messages, head_end, last_user_idx, user_anchored_cut, soft_ceiling,
+            )
         ):
             split_oversized_turn = True
             if not self.quiet_mode:

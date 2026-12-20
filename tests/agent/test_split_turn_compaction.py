@@ -17,8 +17,11 @@ import pytest
 from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
+    SUMMARY_PREFIX,
     _ACTIVE_TASK_MAX_CHARS,
     _INFLIGHT_TASK_REPLAY_HEADER,
+    _MERGED_PRIOR_CONTEXT_HEADER,
+    _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
     _authored_request_text,
     _estimate_msg_budget_tokens,
@@ -358,6 +361,35 @@ def test_restated_reply_keeps_splitting_on_later_compactions() -> None:
         messages = list(compressed)
         for index in range(30):
             messages.extend(_tool_group(100 * (cycle + 1) + index))
+
+
+def test_long_request_after_handoff_can_release_completed_tool_rounds(compressor: ContextCompressor) -> None:
+    request = "Review each entry. " * 300
+    messages = _oversized_active_turn(request)
+    messages[1:3] = [{"role": "user", "content": SUMMARY_PREFIX + "\nPrevious work."}]
+    assert _estimate_msg_budget_tokens(messages[2]) > compressor._tail_soft_ceiling(compressor.tail_token_budget)
+    with patch.object(compressor, "_generate_summary", return_value="Completed the early rounds.") as summarize:
+        result = compressor.compress(messages, current_tokens=90_000)
+    summarize.assert_called_once()
+    assert len(result) < len(messages)
+    assert _actionable_user_text(result).count(request.strip()) == 1
+    assert result[-1]["tool_call_id"] == messages[-1]["tool_call_id"]
+    assert result[-1]["content"] == messages[-1]["content"]
+    _assert_tool_pairs_are_complete(result)
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_long_request_stays_anchored_when_previous_work_can_be_summarized(compressor, merged):
+    messages = _oversized_active_turn("Review each entry. " * 300)
+    if merged:
+        messages[1:3] = [{
+            "role": "user",
+            "content": (f"{_MERGED_PRIOR_CONTEXT_HEADER}\nEarlier request\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+                        f"{SUMMARY_PREFIX}\nPrevious work.\n\n{_SUMMARY_END_MARKER}"),
+            COMPRESSED_SUMMARY_METADATA_KEY: True,
+        }]
+    _, end = compressor._compress_window(messages)
+    assert messages[2 if merged else 3] in messages[end:]
 
 
 def test_a_long_active_request_still_splits_and_survives_verbatim() -> None:

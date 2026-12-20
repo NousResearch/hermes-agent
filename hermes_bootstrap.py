@@ -710,6 +710,13 @@ def _is_hermes_launch(root: Path) -> bool:
     (the Desktop command wrapper's ``-c`` shape). Only a ``-c``/``-`` process on an
     interpreter the install does not own runs as-is: a plugin test venv importing hermes
     as a library.
+
+    The decision is deliberate about cron-style shims too: a ``-c`` shim that rebuilds
+    ``sys.argv`` around a real in-tree script (the cron ``.py`` runner's shape) is rejected
+    on an interpreter this install does not own, because ``sys.orig_argv`` still names the
+    anonymous ``-c``. Cron already runs its script process tree with
+    ``HERMES_DISABLE_LAZY_INSTALLS=1`` for exactly this exec hazard
+    (``cron.scheduler_script``), so a rejected shim there has nothing to complete either.
     """
     if getattr(sys, "_hermes_relaunched", False) or getattr(sys, "_hermes_pin_default_home", False):
         return True
@@ -727,11 +734,11 @@ def _option_invocation() -> bool:
     """Whether Python was handed an option (``-c``/``-``) instead of a named script.
 
     ``sys.orig_argv`` is what the interpreter itself was invoked with, so it survives a
-    bootstrap that rewrites ``sys.argv`` (a cron script's ``-c`` shim rebuilds argv around
-    its script; ``relaunch_command``'s child runs a prefixed ``-c`` body and re-enters this
-    module). With no script to place, such a process can only be Hermes through the
-    interpreter checks above (the Desktop command wrapper's shape) — an anonymous ``-c``
-    that merely imports hermes as a library stays rejected.
+    bootstrap that rewrites ``sys.argv`` (``relaunch_command``'s child runs a prefixed ``-c``
+    body and re-enters this module). With no script to place, such a process can only be
+    Hermes through the interpreter checks above (the Desktop command wrapper's shape) — an
+    anonymous ``-c`` that merely imports hermes as a library stays rejected, cron script
+    shims included (see ``_is_hermes_launch``).
     """
     return sys.orig_argv[1:2] in (["-c"], ["-"])
 
@@ -756,12 +763,17 @@ def _main_lives_in(root: Path) -> bool:
 def _on_store_python(root: Path) -> bool:
     """Whether this interpreter is the store Python this install resolved (the Desktop
     command wrapper's shape). The lexical rule venv_sync._relaunch_target uses, never
-    resolve(): a symlinked store interpreter is not the binary it points at."""
+    resolve(): a symlinked store interpreter is not the binary it points at.
+
+    Read failures answer False: ``resolve_store_python`` reads install facts (OSError/
+    ValueError surface) and ``prepare_launch``'s own read of the same facts stays the
+    authority on a launch this guard cannot prove — a transient read error must not re-arm
+    the relaunch a foreign import survived."""
     try:
         from hermes_cli._launchers import resolve_store_python
 
         store_python = resolve_store_python(root)
-    except Exception:
+    except (OSError, ValueError):
         return False
     return store_python is not None and (
         os.path.normcase(os.path.abspath(store_python))

@@ -845,14 +845,20 @@ def _pageable_text(content: str) -> _Pageable:
     if not isinstance(text, str) or not text:
         return _Pageable(content)
     extras = {key: value for key, value in payload.items() if key != "result"}
-    if not extras:
+    # Text can itself quote a complete trailer. Always terminate such a result
+    # with its actual fields (even {}), so the last standalone opening tag
+    # identifies the boundary. JSON strings escape embedded line breaks.
+    quoted = _ENVELOPE_METADATA_TAG in text
+    if not extras and not quoted:
         return _Pageable(text)
     try:
         metadata = json.dumps(extras, ensure_ascii=False, indent=1, sort_keys=True, default=str)
     except (TypeError, ValueError):
         return _Pageable(text)
     return _Pageable(
-        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n")
+        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n",
+        preview_lead=("Only the final <mcp-result-metadata> block is metadata; earlier tags are result text.\n"
+                      if quoted else ""))
 
 
 _PRUNED_ARCHIVE_RE = re.compile(r"(?:^|[/\\])cache[/\\]pruned[/\\][^/\\]+\.(?:json|txt)$")

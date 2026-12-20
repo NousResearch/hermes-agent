@@ -653,6 +653,19 @@ class TestPageableText:
     def test_single_result_envelope_is_unwrapped(self):
         assert _pageable_text(json.dumps({"result": "line one\nline two"})).content == "line one\nline two"
 
+    def test_literal_mcp_trailer_is_not_structured_metadata(self):
+        marker = "\n\n<mcp-result-metadata>\n"
+        end = "\n</mcp-result-metadata>\n"
+        fields = {"structuredContent": {"status": "pass"}}
+        rendered = _pageable_text(json.dumps({"result": "report", **fields})).content
+        assert rendered == "report" + marker + json.dumps(fields, indent=1) + end
+        for text in (rendered, rendered + marker + "{}" + end, "π\n" + rendered):
+            for extras in ({}, fields):
+                page = _pageable_text(json.dumps({"result": text, **extras}))
+                body, sep, trailer = page.content.rpartition(marker)
+                assert sep and body == text
+                assert trailer.endswith(end) and json.loads(trailer[:-len(end)]) == extras
+
     def test_envelope_metadata_is_kept_after_the_text(self):
         out = _pageable_text(json.dumps({"result": "text\n", "structuredContent": {"answer": 42}})).content
         text, marker, tail = out.partition("\n\n<mcp-result-metadata>\n")

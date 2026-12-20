@@ -815,19 +815,13 @@ def _quotes_mcp_boundary(text: str) -> bool:
     # Match the archive reader's splitlines semantics without rewriting the file.
     if _ENVELOPE_METADATA_TAG not in text:
         return False
+    # A genuine trailer ends on its closing tag. No JSON document ends
+    # that way, so even deeply nested or large-number JSON needs no parse.
     lines = text.splitlines()
-    if not any(lines[i - 1] == "" and lines[i] == _ENVELOPE_METADATA_TAG
-               for i in range(2, len(lines) - 1)):
-        return False
-    # Unicode line separators are legal inside JSON strings. Don't append a
-    # synthetic trailer to an otherwise parseable JSON document.
-    try:
-        json.loads(text, parse_int=str)
-    except RecursionError:
-        return False  # An inconclusive parse must not damage a valid document.
-    except ValueError:
-        return True
-    return False
+    return lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG and any(
+        lines[i - 1] == "" and lines[i] == _ENVELOPE_METADATA_TAG
+        for i in range(2, len(lines) - 1)
+    )
 
 
 def _pageable_text(content: str) -> _Pageable:

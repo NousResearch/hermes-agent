@@ -691,6 +691,16 @@ class TestPageableText:
         assert json.loads("\n".join(lines[3:-1])) == fields
         assert "α" in page.content
 
+    def test_deep_report_and_quoted_copy_remain_distinct(self):
+        depth = 20000
+        text = "[" * depth + '"' + "x" * 51000 + '"' + "]" * depth
+        actual = _pageable_text(json.dumps({"result": text, "structuredContent": {"status": "pass"}}))
+        literal = _pageable_text(json.dumps({"result": actual.content}))
+        assert literal.text == actual.content
+        assert literal.trail.endswith("\n{}\n</mcp-result-metadata>\n")
+        valid = text.replace("xxx", "\u2028\u2028<mcp-result-metadata>\u2028", 1)
+        assert _pageable_text(json.dumps({"result": valid})).content == valid
+
     def test_envelope_metadata_is_kept_after_the_text(self):
         out = _pageable_text(json.dumps({"result": "text\n", "structuredContent": {"answer": 42}})).content
         text, marker, tail = out.partition("\n\n<mcp-result-metadata>\n")

@@ -9,10 +9,14 @@ request instead. This module keeps that possible without reopening the old one.
   ``always`` answer would have saved, and only when ``always`` was on offer (never a one-run class
   such as a command too complex to scan, a manual-only class or a smart-DENY override).
 * :func:`record_expired` keeps the expired request's proposal, keyed by session and request id,
-  with the profile home that asked. It holds no callable: nothing here can resume the old action.
-* :func:`save_rule` revalidates the proposal against the CURRENT policy, under the profile that
-  asked (never the caller's), saves it as that profile's ``command_allowlist`` entry, and marks
-  the record spent so a repeat or a late answer cannot act on it again.
+  with the profile home that asked and who could have answered it (its ``authority`` and whether
+  ``always`` was on offer). It holds no callable: nothing here can resume the old action. Records
+  live in this process only: at most 8 per session, 256 sessions, and 30 minutes each, pruned as
+  records are added and read.
+* :func:`save_rule` revalidates the proposal against the CURRENT policy and the request's own
+  authority, under the profile that asked (never the caller's), saves it as that profile's
+  ``command_allowlist`` entry, and marks the record spent only once the write landed, so a repeat
+  or a late answer cannot act on it again and a failed write can be retried.
 """
 
 from __future__ import annotations
@@ -25,12 +29,14 @@ from contextlib import nullcontext
 from agent.runtime_scope import bind_profile_scope
 from hermes_constants import named_profile_is_deleted
 
-# Expired requests kept per session, and for how long a missed card may still be turned into a rule.
+# Expired requests kept per session, sessions kept, and for how long a missed card may still be
+# turned into a rule.
 _PER_SESSION = 8
+_MAX_SESSIONS = 256
 _TTL_S = 30 * 60
 
 _lock = threading.Lock()
-_expired: dict[str, OrderedDict[str, dict]] = {}
+_expired: OrderedDict[str, OrderedDict[str, dict]] = OrderedDict()
 
 
 def _known_keys() -> frozenset[str]:
@@ -61,19 +67,38 @@ def _home_override():
     return get_hermes_home_override()
 
 
-def record_expired(session_key: str, data: dict) -> None:
-    """Remember an unanswered, timed-out request that carried a proposal (else do nothing)."""
+def _prune_locked(now: float) -> None:
+    """Drop records past their TTL and the sessions they leave empty. Caller holds ``_lock``."""
+    for session_key in list(_expired):
+        records = _expired[session_key]
+        for request_id in [r for r, rec in records.items() if now - rec["expired_at"] > _TTL_S]:
+            del records[request_id]
+        if not records:
+            del _expired[session_key]
+
+
+def record_expired(session_key: str, data: dict, *, authority: dict | None = None) -> None:
+    """Remember an unanswered, timed-out request that carried a proposal (else do nothing).
+
+    *authority* is who could have answered the live request (``gateway.approval_actor``); a save
+    must satisfy it as an ``approve`` answer would have."""
     proposal, request_id = data.get("rule_proposal"), data.get("request_id")
     if not session_key or not request_id or not isinstance(proposal, dict):
         return
     from hermes_constants import hermes_home_key
+    now = time.monotonic()
     record = {"proposal": dict(proposal), "home_override": _home_override(), "home_key": hermes_home_key(),
-              "expired_at": time.monotonic(), "state": "expired"}
+              "allow_permanent": data.get("allow_permanent") is True, "authority": dict(authority or {}),
+              "expired_at": now, "state": "expired"}
     with _lock:
+        _prune_locked(now)
         records = _expired.setdefault(session_key, OrderedDict())
+        _expired.move_to_end(session_key)
         records[request_id] = record
         while len(records) > _PER_SESSION:
             records.popitem(last=False)
+        while len(_expired) > _MAX_SESSIONS:
+            _expired.popitem(last=False)
 
 
 def forget_session(session_key: str) -> None:
@@ -85,8 +110,9 @@ def _take(session_key: str, request_id: str) -> tuple[str, dict | None]:
     """Claim the record for saving: ``("ok", record)`` or a refusal status. Claiming marks it spent
     under the lock, so two concurrent saves (or a double tap) cannot both write."""
     with _lock:
+        _prune_locked(time.monotonic())
         record = (_expired.get(session_key) or {}).get(request_id)
-        if record is None or time.monotonic() - record["expired_at"] > _TTL_S:
+        if record is None:
             return "unknown", None
         if record["state"] != "expired":
             return "already_saved", None
@@ -99,33 +125,59 @@ def _release(record: dict, state: str) -> None:
         record["state"] = state
 
 
-def save_rule(session_key: str, request_id: str) -> dict:
+def _authority_permits(record: dict, actor_id, admin_ids, extra) -> bool:
+    """Whether this save may stand in for the ``always`` answer the request could have taken.
+
+    A request that never offered ``always`` cannot gain it by expiring. An identified *actor_id*
+    must pass the request's own authority as an ``approve`` answer. With no identity (a local
+    client), a request whose policy (then or now) limits answers to listed approvers is refused:
+    nothing here can show the caller is one."""
+    from approval import context as approval_context
+
+    if not record["allow_permanent"]:
+        return False
+    authority = record["authority"]
+    if actor_id is not None:
+        from gateway.approval_actor import may_answer
+        return may_answer(authority, actor_id, admin_ids, extra, ("approve",))
+    return not (authority.get("approvers_only") is True
+                or approval_context._get_approval_config().get("approvers_only") is True)
+
+
+def save_rule(session_key: str, request_id: str, *, actor_id=None, admin_ids=(), extra=None) -> dict:
     """Save the expired request's proposal as a rule for next time. Never runs the old command.
 
     ``status``: ``saved`` | ``already_covered`` (the profile already allows every key) |
     ``pending`` (still waiting: answer the prompt instead) | ``unknown`` (no such expired request in
-    this session, or too old) | ``already_saved`` | ``not_allowed`` (current policy no longer permits
-    remembering it) | ``profile_gone`` (the profile that asked was deleted)."""
+    this session, or too old) | ``already_saved`` | ``not_allowed`` (current policy or the request's
+    authority no longer permits remembering it) | ``profile_gone`` (the profile that asked was
+    deleted) | ``not_saved`` (the config write failed or is refused; nothing changed, retry later).
+    *actor_id* / *admin_ids* / *extra* identify the caller as for ``gateway.approval_actor.may_answer``."""
     from approval import gate
 
-    with gate._lock:
-        if gate._entry_for_request(session_key, request_id) is not None:
-            return {"status": "pending"}
+    if gate.has_pending_request(session_key, request_id):
+        return {"status": "pending"}
     status, record = _take(session_key, request_id or "")
     if record is None:
         return {"status": status}
-    home = record["home_override"]
-    if home and named_profile_is_deleted(home):
-        _release(record, "expired")
-        return {"status": "profile_gone"}
-    # The profile that asked, never the caller's: a routed profile's rule lands in ITS config. An
-    # unscoped (launch-profile) record binds nothing, and the home check refuses a caller elsewhere.
-    with bind_profile_scope(home, hydrate_secrets=False) if home else nullcontext():
-        status = _save_keys(record)
-    _release(record, "saved" if status in ("saved", "already_covered") else "expired")
-    if status in ("saved", "already_covered"):
+    # Released on every exit, an exception included, so a failure never strands the record as spent.
+    final = "expired"
+    try:
+        home = record["home_override"]
+        if home and named_profile_is_deleted(home):
+            return {"status": "profile_gone"}
+        # The profile that asked, never the caller's: a routed profile's rule lands in ITS config and
+        # its approval policy is the one checked. An unscoped (launch-profile) record binds nothing,
+        # and the home check refuses a caller elsewhere.
+        with bind_profile_scope(home, hydrate_secrets=False) if home else nullcontext():
+            permitted = _authority_permits(record, actor_id, admin_ids, extra)
+            status = _save_keys(record) if permitted else "not_allowed"
+        if status not in ("saved", "already_covered"):
+            return {"status": status}
+        final = "saved"
         return {"status": status, "pattern_keys": list(record["proposal"]["pattern_keys"])}
-    return {"status": status}
+    finally:
+        _release(record, final)
 
 
 def _save_keys(record: dict) -> str:
@@ -133,13 +185,8 @@ def _save_keys(record: dict) -> str:
     from hermes_constants import hermes_home_key
 
     keys = list(record["proposal"].get("pattern_keys") or [])
-    if hermes_home_key() != record["home_key"] or rule_proposal(keys, allow_permanent=True) is None:
+    if hermes_home_key() != record["home_key"] or rule_proposal(keys, allow_permanent=record["allow_permanent"]) is None:
         return "not_allowed"
-    if all(gate._is_permanently_approved(key) for key in keys):
+    if gate.permanently_covers(keys):
         return "already_covered"
-    for key in keys:
-        gate.approve_permanent(key)
-    with gate._lock:
-        grants = gate._permanent_set() - gate._permanent_baseline_by_home.get(gate._baseline_key(), set())
-    gate.save_permanent_allowlist(grants)
-    return "saved"
+    return "saved" if gate.save_permanent_grants(keys) else "not_saved"

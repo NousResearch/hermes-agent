@@ -3334,7 +3334,7 @@ export interface ApprovalSaveRuleResult {
   status: ApprovalSaveRuleStatus
   pattern_keys?: string[] | null
 }
-export type ApprovalSaveRuleStatus = 'saved' | 'already_covered' | 'already_saved' | 'pending' | 'unknown' | 'not_allowed' | 'profile_gone'
+export type ApprovalSaveRuleStatus = 'saved' | 'already_covered' | 'already_saved' | 'pending' | 'unknown' | 'not_allowed' | 'profile_gone' | 'not_saved'
 export interface VoiceToggleParams {
   action?: VoiceToggleAction
   profile?: string | null

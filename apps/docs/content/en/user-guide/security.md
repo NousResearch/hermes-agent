@@ -207,7 +207,7 @@ When a dangerous command prompt appears, the user has a configurable amount of t
 
 An expired prompt cannot be reopened: the pending entry is discarded and the agent is told not to retry on its own within that turn. To run the operation after all, send a new message asking for it (for example "go ahead and run that now") — the agent issues a fresh tool call, which raises a fresh approval card, and a "once" approval applies only to that call. A timeout is not counted as a denial, so asking again is never penalized.
 
-You can still keep the answer you would have given for next time. When the expired prompt offered **Always** (the command is a kind Hermes may remember, not a one-run class such as a command too complex to scan), its request carries a `rule_proposal` listing the exact pattern keys **Always** would have saved. A client calls `approval.save_rule` with that request's id to add them to this profile's `command_allowlist`. The expired command stays refused and is never run by this call. A late **Approve** on the old request is still rejected. The rule is checked against the current policy and saved to the profile that asked, and a request id can be saved only once. The next matching command then runs without a prompt. This applies to sessions the TUI gateway serves directly. Sessions owned by the unified gateway do not offer it yet.
+You can still keep the answer you would have given for next time. When the expired prompt offered **Always** (the command is a kind Hermes may remember, not a one-run class such as a command too complex to scan), its request carries a `rule_proposal` listing the exact pattern keys **Always** would have saved. A client calls `approval.save_rule` with that request's id to add them to this profile's `command_allowlist`. The expired command stays refused and is never run by this call. A late **Approve** on the old request is still rejected. The rule is checked against the current policy and saved to the profile that asked, and a request id can be saved only once. The save must satisfy the same approval policy as an **Always** answer to the original prompt: with `approvals.approvers_only` set, a client that cannot identify an approver is refused (`not_allowed`). If the config write fails, or a managed install refuses it, the call returns `not_saved`, nothing is approved, and the same request can be saved again later. The next matching command then runs without a prompt. Expired requests are kept only in the running Hermes process, for 30 minutes each and at most 8 per chat; restarting Hermes or ending the chat discards them. This applies to sessions the TUI gateway serves directly. Sessions owned by the unified gateway do not offer it yet.
 
 Configure the timeout in `~/.hermes/config.yaml`:
 
@@ -424,9 +424,7 @@ Use `hermes config edit` to review or remove patterns from your permanent allowl
 :::caution
 Hermes re-reads `command_allowlist` before each approval check, so an entry you
 add or remove by hand applies to the next matching command in every open chat,
-with no restart. One exception: answering `always` also approves the pattern for
-the rest of the chat where you answered, so that one chat keeps running the
-pattern after you remove the entry, until the chat ends (`/new`, or close it).
+with no restart.
 :::
 
 ### Mining Approval History (`hermes approvals suggest`)

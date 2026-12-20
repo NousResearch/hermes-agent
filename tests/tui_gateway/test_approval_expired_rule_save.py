@@ -6,11 +6,12 @@ tool result stays a refusal, a late answer to the old request is still rejected,
 be spent twice, and the next matching command runs under the new rule without a prompt.
 """
 import threading
+from collections import OrderedDict
 
 import pytest
 
 from approval import context as approval_context
-from approval import gate
+from approval import expired_rules, gate
 from tui_gateway import server
 
 SESSION_KEY = "expired-rule-fixture"
@@ -103,3 +104,80 @@ def test_no_rule_offered_for_a_one_run_class_or_from_another_session(gateway_ses
     assert rule_proposal(["recursive delete", _SCAN_INCOMPLETE_DESCRIPTION], allow_permanent=True) is None
     assert rule_proposal(["recursive delete"], allow_permanent=False) is None
     assert _rpc("approval.save_rule", request_id="never-issued")["result"]["status"] == "unknown"
+
+
+def _keys_active(keys):
+    return all(gate._is_permanently_approved(k) for k in keys)
+
+
+def test_failed_write_saves_nothing_and_can_be_retried(gateway_session, monkeypatch):
+    from hermes_cli import config
+    prompt, _ = _expire("rm -rf build/")
+    keys, request_id = prompt["pattern_keys"], prompt["request_id"]
+
+    def broken_save(*_a, **_k):
+        raise OSError("disk full")
+    real_save = config.save_config
+    monkeypatch.setattr(config, "save_config", broken_save)
+    assert _rpc("approval.save_rule", request_id=request_id)["result"] == {"status": "not_saved"}
+    assert not _keys_active(keys)  # the failed write activated nothing in memory
+    monkeypatch.setattr(config, "save_config", real_save)
+
+    monkeypatch.setattr(config, "is_managed", lambda: True)
+    assert _rpc("approval.save_rule", request_id=request_id)["result"] == {"status": "not_saved"}
+    assert not _keys_active(keys)
+    monkeypatch.setattr(config, "is_managed", lambda: False)
+
+    # Neither refusal spent the record: the retry saves it.
+    assert _rpc("approval.save_rule", request_id=request_id)["result"]["status"] == "saved"
+    assert _keys_active(keys) and set(keys) <= _saved_rules()
+
+
+def test_an_exception_mid_save_releases_the_claim(gateway_session, monkeypatch):
+    prompt, _ = _expire("rm -rf build/")
+    real = expired_rules._save_keys
+
+    def boom(_record):
+        raise RuntimeError("bind failed")
+    monkeypatch.setattr(expired_rules, "_save_keys", boom)
+    with pytest.raises(RuntimeError):
+        expired_rules.save_rule(SESSION_KEY, prompt["request_id"])
+    monkeypatch.setattr(expired_rules, "_save_keys", real)
+    assert expired_rules.save_rule(SESSION_KEY, prompt["request_id"])["status"] == "saved"
+
+
+def _record(session_key, request_id, *, allow_permanent=True, authority=None):
+    data = {"request_id": request_id, "allow_permanent": allow_permanent,
+            "rule_proposal": {"kind": "command_patterns", "scope": "profile", "pattern_keys": ["recursive delete"]}}
+    expired_rules.record_expired(session_key, data, authority=authority)
+
+
+def test_records_expire_and_sessions_are_bounded(monkeypatch):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    clock = [1000.0]
+    monkeypatch.setattr(expired_rules.time, "monotonic", lambda: clock[0])
+    _record("old-chat", "r-old")
+    clock[0] += expired_rules._TTL_S + 1
+    _record("new-chat", "r-new")  # recording prunes the aged record and its now-empty session
+    assert list(expired_rules._expired) == ["new-chat"]
+    clock[0] += expired_rules._TTL_S + 1
+    assert expired_rules.save_rule("new-chat", "r-new") == {"status": "unknown"}
+    assert not expired_rules._expired  # reading prunes too
+
+    for n in range(expired_rules._MAX_SESSIONS + 10):
+        _record(f"chat-{n}", "r")
+    assert len(expired_rules._expired) == expired_rules._MAX_SESSIONS
+    assert "chat-0" not in expired_rules._expired and f"chat-{expired_rules._MAX_SESSIONS + 9}" in expired_rules._expired
+
+
+def test_save_needs_the_authority_always_needed(gateway_session, monkeypatch):
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    _record(SESSION_KEY, "no-always", allow_permanent=False)
+    assert expired_rules.save_rule(SESSION_KEY, "no-always") == {"status": "not_allowed"}
+
+    _record(SESSION_KEY, "approvers-only", authority={"approvers_only": True, "approvers": ["alice"]})
+    assert expired_rules.save_rule(SESSION_KEY, "approvers-only") == {"status": "not_allowed"}
+    assert expired_rules.save_rule(SESSION_KEY, "approvers-only", actor_id="mallory")["status"] == "not_allowed"
+    assert not _keys_active(["recursive delete"])
+    # A refusal leaves the record for the person who may save it.
+    assert expired_rules.save_rule(SESSION_KEY, "approvers-only", actor_id="alice")["status"] == "saved"

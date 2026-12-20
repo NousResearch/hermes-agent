@@ -401,6 +401,7 @@ class ApprovalSaveRuleStatus(WireEnum):
     unknown = "unknown"
     not_allowed = "not_allowed"
     profile_gone = "profile_gone"
+    not_saved = "not_saved"
 
 
 class ApprovalSaveRuleResult(Result):

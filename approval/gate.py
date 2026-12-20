@@ -199,6 +199,12 @@ def _entry_for_request(session_key: str, request_id: Optional[str]):
     return next((e for e in _gateway_queues.get(session_key) or [] if e.data.get("request_id") == request_id), None)
 
 
+def has_pending_request(session_key: str, request_id: Optional[str]) -> bool:
+    """True while the request with this id is still waiting for an answer in *session_key*."""
+    with _lock:
+        return _entry_for_request(session_key, request_id) is not None
+
+
 def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optional[str], restricted: bool = True) -> None:
     """Mark a pending request whose card could not show the whole command: a card tap may only deny it.
     Every request starts marked; ``restricted=False`` lifts the mark once its card shows the whole command."""
@@ -517,6 +523,20 @@ def approve_permanent(pattern_key: str):
         _permanent_set().add(pattern_key)
 
 
+def permanently_covers(pattern_keys: list[str]) -> bool:
+    """True when the active profile's permanent allowlist already approves every key."""
+    return all(_is_permanently_approved(key) for key in pattern_keys)
+
+
+def save_permanent_grants(pattern_keys: list[str]) -> bool:
+    """Write *pattern_keys* to the active profile's ``command_allowlist`` and only then let them
+    govern. False (nothing activated) when the write failed or a managed install refuses config
+    writes, so a caller never reports a rule saved that the next check would not find on disk."""
+    with _lock:
+        grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
+    return save_permanent_allowlist(grants | set(pattern_keys))
+
+
 def load_permanent(patterns: set):
     """Bulk-load permanent allowlist entries from config."""
     with _lock:
@@ -594,11 +614,12 @@ def load_permanent_allowlist() -> set:
         return set()
 
 
-def save_permanent_allowlist(patterns: set):
+def save_permanent_allowlist(patterns: set) -> bool:
     """Save permanently allowed command patterns to config, reconciling with the file.
 
     ``command_allowlist`` is a file an operator edits by hand; removing an entry
-    there is the documented way to withdraw a standing approval. This process read
+    there is the documented way to withdraw a standing approval. Returns whether the
+    write landed; on failure the governing set is left as it was. This process read
     it once at import and ``load_permanent`` only ever unions, so writing the
     in-memory set straight back deleted entries added on disk since import and
     resurrected the ones removed. The result written is ``what is on disk now``
@@ -611,7 +632,11 @@ def save_permanent_allowlist(patterns: set):
     entries by editing ``command_allowlist`` in config.yaml.
     """
     try:
-        from hermes_cli.config import load_config, save_config
+        # health: allow PLC0415 -- the config loader is heavy; only an allowlist save needs it
+        from hermes_cli.config import is_managed, load_config, save_config
+        if is_managed():
+            # save_config would refuse silently; report it rather than advance the baseline.
+            return False
         config = load_config()
         on_disk = set(config.get("command_allowlist", []) or [])
         with _lock:
@@ -626,6 +651,8 @@ def save_permanent_allowlist(patterns: set):
             governing.update(merged)
     except Exception as e:
         logger.warning("Could not save allowlist: %s", e)
+        return False
+    return True
 
 
 # --- Bypass check (yolo / mode=off) ---------------------------------------------------------------------------------
@@ -1112,7 +1139,7 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None, why: dict | None = None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None, why=None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
@@ -1123,8 +1150,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
 
-    ``why`` is what the asking chat's and profile's saved choices already say about the command
-    (:func:`_saved_choice_context`); every surface shows it as one line saying which policy asked.
+    ``why`` is a thunk for what the asking chat's and profile's saved choices already say about the
+    command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
+    it as one line saying which policy asked.
     """
     from agent.redact import redact_approval_display
 
@@ -1143,7 +1171,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     allow_permanent = not one_shot
     layer = ("smart_denied" if smart_denied else "one_run" if one_shot
              else "smart_escalated" if smart or approval_context._get_approval_mode() == "smart" else "manual")
-    why_text = prompt_reason(layer, pending=description, **(why or {}))
+    why_text = prompt_reason(layer, pending=description, **(why() if why else {}))
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1574,7 +1602,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         _COMMAND_GATE, command=command, description=description,
         pattern_key=keys[0], pattern_keys=keys,
         session_key=session_key, approval_callback=approval_callback,
-        why=_saved_choice_context(command, findings, scopes),
+        why=lambda: _saved_choice_context(command, findings, scopes),
         # The guardian LLM never approves a command the scanners could not read to the end: a person must.
         # Key on the finding too (as _approval_scope does), so a detection-budget trip on a command the
         # hardline scan finished still reaches a human.

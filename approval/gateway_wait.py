@@ -252,7 +252,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 entry.expired = state == "timeout"
                 if entry.expired:
                     from approval.expired_rules import record_expired
-                    record_expired(session_key, entry.data)
+                    record_expired(session_key, entry.data, authority=entry.authority)
                 if state == "notify_failed":
                     entry.cancelled = "the approval prompt could not be delivered"
                 entry.event.set()

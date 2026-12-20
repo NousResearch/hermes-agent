@@ -59,10 +59,6 @@ def preapproval_note(entries: list[dict]) -> str:
     return f"Command was flagged ({flagged}) and auto-approved by {'; '.join(reasons)}."
 
 
-# How the approval policy reached a person, as ``approval.why.<layer>``.
-PROMPT_LAYERS = ("manual", "smart_escalated", "smart_denied", "one_run")
-
-
 def _program(command: str) -> str:
     """The command word a ``command_allowlist`` entry would be written for (leading ``VAR=x``
     assignments skipped, path stripped), or ``""``."""

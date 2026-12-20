@@ -6038,7 +6038,8 @@
           "pending",
           "unknown",
           "not_allowed",
-          "profile_gone"
+          "profile_gone",
+          "not_saved"
         ],
         "title": "ApprovalSaveRuleStatus",
         "type": "string"

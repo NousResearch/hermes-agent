@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
+from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND, QUEUED_PROMPT_METADATA_KEY
 from persistence.conversation.search import SenderScope
 from persistence.sqlite._schema_ddl import (
     READER_OPTIONAL_COLUMNS, _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
@@ -271,6 +271,57 @@ def launch_stub_filter_sql(db) -> str:
     if db._read_all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_admissions'"):
         return _NOT_A_LAUNCH_STUB_SQL
     return "s.message_count > 0"
+
+
+def _voice_chat_sql(model_config: str) -> str:
+    """A voice-only chat's row (``_voice_chat``: a Desktop call the live voice answered itself, whose spoken lines
+    are client display rows, never messages): a chat the user had, though it holds no message."""
+    return f"({_sql_json_extract(model_config, '$._voice_chat')} IS 1)"
+
+
+# The message floor counts the whole compression lineage: a root that rotated before its first
+# message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
+# as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
+# chat clears the ordinary one-message floor with none (a higher floor still needs its messages), and so
+# does one whose only message is shown but kept from the model (refused, or stopped before its turn began).
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
+    OR (? <= 1 AND s.message_count = 0 AND EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = s.id
+        AND kept.compacted = 1 AND kept.display_kind = '{CONTENT_REFUSED_DISPLAY_KIND}'))
+    OR (s.end_reason = 'compression' AND EXISTS (
+    WITH RECURSIVE _lin(id) AS (
+        SELECT s.id
+        UNION
+        SELECT child.id FROM _lin
+        JOIN sessions parent ON parent.id = _lin.id
+        JOIN sessions child ON child.parent_session_id = parent.id
+        WHERE parent.end_reason = 'compression'
+          AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
+          AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
+          AND NOT ({_RESET_CHILD_SQL.format(a='child')})
+          AND COALESCE(child.source, '') != 'tool'
+    )
+    SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
+
+
+def _message_floor_clause(minimum: int, end_reasons: tuple[str, ...],
+                          draft_sources: tuple[str, ...], searched_id: str | None) -> tuple[str, list]:
+    """Only the listed row can qualify for an exception to the lineage message floor."""
+    if minimum <= 0:
+        return "", []
+    clauses = [_LINEAGE_MESSAGE_FLOOR_SQL]
+    params: list[int | str] = [minimum] * 4
+    if end_reasons:
+        clauses.append(f"s.end_reason IN ({_placeholders(end_reasons)})")
+        params.extend(end_reasons)
+    if minimum == 1 and draft_sources:
+        # An automatic title alone does not distinguish a draft from a launch stub.
+        keep = "s.pinned = 1 OR s.title_source = 'user'"
+        params.extend(draft_sources)
+        if searched_id:
+            keep += " OR lower(s.id) = ?"
+            params.append(searched_id.strip().lower())
+        clauses.append(f"(s.source IN ({_placeholders(draft_sources)}) AND ({keep}))")
+    return (f"({' OR '.join(clauses)})" if len(clauses) > 1 else clauses[0]), params
 
 
 def _source_match_clause(sources, local_created_sources=None) -> tuple[str, list]:

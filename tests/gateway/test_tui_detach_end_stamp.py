@@ -19,7 +19,7 @@ async def _owner(tmp_path, monkeypatch):
     from gateway.session_authority import initialize_session_authority
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
-    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
+    monkeypatch.setattr(run, '_load_gateway_config', lambda config_path=None: {'platform_toolsets': {'cli': []}})
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
                              _cached_agent_for=lambda route: None)
@@ -100,3 +100,61 @@ async def test_a_closed_session_stays_in_the_stored_picker_after_a_restart(tmp_p
     stored = await _call(_native(restarted, tmp_path), 'session.list', scope='stored')
     assert [row['id'] for row in stored['sessions']] == [sid]
     assert sid not in restarted.sessions  # the listing restored nothing
+
+
+async def _open_blank_tui(authority, viewer, tmp_path, key):
+    from gateway.session_local import create_local_session
+
+    sid = create_local_session(authority, viewer.actor, {
+        'request_id': key, 'source': 'tui', 'cwd': str(tmp_path), 'model': 'm', 'toolsets': []}).session_id
+    resumed = await _call(viewer, 'session.resume', session_id=sid)
+    return sid, resumed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['tui_close', 'tui_shutdown'])
+async def test_abandoned_tui_start_skips_the_picker_but_remains_addressable(tmp_path, monkeypatch, reason):
+    _, authority = await _owner(tmp_path, monkeypatch)
+    viewer = _native(authority, tmp_path)
+    sid, opened = await _open_blank_tui(authority, viewer, tmp_path, 'blank')
+    assert [r['id'] for r in (await _call(viewer, 'session.list'))['sessions']] == [sid]
+    await _call(viewer, 'session.detach', session_id=sid, subscription_id=opened['subscription_id'], end_reason=reason)
+
+    assert (await _call(viewer, 'session.list', scope='stored'))['sessions'] == []
+    _, restarted = await _owner(tmp_path, monkeypatch)
+    picker = _native(restarted, tmp_path)
+    assert (await _call(picker, 'session.list', scope='stored', picker=True))['sessions'] == []
+    assert (await _call(picker, 'session.list', scope='stored', query=sid[:12]))['sessions'] == []
+    found = await _call(picker, 'session.list', scope='stored', query=sid)
+    assert [r['id'] for r in found['sessions']] == [sid]
+    assert sid not in restarted.sessions
+    assert (await _call(picker, 'session.resume', session_id=sid))['subscription_id']
+
+
+@pytest.mark.asyncio
+async def test_empty_tui_sessions_with_a_title_or_pin_keep_their_place(tmp_path, monkeypatch):
+    _, authority = await _owner(tmp_path, monkeypatch)
+    viewer = _native(authority, tmp_path)
+    ids = {}
+    for key, operation, payload in (
+        ('named', 'rename', {'title': 'Save for tomorrow'}),
+        ('pinned', 'sidebar', {'pinned': True}),
+        ('blank', None, {}),
+    ):
+        sid, opened = await _open_blank_tui(authority, viewer, tmp_path, key)
+        ids[key] = sid
+        if operation:
+            await _call(viewer, 'session.mutate', session_id=sid, request_id='edit-' + key,
+                        operation=operation, payload=payload, expected_revision=opened['revision'])
+        await _call(viewer, 'session.detach', session_id=sid, subscription_id=opened['subscription_id'],
+                    end_reason='tui_shutdown')
+
+    _, restarted = await _owner(tmp_path, monkeypatch)
+    picker = _native(restarted, tmp_path)
+    stored = await _call(picker, 'session.list', scope='stored', picker=True)
+    assert {r['id'] for r in stored['sessions']} == {ids['named'], ids['pinned']}
+    page = await _call(picker, 'session.list', scope='stored', limit=1, picker=True)
+    assert len(page['sessions']) == 1 and page['next_cursor']
+    more = await _call(picker, 'session.list', scope='stored', limit=1, picker=True, cursor=page['next_cursor'])
+    assert [r['id'] for r in page['sessions'] + more['sessions']] == [r['id'] for r in stored['sessions']]
+    assert more['next_cursor'] is None

@@ -156,4 +156,5 @@ async def test_finished_cron_run_stays_listed_without_messages(tmp_path, monkeyp
         ids = await _stored_ids(listing)
         assert 'cron-done' in ids
         assert 'cron-suppressed' not in ids
+        assert db.sessions.get('cron-suppressed') is not None
         assert 'real' in ids

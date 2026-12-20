@@ -19,6 +19,7 @@ from typing import Any, Optional
 from approval.tool_policy import tool_policy_block
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
@@ -327,13 +328,15 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
                   validate_deferred_after_revival: bool = False, tool_policy_checked: bool = False,
-                  policy_blocks: Optional[list[str]] = None) -> Any:
+                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration.
 
     ``approvals.tools`` is enforced innermost, on the args the handler will actually receive (after
     every ``tool_execution`` middleware rewrite), unless *tool_policy_checked* says the agent loop
-    already enforced it on those same final args. A block is appended to *policy_blocks*."""
+    already enforced it on those same final args. A block is appended to *policy_blocks*.
+    ``approved`` is the connector effect a human approved for this call, frozen right after the
+    approval: the call middleware passes on must still be that one."""
     dispatch_kwargs: dict[str, Any] = {
         "task_id": ids.task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id}
     if function_name == "execute_code":
@@ -349,27 +352,31 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         # refuse calls the live agent makes; live-turn handlers see no new kwarg.
         dispatch_kwargs["turn_origin"] = turn_origin
 
-    approved: list[Any] = []  # deep copy of the args the policy last cleared
+    policy_cleared: list[Any] = []  # deep copy of the args the policy last cleared
 
     def _policy_refusal(args: dict[str, Any]) -> str | None:
         # Judged on coerced args, and again whenever a later coercion changes them, so an ask digest
         # always names exactly what the handler receives.
-        if approved and approved[0] == args:
+        if policy_cleared and policy_cleared[0] == args:
             return None
         if (policy_block := tool_policy_block(function_name, args)) is not None:
             if policy_blocks is not None:
                 policy_blocks.append(policy_block)
             return tool_error(policy_block)
-        approved[:] = [copy.deepcopy(args)]
+        policy_cleared[:] = [copy.deepcopy(args)]
         return None
 
     def _dispatch(next_args: dict[str, Any]) -> Any:
         if tool_policy_checked:
-            approved[:] = [copy.deepcopy(next_args)]
+            policy_cleared[:] = [copy.deepcopy(next_args)]
         if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
             return refusal
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
+            # Execution middleware runs after the approval card was read; compare with the frozen copy,
+            # not function_args, which a middleware may have edited in place.
+            if approved is not None and (refusal := approved.changed_by(next_args)):
+                return tool_error(refusal)
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
@@ -514,10 +521,15 @@ def handle_function_call(
         if function_name in _AGENT_LOOP_TOOLS:
             return tool_error(f"{function_name} must be handled by the agent loop")
 
-        function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
+        with approvals_checked() as approved_effects:
+            function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook,
+                                                          ids, trace)
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+        # Frozen the moment the approval clears, before any observer below can touch function_args in place.
+        # The agent loop's gate ran before this call (hook skipped here) and bound its own.
+        approved = ApprovalSnapshot.of(function_name, function_args, approved_effects) or enforced(function_name)
         # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
         # outer executors skip their own emit for calls routed through handle_function_call.
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
@@ -540,7 +552,8 @@ def handle_function_call(
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
                                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
                                validate_deferred_after_revival=_validate_deferred_after_revival.get(),
-                               tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks)
+                               tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks,
+                               approved=approved)
         duration_ms = _elapsed_ms(start)
         if policy_blocks:
             return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",

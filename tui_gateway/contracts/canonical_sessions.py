@@ -145,6 +145,9 @@ class CanonicalPendingPrompt(Result):
     # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
     # person's next input. Absent from an owner that predates it.
     restored: bool | None = None
+    # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
+    # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
+    effect: dict[str, JsonValue] | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):

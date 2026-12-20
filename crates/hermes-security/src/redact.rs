@@ -25,10 +25,11 @@ const VALUE_PATTERN_SPECS: &[&str] = &[
     r"github_pat_[A-Za-z0-9_]{20,}",
     // AWS access key IDs.
     r"AKIA[0-9A-Z]{16}",
-    // Slack browser session cookies with raw or URL-encoded bodies.
-    r"xoxd-[A-Za-z0-9%+/=-]{10,}",
-    // Slack rotating user tokens, including the `xoxe.` prefix.
-    r"xoxe\.xoxp-[A-Za-z0-9-]{10,}",
+    // Slack browser session cookies with raw or URL-encoded bodies, including
+    // a URL-encoded hyphen (`xoxd%2D` / `xoxd%2d`).
+    r"xoxd(?:-|%2[dD])[A-Za-z0-9%+/=_-]{10,}",
+    // Slack rotating user and bot tokens, including the `xoxe.` prefix.
+    r"xoxe\.xox[bp]-[A-Za-z0-9-]{10,}",
     // Slack bot/user/app/refresh/session tokens, including client and rotation forms.
     r"xox[a-eprs]-[A-Za-z0-9-]{10,}",
     // PEM private key blocks (RSA / EC / DSA / OPENSSH / ENCRYPTED ...).
@@ -174,11 +175,14 @@ mod tests {
             format!("xoxb-{}-{}", "0".repeat(12), "a".repeat(14)),
             format!("xoxe-1-{}", "My0xLTEyMzQ1Njc4".repeat(4)),
             format!("xoxe.xoxp-1-{}", "Mi0yLTEyMzQ1Njc4".repeat(4)),
+            format!("xoxe.xoxb-1-{}", "Mi0yLTEyMzQ1Njc4".repeat(4)),
             format!(
                 "xoxc-1234567890-1234567890-{}",
                 "0123456789abcdef".repeat(4)
             ),
             format!("xoxd-%2F{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+            format!("xoxd%2D{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+            format!("xoxd%2d{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
             "xoxd-AbCdEf12+34/56==".to_owned(),
         ];
 
@@ -197,6 +201,21 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn slack_rotating_bot_and_url_encoded_cookie_tokens_are_redacted() {
+        for token in [
+            format!("xoxe.xoxb-1-{}", "Mi0yLTEyMzQ1Njc4".repeat(4)),
+            format!("xoxd%2D{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+            format!("xoxd%2d{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+        ] {
+            let input = format!("before {token} after");
+            assert_eq!(
+                Redactor::redact_text(&input, None),
+                "before [REDACTED] after"
+            );
         }
     }
 

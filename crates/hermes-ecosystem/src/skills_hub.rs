@@ -378,7 +378,7 @@ const AUDIT_RULE_SPECS: &[AuditRuleSpec] = &[
         id: "credential_slack_token",
         severity: SkillAuditSeverity::Critical,
         detail: "detected hardcoded Slack token",
-        pattern: r"xoxd-[A-Za-z0-9%+/=-]{10,}|xoxe\.xoxp-[A-Za-z0-9-]{10,}|xox[a-eprs]-[A-Za-z0-9-]{10,}",
+        pattern: r"xoxd(?:-|%2[dD])[A-Za-z0-9%+/=_-]{10,}|xoxe\.xox[bp]-[A-Za-z0-9-]{10,}|xox[a-eprs]-[A-Za-z0-9-]{10,}",
     },
     AuditRuleSpec {
         id: "credential_pem_private_key",
@@ -3818,7 +3818,7 @@ mod tests {
     }
 
     #[test]
-    fn scanner_flags_every_slack_token_shape_the_redactor_covers() {
+    fn scanner_and_redactor_cover_every_slack_token_shape() {
         let scanner = SkillSecurityScanner::new();
         let tokens = [
             format!(
@@ -3826,9 +3826,12 @@ mod tests {
                 "0123456789abcdef".repeat(4)
             ),
             format!("xoxd-%2F{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+            format!("xoxd%2D{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
+            format!("xoxd%2d{}", "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D".repeat(2)),
             "xoxd-AbCdEf12+34/56==".to_owned(),
             format!("xoxe-1-{}", "My0xLTEyMzQ1Njc4".repeat(4)),
             format!("xoxe.xoxp-1-{}", "Mi0yLTEyMzQ1Njc4".repeat(4)),
+            format!("xoxe.xoxb-1-{}", "Mi0yLTEyMzQ1Njc4".repeat(4)),
         ];
 
         for token in tokens {
@@ -3841,6 +3844,10 @@ mod tests {
                     .iter()
                     .any(|finding| finding.rule == "credential_slack_token"),
                 "{body} did not trigger credential_slack_token: {report:?}"
+            );
+            assert_eq!(
+                Redactor::redact_text(&body, None),
+                "leaked credential [REDACTED] in the skill body"
             );
         }
 

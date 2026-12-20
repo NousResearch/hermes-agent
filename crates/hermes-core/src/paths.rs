@@ -428,8 +428,14 @@ pub(crate) fn write_private_new(path: &Path, bytes: &[u8]) -> HermesResult<()> {
     Ok(())
 }
 
+/// Return the exact `(O_NOFOLLOW, O_NONBLOCK)` values for the target ABI.
+///
+/// Linux does not share one `fcntl.h` flag layout across architectures:
+/// `O_NOFOLLOW` is `0o0100000` on arm/aarch64 (and several other ABIs) but
+/// `0o0400000` on x86/x86_64, riscv, s390x, and loongarch64. Unknown Unix
+/// targets fail compilation instead of falling back to a possibly unsafe flag.
 #[cfg(unix)]
-const fn unix_nofollow_nonblock_flags() -> i32 {
+const fn unix_open_flag_values() -> (i32, i32) {
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
@@ -440,7 +446,7 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
         target_os = "openbsd",
         target_os = "netbsd",
     ))]
-    const FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+    const VALUES: (i32, i32) = (0o0400, 0o0004); // O_NOFOLLOW, O_NONBLOCK
 
     #[cfg(all(
         any(target_os = "linux", target_os = "android"),
@@ -452,7 +458,7 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
             target_arch = "m68k",
         )
     ))]
-    const FLAGS: i32 = 0x8000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+    const VALUES: (i32, i32) = (0o0_100_000, 0o04000); // O_NOFOLLOW, O_NONBLOCK
 
     #[cfg(all(
         target_os = "linux",
@@ -465,22 +471,22 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
             target_arch = "loongarch64",
         )
     ))]
-    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+    const VALUES: (i32, i32) = (0o0_400_000, 0o04000); // O_NOFOLLOW, O_NONBLOCK
 
     #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
-    const FLAGS: i32 = 0x0002_0000 | 0x0080; // O_NOFOLLOW | O_NONBLOCK
+    const VALUES: (i32, i32) = (0o0_400_000, 0o00200); // O_NOFOLLOW, O_NONBLOCK
 
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "sparc", target_arch = "sparc64")
     ))]
-    const FLAGS: i32 = 0x0002_0000 | 0x4000; // O_NOFOLLOW | O_NONBLOCK
+    const VALUES: (i32, i32) = (0o0_400_000, 0o40000); // O_NOFOLLOW, O_NONBLOCK
 
     #[cfg(all(
         target_os = "android",
         any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv64")
     ))]
-    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+    const VALUES: (i32, i32) = (0o0_400_000, 0o04000); // O_NOFOLLOW, O_NONBLOCK
 
     #[cfg(not(any(
         target_os = "macos",
@@ -527,7 +533,13 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
     )))]
     compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK");
 
-    FLAGS
+    VALUES
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_nonblock_flags() -> i32 {
+    let (nofollow, nonblock) = unix_open_flag_values();
+    nofollow | nonblock
 }
 
 #[cfg(unix)]
@@ -864,6 +876,65 @@ mod tests {
             let _guard = super::TempFileGuard::new(&doomed);
         }
         assert!(!doomed.exists());
+    }
+
+    #[test]
+    fn unix_open_flags_match_target_fcntl_values() {
+        let (nofollow, nonblock) = super::unix_open_flag_values();
+
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "watchos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd",
+        ))]
+        assert_eq!((nofollow, nonblock), (0o0400, 0o0004));
+
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+            )
+        ))]
+        assert_eq!((nofollow, nonblock), (0o0100000, 0o04000));
+
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+            )
+        ))]
+        assert_eq!((nofollow, nonblock), (0o0_400_000, 0o04000));
+
+        #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+        assert_eq!((nofollow, nonblock), (0o0400000, 0o00200));
+
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "sparc", target_arch = "sparc64")
+        ))]
+        assert_eq!((nofollow, nonblock), (0o0400000, 0o40000));
+
+        #[cfg(all(
+            target_os = "android",
+            any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv64")
+        ))]
+        assert_eq!((nofollow, nonblock), (0o0_400_000, 0o04000));
+
+        assert_eq!(super::unix_nofollow_nonblock_flags(), nofollow | nonblock);
     }
 
     #[test]

@@ -4807,8 +4807,9 @@ mod streaming_delta_redactor_tests {
         scope.set("STREAMING_TEST_SECRET", secret.clone()).unwrap();
         assert_eq!(
             StreamingDeltaRedactor::new(Some(&scope)).carry_bytes,
-            secret.len()
+            scope.max_secret_len()
         );
+        assert_eq!(scope.max_secret_len(), secret.len().div_ceil(3) * 4);
         let chunks = [
             "registered value follows ".repeat(12),
             secret[..600].to_owned(),
@@ -4944,7 +4945,7 @@ mod streaming_delta_redactor_tests {
 
         let mut scope = SecretScope::in_memory();
         assert!(scope.set("MULTILINE_TEST_SECRET", secret.as_str()).is_ok());
-        assert_eq!(scope.max_secret_len(), secret.len());
+        assert_eq!(scope.max_secret_len(), secret.len().div_ceil(3) * 4);
 
         let chunk_len = STREAMING_REDACTION_MIN_CARRY_BYTES + 32;
         assert!(secret.len() < chunk_len);

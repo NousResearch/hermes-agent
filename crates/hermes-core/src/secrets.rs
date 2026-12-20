@@ -463,7 +463,8 @@ impl SecretScope {
             .collect()
     }
 
-    /// Return the longest byte length among values this scope may redact.
+    /// Return the longest byte length among values (length >= 6) and encoded
+    /// variants this scope may redact.
     ///
     /// Process-environment fallback values are included only when this scope
     /// permits that fallback, and only values long enough for text redaction.
@@ -473,7 +474,9 @@ impl SecretScope {
             .entries
             .values()
             .chain(self.file_entries.values())
-            .map(|value| value.len())
+            .filter(|value| value.len() >= 6)
+            .flat_map(|value| secret_redaction_variants(value.as_str()))
+            .map(|variant| variant.len())
             .fold(0, usize::max);
         if !self.fallback_process_env {
             return stored;
@@ -481,8 +484,9 @@ impl SecretScope {
         let from_process_env = KNOWN_ENV_SECRET_KEYS
             .iter()
             .filter_map(|key| std::env::var(key).ok())
-            .map(|value| value.len())
-            .filter(|len| *len >= 6)
+            .filter(|value| value.len() >= 6)
+            .flat_map(|value| secret_redaction_variants(&value))
+            .map(|variant| variant.len())
             .fold(0, usize::max);
         stored.max(from_process_env)
     }
@@ -500,26 +504,25 @@ impl SecretScope {
             return 0;
         }
 
-        let mut values: Vec<&str> = self
+        let mut values: Vec<String> = self
             .entries
             .values()
             .chain(self.file_entries.values())
-            .map(|value| value.as_str())
             .filter(|value| value.len() >= 6)
+            .flat_map(|value| secret_redaction_variants(value.as_str()))
             .collect();
-        let env_values: Vec<String> = if self.fallback_process_env {
-            KNOWN_ENV_SECRET_KEYS
-                .iter()
-                .filter_map(|key| std::env::var(key).ok())
-                .filter(|value| value.len() >= 6)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        values.extend(env_values.iter().map(String::as_str));
+        if self.fallback_process_env {
+            for key in KNOWN_ENV_SECRET_KEYS {
+                if let Ok(value) = std::env::var(key)
+                    && value.len() >= 6
+                {
+                    values.extend(secret_redaction_variants(&value));
+                }
+            }
+        }
 
         for secret in values {
-            clamp_split_for_secret(text, secret, &mut split);
+            clamp_split_for_secret(text, &secret, &mut split);
             if split == 0 {
                 break;
             }
@@ -527,10 +530,10 @@ impl SecretScope {
         split
     }
 
-    /// Whether `haystack` contains any non-empty scoped or fallback secret value.
+    /// Whether `haystack` contains any scoped or fallback secret value or a
+    /// percent-encoded or base64-encoded variant of one.
     ///
-    /// Every stored entry is checked regardless of length, including values
-    /// shorter than the text-redaction floor. With the process-environment
+    /// Every stored entry is checked regardless of length. With the process-environment
     /// fallback active, every known environment secret key is checked through
     /// [`Self::get_respecting_empty`], so an explicitly stored empty value
     /// suppresses the fallback instead of leaking it.
@@ -540,10 +543,7 @@ impl SecretScope {
             .entries
             .values()
             .chain(self.file_entries.values())
-            .any(|value| {
-                let needle = value.as_bytes();
-                !needle.is_empty() && contains_byte_slice(haystack, needle)
-            })
+            .any(|value| secret_value_occurs(haystack, value.as_str()))
         {
             return true;
         }
@@ -551,10 +551,8 @@ impl SecretScope {
             return false;
         }
         KNOWN_ENV_SECRET_KEYS.iter().any(|key| {
-            self.get_respecting_empty(key).is_some_and(|value| {
-                let needle = value.as_bytes();
-                !needle.is_empty() && contains_byte_slice(haystack, needle)
-            })
+            self.get_respecting_empty(key)
+                .is_some_and(|value| secret_value_occurs(haystack, value.as_str()))
         })
     }
 
@@ -614,7 +612,8 @@ impl SecretScope {
         Ok(())
     }
 
-    /// Replace every known secret value (length >= 6, longest-first) in `text` with `[REDACTED]`.
+    /// Replace every known secret value (length >= 6) and its percent-encoded
+    /// and base64-encoded variants (longest-first) in `text` with `[REDACTED]`.
     ///
     /// When this scope was loaded with `fallback_process_env`, the current values of
     /// well-known environment secret keys (provider and gateway API keys, webhook
@@ -628,27 +627,27 @@ impl SecretScope {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let mut vals: Vec<&str> = self
+        let mut values: Vec<String> = self
             .entries
             .values()
             .chain(self.file_entries.values())
-            .map(|v| v.as_str())
-            .filter(|v| v.len() >= 6)
+            .filter(|value| value.len() >= 6)
+            .flat_map(|value| secret_redaction_variants(value.as_str()))
             .collect();
-        let env_vals: Vec<String> = if self.fallback_process_env {
-            KNOWN_ENV_SECRET_KEYS
-                .iter()
-                .filter_map(|key| env(key))
-                .filter(|val| val.len() >= 6)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        vals.extend(env_vals.iter().map(String::as_str));
-        vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        if self.fallback_process_env {
+            for key in KNOWN_ENV_SECRET_KEYS {
+                if let Some(value) = env(key)
+                    && value.len() >= 6
+                {
+                    values.extend(secret_redaction_variants(&value));
+                }
+            }
+        }
+        values.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+        values.dedup();
         let mut out = text.to_owned();
-        for val in vals {
-            out = out.replace(val, "[REDACTED]");
+        for value in values {
+            out = out.replace(&value, "[REDACTED]");
         }
         out
     }
@@ -716,6 +715,102 @@ fn clamp_split_for_secret(text: &str, secret: &str, split: &mut usize) {
     if !suffix.is_empty() && suffix.len() <= secret.len() && secret.starts_with(suffix) {
         *split = (*split).min(candidate);
     }
+}
+
+fn secret_value_occurs(haystack: &[u8], secret: &str) -> bool {
+    secret_redaction_variants(secret)
+        .iter()
+        .any(|variant| contains_byte_slice(haystack, variant.as_bytes()))
+}
+
+/// Return a secret's raw form plus the common encodings that can appear in
+/// URLs, form bodies, JSON payloads, and logs.
+///
+/// Variants are ordered longest-first so redaction cannot leave a shorter
+/// encoded prefix behind after a longer match has already been replaced.
+fn secret_redaction_variants(secret: &str) -> Vec<String> {
+    if secret.is_empty() {
+        return Vec::new();
+    }
+
+    let mut variants = Vec::with_capacity(7);
+    variants.push(secret.to_owned());
+    variants.push(percent_encode_secret(secret, true));
+    variants.push(percent_encode_secret(secret, false));
+    variants.extend([
+        base64_encode_secret(secret, false, true),
+        base64_encode_secret(secret, false, false),
+        base64_encode_secret(secret, true, true),
+        base64_encode_secret(secret, true, false),
+    ]);
+
+    variants.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+    variants.dedup();
+    variants
+}
+
+fn percent_encode_secret(value: &str, uppercase: bool) -> String {
+    const UPPER_HEX: &[u8; 16] = b"0123456789ABCDEF";
+    const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
+    let hex = if uppercase { UPPER_HEX } else { LOWER_HEX };
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(hex[usize::from(byte >> 4)]));
+            encoded.push(char::from(hex[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
+fn base64_encode_secret(value: &str, url_safe: bool, padding: bool) -> String {
+    const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let table = if url_safe { URL_SAFE } else { STANDARD };
+    let bytes = value.as_bytes();
+    let mut encoded = String::with_capacity(
+        bytes
+            .len()
+            .saturating_mul(4)
+            .saturating_div(3)
+            .saturating_add(4),
+    );
+
+    for chunk in bytes.chunks(3) {
+        let Some((&first, rest)) = chunk.split_first() else {
+            continue;
+        };
+        let second = rest.first().copied();
+        let third = rest.get(1).copied();
+
+        encoded.push(char::from(table[usize::from(first >> 2)]));
+        let second_sextet = (first & 0x03) << 4;
+        if let Some(second) = second {
+            encoded.push(char::from(
+                table[usize::from(second_sextet | (second >> 4))],
+            ));
+            let third_sextet = (second & 0x0f) << 2;
+            if let Some(third) = third {
+                encoded.push(char::from(table[usize::from(third_sextet | (third >> 6))]));
+                encoded.push(char::from(table[usize::from(third & 0x3f)]));
+            } else {
+                encoded.push(char::from(table[usize::from(third_sextet)]));
+                if padding {
+                    encoded.push('=');
+                }
+            }
+        } else {
+            encoded.push(char::from(table[usize::from(second_sextet)]));
+            if padding {
+                encoded.push_str("==");
+            }
+        }
+    }
+
+    encoded
 }
 
 fn contains_byte_slice(haystack: &[u8], needle: &[u8]) -> bool {
@@ -1406,21 +1501,17 @@ fn read_secret_file_with_permissions(
 }
 
 fn validate_env_key(raw: &str) -> HermesResult<String> {
-    if raw.is_empty() || raw.len() > 128 {
-        return Err(HermesError::Validation(format!(
-            "invalid secret key '{raw}'"
-        )));
-    }
-    let mut chars = raw.bytes();
-    let Some(first) = chars.next() else {
-        return Err(HermesError::Validation("empty secret key".to_owned()));
+    const RULE: &str = "secret key must match [A-Za-z_][A-Za-z0-9_]* and be 1..=128 bytes";
+    let Some((first, rest)) = raw.as_bytes().split_first() else {
+        return Err(HermesError::Validation(RULE.to_owned()));
     };
-    if !(first.is_ascii_alphabetic() || first == b'_')
-        || !chars.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    if raw.len() > 128
+        || !(first.is_ascii_alphabetic() || *first == b'_')
+        || !rest
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
     {
-        return Err(HermesError::Validation(format!(
-            "secret key '{raw}' must match [A-Za-z_][A-Za-z0-9_]*"
-        )));
+        return Err(HermesError::Validation(RULE.to_owned()));
     }
     Ok(raw.to_owned())
 }
@@ -1512,6 +1603,83 @@ mod tests {
         assert!(scope.contains_secret_bytes(&binary));
         assert!(!scope.contains_secret_bytes(b"prefix 98 suffix"));
         assert!(!scope.contains_secret_bytes(b""));
+    }
+
+    #[test]
+    fn redaction_covers_short_percent_encoded_and_base64_variants() {
+        let mut scope = super::SecretScope::in_memory();
+        scope.set("SHORT_VALUE", "abcde").unwrap();
+        scope.set("ENCODED_VALUE", "a/b+c=").unwrap();
+        scope.set("BASE64_VALUE", "base64-secret").unwrap();
+        scope.set("URLSAFE_VALUE", "??>>??").unwrap();
+
+        assert_eq!(scope.redact("x abcde y"), "x abcde y");
+        assert!(scope.contains_secret_bytes(b"x abcde y"));
+        assert_eq!(
+            scope.redact("x a%2Fb%2Bc%3D y"),
+            "x [REDACTED] y",
+            "uppercase percent escapes must be redacted"
+        );
+        assert_eq!(
+            scope.redact("x a%2fb%2bc%3d y"),
+            "x [REDACTED] y",
+            "lowercase percent escapes must be redacted"
+        );
+        assert_eq!(scope.redact("x YmFzZTY0LXNlY3JldA== y"), "x [REDACTED] y");
+        assert_eq!(scope.redact("x YmFzZTY0LXNlY3JldA y"), "x [REDACTED] y");
+        assert_eq!(scope.redact("x Pz8+Pj8/ y"), "x [REDACTED] y");
+        assert_eq!(scope.redact("x Pz8-Pj8_ y"), "x [REDACTED] y");
+
+        assert!(scope.contains_secret_bytes(b"a%2Fb%2Bc%3D"));
+        assert!(scope.contains_secret_bytes(b"YmFzZTY0LXNlY3JldA=="));
+        assert!(scope.max_secret_len() >= "YmFzZTY0LXNlY3JldA==".len());
+
+        let encoded = "YmFzZTY0LXNlY3JldA==";
+        let text = format!("prefix {encoded} suffix");
+        let start = text.find(encoded).unwrap();
+        let clamped = scope.clamp_split_for_secrets(&text, start + 3);
+        assert!(
+            clamped <= start,
+            "split crossed an encoded secret at {start}"
+        );
+    }
+
+    #[test]
+    fn base64_encoding_matches_standard_vectors() {
+        assert_eq!(
+            super::base64_encode_secret("base64-secret", false, true),
+            "YmFzZTY0LXNlY3JldA=="
+        );
+        assert_eq!(
+            super::base64_encode_secret("base64-secret", false, false),
+            "YmFzZTY0LXNlY3JldA"
+        );
+        assert_eq!(super::base64_encode_secret("~~~", false, true), "fn5+");
+        assert_eq!(super::base64_encode_secret("~~~", true, true), "fn5-");
+    }
+
+    #[test]
+    fn env_keys_are_strict_ascii_identifiers() {
+        for valid in ["A", "_", "_A1", "OPENAI_API_KEY", "a_b_9"] {
+            assert_eq!(super::validate_env_key(valid).unwrap().as_str(), valid);
+        }
+
+        for invalid in [
+            "", "1A", "A-B", "A B", "A\tB", "A\rB", "A\nB", "A=B", "A.B", "A/B", "A\0B", "Aé", "Ａ",
+        ] {
+            let error = super::validate_env_key(invalid).unwrap_err();
+            assert!(matches!(error, super::HermesError::Validation(_)));
+            let message = error.to_string();
+            assert!(message.contains("must match [A-Za-z_]"), "{message:?}");
+            if !invalid.is_empty() {
+                assert!(!message.contains(invalid), "unsafe key echoed: {message:?}");
+            }
+        }
+
+        let max_len = format!("A{}", "B".repeat(127));
+        assert!(super::validate_env_key(&max_len).is_ok());
+        let too_long = format!("A{}", "B".repeat(128));
+        assert!(super::validate_env_key(&too_long).is_err());
     }
 
     #[cfg(unix)]

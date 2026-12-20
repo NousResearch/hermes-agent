@@ -47,9 +47,10 @@ rows, never a pass and never a lost run.
   case sets (including each vision image's bytes) or baselines.
 - **Defaults stay.** The verdict always has `keep_defaults: true`. A candidate is
   listed in `candidate_cleared_bar` only when the host is Apple silicon, it
-  passed at least as many requests as the baseline, its warm first-token median
+  matched the request count and passed at least as many requests as a baseline
+  with at least one success, its warm first-token median
   is at least 10% faster, cold first-token times exist on both sides, peak
-  memory was measured on both sides and is not higher, and every server
+  memory was measured for every request and is not higher, and every server
   reported a context window equal to `context_tokens` (via llama.cpp `/props`
   or `/models` metadata). Missing evidence is reported as insufficient, never as
   a pass.

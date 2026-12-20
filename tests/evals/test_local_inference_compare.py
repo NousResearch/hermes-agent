@@ -25,7 +25,7 @@ def _server(delay: float, tool_name: str, *, args: str = '{"city": "Paris"}', tr
     hits = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def do_GET(self):  # /models readiness probe and llama.cpp-style /props context report
@@ -182,7 +182,7 @@ def test_bad_tool_args_and_truncated_stream_are_failed_rows_not_lost_runs(tmp_pa
 
 def test_redirects_off_loopback_are_refused(tmp_path):
     class Redirect(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
         def do_POST(self):
@@ -243,6 +243,34 @@ def test_verdict_requires_full_evidence_on_apple_silicon():
     assert unknown["candidate_cleared_bar"] == [] and any("memory unknown" in n for n in unknown["notes"])
     ctx = _cleared(_results(_APPLE_HOST, context=None))
     assert ctx["candidate_cleared_bar"] == [] and any("context window" in n for n in ctx["notes"])
+
+
+def test_missing_one_peak_or_failed_timings_cannot_win():
+    results = _results(_APPLE_HOST)
+    results["rows"][-1]["peak_rss_mb"] = None
+    assert not _cleared(results)["candidate_cleared_bar"]
+    results = _results(_APPLE_HOST)
+    for row in results["rows"]:
+        row["ok"] = False
+    assert not _cleared(results)["candidate_cleared_bar"]
+
+
+def test_model_context_belongs_to_selected_model(monkeypatch):
+    import io
+
+    def reply(url, timeout):
+        data = [{"id": "other", "n_ctx": 1024}, {"id": "chosen", "n_ctx": 4096}]
+        return io.BytesIO(json.dumps({"data": data} if url.endswith("/models") else {}).encode())
+
+    monkeypatch.setattr(harness, "_open", reply)
+    backend = {"base_url": "http://localhost/v1", "model_id": "chosen"}
+    assert harness.probe_context(backend, 5) == 4096
+    assert harness.probe_context({**backend, "model_id": "missing"}, 5) is None
+
+
+@pytest.mark.parametrize("url", ["file://localhost/x", "ftp://localhost", "http://[", "http://localhost:bad"])
+def test_only_valid_local_http_endpoints(url):
+    assert not harness._is_loopback(url)
 
 
 def test_merge_refuses_other_hosts_and_backend_definitions():

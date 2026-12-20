@@ -133,8 +133,8 @@ from gateway.platforms._shared import bearer_token, secrets_match
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
 from persistence.conversation.messages import NewMessage, ReplaceMode, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
-    SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
+from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES, CanonicalTitleLocked, NewSession, \
+    RuntimeLock, SessionExists, SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
 
 logger = logging.getLogger(__name__)
@@ -2479,9 +2479,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # include_pinned back-fills pins past the recency window; search_query pushes the
             # title needle into SQL (substring) so a hidden/old row is found, exact match below.
             entries = await store.aio.sessions.list_sessions(SessionQuery(
-                sources=(source,) if source else None, include_children=include_children,
-                order=SessionOrder.LAST_ACTIVE, include_pinned=True, search_text=title_filter,
-                include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
+                sources=(source,) if source else None, include_children=include_children, order=SessionOrder.LAST_ACTIVE,
+                exclude_sources=() if source or title_filter else INTERNAL_LISTING_SOURCES, include_pinned=True,
+                search_text=title_filter, include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
             if title_filter:
                 entries = [e for e in entries if (e.session.title or "").strip() == title_filter]
             return [_session_row(e.session, e) for e in entries]

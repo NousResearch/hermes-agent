@@ -683,7 +683,7 @@ def _action_payload(res: ActionResult) -> dict[str, Any]:
 def _text_response(res: ActionResult) -> str:
     return json.dumps(_action_payload(res))
 
-# AX `elements` cap: dense UIs publish 500+ nodes (one capture would exhaust context); the full tree spills to a file.
+# AX `elements` cap: dense UIs publish 500+ nodes (one capture would exhaust context); all captured rows spill to a file.
 _DEFAULT_MAX_ELEMENTS = 100
 _MAX_SEARCH_MATCHES = 20
 # Some providers reject images below 8x8 before the model sees the result; such captures fall back to text.
@@ -712,6 +712,13 @@ def _element_to_dict(e: UIElement) -> dict[str, Any]:
     return {"index": e.index, "role": e.role, "label": e.label[:_MAX_ELEMENT_LABEL_CHARS],
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
+
+def _walk_capped(cap: CaptureResult) -> bool:
+    return len(cap.elements) >= cap.ax_max_elements > 0
+
+def _walk_truncated(cap: CaptureResult) -> bool:
+    # A driver can stop early (e.g. a time budget) or omit the signal at the requested limit.
+    return cap.ax_truncated or _walk_capped(cap)
 
 def _search_response(cap: CaptureResult, query: str) -> str:
     """Only match what we can show: counts must not reveal hidden text either.
@@ -743,7 +750,7 @@ def _search_response(cap: CaptureResult, query: str) -> str:
         "window_title": redact_derived_text(cap.window_title)[:_MAX_ELEMENT_LABEL_CHARS],
         "elements": matches, "match_count": count, "truncated_matches": count - len(matches),
         "total_elements": len(cap.elements), "walk_limit": cap.ax_max_elements or None,
-        "walk_truncated": cap.ax_truncated or len(cap.elements) >= cap.ax_max_elements > 0,
+        "walk_truncated": _walk_truncated(cap),
         **({"note": redact_derived_text(cap.note)} if cap.note else {}),
     })
 
@@ -784,16 +791,18 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
         dims = image_dimensions_from_bytes(base64.b64decode(cap.png_b64, validate=False)) if cap.png_b64 else None
     width, height = dims or (cap.width, cap.height)
     scale, note = _bounds_hints(visible, width, height)
-    # Capped labels / capped element array: spill the complete tree for on-demand reads.
+    # Capped labels / capped element array: spill all captured rows for on-demand reads.
     lost_detail = len(cap.elements) > len(visible) or any(len(e.label) > _MAX_ELEMENT_LABEL_CHARS for e in visible)
     too_small = bool(dims) and min(dims) < _MIN_PROVIDER_IMAGE_DIMENSION
     has_image = bool(cap.png_b64) and cap.mode != "ax" and not too_small
-    # The driver's own AX walk may have stopped at the ``max_elements`` the backend sent: then the spill file is
-    # NOT the full tree, and the hint must not promise one.
-    ax_capped = len(cap.elements) >= cap.ax_max_elements > 0
+    walk_note = None
+    if _walk_capped(cap):
+        walk_note = f"accessibility walk capped at {cap.ax_max_elements} elements; pass app= to narrow"
+    elif cap.ax_truncated:
+        walk_note = "accessibility walk truncated; some elements may be missing. Try a screenshot or pass app= to narrow."
     return SimpleNamespace(cap=cap, visible=visible, total=len(cap.elements), width=width, height=height,
                            truncated=len(cap.elements) - len(visible), bounds_scale=scale, bounds_note=note,
-                           ax_capped=cap.ax_max_elements if ax_capped else 0,
+                           walk_note=walk_note,
                            elements_file=_spill_elements_to_file(cap) if lost_detail else None,
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
@@ -806,10 +815,10 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
                                            f"{v.bounds_scale} ≈ native coordinate)" if v.bounds_scale else ""),
         v.screenshot_path and f"shareable screenshot saved to {v.screenshot_path}",
         v.cap.note,
-        v.elements_file and (f"{'' if v.ax_capped else 'full '}element tree with untruncated labels "
+        v.elements_file and (f"{'partial ' if v.walk_note else 'full '}element tree with untruncated labels "
                              f"saved to {v.elements_file} — read_file/search_files it if you need dropped label "
-                             "text or elements beyond the cap"),
-        v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
+                             "text or captured elements omitted from the response"),
+        v.walk_note,
     )
     return [
         f"capture mode={v.cap.mode} {v.width}x{v.height}"
@@ -829,7 +838,7 @@ def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict
         "elements": [_element_to_dict(e) for e in v.visible], "total_elements": v.total, "summary": summary,
         **(extra or {}),
         **_present(truncated_elements=v.truncated, elements_file=v.elements_file, screenshot_path=v.screenshot_path,
-                   bounds_scale=v.bounds_scale),
+                   bounds_scale=v.bounds_scale, walk_truncated=_walk_truncated(v.cap)),
     })
 
 def _capture_digest(cap: CaptureResult) -> str:
@@ -859,7 +868,8 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                             {"type": "image_url", "image_url": {"url": f"data:{_capture_image_format(cap)[0]};base64,{cap.png_b64}"}}],
                 "text_summary": summary,
                 "meta": {"mode": cap.mode, "width": v.width, "height": v.height, "elements": v.total, "png_bytes": cap.png_bytes_len,
-                         **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file, bounds_scale=v.bounds_scale)},
+                         **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file,
+                                    bounds_scale=v.bounds_scale, walk_truncated=_walk_truncated(cap))},
             }
         # Decide whether to hand the screenshot to the auxiliary.vision pipeline (text-only result) or keep
         # the multimodal envelope (main model handles vision natively). Issue #24015: previously the
@@ -876,7 +886,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      "omitted. Element-index actions still work — drive via the element list above.)")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
-        hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
+        hint = ("all captured elements are in elements_file — read_file/search_files it, or " if v.elements_file
                 else "element file unavailable; ")
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
@@ -999,8 +1009,9 @@ def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
-    """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
+    """All captured elements (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
+               **_present(walk_truncated=_walk_truncated(cap)),
                "elements": [{"index": e.index, "role": e.role, "label": e.label, "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}
     path = _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",

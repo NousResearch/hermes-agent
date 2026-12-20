@@ -24,8 +24,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-repository = "https://github.com/madronis/mad-hermes"
-authors = ["Madronis <58168744+awops@users.noreply.github.com>"]
+repository = "https://github.com/NousResearch/hermes-agent"
+authors = ["Hermes Agent contributors"]
 publish = false
 
 [workspace.lints.rust]
@@ -107,7 +107,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 publish.workspace = true
-description = "Hermes Agent — high-performance Rust AI agent runtime, gateway, and mad-core-ux TUI"
+description = "Hermes Agent: Rust agent runtime, gateway and terminal UI"
 
 [[bin]]
 name = "hermes"

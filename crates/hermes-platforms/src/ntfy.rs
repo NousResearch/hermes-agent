@@ -597,8 +597,8 @@ mod tests {
     #[test]
     fn validate_ntfy_topic_accepts_and_rejects() {
         assert_eq!(
-            validate_ntfy_topic("madronis_alerts-1").unwrap(),
-            "madronis_alerts-1"
+            validate_ntfy_topic("team_alerts-1").unwrap(),
+            "team_alerts-1"
         );
         assert_eq!(validate_ntfy_topic("  topic_2  ").unwrap(), "topic_2");
         for bad in ["", "   ", "../admin", "a/b", "a?x=1", "a b", "a.b"] {

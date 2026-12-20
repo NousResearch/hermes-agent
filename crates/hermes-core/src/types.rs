@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-/// Supported `mad-core-ux` visual themes for the TUI and CLI output.
+/// Supported visual themes for the terminal UI and CLI output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeName {
-    /// Madronis Obsidian-Violet Dark palette (`#0D0A12` canvas, `#8B5CF6` accent).
+    /// Dark palette (`#0D0A12` canvas, `#8B5CF6` accent).
     #[default]
     Dark,
-    /// Madronis Clean Light palette (`#FAFAFB` canvas, `#6D28D9` accent).
+    /// Light palette (`#FAFAFB` canvas, `#6D28D9` accent).
     Light,
     /// WCAG AAA High-Contrast Dark palette.
     HighContrastDark,

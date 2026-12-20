@@ -1,4 +1,4 @@
-//! `hermes-tui`: the `mad-core-ux` terminal interface for Hermes Agent.
+//! `hermes-tui`: the terminal UI for Hermes Agent.
 //!
 //! The crate is intentionally split into a theme layer, a Markdown renderer, a
 //! testable application-state model, pure widget builders, a frame compositor,

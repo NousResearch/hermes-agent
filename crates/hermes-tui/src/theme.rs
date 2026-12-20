@@ -1,4 +1,4 @@
-//! `mad-core-ux` color palettes and shared terminal styles.
+//! Dark palette and light palette colour definitions and shared terminal styles.
 
 #![forbid(unsafe_code)]
 

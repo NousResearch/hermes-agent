@@ -2251,7 +2251,7 @@ fn default_commands() -> Vec<SlashSuggestion> {
         ("/new", "Start a new session"),
         ("/sessions", "Browse and switch saved sessions"),
         ("/model", "Choose the active provider and model"),
-        ("/theme", "Cycle the mad-core-ux theme"),
+        ("/theme", "Cycle the colour theme"),
         ("/sidebar", "Toggle the context sidebar"),
         ("/quit", "Exit Hermes"),
     ]

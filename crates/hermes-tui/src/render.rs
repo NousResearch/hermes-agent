@@ -1,4 +1,4 @@
-//! Top-level frame composition for the Hermes `mad-core-ux` terminal UI.
+//! Top-level frame composition for the Hermes terminal UI.
 //!
 //! [`render`] is the only entry point the event loop needs.  It is deliberately
 //! side-effect free: all transient UI state lives in [`crate::state::AppState`]

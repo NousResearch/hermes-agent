@@ -1,4 +1,4 @@
-//! In-process `AIAgent` adapter for the `mad-core-ux` terminal driver.
+//! In-process `AIAgent` adapter for the terminal UI driver.
 
 use std::fmt::Write as _;
 use std::future::Future;

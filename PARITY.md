@@ -1,11 +1,11 @@
 # Hermes upstream parity matrix
 
-**Baseline:** NousResearch/hermes-agent@966ecd3cde4d, tracked by PR #172721.
+**Baseline:** `NousResearch/hermes-agent@f9a7fa48559b`, tracked by PR `#172721`.
 
 The table below tracks subsystems, not upstream items; item-level coverage is in the inventory section at the end of this file. It is a bootstrap inventory, not a claim of complete behavioral equivalence. `verified` means the implementation and in-tree regression coverage are backed by the recorded gate run described under **Recorded Rust evidence**; `ported` means the implementation or shared assets exist without a specific passing record cited for that row; `diverged` marks an intentional contract difference; `todo` marks remaining work.
 
 - **Status counts (45 rows):** 37 `verified`, 2 `ported`, 3 `diverged`, 3 `todo`.
-- **Recorded Rust evidence:** the full workspace gate run at commit `dc24a96b671` covered `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings across 17 crates), `cargo test --workspace --locked` (`2590` passed, `0` failed, `1` ignored across `70` suites), `cargo audit` (0 vulnerabilities, 1 allowed unmaintained warning: `unsafe-libyaml 0.2.11`), and `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`). "PR Rust tests" below refers to that baseline plus recorded row-level suites.
+- **Recorded Rust evidence:** the full workspace gate run at commit `2512238538b` covered `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (0 warnings across 17 crates), `cargo test --workspace --locked` (`2598` passed, `0` failed, `1` ignored across `70` suites), `cargo audit` (0 vulnerabilities, 1 allowed unmaintained warning: `unsafe-libyaml 0.2.11`), and `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`). "PR Rust tests" below refers to that baseline plus recorded row-level suites.
 
 | Upstream feature | Rust location | Status | Test / evidence |
 |---|---|---|---|

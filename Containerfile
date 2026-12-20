@@ -57,4 +57,9 @@ COPY --chown=0:0 locales /usr/share/hermes/locales
 USER 65532:65532
 EXPOSE 8642
 ENTRYPOINT ["/usr/local/bin/hermes"]
+# 0.0.0.0 keeps the gateway reachable through Docker/Kubernetes Services.
+# Startup fails closed on this non-loopback bind unless
+# HERMES_GATEWAY_BEARER_TOKEN (or HERMES_GATEWAY_BEARER_TOKEN_FILE) is set;
+# the default openai provider additionally needs OPENAI_API_KEY. Do not set
+# HERMES_GATEWAY_ALLOW_UNAUTHENTICATED=1 for an exposed container.
 CMD ["gateway", "serve", "--bind", "0.0.0.0", "--port", "8642"]

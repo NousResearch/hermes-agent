@@ -99,6 +99,18 @@ def test_hybrid_verify_manual_refresh_does_not_false_green_on_5xx_or_timeout():
     assert health.reason is StaleReason.PROBE_UNREACHABLE
 
 
+def test_codex_manual_refresh_classifies_raw_transport_error_as_probe_unreachable():
+    import httpx
+
+    with patch(
+        "hermes_cli.auth_codex.resolve_codex_runtime_credentials",
+        side_effect=httpx.ConnectError("production-path connect failure"),
+    ):
+        health = verify_and_restore_provider_auth("openai-codex", newly_minted=False)
+    assert health.status is AuthHealthStatus.STALE
+    assert health.reason is StaleReason.PROBE_UNREACHABLE
+
+
 def test_hermes_pkce_refresh_persists_rotated_snake_case_tokens(tmp_path):
     import json
     from hermes_cli.provider_auth_health import _refresh_hermes_anthropic_pkce

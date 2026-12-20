@@ -432,6 +432,14 @@ def verify_and_restore_provider_auth(
         except AuthError as exc:
             reason = StaleReason.REFRESH_REJECTED if exc.relogin_required else StaleReason.PROBE_UNREACHABLE
             return make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=str(exc), profile=profile)
+        except Exception as exc:
+            logger.debug("Codex manual refresh transport error: %s", exc, exc_info=True)
+            return make_health(
+                slug, AuthHealthStatus.STALE,
+                reason=StaleReason.PROBE_UNREACHABLE,
+                detail="Could not reach Codex to verify token. Click Refresh to retry.",
+                profile=profile,
+            )
         outcome, err = _probe_codex_active(creds["api_key"], creds.get("base_url") or "")
         if outcome == "accepted":
             return make_health(slug, AuthHealthStatus.HEALTHY, profile=profile)
@@ -439,10 +447,26 @@ def verify_and_restore_provider_auth(
         return make_health(slug, AuthHealthStatus.STALE, reason=reason, detail=err, profile=profile)
 
     if slug == "anthropic":
+        from agent.anthropic_credentials import is_terminal_anthropic_refresh_error
+
         has_oauth, _, _, _ = _anthropic_hermes_oauth_state()
         if not has_oauth:
             return make_health(slug, AuthHealthStatus.ABSENT, profile=profile)
-        token = _resolve_anthropic_oauth_bearer_only(allow_refresh=True)
+        try:
+            token = _resolve_anthropic_oauth_bearer_only(allow_refresh=True)
+        except Exception as exc:
+            if is_terminal_anthropic_refresh_error(exc):
+                return make_health(
+                    slug, AuthHealthStatus.STALE,
+                    reason=StaleReason.REFRESH_REJECTED, detail=str(exc), profile=profile,
+                )
+            logger.debug("Anthropic manual refresh transport error: %s", exc, exc_info=True)
+            return make_health(
+                slug, AuthHealthStatus.STALE,
+                reason=StaleReason.PROBE_UNREACHABLE,
+                detail="Could not reach Anthropic to verify token. Click Refresh to retry.",
+                profile=profile,
+            )
         if not token:
             return make_health(
                 slug, AuthHealthStatus.STALE,

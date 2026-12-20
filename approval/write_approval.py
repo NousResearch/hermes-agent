@@ -330,25 +330,29 @@ def skill_pending_diff(
     contents the earlier ops of a batch left behind, so op *i* diffs against ops 1..*i-1* and
     disk is read only for files no earlier op touched. A staged batch renders each op's diff
     under its gist header (single-op path below is unchanged)."""
-    payload = record.get("payload", {})
+    return _preview_op(record.get("payload", {}), staged)[0]
+
+
+def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
+    """Return display text and the action to fold, or None on a rejected patch."""
     action = _preview_action(payload)
     name = payload.get("name", "")
     if payload.get("action") == "patch":
         manager = _skill_manager()
         if manager is None:
-            return "(patch preview unavailable: skill manager could not load)"
+            return "(patch preview unavailable: skill manager could not load)", None
         error = manager._op_shape_error("patch", payload)
         if not error and action == "edit":
             error = manager._validate_frontmatter(payload["content"])
         if error:
-            return f"(patch would fail: {error})"
+            return f"(patch would fail: {error})", None
     if action == "batch":
-        return _batch_pending_diff(payload)
+        return _batch_pending_diff(payload), None
     if action == "create":
-        return payload.get("content") or ""
+        return (payload.get("content") or ""), action
     if action not in {"edit", "patch", "write_file"}:
         return {"remove_file": f"remove file: {payload.get('file_path')} from skill '{name}'",
-                "delete": f"delete skill '{name}'"}.get(action, f"({action} on '{name}')")
+                "delete": f"delete skill '{name}'"}.get(action, f"({action} on '{name}')"), action
 
     # patch/write_file target a file inside the skill; edit always targets SKILL.md.
     target_label = "SKILL.md" if action == "edit" else (payload.get("file_path") or "SKILL.md")
@@ -364,13 +368,13 @@ def skill_pending_diff(
             # replace_all, whitespace-only anchor, escape drift, old_string == new_string).
             folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"))
             if patch_err:
-                return f"(patch would fail: {patch_err})"
+                return f"(patch would fail: {patch_err})", None
             new = folded
     else:
         new = payload.get("content" if action == "edit" else "file_content") or ""
     diff = difflib.unified_diff(current.splitlines(keepends=True), new.splitlines(keepends=True),
                                 fromfile=f"a/{target_label}", tofile=f"b/{target_label}")
-    return "".join(diff) or "(no textual change)"
+    return ("".join(diff) or "(no textual change)"), action
 
 
 def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False
@@ -437,8 +441,8 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",
                           new_string=op.get("new_string"))
-        diff = skill_pending_diff({"payload": {**op, "name": op_name}}, staged)
+        diff, fold_action = _preview_op({**op, "name": op_name}, staged)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
-        if op_action != "patch" or not diff.startswith(("(patch would fail:", "(patch preview unavailable:")):
-            _fold_staged(staged, _preview_action(op), op_name, op)
+        if fold_action is not None:
+            _fold_staged(staged, fold_action, op_name, op)
     return "\n\n".join(parts) or "(empty batch)"

@@ -28,3 +28,7 @@ export const RELAY_DELIVER_BACKEND_CEILING_MS =
 export const RELAY_DELIVER_SETTLEMENT_MARGIN_MS = 180_000
 // bots/relay.py REPLY_WAIT_SECONDS rebuilds this sum and waits past it for the relay's timeout reply.
 export const RELAY_DELIVER_TIMEOUT_MS = RELAY_DELIVER_BACKEND_CEILING_MS + RELAY_DELIVER_SETTLEMENT_MARGIN_MS
+
+// Mirrors bots/relay.py REPLY_WAIT_SECONDS, how long the sender's waiter watches for a reply.
+// Past it nobody is waiting, so the relay stops asking the target about that envelope.
+export const RELAY_REPLY_WAIT_MS = 2 * RELAY_DELIVER_TIMEOUT_MS + 120_000

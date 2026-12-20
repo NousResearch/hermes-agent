@@ -7,6 +7,7 @@ const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 let server: ViteDevServer
 let browser: Browser
 let url: string
+let fixedPortalsUrl: string
 
 test.beforeAll(async () => {
   server = await createServer({
@@ -35,12 +36,30 @@ test.beforeAll(async () => {
               next(error)
             }
           })
+          vite.middlewares.use('/webapp-scaled-fixed-portals-test', async (_request, response, next) => {
+            try {
+              response.setHeader('Content-Type', 'text/html')
+              response.end(
+                await vite.transformIndexHtml(
+                  '/webapp-scaled-fixed-portals-test',
+                  `<!doctype html>
+<html lang="en" data-hermes-desktop-host="browser" data-shell="portal" style="height:100%">
+<head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;height:100%;overflow:hidden"><div id="root" style="height:100%"></div>
+<script type="module" src="/src/test/webapp-scaled-fixed-portals.fixture.tsx"></script></body></html>`
+                )
+              )
+            } catch (error) {
+              next(error)
+            }
+          })
         }
       }
     ]
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}webapp-scaled-poppers-test`
+  fixedPortalsUrl = `${server.resolvedUrls!.local[0]}webapp-scaled-fixed-portals-test`
   browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
 })
 
@@ -355,5 +374,209 @@ test('Dialog-nested, BootFailureModal-nested, and mobile Sheet poppers stay alig
     expect(hitInsideMenu).toBe(true)
   } finally {
     await sheetPage.close()
+  }
+})
+
+test('custom fixed-position portals stay anchored and inside the viewport across Webapp UI scales', async () => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 700 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(fixedPortalsUrl)
+    await expect(page.getByTestId('pr-link-mid').locator('[data-pr-state="merged"]')).toBeVisible()
+
+    for (const percent of [80, 100, 125, 150, 200]) {
+      const scale = percent / 100
+      await setScale(page, percent)
+
+      // 1. GitHub PR hover card (mid-column inside CSS container subtree + right-edge clamping).
+      const midLink = page.getByTestId('pr-link-mid').locator('[data-slot="github-pr-link"]')
+      await midLink.hover()
+      const prCard = page.locator('[data-slot="github-pr-card"]')
+      await expect(prCard).toBeVisible()
+      await expectContained(prCard, page, `GitHub PR card (mid) at ${percent}%`)
+
+      const prMidAlign = await page.evaluate(currentScale => {
+        const anchor = document.querySelector('[data-testid="pr-link-mid"] [data-slot="github-pr-link"]')!
+        const card = document.querySelector('[data-slot="github-pr-card"]')!
+        const a = anchor.getClientRects()[0] ?? anchor.getBoundingClientRect()
+        const c = card.getBoundingClientRect()
+        const margin = 8 * currentScale
+        const expectedLeft = Math.max(margin, Math.min(a.left, window.innerWidth - c.width - margin))
+
+        return { dx: c.left - expectedLeft, dy: c.top - a.bottom }
+      }, scale)
+
+      expect(Math.abs(prMidAlign.dx)).toBeLessThanOrEqual(3)
+      expect(Math.abs(prMidAlign.dy - 6 * scale)).toBeLessThanOrEqual(3)
+
+      // Right-edge PR link clamps inside the scaled viewport without clipping past innerWidth.
+      const edgeLink = page.getByTestId('pr-link-edge').locator('[data-slot="github-pr-link"]')
+      await edgeLink.hover()
+      await expect(prCard).toContainText('#165130')
+      await expectContained(prCard, page, `GitHub PR card (edge) at ${percent}%`)
+      await page.keyboard.press('Escape')
+      await expect(prCard).toHaveCount(0)
+
+      // 2. Sidebar subagent popover aligns beside .portal-sidebar and vertically with the row.
+      await page.getByTestId('subagent-row').click()
+      const subagentPop = page.locator('[data-slot="subagent-popover"]')
+      await expect(subagentPop).toBeVisible()
+      await expectContained(subagentPop, page, `Subagent popover at ${percent}%`)
+
+      const subagentAlign = await page.evaluate(() => {
+        const sidebar = document.querySelector('[data-testid="sidebar"]')!.getBoundingClientRect()
+        const row = document.querySelector('[data-testid="subagent-row"]')!.getBoundingClientRect()
+        const pop = document.querySelector('[data-slot="subagent-popover"]')!.getBoundingClientRect()
+
+        return { dx: pop.left - sidebar.right, dy: pop.top - (row.top + row.height / 2) }
+      })
+
+      expect(Math.abs(subagentAlign.dx - 8 * scale)).toBeLessThanOrEqual(3)
+      expect(Math.abs(subagentAlign.dy + 22 * scale)).toBeLessThanOrEqual(3)
+      await page.keyboard.press('Escape')
+      await expect(subagentPop).toHaveCount(0)
+
+      // 3. Composer directive-action hover pill stays directly above its chip.
+      const chip = page.locator('[data-testid="directive-editor"] [data-ref-kind="url"]')
+      await chip.hover()
+      const pill = page.locator('[data-slot="composer-directive-action"]')
+      await expect(pill).toBeVisible()
+      await expectContained(pill, page, `Directive action pill at ${percent}%`)
+
+      const pillAlign = await page.evaluate(() => {
+        const c = document
+          .querySelector('[data-testid="directive-editor"] [data-ref-kind="url"]')!
+          .getBoundingClientRect()
+        const p = document.querySelector('[data-slot="composer-directive-action"]')!.getBoundingClientRect()
+
+        return { dx: p.left - c.left, dy: p.bottom - c.top }
+      })
+
+      expect(Math.abs(pillAlign.dx)).toBeLessThanOrEqual(3)
+      expect(Math.abs(pillAlign.dy)).toBeLessThanOrEqual(3)
+      await page.mouse.move(4, 4)
+      await expect(pill).toHaveCount(0)
+
+      // 4. FanMenu cluster matches its hub footprint and keeps every fanned disc on-screen.
+      const fanAnchor = page.locator('[data-slot="fan-menu-anchor"]')
+      await fanAnchor.hover()
+      const fanCluster = page.locator('[data-slot="fan-menu"]')
+      await expect(fanCluster).toBeVisible()
+
+      const fanAlign = await page.evaluate(() => {
+        const a = document.querySelector('[data-slot="fan-menu-anchor"]')!.getBoundingClientRect()
+        const f = document.querySelector('[data-slot="fan-menu"]')!.getBoundingClientRect()
+        const discs = [...document.querySelectorAll('[data-slot="fan-menu"] button')].map(btn =>
+          btn.getBoundingClientRect()
+        )
+
+        return {
+          allDiscsInViewport: discs.every(
+            d => d.left >= -1 && d.top >= -1 && d.right <= window.innerWidth + 1 && d.bottom <= window.innerHeight + 1
+          ),
+          dh: Math.abs(f.height - a.height),
+          dw: Math.abs(f.width - a.width),
+          dx: Math.abs(f.left - a.left),
+          dy: Math.abs(f.top - a.top)
+        }
+      })
+
+      expect(fanAlign.dx).toBeLessThanOrEqual(3)
+      expect(fanAlign.dy).toBeLessThanOrEqual(3)
+      expect(fanAlign.dw).toBeLessThanOrEqual(3)
+      expect(fanAlign.dh).toBeLessThanOrEqual(3)
+      expect(fanAlign.allDiscsInViewport).toBe(true)
+      await page.mouse.move(4, 4)
+
+      // 5. ComposerTriggerPopover aligns directly above its anchor block.
+      await page.getByTestId('toggle-trigger').click()
+      const drawer = page.locator('[data-slot="composer-completion-drawer"]')
+      await expect(drawer).toBeVisible()
+      await expectContained(drawer, page, `Trigger popover at ${percent}%`)
+
+      const drawerAlign = await page.evaluate(() => {
+        const b = document.querySelector('[data-testid="trigger-anchor-block"]')!.getBoundingClientRect()
+        const d = document.querySelector('[data-slot="composer-completion-drawer"]')!.getBoundingClientRect()
+
+        return { dx: d.left - b.left, gap: b.top - d.bottom }
+      })
+
+      expect(Math.abs(drawerAlign.dx - 8 * scale)).toBeLessThanOrEqual(4)
+      expect(Math.abs(drawerAlign.gap - 4 * scale)).toBeLessThanOrEqual(4)
+      await page.getByTestId('toggle-trigger').click()
+      await expect(drawer).toHaveCount(0)
+
+      // 6. ModelPickerPortal aligns below its anchor both on the page and inside a transformed Dialog.
+      await page.getByTestId('mp-page-anchor').click()
+      const pageMp = page.getByTestId('mp-page-portal')
+      await expect(pageMp).toBeVisible()
+      await expectContained(pageMp, page, `ModelPickerPortal (page) at ${percent}%`)
+
+      const pageMpAlign = await page.evaluate(currentScale => {
+        const a = document.querySelector('[data-testid="mp-page-anchor"]')!.getBoundingClientRect()
+        const p = document.querySelector('[data-testid="mp-page-portal"]')!.getBoundingClientRect()
+        const pad = 8 * currentScale
+        let expectedLeft = a.left
+
+        if (expectedLeft + p.width > window.innerWidth - pad) {
+          expectedLeft = a.right - p.width
+        }
+
+        expectedLeft = Math.max(pad, Math.min(expectedLeft, window.innerWidth - p.width - pad))
+
+        return { dx: p.left - expectedLeft, dy: p.top - a.bottom }
+      }, scale)
+
+      expect(Math.abs(pageMpAlign.dx)).toBeLessThanOrEqual(3)
+      expect(Math.abs(pageMpAlign.dy - 6 * scale)).toBeLessThanOrEqual(3)
+      await page.getByTestId('mp-page-anchor').click()
+    }
+
+    // Dialog-nested ModelPickerPortal at 125% (transformed containing block) and live zoom transition on open PR card.
+    await setScale(page, 125)
+    await page.getByTestId('mp-open-dialog').click()
+    await page.getByTestId('mp-dialog-anchor').click()
+    const dialogMp = page.getByTestId('mp-dialog-portal')
+    await expect(dialogMp).toBeVisible()
+    await expectContained(dialogMp, page, 'ModelPickerPortal (dialog) at 125%')
+
+    const dialogMpAlign = await page.evaluate(() => {
+      const a = document.querySelector('[data-testid="mp-dialog-anchor"]')!.getBoundingClientRect()
+      const p = document.querySelector('[data-testid="mp-dialog-portal"]')!.getBoundingClientRect()
+
+      return { dx: p.left - a.left, dy: p.top - a.bottom }
+    })
+
+    expect(Math.abs(dialogMpAlign.dx)).toBeLessThanOrEqual(3)
+    expect(Math.abs(dialogMpAlign.dy - 6 * 1.25)).toBeLessThanOrEqual(3)
+    await page.keyboard.press('Escape')
+
+    // Live scale change while the PR hover card is open inside a CSS container subtree stays anchored.
+    const midLink = page.getByTestId('pr-link-mid').locator('[data-slot="github-pr-link"]')
+    await midLink.hover()
+    const prCard = page.locator('[data-slot="github-pr-card"]')
+    await expect(prCard).toBeVisible()
+
+    for (const percent of [150, 80, 125]) {
+      const scale = percent / 100
+      await setScale(page, percent)
+      await expectContained(prCard, page, `Live-scaled PR card at ${percent}%`)
+
+      const liveAlign = await page.evaluate(currentScale => {
+        const anchor = document.querySelector('[data-testid="pr-link-mid"] [data-slot="github-pr-link"]')!
+        const card = document.querySelector('[data-slot="github-pr-card"]')!
+        const a = anchor.getClientRects()[0] ?? anchor.getBoundingClientRect()
+        const c = card.getBoundingClientRect()
+        const margin = 8 * currentScale
+        const expectedLeft = Math.max(margin, Math.min(a.left, window.innerWidth - c.width - margin))
+
+        return { dx: c.left - expectedLeft, dy: c.top - a.bottom }
+      }, scale)
+
+      expect(Math.abs(liveAlign.dx)).toBeLessThanOrEqual(3)
+      expect(Math.abs(liveAlign.dy - 6 * scale)).toBeLessThanOrEqual(3)
+    }
+  } finally {
+    await page.close()
   }
 })

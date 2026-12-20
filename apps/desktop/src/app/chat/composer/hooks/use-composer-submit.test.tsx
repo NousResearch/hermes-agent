@@ -24,6 +24,7 @@ import {
   setSecretRequest,
   setSudoRequest
 } from '@/store/prompts'
+import { clearReplyTarget, setReplyTarget } from '@/store/reply-target'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $connection } from '@/store/session'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
@@ -32,6 +33,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { type ComposerTarget, requestComposerSubmit } from '../focus'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
+import type { returnSlashFiles } from './return-slash-files'
 import { useComposerSubmit } from './use-composer-submit'
 
 interface SubmitHarnessOptions {
@@ -145,6 +147,7 @@ function renderSubmitHook({
   )
 
   return {
+    draftScopeRef,
     loadIntoComposer,
     stashAt,
     clearDraft,
@@ -537,6 +540,35 @@ describe('useComposerSubmit busy-turn routing', () => {
     clearQueuedPrompts('stored-session')
   })
 
+  it('keeps a returned steer in its original draft after switching chats', async () => {
+    const text = '/steer check this'
+    const file: ComposerAttachment = { id: 'doc', kind: 'file', label: 'notes.txt' }
+    const h = renderSubmitHook({ text, sessionKey: 'origin', attachments: [file] })
+    h.onSubmit.mockImplementationOnce(async (...args: unknown[]) => {
+      h.draftScopeRef.current = 'another'
+      const options = args[1] as { onAttachmentsUnconsumed: ReturnType<typeof returnSlashFiles> }
+      options.onAttachmentsUnconsumed([file], { prefill: true, text })
+      return true
+    })
+    await act(async () => { h.hook.result.current.submitDraft() })
+    expect(h.onSubmit).toHaveBeenCalledOnce()
+    expect(h.stashAt).not.toHaveBeenCalledWith('origin', '', [])
+  })
+
+  it('queues a quoted draft instead of steering it without the quote', () => {
+    setReplyTarget('stored-session', { author: 'assistant', messageId: 'a1', excerpt: 'first option' })
+    const { hook, onSteer, queueCurrentDraft } = renderSubmitHook({ busy: true, busyInputMode: 'steer', text: 'why?' })
+
+    try {
+      act(() => hook.result.current.steerDraft('steer'))
+
+      expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+      expect(onSteer).not.toHaveBeenCalled()
+    } finally {
+      clearReplyTarget('stored-session')
+    }
+  })
+
   it('runs slash commands immediately while busy', async () => {
     const { clearDraft, hook, onCancel, onSteer, onSubmit, queueCurrentDraft } = renderSubmitHook({
       busy: true,
@@ -550,7 +582,9 @@ describe('useComposerSubmit busy-turn routing', () => {
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith('/compress preserve context', {
         submission_id: expect.any(String),
-        composerScope: 'stored-session'
+        composerScope: 'stored-session',
+        // A slash command can hand back an unsent side send's words, not only files.
+        onAttachmentsUnconsumed: expect.any(Function)
       })
     )
     expect(clearDraft).toHaveBeenCalledTimes(1)
@@ -559,7 +593,7 @@ describe('useComposerSubmit busy-turn routing', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  it('queues an attachment-bearing follow-up while busy', () => {
+  it('requests immediate delivery for busy attachments only in interrupt mode', async () => {
     const attachment: ComposerAttachment = { id: 'doc', kind: 'file', label: 'notes.txt' }
 
     const { hook, onCancel, onSteer, onSubmit, queueCurrentDraft } = renderSubmitHook({
@@ -572,7 +606,22 @@ describe('useComposerSubmit busy-turn routing', () => {
       hook.result.current.submitDraft()
     })
 
-    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(queueCurrentDraft).toHaveBeenCalledWith(undefined, undefined, 'interrupt')
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
+    try {
+      const native = renderSubmitHook({ attachments: [attachment], busy: true, text: 'read this' })
+      native.onSubmit.mockResolvedValue(false)
+      await act(async () => native.hook.result.current.submitDraft())
+      expect(native.onSubmit).toHaveBeenCalledWith('read this', expect.objectContaining({
+        interruptTurn: true, submission_id: expect.any(String), attachments: [attachment]
+      }))
+      expect(native.loadIntoComposer).toHaveBeenCalledWith('read this', [attachment])
+    } finally { $connection.set(null) }
+    for (const busyInputMode of ['queue', 'steer', null] as const) {
+      const held = renderSubmitHook({ attachments: [attachment], busy: true, busyInputMode })
+      act(() => held.hook.result.current.submitDraft())
+      expect(held.queueCurrentDraft).toHaveBeenCalledWith()
+    }
     expect(onSteer).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
     expect(onCancel).not.toHaveBeenCalled()
@@ -1222,7 +1271,9 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith('/status', {
         submission_id: expect.any(String),
-        composerScope: 'stored-session'
+        composerScope: 'stored-session',
+        // A slash command can hand back an unsent side send's words, not only files.
+        onAttachmentsUnconsumed: expect.any(Function)
       })
     )
     expect(queueCurrentDraft).not.toHaveBeenCalled()

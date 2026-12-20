@@ -29,7 +29,7 @@ import {
   waitForInteractive,
   writeProviderHome
 } from './harness'
-import { assertTranscriptOracle, installDuplicateSampler, type OracleTarget } from './oracle'
+import { assertTranscriptOracle, installDuplicateSampler, openWorkFolds, type OracleTarget } from './oracle'
 import { shellQuote } from './process-census'
 import { type RecordedCompletion, startScriptedProvider } from './provider'
 
@@ -122,7 +122,14 @@ test('clarify and approval prompts round-trip exactly once', async () => {
       await expect(
         page.locator('form[data-clarify-choices], form[data-clarify-batch]').filter({ visible: true })
       ).toHaveCount(0)
-      await expect(page.locator('[data-clarify-settled]').filter({ visible: true })).toHaveCount(1)
+      // The settled question sits in the turn's "Worked for" fold (532a8133ae01): open it, then count.
+      await expect
+        .poll(async () => {
+          await openWorkFolds(page)
+
+          return page.locator('[data-clarify-settled]').filter({ visible: true }).count()
+        })
+        .toBe(1)
       await expect.poll(() => currentSessionId(page)).not.toBe('')
       session.sessionId = await currentSessionId(page)
       session.expectUserMarkers.push(U(1))

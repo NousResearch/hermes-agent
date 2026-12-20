@@ -1287,12 +1287,9 @@ class TestSendDiscordForumMedia:
 
     def test_forum_with_media_uses_multipart(self, tmp_path, monkeypatch):
         """Forum + media → single multipart POST to /threads carrying the starter + files."""
-        from gateway.outbound import send as smt
-
         img = tmp_path / "photo.png"
         img.write_bytes(b"\x89PNGbytes")
 
-        monkeypatch.setattr(smt, "lookup_channel_type", lambda p, cid: "forum", raising=False)
         monkeypatch.setattr(
             "gateway.channel_directory.lookup_channel_type", lambda p, cid: "forum"
         )

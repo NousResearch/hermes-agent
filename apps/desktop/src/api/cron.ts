@@ -14,7 +14,9 @@ import {
   connectionScoped,
   getApiRequestConnection,
   hermesApi,
+  hermesApiAs,
   profileScoped,
+  resolveOwnerNow,
   STARTUP_REQUEST_TIMEOUT_MS
 } from './client'
 
@@ -67,13 +69,18 @@ export function getCronJob(jobId: string): Promise<CronJob> {
   })
 }
 
-export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<SessionInfo[]> {
+/** A Run-history row: a run session, plus the verdict of its own matched scheduler execution. */
+export interface CronRunRow extends SessionInfo {
+  execution_outcome?: { delivery_outcome?: string; status: string }
+}
+
+export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<CronRunRow[]> {
   // Captured before awaiting: runs belong to the source the request is pinned
   // to, `local` included. An unpinned request rides the profile door, which can
   // resolve to a legacy per-profile remote override, so its runs stay untagged.
   const owner = scope?.connectionId?.trim() || getApiRequestConnection()
 
-  const { runs } = await hermesApi<{ runs: SessionInfo[] }>({
+  const { runs } = await hermesApi<{ runs: CronRunRow[] }>({
     ...cronScoped(scope),
     path: `/api/cron/jobs/${encodeURIComponent(jobId)}/runs?limit=${limit}${ownerQuery(scope, '&')}`
   })
@@ -119,6 +126,36 @@ export function createCronJob(body: CronJobCreatePayload, scope?: CronOwnerScope
     path: `/api/cron/jobs${ownerQuery(scope)}`,
     method: 'POST',
     body
+  })
+}
+
+export interface PausedCronTarget {
+  install_id: string
+  profile: string
+}
+
+function pausedPath(draftId: string, scope: CronOwnerScope): string {
+  return `/api/cron/jobs/paused/${encodeURIComponent(draftId)}${ownerQuery(scope)}`
+}
+
+/** Read through the same route as creation: Electron translates a Desktop alias into its backend profile. */
+export function getPausedCronTarget(draftId: string, scope: CronOwnerScope): Promise<PausedCronTarget> {
+  return hermesApiAs<PausedCronTarget>(resolveOwnerNow(scope), { path: pausedPath(draftId, scope) })
+}
+
+/** Never fall back to ordinary creation: servers predating paused creation ignore unknown fields. */
+export function createPausedCronJob(
+  draftId: string,
+  body: CronJobCreatePayload,
+  scope: CronOwnerScope,
+  expected: PausedCronTarget
+): Promise<CronJob> {
+  const guard = new URLSearchParams({ expected_install: expected.install_id, expected_profile: expected.profile })
+
+  return hermesApiAs<CronJob>(resolveOwnerNow(scope), {
+    path: `${pausedPath(draftId, scope)}&${guard}`,
+    method: 'POST',
+    body: { ...body, paused: true }
   })
 }
 

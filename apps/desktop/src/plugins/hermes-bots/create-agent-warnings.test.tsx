@@ -1,5 +1,5 @@
 /**
- * New Bot creation warnings: a lazily created draft owns its `profiles.create`
+ * New Bot creation warnings: the Create flight owns its `profiles.create`
  * warnings until the bot is adopted, then publishes them once as a persistent
  * notice that outlives the dialog, the Bot Chat opening and resume clears.
  */
@@ -64,12 +64,16 @@ describe('profile creation warnings', () => {
     ])
   })
 
-  it.each(['pending', 'ready'])('shows warnings once for a %s lazy create and keeps them after the dialog closes', async state => {
+  // Create is the only door that makes the profile (Teknium's ruling): opening
+  // Capabilities first changes nothing, whether the create answers late or at once.
+  it.each(['pending', 'ready'])('shows warnings once for a %s Create and keeps them after the dialog closes', async state => {
     const base = mocks.request.getMockImplementation()!
     let finishCreate!: () => void
     mocks.request.mockImplementation((method: string, params?: unknown) =>
       method === 'profiles.create'
-        ? new Promise(resolve => { finishCreate = () => resolve({ warnings }) })
+        ? state === 'ready'
+          ? Promise.resolve({ warnings })
+          : new Promise(resolve => { finishCreate = () => resolve({ warnings }) })
         : base(method, params)
     )
     const dialog = await renderDialog(true)
@@ -81,18 +85,14 @@ describe('profile creation warnings', () => {
       return 'session-1'
     })
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() => expect(createCalls()).toHaveLength(1))
-    expect(screen.queryByText(/Subscription logins/)).toBeNull()
-
-    if (state === 'ready') {
-      finishCreate()
-      await waitFor(() => expect(mocks.skillsView.at(-1)).toMatchObject({ fixedProfile: 'inbox-triage' }))
-      expect(screen.queryByText(/Subscription logins/)).toBeNull()
-    }
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(createCalls()).toHaveLength(0)
 
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
+    await waitFor(() => expect(createCalls()).toHaveLength(1))
 
     if (state === 'pending') {
+      expect(screen.queryByText(/Subscription logins/)).toBeNull()
       finishCreate()
     }
 
@@ -114,21 +114,23 @@ describe('profile creation warnings', () => {
     expect(mocks.notify).toHaveBeenLastCalledWith({ kind: 'success', message: 'Bot "Inbox Triage" created' })
   })
 
-  it.each(['cancel', 'target', 'name'])('retires completed draft warnings on %s and never adopts them into a replacement', async replacement => {
+  // A name only reached by opening Capabilities is never created, so a cancel,
+  // target move or rename before Create leaves no warnings to carry over.
+  it.each(['cancel', 'target', 'name'])('creates nothing for a name abandoned on %s, so its replacement inherits no warnings', async replacement => {
     mocks.connections.mockResolvedValue([
       { id: 'local', label: 'This Mac' },
       { id: 'studio', label: 'Studio' }
     ])
     const base = mocks.request.getMockImplementation()!
-    mocks.request.mockImplementation(async (method: string, params?: unknown) =>
-      method === 'profiles.create' ? { warnings } : base(method, params)
+    mocks.request.mockImplementation(async (method: string, params?: any) =>
+      method === 'profiles.create' && params?.name === 'inbox-triage' ? { warnings } : base(method, params)
     )
     await renderDialog(true)
     await showNotifications()
+    await screen.findByText('Create on')
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() => expect(mocks.skillsView.at(-1)).toMatchObject({ fixedProfile: 'inbox-triage' }))
-    expect(mocks.notify.mock.calls.filter(([notice]) => notice.kind === 'warning')).toHaveLength(0)
-    mocks.request.mockImplementation(base)
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(createCalls()).toHaveLength(0)
 
     if (replacement === 'target') {
       fireEvent.click(controlUnder('Create on'))
@@ -141,9 +143,11 @@ describe('profile creation warnings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'success', message: expect.stringContaining('Replacement') })))
     expect(mocks.notify.mock.calls.filter(([notice]) => notice.kind === 'warning')).toHaveLength(0)
+    expect(createCalls().map(([, params]) => params.name)).not.toContain('inbox-triage')
+    expect(mocks.deleteBot).not.toHaveBeenCalled()
   })
 
-  it('attributes an adopted remote warning to the captured profile and machine', async () => {
+  it("attributes a remote warning to Create's profile and machine", async () => {
     mocks.connections.mockResolvedValue([
       { id: 'local', label: 'This Mac' },
       { id: 'studio', label: 'Studio' }
@@ -155,7 +159,8 @@ describe('profile creation warnings', () => {
     fireEvent.click(controlUnder('Create on'))
     fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() => expect(mocks.skillsView.at(-1)).toMatchObject({ fixedConnection: 'studio', fixedProfile: 'inbox-triage' }))
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(mocks.requestProfile.mock.calls.filter(([, method]) => method === 'profiles.create')).toHaveLength(0)
     expect(mocks.notify.mock.calls.filter(([notice]) => notice.kind === 'warning')).toHaveLength(0)
     fireEvent.change(screen.getByPlaceholderText('Inbox Triage'), { target: { value: 'Changed title' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
@@ -295,7 +300,7 @@ describe('profile creation warnings', () => {
     expect(mocks.notify.mock.calls.filter(([notice]) => notice.message === warnings.join('\n'))).toEqual([])
   })
 
-  it('drops the warnings of a bot replaced under the same name during readiness', async () => {
+  it('drops the warnings of a bot whose target moved during readiness, and Capabilities then creates nothing there', async () => {
     mocks.connections.mockResolvedValue([{ id: 'local', label: 'This Mac' }, { id: 'studio', label: 'Studio' }])
     const base = mocks.request.getMockImplementation()!
     let finishReadiness!: () => void
@@ -311,15 +316,16 @@ describe('profile creation warnings', () => {
     await waitFor(() => expect(finishReadiness).toBeTypeOf('function'))
     fireEvent.click(controlUnder('Create on'))
     fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
-    // A same-named replacement draft materializes on the new target.
+    // Opening Capabilities on the new target is staged only: no same-named profile appears there.
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() => expect(mocks.requestProfile.mock.calls.filter(([, method]) => method === 'profiles.create')).toHaveLength(1))
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(mocks.requestProfile.mock.calls.filter(([, method]) => method === 'profiles.create')).toHaveLength(0)
     await act(async () => finishReadiness())
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalled())
     expect(mocks.notify.mock.calls.filter(([notice]) => notice.message === warnings.join('\n'))).toEqual([])
   })
 
-  it('pins Configure model to the connection the draft was created on, not the one active at Create', async () => {
+  it('pins Configure model to the connection Create used, not one opening Capabilities saw', async () => {
     mocks.activeConnection.value = 'gateway-a'
     const base = mocks.request.getMockImplementation()!
     mocks.request.mockImplementation(async (method: string, params?: unknown) => method === 'setup.runtime_check'
@@ -328,15 +334,12 @@ describe('profile creation warnings', () => {
     const dialog = await renderDialog(true, configure)
     await showNotifications()
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
-    await waitFor(() => expect(createCalls()).toHaveLength(1))
-    mocks.activeConnection.value = 'gateway-b'
-    // The switch re-renders the dialog (here: any edit), so Create reads gateway-b as active.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }))
-    fireEvent.change(screen.getByPlaceholderText('inbox-triage'), { target: { value: 'inbox-triage ' } })
-    fireEvent.change(screen.getByPlaceholderText('inbox-triage'), { target: { value: 'inbox-triage' } })
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(createCalls()).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalled())
     dialog.unmount()
+    mocks.activeConnection.value = 'gateway-b'
     const { clearResumeToasts } = await import('@/app/session/hooks/use-session-actions/resume-latches')
     await act(async () => clearResumeToasts(undefined))
     fireEvent.click(await screen.findByRole('button', { name: 'Configure model' }))
@@ -414,7 +417,7 @@ describe('profile creation warnings', () => {
     expect(screen.queryByText(text => text.includes(warnings[0]))).toBeNull()
   })
 
-  it('does not notify for an abandoned flight or leak its warnings into a reused dialog', async () => {
+  it('does not notify for a Create flight abandoned (unmount) mid-create or leak its warnings into a new dialog', async () => {
     const base = mocks.request.getMockImplementation()!
     let finishCreate!: () => void
     mocks.request.mockImplementation((method: string, params?: unknown) =>
@@ -422,17 +425,19 @@ describe('profile creation warnings', () => {
         ? new Promise(resolve => { finishCreate = () => resolve({ warnings }) })
         : base(method, params)
     )
-    await renderDialog(true)
+    const dialog = await renderDialog(true)
     await showNotifications()
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(createCalls()).toHaveLength(1))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    finishCreate()
-    await waitFor(() => expect(mocks.deleteBot).toHaveBeenCalled())
+    dialog.unmount()
+    await act(async () => finishCreate())
+    await new Promise(resolve => setTimeout(resolve, 50))
     expect(screen.queryByText(text => text.includes(warnings[0]))).toBeNull()
     expect(mocks.notify.mock.calls.filter(([notice]) => notice.kind === 'warning')).toHaveLength(0)
 
     mocks.request.mockImplementation(base)
+    await renderDialog(true)
     fireEvent.change(screen.getByPlaceholderText('inbox-triage'), { target: { value: 'second' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalledWith('second', { kickoff: true }))

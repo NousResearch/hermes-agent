@@ -218,7 +218,7 @@ def run_command_provider(
     # flashes a window on windowless hosts). Lossy UTF-8 decode: locale-mismatched bytes
     # must not raise in the reader threads.
     group = provider_popen_group_kwargs(os.name)
-    proc = spawn_owned(command, purpose="tts-command", shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    proc = spawn_owned(command, purpose="tts-command", shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,  # noqa: S604 -- user-configured command provider; placeholders are shell-quoted when rendered
                        text=True, encoding="utf-8", errors="replace", env=delegated_child_subprocess_env(scrubbed),
                        stdin=subprocess.DEVNULL, **group)
     output_queue: queue.Queue[tuple[str, Optional[str]]] = queue.Queue()

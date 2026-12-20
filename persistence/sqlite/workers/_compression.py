@@ -7,7 +7,8 @@ producer and no handler.
 """
 from typing import Any, Optional
 import json
-from contextlib import nullcontext
+import sqlite3
+from contextlib import AbstractContextManager, nullcontext
 from functools import partial
 import math
 import time
@@ -19,6 +20,7 @@ from session_rules.automation import GoalState, HeartbeatState, LoopState
 
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
+from ..conversation._store.sql_common import _PUBLISHED_CONTINUATION_SQL
 from ._context import worker_context
 
 _LOCK_ROW_SQL = "SELECT holder, expires_at FROM compression_locks WHERE session_id = ?"
@@ -118,10 +120,10 @@ class _ReceiptView:
     drains the accounting queue.
     """
 
-    def __init__(self, conn):
+    def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
 
-    def _read_ctx(self):
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False) -> AbstractContextManager[sqlite3.Connection]:
         return nullcontext(self.conn)
 
     def _read_one(self, sql, params=()):
@@ -245,7 +247,7 @@ def worker_watermark(holder, conn, sid, payload):
 
 
 def _handoff_messages(conn, sid, messages):
-    if not isinstance(messages, list) or len(messages) > 1000:
+    if not isinstance(messages, list):
         raise AuthorityRefusal('invalid_params')
     for msg in messages:
         if not isinstance(msg, dict) or set(msg) - HANDOFF_MESSAGE_FIELDS or msg.get('role') not in ('user', 'assistant', 'system', 'tool'):
@@ -350,7 +352,24 @@ def worker_publish(holder, conn, sid, payload):
     worker = conn.execute("SELECT * FROM worker_executions WHERE session_id=? AND status IN ('registered','running')", (sid,)).fetchone()
     if worker is None:
         raise AuthorityRefusal('stale_generation')
-    publish_on_connection(holder, conn, parent_session_id=sid, **dict(payload, model_config=cfg))
+    publish_on_connection(
+        holder, conn,
+        parent_session_id=sid,
+        child_session_id=child,
+        source=payload['source'],
+        messages=payload['messages'],
+        model=payload['model'],
+        model_config=cfg,
+        system_prompt=payload['system_prompt'],
+        cwd=payload['cwd'],
+        profile_name=payload['profile_name'],
+        compression_lock_holder=payload['compression_lock_holder'],
+        require_compression_lease=payload['require_compression_lease'],
+        require_lease_refresh=payload['require_lease_refresh'],
+        lease_ttl_seconds=payload['lease_ttl_seconds'],
+        watermark=payload['watermark'],
+        watermark_ceiling=payload['watermark_ceiling'],
+    )
     _migrate_worker_automation(holder, conn, sid, child)
     conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (worker['generation'], child))
     conn.execute('UPDATE worker_executions SET session_id=? WHERE execution_id=?', (child, worker['execution_id']))
@@ -399,8 +418,7 @@ def worker_retry_target(holder, params):
 def reopen_on_connection(holder, conn, session_id):
     if not _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (session_id,)).fetchone()):
         return False
-    from ..conversation._store.sessions import _NON_CONTINUATION_CHILD_FILTER_SQL
-    child = conn.execute('\n                SELECT 1\n                FROM sessions\n                WHERE parent_session_id = ?\n                ' + _NON_CONTINUATION_CHILD_FILTER_SQL.format(alias='') + '\n                LIMIT 1\n                ', (session_id,) * 4).fetchone()
+    child = conn.execute(_PUBLISHED_CONTINUATION_SQL, (session_id,)).fetchone()
     if child is not None:
         return False
     now = time.time()

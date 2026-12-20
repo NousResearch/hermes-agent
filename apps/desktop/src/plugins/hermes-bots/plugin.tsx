@@ -17,6 +17,7 @@
 
 import {
   CHAT_EMPTY_AREA,
+  CHAT_HEADER_IDENTITY_AREA,
   COMPOSER_AREAS,
   host,
   LocalizedTabTitle,
@@ -40,12 +41,12 @@ import {
 import { $botsPaneHosted } from './bots-pane-host'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
 import { BotChatEmpty } from './chat-empty'
+import { botChatHeaderIdentityContribution } from './chat-header-identity'
 import { bindProfileSync, RoutinesPane } from './cron'
 import {
   $botMeta,
   $lastRoster,
   botHandle,
-  botMentionTag,
   botSelectionKey,
   cachedUnionRoster,
   claimDefaultHandles,
@@ -58,6 +59,7 @@ import {
   $groupChats,
   $groupChatWorkspace,
   assignLegacyThreads,
+  dropForeignGroupChats,
   handleSessionsGatewayTransition,
   hydrateGroupChatTombstones,
   pullGroupChatServerState,
@@ -72,9 +74,10 @@ import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES, botsText } from './i18n'
 import { displayName } from './labels'
+import { buildOfferMentionTags } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
-import { $activityToasts } from './roster-actions'
+import { $activityToasts, bindRosterReads } from './roster-actions'
 import {
   botChatOwnsWorkspace,
   BotsPane,
@@ -110,8 +113,14 @@ interface MentionCompletionItem {
  *  cancels (this plugin never cancels). */
 interface ComposerDraftPayload {
   attachments?: unknown[]
+  /** What the agent receives. */
   text: string
+  /** What the user typed, when `text` carries agent-only context: the chat shows and stores it. */
+  userText?: string
 }
+
+/** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
+const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
 
 export default {
   id: ID,
@@ -172,20 +181,14 @@ export default {
           // Two rows tagging alike (two remote defaults both titled "CoS Bot")
           // cannot share a bare tag — it would resolve to neither. Pin the
           // ambiguous ones to their connection (#103731).
-          const tagCounts = new Map<string, number>()
-
-          for (const profile of offered) {
-            const tag = botMentionTag(profile).toLowerCase()
-            tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1)
-          }
+          const { tagCounts, tagFor } = buildOfferMentionTags(offered)
 
           for (const profile of offered) {
             const handle = botHandle(profile.name, profile)
             const display = displayName(profile, botRosterMeta(profile, $botMeta.get()))
             // Renamed bots complete on their friendly name — the tag is the
-            // renamed slug when one exists, the profile handle otherwise.
-            const tag = botMentionTag(profile)
-
+            // renamed slug when unambiguous on its connection, the profile handle otherwise.
+            const tag = tagFor(profile)
             if (
               q &&
               !tag.toLowerCase().startsWith(q) &&
@@ -197,11 +200,11 @@ export default {
 
             const qualified = (tagCounts.get(tag.toLowerCase()) || 0) > 1 && profile.connectionId
             const insert = qualified ? `@${tag}@${profile.connectionId}` : `@${tag}`
-            const source = profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
+            const source = profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
             items.push({
               insert,
               display: insert,
-              meta: `Bot · ${display}${source}`,
+              meta: `${botsText().screen.holderAgent} · ${display}${source}`,
               // The live gateway's own `@` rows list this backend's profiles
               // by raw name; claim ours so the popover drops that twin row.
               // Remote rows are NOT ours to claim — the local gateway's
@@ -341,6 +344,7 @@ export default {
           // empty overwrite and then rendering an empty conversation.
           await tombstonesHydrated
           await pullGroupChatServerState().catch(() => false)
+          await dropForeignGroupChats()
           scheduleGroupChatServerSync($groupChats.get())
         })
         .catch(() => undefined)
@@ -357,6 +361,7 @@ export default {
     // duplicate listener per cycle (same survives-disable class as the face
     // clock before its onDispose hook — these kept firing until app restart).
     const unbindProfileListener = bindProfileSync($focusedBotOwner)
+    const unbindRosterReads = bindRosterReads()
     const unbindGatewayListener = host.state.gateway.listen(handleSessionsGatewayTransition)
 
     // The composer's @ picker reads the roster cache synchronously; fill it on
@@ -397,6 +402,7 @@ export default {
     if (typeof ctx.onDispose === 'function') {
       ctx.onDispose(() => {
         stopGroupChatServerSync()
+        unbindRosterReads()
 
         if (typeof unbindProfileListener === 'function') {
           unbindProfileListener()
@@ -758,7 +764,7 @@ export default {
                   }
 
                   $openBotChat.set({
-                    key: claim.key,
+                    ...claim,
                     openedRegistryId: opened.registryId,
                     openedSessionId: opened.openedId
                   })
@@ -798,6 +804,15 @@ export default {
       data: {
         render: ({ sessionId }: ChatEmptyProps) => <BotChatEmpty sessionId={sessionId} />
       }
+    })
+
+    // A canonical bot chat's stored title is the registry literal "Bot Chat".
+    // The header and the floating identity chip claim it and show the bot's
+    // real name + face instead (HADESK-397); non-bot chats decline.
+    ctx.register({
+      id: 'chat-header-identity',
+      area: CHAT_HEADER_IDENTITY_AREA,
+      data: botChatHeaderIdentityContribution
     })
 
     ctx.register({
@@ -868,7 +883,9 @@ export default {
             }
           }
 
-          if (!/(^|\s)@[a-z0-9][a-z0-9_-]*/i.test(text)) {
+          // A message that already carries a note (one stored before the note stayed agent-only, or by a
+          // backend that predates api_text) is resent as it is: a second note would only repeat it.
+          if (!/(^|\s)@[a-z0-9][a-z0-9_-]*/i.test(text) || text.includes(MENTION_NOTE_LEAD)) {
             return draft
           }
 
@@ -951,13 +968,15 @@ export default {
           })
 
           const note =
-            '\n\n[@mentions resolved from the Bot Mode roster — the user is referring to: ' +
+            `\n\n${MENTION_NOTE_LEAD} — the user is referring to: ` +
             lines.join('; ') +
             '. If they want one of these agents contacted, compose your own message and send it with your message_agent tool (agents on other connected machines are reachable too — the Desktop relays it); never forward the user\u2019s text verbatim. If this session has no message_agent tool, agent messaging is unavailable here — say so.]'
 
+          // The note is for the agent only: the user's bubble and stored message keep what they typed.
           return {
             ...draft,
-            text: text + note
+            text: text + note,
+            userText: draft.userText ?? text
           }
         }
       }

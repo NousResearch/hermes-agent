@@ -9,12 +9,36 @@ write through the GitHub API or push to the default branch on its own. A feature
 branches as normal work. Each description is the approval key ``command_allowlist`` accepts.
 """
 
+import importlib
 import re
 
 from approval.detection import parser_budget as _parser_budget
-from approval.detection.git_options import _GIT_ANCHORED_PUSH, _GIT_PUSH_ARGS
+from approval.detection.git_options import _GIT_PUSH_ARGS
 from approval.detection.patterns import _CMDPOS, _RE_FLAGS, _SCAN_INCOMPLETE_DESCRIPTION, _lower_preserving_flags
 from approval.detection.wrappers import hardline_detection_variants
+
+def _legacy_git_anchored_push() -> str:
+    """Build the anchored git-push matcher when cached v0.23.6 git_options lacks _GIT_ANCHORED_PUSH."""
+    parens = r'\([^()\n]*\)'
+    for _ in range(3):
+        parens = r'\((?>[^()\n]|' + parens + r')*+\)'
+    any_word = r'''(?:"[^"]*"|'[^']*'|\$''' + parens + r'''|`[^`\n]*`|[^\s;|&"'])++'''
+    word = any_word + r'(?<!\bgit)'
+    no_val = (r'(?:--no-pager|--paginate|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks'
+              r'|--no-advice|--(?:literal|glob|noglob|icase)-pathspecs|--(?:html|man|info)-path|--version|--help|-[pPvh])')
+    valued = "-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env|--attr-source"
+
+    def _opt(w: str) -> str:
+        return (rf'\s+(?:(?:{valued})\s+{w}|(?!{no_val}\s)(?:--[^\s=;|&"\'`$]++|-[^\s;|&"\'`$-])\s+'
+                rf'(?!-|(?:push|reset|clean|branch)\s){w}(?=\s+-)|-(?:{w}|(?=\s)))')
+
+    opt = _opt(word)
+    return rf'\bgit(?>{opt})*(?:(?>{_opt(any_word)})(?<=\bgit)(?>{opt})*){{0,32}}\s+push\b'
+
+
+# v0.23.6 processes cache approval.detection.git_options at boot before _GIT_ANCHORED_PUSH existed.
+_git_options = importlib.import_module("approval.detection.git_options")
+_GIT_ANCHORED_PUSH = getattr(_git_options, "_GIT_ANCHORED_PUSH", None) or _legacy_git_anchored_push()
 
 GH_PR_MERGE_DESCRIPTION = "gh pr merge (merges a pull request)"
 GH_API_WRITE_DESCRIPTION = "gh api write (POST/PUT/PATCH/DELETE or GraphQL mutation)"

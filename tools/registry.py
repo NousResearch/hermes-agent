@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
-from tools.context import hosted_tool_refusal, run_async
+from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.delegate_task_tool",
     "tools.discord_tool",
     "tools.drive_preview_tool",
-    "tools.file_tools",
+    "tools.builtin.files.tool",
     "tools.focus_pane_tool",
     "tools.image_generation_tool",
     "tools.kanban_tools",
@@ -134,7 +134,7 @@ def discover_builtin_tools() -> list[str]:
         # Toolset filtering happens AFTER import. Keep the troubleshooting worker's
         # import graph closed over reviewed core tools, not plugin-backed wrappers.
         # Core approval/redaction stay intact.
-        module_names = ["tools.file_tools", "tools.terminal_tool", "tools.process_manage_tool"]
+        module_names = ["tools.builtin.files.tool", "tools.terminal_tool", "tools.process_manage_tool"]
         for module_name in module_names:
             importlib.import_module(module_name)
         return module_names
@@ -180,6 +180,7 @@ class ToolEntry:
     # Platforms a plugin tool's toolset defaults on for (empty: every platform). On the entry so the
     # restore path brings it back with the handler it was registered with.
     default_platforms: frozenset = frozenset()
+    search_hint: str = ""
 
 
 class _PluginOverridePolicy:
@@ -582,11 +583,11 @@ class ToolRegistry:
         return entries
 
     def _toolset_entries(self, toolset: str, scope: Optional[str]) -> list[ToolEntry]:
-        return self._grouped(self._merged_tools(scope).values()).get(toolset, [])
+        return self._grouped(list(self._merged_tools(scope).values())).get(toolset, [])
 
-    def _snapshot_entries(self) -> list[ToolEntry]:
+    def _snapshot_entries(self, scope: Optional[str] = None) -> list[ToolEntry]:
         with self._lock:
-            return list(self._merged_tools(None).values())
+            return list(self._merged_tools(scope).values())
 
     def _toolset_has_exposable_tools(self, toolset: str, entries: list[ToolEntry]) -> bool:
         """True when at least one tool in *toolset* would be exposed. Mirrors
@@ -623,8 +624,8 @@ class ToolRegistry:
     def get_registered_toolset_names(self) -> list[str]:
         return sorted(self._grouped(self._snapshot_entries()))
 
-    def get_all_entries(self) -> list[ToolEntry]:
-        return self._snapshot_entries()
+    def get_all_entries(self, *, scope: Optional[str] = None) -> list[ToolEntry]:
+        return self._snapshot_entries(scope)
 
     def get_tool_names_for_toolset(self, toolset: str) -> list[str]:
         return sorted(e.name for e in self._grouped(self._snapshot_entries()).get(toolset, []))
@@ -715,12 +716,12 @@ class ToolRegistry:
             globals_dict = getattr(current, "__globals__", None)
             if isinstance(current, functools.partial):
                 current = current.func
-            elif getattr(current, "__func__", None) is not None:
-                current = current.__func__
+            elif (underlying_func := getattr(current, "__func__", None)) is not None:
+                current = underlying_func
             elif isinstance(globals_dict, dict) and globals_dict.get("__name__", ""):
                 return str(globals_dict["__name__"])
-            elif getattr(current, "__wrapped__", None) is not None:
-                current = current.__wrapped__
+            elif (wrapped := getattr(current, "__wrapped__", None)) is not None:
+                current = wrapped
             else:
                 break
         module_name = getattr(current, "__module__", "")
@@ -782,7 +783,8 @@ class ToolRegistry:
         dynamic_schema_overrides: Callable | None = None, override: bool = False,
         scope: Optional[str] = None, execution_timeout: float | None = None,
         compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
-        deadline_floor: Callable | None = None, default_platforms: Iterable[str] = ()):
+        deadline_floor: Callable | None = None, default_platforms: Iterable[str] = (),
+        search_hint: str = ""):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
@@ -849,7 +851,8 @@ class ToolRegistry:
                 max_result_size_chars=max_result_size_chars, execution_timeout=execution_timeout,
                 dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
                 self_checked_args=frozenset(self_checked_args),
-                deadline_floor=deadline_floor, default_platforms=frozenset(map(str, default_platforms)))
+                search_hint=search_hint, deadline_floor=deadline_floor,
+                default_platforms=frozenset(map(str, default_platforms)))
             self._generation += 1
 
     def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
@@ -912,11 +915,11 @@ class ToolRegistry:
     def move_to_scope(self, names, scope: str) -> None:
         """Move process-global registrations into *scope*'s overlay (a single-profile process that
         starts multiplexing hands its launch profile's MCP tools to that profile's own scope)."""
-        scope = normalize_scope(scope)
+        norm_scope = normalize_scope(scope)
         with self._lock:
             moved = {name: self._tools.pop(name) for name in names if name in self._tools}
             if moved:
-                self._slot(scope, create=True).update(moved)
+                self._slot(norm_scope, create=True).update(moved)
                 self._generation += 1
 
     def restore_registration(
@@ -1012,7 +1015,8 @@ class ToolRegistry:
             error_type="tool_result_contract", tool=name, result_type=result_type)
 
     def dispatch(
-        self, name: str, args: dict, *, scope: Optional[str] = None, **kwargs) -> str | dict:
+        self, name: str, args: dict, *, scope: Optional[str] = None,
+        _before_handler: Optional[Callable[[], None]] = None, **kwargs) -> str | dict:
         """Execute a tool handler by name: async handlers bridged via ``run_async()``,
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
@@ -1027,13 +1031,23 @@ class ToolRegistry:
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
-            # plugin handler is not broken by every field the dispatcher injects (#68318).
+            # plugin handler is not broken by every field the dispatcher injects.
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
-            if entry.is_async:
-                result = run_async(entry.handler(args, **kwargs))
-            else:
-                result = entry.handler(args, **kwargs)
+
+            def invoke():
+                if _before_handler is not None:
+                    _before_handler()
+                return entry.handler(args, **kwargs)
+
+            # The guard runs inside the coroutine: a Stop queued on the tool loop before it starts must win.
+            async def invoke_async():
+                return await invoke()
+
+            result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
+        except ToolNotStarted as e:
+            logger.info("Tool %s not started: %s", name, e)
+            return tool_error(str(e))
         except Exception as e:
             # exc_info already renders the exception, so keep the message copy bounded.
             logger.exception("Tool %s dispatch error: %s", name, _bound_error_text(str(e)))

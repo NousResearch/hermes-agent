@@ -111,14 +111,14 @@ def _connector_params(rid, params, model):
     return request, session, error
 
 
-def _session_connector_gate(rid, session, action):
+def _session_connector_gate(rid, session, action, *, require_hosted: bool = True):
     from tools import toolsets
     from tools.connectors import connectors_available
 
     agent = session.get("agent")
     enabled = agent.enabled_toolsets if agent is not None else _load_enabled_toolsets(_resolve_agent_platform(_session_source(session)))
     disabled = agent.disabled_toolsets if agent is not None else None
-    if "manage_connections" not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
+    if "manage_connections" not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or (require_hosted and not connectors_available()):
         if action == "status":
             return enabled, disabled, _ok(rid, {"available": False, "connectors": []})
         return enabled, disabled, _connector_rpc_error(
@@ -137,7 +137,12 @@ def _session_connector_rpc(rid, request, session, action):
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     sid = request.owner.session_id
-    enabled, disabled, error = _session_connector_gate(rid, session, action)
+    open_op = live.current(session["session_key"], profile_home=session.get("profile_home")) if action == "connect" else None
+    is_non_hosted = (
+        action == "connect" and open_op is not None and bool(request.connectors)
+        and all((t := open_op.target(name)) is not None and t.kind != "connector" for name in request.connectors)
+    )
+    enabled, disabled, error = _session_connector_gate(rid, session, action, require_hosted=not is_non_hosted)
     if error:
         return error
     if not _connector_owner_matches(sid, session, session.get("profile_home")):

@@ -63,6 +63,10 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "--install-deps", action="store_true",
         help="Install the plugin's declared Python dependencies (pyproject/python_dependencies) into this "
              "venv before the capability probe, exactly as `plugins install` would — the catalog CI gate")
+    plugins_validate.add_argument(
+        "--catalog-entry", metavar="ENTRY_YAML",
+        help="The plugin-catalog entry being admitted: its maintainer-reviewed scanner findings "
+             "(reviewed_scan_findings) apply when the directory is checked out at the entry's sha")
     add_json_flag(plugins_validate, "Print machine-readable JSON (for CI)")
 
     plugins_update = plugins_subparsers.add_parser(
@@ -84,7 +88,7 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
             "With auto-update on, the gateway's update check (every plugins.auto_update_check_hours) "
             "applies the catalog and tracked Git updates `hermes plugins update` would apply, through the "
             "same security scan. Updated code loads in new sessions; a widened catalog pin or new "
-            "capabilities are never accepted unattended. Off by default."))
+            "capabilities are never accepted unattended. On by default; `off` turns it off."))
     plugins_auto.add_argument("state", nargs="?", choices=["on", "off"], help="Omit to show the current setting")
 
     plugins_adopt = plugins_subparsers.add_parser(

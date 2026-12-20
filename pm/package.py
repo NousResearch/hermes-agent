@@ -66,6 +66,15 @@ class InstallError(RuntimeError):
         super().__init__(f"{package}: {cause} — {self.remedy}")
 
 
+def probe_base_env() -> dict[str, str]:
+    """Native version checks need host paths and locale, not the calling session."""
+    names = (
+        "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+        "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT",
+    )
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
 def compose_env(diffs: list[dict], base: Optional[dict] = None) -> dict[str, str]:
     """Dependents win over their dependencies for every key: diffs arrive
     deps-first, later ones take precedence — npm's pinned shim must shadow
@@ -115,6 +124,9 @@ class Package:
         (upstream ships no artifact). Everything else is available.
     on_demand: targets where a package that is otherwise required is optional,
         with the reason. It stays available there; nothing requires it up front.
+    build_only: a build-stage tool the sealed runtime images deliberately ship
+        without: optional on a sealed install, so drift, doctor and the
+        tool-publish step before a venv sync never owe it there.
     """
 
     name: str = ""
@@ -126,6 +138,7 @@ class Package:
     url: str = ""
     gaps: dict[str, str] = {}
     on_demand: dict[str, str] = {}
+    build_only: bool = False
     # How the lockfile `version` field labels this package for `pm update`:
     #   "semver" — one shared version across targets (node 26.7.0, uv 0.12.3).
     #   "minor"  — the version label is major.minor; each target's exact
@@ -165,7 +178,9 @@ class Package:
         return self.gaps.get(target)
 
     def is_optional(self, target: str) -> bool:
-        return self.optional or target in self.on_demand
+        from pm.install import sealed  # install imports this module
+
+        return self.optional or target in self.on_demand or (self.build_only and sealed())
 
     def latest_versions(self, target: str, locked: Optional[str] = None) -> list[str]:
         """Newest-first candidate versions for `target` — the "how do I find

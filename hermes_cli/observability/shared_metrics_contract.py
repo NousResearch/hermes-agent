@@ -22,11 +22,14 @@ from .shared_metrics_prepared_compaction import (
 )
 from .shared_metrics_desktop_contract import (
     DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
-    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS,
+    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
+from .shared_metrics.route import MODEL_ATTEMPT_MARK, MODEL_ATTEMPT_METRIC, PROVIDER_KINDS, ROUTE_CLASSES, model_call_fields
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
-from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAME_ROW_BUCKETS, DESKTOP_LONG_FRAMES_METRIC
+from .shared_metrics.delivery import DELIVERY_DIMENSIONS, DELIVERY_METRIC
+from .shared_metrics.tasks import TASK_RECONCILIATION_EVENTS, TASK_RECONCILIATION_MARK, TASK_RECONCILIATION_METRIC
+from .shared_metrics_desktop_frames import DESKTOP_LONG_FRAME_ROW_BUCKETS, DESKTOP_LONG_FRAMES_METRIC, DESKTOP_OS_FAMILIES
 
 SCHEMA_KEY = "hermes.metrics.schema_version"
 # A random per-emit token (no payload) on rows whose producer waits to learn they were SAVED: facts
@@ -121,8 +124,8 @@ TASK_TERMINATIONS = frozenset({"none", "system_aborted", "timed_out", "unknown",
 # ``one_shot``: a finite CLI run (``hermes -z``, ``hermes chat -q`` off a TTY, ``-Q``, ``--oneshot``) that
 # answers one prompt and exits — a person's shell line or their script, never the REPL.
 TASK_ENTRYPOINTS = frozenset({
-    "api", "background", "batch", "delegated", "gateway_message", "interactive", "one_shot", "other",
-    "python", "scheduled_task", "unknown",
+    "api", "background", "background_review", "batch", "delegated", "gateway_message", "interactive",
+    "one_shot", "other", "python", "scheduled_task", "unknown",
 })
 DURATION_BUCKETS = frozenset({
     "1s_to_5s", "2m_to_10m", "30s_to_2m", "5s_to_30s", "gte_10m", "lt_1s",
@@ -264,6 +267,7 @@ CONTEXT_FILL_BUCKETS = frozenset({"lt_50", "50_to_75", "75_to_90", "90_to_100", 
 EXTENSION_KINDS = frozenset({"mcp_server", "plugin", "skill"})
 EXTENSION_SOURCES = frozenset({"bundled", "catalog", "hub", "local", "other", "url"})
 EXTENSION_OUTCOMES = frozenset({"failed", "success"})
+EXTENSION_INSTALL_ORIGINS = frozenset({"agent", "default", "dependency", "migration", "repair", "unknown", "user"})  # who asked
 # Every built-in backend in terminal_backends/config.py::_BUILTIN_BACKENDS.
 TERMINAL_BACKENDS = frozenset({
     "daytona", "docker", "local", "managed_modal", "modal", "other", "singularity", "ssh", "vercel_sandbox",
@@ -402,7 +406,7 @@ UPDATE_RUN_OUTCOMES = UPDATE_OUTCOMES | {"partial"}
 UPDATE_STAGE_ORDER = ("plan", "snapshot", "apply", "deps", "build", "restart", "verify")
 UPDATE_STAGES = frozenset(UPDATE_STAGE_ORDER)
 # Desktop's packaged updaters (electron-updater, App Installer, Store) fail at their own steps.
-DESKTOP_UPDATE_STAGES = frozenset({"apply", "download", "restart", "verify"})
+DESKTOP_UPDATE_STAGES = frozenset({"apply", "download", "prepare", "restart", "verify"})  # prepare: pre-apply check
 UPDATE_FAILED_STAGES = UPDATE_STAGES | DESKTOP_UPDATE_STAGES | {"none", "other"}
 UPDATE_STAGE_OUTCOMES = frozenset({"failed", "skipped", "success"})
 UPDATE_DURATION_BUCKETS = frozenset({"lt_30s", "30s_to_2m", "2m_to_5m", "5m_to_15m", "gte_15m"})
@@ -611,7 +615,7 @@ FILE_EDIT_OUTCOMES = frozenset({"already_applied", "ambiguous", "applied", "fail
 
 def _fuzzy_match_strategies() -> frozenset[str]:
     # The patch tool's own strategy chain, so a new strategy is a new bucket, never "none".
-    from tools.fuzzy_match import STRATEGIES
+    from tools.builtin.files.fuzzy import STRATEGIES
 
     return frozenset(name for name, _fn in STRATEGIES)
 
@@ -671,6 +675,13 @@ CACHE_BREAK_CAUSES = frozenset({
     "cache_expired", "compression", "model_switch", "provider_reported_miss", "system_prompt_rebuild",
     "toolset_change",
 })
+# A cold read (provider_reported_miss, cache_expired): the kind of the first prompt piece that differed
+# from the previous answered request (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent
+# it all. A cause Hermes announced itself is not_measured.
+PREFIX_DIVERGENCE_POINTS = frozenset({
+    "assistant", "model", "none", "not_measured", "other", "system", "tool", "tools", "truncated", "unknown",
+    "user",
+})
 # ---- end v5 efficiency ----
 # ---- v5 desktop ----
 # Desktop love/hate: which areas get used, what gets in the way, where first run stops. Every value
@@ -693,8 +704,15 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     "browser_pane", "file_pane", "review_pane", "terminal_pane",
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
+    # appearance, artwork and shell mode: daily-unique state, not a press
+    "appearance_art_custom", "appearance_art_default", "appearance_art_none",
+    "appearance_mode_auto", "appearance_mode_dark", "appearance_mode_light",
+    "interface_mode_advanced", "interface_mode_simple",
     # first-class features
-    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
+    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins",
+    "sidebar_messaging_eligible", "sidebar_messaging_hidden", "sidebar_messaging_tooltip_shown",
+    "voice_conversation", "voice_dictation", "voice_read_aloud_on", "voice_read_aloud_played",
+    "voice_wake_word_fired", "voice_wake_word_on",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
     "agents", "artifacts", "capabilities", "command_center", "cron", "extension_page", "kanban", "messaging",
     "profiles", "session_import", "starmap", "webhooks",
@@ -730,7 +748,7 @@ DESKTOP_FRICTION_DETAIL_VALUES = frozenset().union(*DESKTOP_FRICTION_DETAILS.val
 # (store/onboarding-gate.ts phases), free-tier sign-in, then the consent answer and the first message.
 DESKTOP_ONBOARDING_STEPS = frozenset({
     "choose_later", "consent", "first_message", "free_tier_ready", "guide", "guide_skip", "model_pick",
-    "provider_api_key", "provider_local", "provider_oauth", "provider_setup", "sign_in",
+    "provider_api_key", "provider_local", "provider_oauth", "provider_setup", "sign_in", "first_message_unattributed",
 })
 DESKTOP_ONBOARDING_EVENTS = frozenset({"abandoned", "completed", "reached"})
 # Bot Mode (a bot's canonical chat or a bot side-chat in front) vs regular Sessions mode, per day.
@@ -756,7 +774,8 @@ DESKTOP_FLOW_IDS = frozenset({
 })
 DESKTOP_FEATURE_TOGGLES = frozenset({
     "backdrop", "bot_activity_toasts", "composer_popout_gestures", "intro_splash", "native_notifications",
-    "notification_kind", "reactions", "simplified_sidebar", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
+    "notification_kind", "reactions", "read_aloud", "simplified_sidebar", "thread_timeline", "tips", "tours",
+    "vibe_hearts", "wake_word", "other",
 })
 DESKTOP_UNDO_TARGETS = frozenset({"closed_tab", "restored_draft", "other"})
 DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
@@ -775,6 +794,8 @@ DESKTOP_DISLIKE_TARGET_VALUES = frozenset().union(*DESKTOP_DISLIKE_TARGETS.value
 DESKTOP_DISLIKE_DIRECTIONS = frozenset({"away_from_default", "none", "to_default"})
 DESKTOP_SETTING_KEY_MAX_LENGTH = 96
 # ---- end v5 desktop actions ----
+# Daily: a DEFAULT_CONFIG leaf path the profile's config.yaml holds at a non-default value (never the value).
+CONFIG_OFF_DEFAULT_MARK = CONFIG_OFF_DEFAULT_METRIC = "hermes.config.off_default"
 
 _ARCHITECTURE_ALIASES = {
     "amd64": "x86_64", "x64": "x86_64", "x86_64": "x86_64",
@@ -849,7 +870,7 @@ _LEGACY_MODEL_FAMILIES = frozenset({
     "unknown",
 })
 
-_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues | _AdapterPlatforms]] = {
     CLIENT_ACTIVE_METRIC: {},
     # Retained only so pre-v2 pending rows remain packageable.
     LEGACY_MODEL_CALL_METRIC: {
@@ -872,8 +893,9 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     },
     MODEL_ROUTE_METRIC: {
         "call_role": MODEL_CALL_ROLES, "error_class": MODEL_ERROR_CLASSES, "outcome": MODEL_OUTCOMES,
-        "ttft_bucket": TTFT_BUCKETS,
+        "ttft_bucket": TTFT_BUCKETS, "route_class": ROUTE_CLASSES,
     },
+    MODEL_ATTEMPT_METRIC: {"call_role": MODEL_CALL_ROLES, "error_class": MODEL_ERROR_CLASSES, "outcome": MODEL_OUTCOMES, "provider_kind": PROVIDER_KINDS, "route_class": ROUTE_CLASSES},
     TOOL_CALL_METRIC: {
         "approval_outcome": TOOL_APPROVAL_OUTCOMES, "latency_bucket": TOOL_LATENCY_BUCKETS,
         "outcome": TOOL_OUTCOMES, "retry_count_bucket": TOOL_RETRY_BUCKETS,
@@ -915,7 +937,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     },
     MILESTONE_METRIC: {"install_age_bucket": INSTALL_AGE_BUCKETS, "milestone": MILESTONES},
     SETUP_COMPLETED_METRIC: {"surface": SETUP_SURFACES},
-    MODEL_TOKENS_METRIC: {"aux_task": AUX_TASKS, "call_role": MODEL_CALL_ROLES, "token_type": TOKEN_TYPES},
+    MODEL_TOKENS_METRIC: {"aux_task": AUX_TASKS, "call_role": MODEL_CALL_ROLES, "route_class": ROUTE_CLASSES, "token_type": TOKEN_TYPES},
     COMPRESSION_METRIC: {
         "context_fill_bucket": CONTEXT_FILL_BUCKETS, "failure_class": COMPRESSION_FAILURE_CLASSES,
         "outcome": COMPRESSION_OUTCOMES, "trigger": COMPRESSION_TRIGGERS,
@@ -925,7 +947,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     SLASH_COMMAND_METRIC: {"command": SLASH_COMMANDS, "execution_surface": EXECUTION_SURFACES},
     EXTENSION_INSTALL_METRIC: {
         "kind": EXTENSION_KINDS, "name": EXTENSION_NAMES, "outcome": EXTENSION_OUTCOMES,
-        "source": EXTENSION_SOURCES,
+        "source": EXTENSION_SOURCES, "origin": EXTENSION_INSTALL_ORIGINS,
         # ---- iuf c1 ----
         "failure_class": EXTENSION_FAILURE_CLASSES, "registry": EXTENSION_REGISTRIES,
         # ---- end iuf c1 ----
@@ -1013,7 +1035,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
         "tool_schema_tokens_bucket": TOOL_SCHEMA_TOKEN_BUCKETS,
     },
     TOOL_ENABLED_UNUSED_METRIC: {"toolset": TOOLSET_NAMES, "used": YES_NO},
-    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES},
+    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES, "prefix_diverged_at": PREFIX_DIVERGENCE_POINTS},
     # ---- end v5 efficiency ----
     # ---- v5 engagement ----
     ENGAGEMENT_DAY_METRIC: {
@@ -1028,11 +1050,13 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     DESKTOP_FRICTION_METRIC: {"detail": DESKTOP_FRICTION_DETAIL_VALUES, "kind": DESKTOP_FRICTION_KINDS},
     DESKTOP_ONBOARDING_METRIC: {"event": DESKTOP_ONBOARDING_EVENTS, "step": DESKTOP_ONBOARDING_STEPS},
     DESKTOP_MODE_USE_METRIC: {"active_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS, "bot_count_bucket": SIZE_BUCKETS, "messages_sent_bucket": SIZE_BUCKETS, "mode": DESKTOP_MODES},
-    DESKTOP_LONG_FRAMES_METRIC: {"frame_bucket": DESKTOP_LONG_FRAME_ROW_BUCKETS, "visible_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS},
+    DESKTOP_LONG_FRAMES_METRIC: {"desktop_os": DESKTOP_OS_FAMILIES, "frame_bucket": DESKTOP_LONG_FRAME_ROW_BUCKETS,
+                                 "visible_minutes_bucket": DESKTOP_ACTIVE_MINUTES_BUCKETS},
     DESKTOP_ACTION_USE_METRIC: {"action": DESKTOP_ACTION_IDS, "count_bucket": SIZE_BUCKETS, "via": DESKTOP_ACTION_VIAS},
     DESKTOP_DISLIKE_METRIC: {
         "direction": DESKTOP_DISLIKE_DIRECTIONS, "signal": DESKTOP_DISLIKE_SIGNALS, "target": DESKTOP_DISLIKE_TARGET_VALUES,
     },
+    **desktop_connection_dimension_values(SIZE_BUCKETS, YES_NO),
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_METRIC: {"tool_name": BUILTIN_TOOL_NAMES | RETIRED_TOOL_NAMES},
@@ -1043,6 +1067,10 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     FEATURE_ADOPTION_METRIC: {"days_since_install_bucket": DAYS_SINCE_INSTALL_BUCKETS, "feature": FEATURES},
     FEATURE_DISABLED_METRIC: {
         "event": FEATURE_DISABLED_EVENTS, "kind": FEATURE_DISABLED_KINDS, "surface": FEATURE_DISABLED_SURFACES,
+    },
+    CONFIG_OFF_DEFAULT_METRIC: {
+        "origin": frozenset({"custom", "former_default"}),
+        "setting": _CatalogValues("config_setting_paths", extra=frozenset()),
     },
     # ---- end v5 signals ----
     # ---- iuf c2 ----
@@ -1061,6 +1089,8 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
     # ---- end v4 connectors ----
     PREPARED_COMPACTION_METRIC: {**PREPARED_COMPACTION_DIMENSIONS, "failure_class": COMPRESSION_FAILURE_CLASSES},
     BUSY_ARRIVAL_METRIC: {"disposition": BUSY_ARRIVAL_DISPOSITIONS, "platform": ADAPTER_PLATFORMS, "wait_bucket": BUSY_WAIT_BUCKETS},
+    DELIVERY_METRIC: {**DELIVERY_DIMENSIONS},  # delivery health: not activity, never opens a package
+    TASK_RECONCILIATION_METRIC: {"entrypoint": TASK_ENTRYPOINTS, "event": TASK_RECONCILIATION_EVENTS, "execution_surface": EXECUTION_SURFACES},
 }
 _MODEL_ROUTE_MAX_LENGTHS = {
     "model": MODEL_IDENTIFIER_MAX_LENGTH, "provider": PROVIDER_IDENTIFIER_MAX_LENGTH,
@@ -1102,13 +1132,11 @@ _IDENTIFIER_FIELDS: dict[str, dict[str, int]] = {
     PROVIDER_SETUP_METRIC: {"provider": PROVIDER_IDENTIFIER_MAX_LENGTH},
     FEATURE_DISABLED_METRIC: {"name": FEATURE_DISABLED_NAME_MAX_LENGTH},
     # ---- end v5 signals ----
-    TOOL_BATCH_METRIC: _MODEL_ROUTE_MAX_LENGTHS,
+    TOOL_BATCH_METRIC: _MODEL_ROUTE_MAX_LENGTHS, MODEL_ATTEMPT_METRIC: _MODEL_ROUTE_MAX_LENGTHS,
 }
 # ---- v5 engagement ----
 # Conversation volume on the session row: new fields, so rows recorded before them still package.
-SESSION_VOLUME_DIMENSIONS = dict.fromkeys(
-    ("message_count_bucket", "model_call_count_bucket", "tool_call_count_bucket"), LONG_SIZE_BUCKETS,
-)
+SESSION_VOLUME_DIMENSIONS = dict.fromkeys(("message_count_bucket", "model_call_count_bucket", "tool_call_count_bucket"), LONG_SIZE_BUCKETS)
 _COUNTER_DIMENSION_VALUES[SESSION_METRIC] = {**_COUNTER_DIMENSION_VALUES[SESSION_METRIC], **SESSION_VOLUME_DIMENSIONS}
 # ---- end v5 engagement ----
 # metric -> closed dimension field set
@@ -1129,8 +1157,10 @@ _METRIC_FIELDS[TOOL_CALL_METRIC] -= _TOOL_CALL_V2_ONLY
 # Older field sets still accepted at packaging so counters recorded before an upgrade drain.
 _LEGACY_METRIC_FIELDS: dict[str, tuple[frozenset[str], ...]] = {
     MODEL_ROUTE_METRIC: (
-        frozenset(_MODEL_ROUTE_MAX_LENGTHS), _METRIC_FIELDS[MODEL_ROUTE_METRIC] - {"ttft_bucket"},
+        frozenset(_MODEL_ROUTE_MAX_LENGTHS), _METRIC_FIELDS[MODEL_ROUTE_METRIC] - {"ttft_bucket", "route_class"},
+        _METRIC_FIELDS[MODEL_ROUTE_METRIC] - {"route_class"},  # rows recorded before route_class drain
     ),
+    MODEL_TOKENS_METRIC: (_METRIC_FIELDS[MODEL_TOKENS_METRIC] - {"route_class"},),
     TASK_STARTED_METRIC: (_METRIC_FIELDS[TASK_STARTED_METRIC] - {"platform"},),
     TASK_FINISHED_METRIC: (frozenset(_COUNTER_DIMENSION_VALUES[TASK_FINISHED_METRIC]) - {"failure_class", "platform"},),
     TOOL_CALL_METRIC: (frozenset(_COUNTER_DIMENSION_VALUES[TOOL_CALL_METRIC]),),
@@ -1157,15 +1187,19 @@ _LEGACY_METRIC_FIELDS[SESSION_METRIC] = (_METRIC_FIELDS[SESSION_METRIC] - set(SE
 # ---- end v5 engagement ----
 # ---- iuf c1 ----
 # Rows recorded before the failure_class / registry split drain as they were counted.
-_LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (
-    _METRIC_FIELDS[EXTENSION_INSTALL_METRIC] - {"failure_class", "registry"},
-)
+_LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (  # and rows recorded before ``origin``
+    _METRIC_FIELDS[EXTENSION_INSTALL_METRIC] - {"failure_class", "registry", "origin"},
+    _METRIC_FIELDS[EXTENSION_INSTALL_METRIC] - {"origin"})
 _LEGACY_METRIC_FIELDS[UPDATE_RUN_METRIC] = (_METRIC_FIELDS[UPDATE_RUN_METRIC] - {"failure_class"},)
 # ---- end iuf c1 ----
 _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] - {BUSY_PEAK_FIELD},)  # busy-wait
+# Rows recorded before prefix_diverged_at drain as they were counted.
+_LEGACY_METRIC_FIELDS[CACHE_BREAK_METRIC] = (_METRIC_FIELDS[CACHE_BREAK_METRIC] - {"prefix_diverged_at"},)
+# A renderer that predates desktop_os, or cannot tell its OS, reports the two-field shape.
+_LEGACY_METRIC_FIELDS[DESKTOP_LONG_FRAMES_METRIC] = (_METRIC_FIELDS[DESKTOP_LONG_FRAMES_METRIC] - {"desktop_os"},)
 COUNTER_METRICS = frozenset(_METRIC_FIELDS) - {LEGACY_MODEL_CALL_METRIC}
 # Counters whose value is a summed quantity rather than an event count.
-SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC})  # long frames: the day's frame count
+SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC, DELIVERY_METRIC})  # long frames: the day's frame count; delivery: overflow carries lost ops
 _SKILL_MARK_METRICS = {
     SKILL_LIFECYCLE_MARK: SKILL_LIFECYCLE_METRIC, SKILL_LOAD_MARK: SKILL_LOAD_METRIC,
 }
@@ -1173,7 +1207,7 @@ _SKILL_MARK_METRICS = {
 _DECISION_MARK_METRICS = {
     SESSION_MARK: SESSION_METRIC, SETUP_COMPLETED_MARK: SETUP_COMPLETED_METRIC,
     COMPRESSION_MARK: COMPRESSION_METRIC, MODEL_SWITCH_MARK: MODEL_SWITCH_METRIC,
-    FALLBACK_MARK: FALLBACK_METRIC, SLASH_COMMAND_MARK: SLASH_COMMAND_METRIC,
+    FALLBACK_MARK: FALLBACK_METRIC, SLASH_COMMAND_MARK: SLASH_COMMAND_METRIC, MODEL_ATTEMPT_MARK: MODEL_ATTEMPT_METRIC,
     EXTENSION_INSTALL_MARK: EXTENSION_INSTALL_METRIC,
     # ---- v4 loop ----
     MEMORY_OP_MARK: MEMORY_OP_METRIC, CURATOR_RUN_MARK: CURATOR_RUN_METRIC,
@@ -1212,7 +1246,7 @@ _DECISION_MARK_METRICS = {
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_MARK: TOOL_UNAVAILABLE_METRIC, PROVIDER_SETUP_MARK: PROVIDER_SETUP_METRIC,
-    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC,
+    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC, CONFIG_OFF_DEFAULT_MARK: CONFIG_OFF_DEFAULT_METRIC,
     # ---- end v5 signals ----
     # ---- iuf c2 ----
     INSTALL_RUN_MARK: INSTALL_RUN_METRIC,
@@ -1220,6 +1254,7 @@ _DECISION_MARK_METRICS = {
     TOOL_SEARCH_MARK: TOOL_SEARCH_METRIC, TOOL_BATCH_MARK: TOOL_BATCH_METRIC,
     CONNECTOR_CHAIN_MARK: CONNECTOR_CHAIN_METRIC, PREPARED_COMPACTION_MARK: PREPARED_COMPACTION_METRIC,
     BUSY_ARRIVAL_METRIC: BUSY_ARRIVAL_METRIC,  # busy-wait: the gateway marks under the metric's own name
+    TASK_RECONCILIATION_MARK: TASK_RECONCILIATION_METRIC,
 }
 
 
@@ -1382,7 +1417,7 @@ def _auxiliary_model_call_dimensions(event: Any) -> dict[str, str] | None:
             scope_category="end", category_profile=None,
         )
         or not isinstance(data, dict)
-        or set(data) - {"response_model", "error_class"} != {"model", "outcome", "provider"}
+        or set(data) - {"response_model", "error_class", "route_class"} != {"model", "outcome", "provider"}
         or data.get("outcome") not in _LEGACY_MODEL_OUTCOMES
     ):
         return None
@@ -1435,7 +1470,8 @@ def _task_end_counter(event: Any, metric_name: str) -> tuple[str, dict[str, str]
         name: _bounded_dimensions(name, {f: data[f] for f in _METRIC_FIELDS[name]})
         for name in (TASK_FINISHED_METRIC, TASK_DURATION_METRIC)
     }
-    return (metric_name, projections[metric_name]) if all(projections.values()) else None
+    selected = projections[metric_name]
+    return (metric_name, selected) if selected is not None and all(projections.values()) else None
 
 
 def tool_call_dimensions(event: Any) -> dict[str, str] | None:
@@ -1494,7 +1530,7 @@ def decision_counter(event: Any) -> tuple[str, dict[str, str]] | None:
     return _mark_counter(event, _DECISION_MARK_METRICS)
 
 
-_TOKEN_MARK_DIMENSIONS = frozenset({"aux_task", "call_role", "model", "provider"})
+_TOKEN_MARK_DIMENSIONS = frozenset({"aux_task", "call_role", "model", "provider", "route_class"})
 
 
 def model_token_counters(event: Any) -> list[tuple[str, dict[str, str], int]]:
@@ -1912,36 +1948,19 @@ def _non_negative_number(value: Any) -> float | None:
     return number if isfinite(number) and number >= 0 else None
 
 
-def model_call_fields(kwargs: dict[str, Any]) -> dict[str, str]:
-    """Return the terminal model identity and provider route known to Hermes."""
-    from .shared_metrics_catalog import model_metric_name, provider_metric_name
-
-    provider = provider_metric_name(kwargs.get("provider"))
-    model = model_metric_name(kwargs.get("response_model"), provider, max_length=MODEL_IDENTIFIER_MAX_LENGTH)
-    if model == "unknown":
-        model = model_metric_name(kwargs.get("model"), provider, max_length=MODEL_IDENTIFIER_MAX_LENGTH)
-    return {"model": model, "provider": provider}
-
-
 def model_route_fields(
     kwargs: dict[str, Any], *, call_role: str, outcome: str, error_class: str,
     ttft_bucket: str = "unknown",
 ) -> dict[str, str]:
-    """The terminal route plus how the logical call ended. ``error_class`` is the last
-    classified attempt error, so ``success`` + ``rate_limit`` reads as "recovered from a 429"."""
+    """The terminal route plus how the logical call ended. ``error_class`` is the last classified attempt error
+    (``success`` + ``rate_limit`` = recovered from a 429); which route owned it is on the attempt rows."""
     return {
-        **model_call_fields(kwargs),
+        **model_call_fields(kwargs), "route_class": _allowlisted(kwargs.get("route_class") or "", ROUTE_CLASSES),
         "call_role": _allowlisted(call_role, MODEL_CALL_ROLES),
         "error_class": error_class if error_class in MODEL_ERROR_CLASSES else "unknown",
         "outcome": outcome if outcome in MODEL_OUTCOMES else "failed",
         "ttft_bucket": ttft_bucket if ttft_bucket in TTFT_BUCKETS else "unknown",
     }
-
-
-def model_error_class(kwargs: dict[str, Any]) -> str:
-    """The classifier's FailoverReason for one failed provider attempt."""
-    reason = _norm(kwargs.get("reason"))
-    return reason if reason in MODEL_ERROR_CLASSES - {"none"} else "unknown"
 
 
 # (exclusive upper bound, label) for install-scale counts (skills routinely exceed 100).

@@ -147,19 +147,24 @@ _STEER_MARKER_LEAD = "[OUT-OF-BAND USER MESSAGE"
 
 
 def steer_marker_text(text: Any) -> Optional[str]:
-    """The user's words inside the steer marker in *text*, else None."""
+    """The user's words inside the steer marker in *text*, else None.
+
+    The opening marker must be a PREFIX of the text (ignoring leading whitespace): format_steer_marker
+    writes it at the start, so a real steer row's content begins with it. An ordinary message that merely
+    quotes the marker mid-text is not a steer — matching it anywhere would project a quoted fragment as
+    the user's steer and drop the rest of their message."""
     if not isinstance(text, str) or not text:
         return None
-    start = text.find(STEER_MARKER_OPEN)
-    if start == -1:
-        # Fallback: marker wording may evolve; look for the stable prefix, then skip to the end of the opening line.
-        start = text.find(_STEER_MARKER_LEAD)
-        if start == -1:
-            return None
-        nl = text.find("\n", start)
-        start = nl + 1 if nl != -1 else start + len(_STEER_MARKER_LEAD)
+    lead = len(text) - len(text.lstrip())
+    head = text[lead:]
+    if head.startswith(STEER_MARKER_OPEN):
+        start = lead + len(STEER_MARKER_OPEN)
+    elif head.startswith(_STEER_MARKER_LEAD):
+        # Fallback: marker wording may evolve; match the stable prefix, then skip to the end of the opening line.
+        nl = head.find("\n", len(_STEER_MARKER_LEAD))
+        start = lead + (nl + 1 if nl != -1 else len(_STEER_MARKER_LEAD))
     else:
-        start += len(STEER_MARKER_OPEN)
+        return None
     end = text.find(STEER_MARKER_CLOSE, start)
     if end == -1:
         return None

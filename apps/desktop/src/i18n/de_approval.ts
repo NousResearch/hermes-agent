@@ -59,5 +59,21 @@ export const deApproval: Partial<ApprovalCopy> = {
     sandbox: 'Läuft in der Cloud-Sandbox des Agenten',
     other: name => `Läuft in der ${name}-Umgebung des Agenten`,
     agentHint: 'Eingebundene Dateien können betroffen sein.'
+  },
+  boundary: {
+    hostLabel: 'Wo',
+    toolHost: 'Der Tool-Host des Agenten',
+    device: 'Dein Computer',
+    availabilityLabel: 'Verfügbar',
+    availability: { verified: 'Jetzt geprüft', configured: 'Konfiguriert, noch nicht geprüft', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' },
+    unavailableNotice: 'Gerade nicht verfügbar. Dieser Befehl wird nicht ausgeführt, und Hermes führt ihn auch nicht anderswo aus.',
+    filesLabel: 'Dateien',
+    files: { host: 'Der ganze Rechner', device: 'Dein ganzer Computer', unknown: 'Nicht gemeldet' },
+    filesNone: 'Keine Ordner eingebunden',
+    filesMore: count => `+${count} weitere`,
+    hostAccess: 'Host-Zugriff aktiv',
+    networkLabel: 'Netzwerk',
+    network: { unrestricted: 'Keine Sandbox-Grenze', on: 'An', off: 'Aus', unknown: 'Nicht gemeldet' },
+    source: { verified: 'geprüft', configured: 'konfiguriert', unknown: 'unbekannt' }
   }
 }

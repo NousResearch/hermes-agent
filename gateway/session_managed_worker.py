@@ -15,7 +15,9 @@ import subprocess
 import sys
 import time
 
-from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interval, encode_frame, read_frame
+from agent.managed_worker import (
+    ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, accept_result, activity_interval, encode_frame, read_frame,
+)
 from approval import preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
@@ -491,10 +493,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
     if len(controls.remote_responders) >= 16:
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
-                  'runs_on'}
         data = frame.get('data')
-        if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
+        if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - APPROVAL_FRAME_FIELDS:
             raise AuthorityRefusal('invalid_worker_frame')
         prompt_id = data.get('request_id')
     else:

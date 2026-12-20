@@ -201,7 +201,9 @@ function projectedRemainder(
   if (!parts.slice(0, end).some(newProgress)) {
     return [...row.parts, ...parts.slice(end).filter(newProgress)]
   }
-  if (parts.slice(first, end).some(part => part.type === 'tool-call')) {
+  // A correction seals one Markdown document. Only an open response
+  // needs a separate post-tool target for the next delta or final.
+  if (row.pending && parts.slice(first, end).some(part => part.type === 'tool-call')) {
     const suffix = answer.text.slice(prefix.length)
     return suffix ? appendAssistantTextPart(parts, suffix) : parts
   }

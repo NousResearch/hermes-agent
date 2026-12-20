@@ -74,6 +74,20 @@ a bearer token, stored in `~/.hermes/.env` as `MCP_<NAME>_API_KEY` with only a
 KEY=VALUE` passes environment variables to a stdio server, and `--args` must
 come last.
 
+A server that wants other headers than one bearer token (a workspace header, an
+`X-API-Key`, a non-Bearer `Authorization`) takes them with a repeatable
+`--header 'Name: value'`, for URL servers only:
+
+```bash
+hermes mcp add plane --url https://mcp.plane.so/http/api-key/mcp \
+  --header 'Authorization: Bearer <token>' --header 'X-Workspace-slug: my-workspace'
+```
+
+A credential header (`Authorization`, `X-API-Key`-style, `Cookie`) keeps its value in
+`~/.hermes/.env` as `MCP_<NAME>_<HEADER>` with only a `${VAR}` reference in
+`config.yaml`; any other header is saved as given. Giving `Authorization` here
+skips the bearer-token prompt.
+
 If the server cannot be reached, Hermes offers to save it disabled so you can
 fix the problem and run `hermes mcp test <name>` later. Start a new session,
 or run `/reload mcp`, to load a newly added server into a running session.

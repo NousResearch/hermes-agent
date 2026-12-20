@@ -1,0 +1,100 @@
+"""``hermes mcp add --header``: custom HTTP headers for a URL server (#30320)."""
+
+from __future__ import annotations
+
+import argparse
+from unittest.mock import patch
+
+import pytest
+import hermes_yaml as yaml
+
+from hermes_cli import mcp_config
+from hermes_cli.mcp_config import cmd_mcp_add
+
+
+def _ns(**kw) -> argparse.Namespace:
+    base = {"name": "plane", "url": "https://mcp.example.com/mcp", "mcp_command": None, "args": [], "target": [],
+            "env": [], "header": [], "auth": None, "preset": None}
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def _saved_server(hermes_home, name="plane"):
+    return yaml.safe_load(hermes_home.config_path.read_text(encoding="utf-8"))["mcp_servers"][name]
+
+
+@pytest.fixture
+def probe(monkeypatch):
+    """Stand in for the network probe; record the config it was handed, answer one tool."""
+    seen = {}
+
+    def _probe(name, cfg, **_kw):
+        seen["cfg"] = cfg
+        seen["resolved"] = mcp_config._resolve_mcp_server_config(cfg)
+        return [("ping", "Ping")]
+
+    monkeypatch.setattr(mcp_config, "_probe_single_server", _probe)
+    monkeypatch.setattr(mcp_config, "_confirm", lambda *_a, **_k: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+    return seen
+
+
+def test_parse_headers_accepts_name_value_and_rejects_malformed():
+    from hermes_cli.mcp_config import _parse_header_assignments
+
+    assert _parse_header_assignments(["X-Workspace-slug: acme", "X-Trace:a:b"]) == {
+        "X-Workspace-slug": "acme", "X-Trace": "a:b"}
+    for bad in ("no-colon", ": value", "Bad Name: v", "X-Empty:  ", "X-A: v\r\nX-B: w"):
+        with pytest.raises(ValueError):
+            _parse_header_assignments([bad])
+    with pytest.raises(ValueError, match="Duplicate"):
+        _parse_header_assignments(["X-A: 1", "x-a: 2"])
+
+
+def test_non_credential_header_is_saved_as_given_next_to_prompted_bearer(hermes_home, probe, monkeypatch):
+    """Plane needs ``Authorization`` AND ``X-Workspace-slug``: the bearer prompt must not replace the slug."""
+    monkeypatch.setattr("hermes_cli.cli_output.prompt", lambda *_a, **_k: "tok-123")
+
+    cmd_mcp_add(_ns(header=["X-Workspace-slug: acme"], auth="header"))
+
+    assert _saved_server(hermes_home)["headers"] == {
+        "X-Workspace-slug": "acme", "Authorization": "Bearer ${MCP_PLANE_API_KEY}"}
+    assert probe["resolved"]["headers"] == {"X-Workspace-slug": "acme", "Authorization": "Bearer tok-123"}
+
+
+def test_credential_header_literal_goes_to_env_and_skips_the_bearer_prompt(hermes_home, probe, monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.cli_output.prompt", lambda *_a, **_k: pytest.fail("Authorization was already supplied"))
+
+    cmd_mcp_add(_ns(header=["Authorization: Token abc-secret", "X-Api-Key: key-456"]))
+
+    saved = _saved_server(hermes_home)
+    assert saved["headers"] == {"Authorization": "${MCP_PLANE_AUTHORIZATION}", "X-Api-Key": "${MCP_PLANE_X_API_KEY}"}
+    assert "abc-secret" not in hermes_home.config_path.read_text(encoding="utf-8")
+    assert probe["resolved"]["headers"] == {"Authorization": "Token abc-secret", "X-Api-Key": "key-456"}
+
+
+def test_header_on_stdio_server_is_rejected_without_saving(hermes_home, probe, capsys):
+    cmd_mcp_add(_ns(url=None, mcp_command="npx", header=["X-A: 1"]))
+
+    assert "--header is only supported for HTTP" in capsys.readouterr().out
+    assert not hermes_home.config_path.exists() or "mcp_servers" not in hermes_home.config_path.read_text()
+    assert "cfg" not in probe
+
+
+def test_declining_auth_does_not_leave_an_empty_headers_mapping(hermes_home, probe, monkeypatch):
+    monkeypatch.setattr(mcp_config, "_confirm", lambda prompt, **_k: "authentication" not in prompt)
+
+    cmd_mcp_add(_ns())
+
+    assert "headers" not in _saved_server(hermes_home)
+
+
+def test_cli_parser_collects_repeated_header_flags():
+    from hermes_cli.subcommands.mcp import build_mcp_parser
+
+    parser = argparse.ArgumentParser()
+    build_mcp_parser(parser.add_subparsers(dest="cmd"), cmd_mcp=lambda a: None)
+    ns = parser.parse_args(["mcp", "add", "plane", "--url", "https://x/mcp",
+                            "--header", "X-A: 1", "--header", "X-B: 2"])
+    assert ns.header == ["X-A: 1", "X-B: 2"]

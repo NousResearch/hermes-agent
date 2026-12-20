@@ -132,9 +132,10 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
         if pending_warning is not None:
             return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False)
     # display_*: _session_info shows the user's pick while pending, not the live old model.
-    session["pending_model_switch"] = {
-        "raw": value, "confirm_expensive_model": confirmed,
-        "display_model": pending_model, "display_provider": pending_provider}
+    with _history_lock(session):
+        session["pending_model_switch"] = {
+            "raw": value, "confirm_expensive_model": confirmed,
+            "display_model": pending_model, "display_provider": pending_provider}
     return _cfgset_model_ok(rid, key, pending_model, deferred=True)
 
 

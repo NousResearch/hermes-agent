@@ -535,7 +535,8 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
                 agent.commit_memory_session(history)
         # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have
         # no client. Inside the scope: finalize plugins read the session's secrets, which fail closed unscoped.
-        session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
+        if end_reason != "compute_host_release":
+            session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
     # End the state.db row so it doesn't linger as a ghost in /resume. Use session_id (agent.session_id), not
     # session_key: after compression the key may be the stale ended parent while session_id is the live continuation.
     # Fix for #20001.
@@ -546,7 +547,8 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
                         if _desktop_automatic_cleanup and session_id
                         else contextlib.nullcontext(bool(session.get("_lease_taken_over"))))
     with _lifecycle_guard as _other_runtime_owns_lifecycle:
-        _tui_owns_lifecycle = not _other_runtime_owns_lifecycle
+        # The parent owns the durable close decision, including automatic cleanup and lease takeover.
+        _tui_owns_lifecycle = not _other_runtime_owns_lifecycle and end_reason != "compute_host_release"
         if _other_runtime_owns_lifecycle:
             logger.info("Preserving session %s during %s: another backend owns an active lease", session_id, end_reason)
         if session_id:
@@ -722,6 +724,8 @@ def _teardown_popped_session(session: dict | None, *, end_reason: str = "tui_clo
             logger.debug("failed waiting for session turn thread", exc_info=True)
     if end_reason != "tui_shutdown":
         _settle_isolated_turn_before_close(session)
+        if session.get("_compute_host_active"):
+            _release_compute_host_runtime(_lifecycle_own_sid(session))
     try:
         _teardown_session(session, end_reason=end_reason)
     finally:
@@ -879,6 +883,9 @@ def _interrupt_session_turn(
         # The host owns the live turn (parent `running` can lag a blocked tool), so let it decide. Gate on
         # `_compute_host_active`: HostSupervisor.interrupt() calls start(), so a lazy session would spawn a child to interrupt.
         if should_interrupt or session.get("_compute_host_active"):
+            # A generation refusal can race the pipe write. Don't replay the stopped batch in its callback.
+            with session["history_lock"]:
+                session["_turn_cancel_requested"] = True
             _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
     else:
         run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()

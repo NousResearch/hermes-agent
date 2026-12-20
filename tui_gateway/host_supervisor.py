@@ -190,6 +190,9 @@ class HostSupervisor:
         with self._lock:
             if self.is_running():
                 return
+            if self._proc is not None:
+                # The exit watcher must detach this child's waiters before a successor can register any.
+                raise RuntimeError("compute host is exiting")
             self._closing = False
             self.reconcile_startup_orphan()
             self._spawn_locked(reason="startup")
@@ -262,7 +265,7 @@ class HostSupervisor:
         Read by the serving process to tell "the host still owes this session a
         terminal frame" from "nothing will ever call back for it". Entries are
         added in :meth:`submit_turn` and removed by ``turn.end``/``turn.error``
-        handling or :meth:`_fail_pending_turns`, all under ``self._lock``.
+        handling or :meth:`_detach_pending_locked`, all under ``self._lock``.
         """
         with self._lock:
             return any(s == sid for s, _cb in self._pending_turns.values())
@@ -302,6 +305,12 @@ class HostSupervisor:
     def reload_mcp(self, sid: str, *, request_id: str | None = None) -> dict:
         payload = {"type": "reload_mcp", "sid": sid, "request_id": request_id or uuid.uuid4().hex}
         return self.control(sid, route_name="reload.mcp", wait=True, payload=payload)
+
+    def close_session(self, sid: str, *, timeout: float) -> dict:
+        """Only the existing child can own this runtime. Never start one for teardown."""
+        request_id = uuid.uuid4().hex
+        return self._await_reply({"type": "session.close", "sid": sid, "request_id": request_id},
+                                 request_id, timeout)
 
     def control(
         self, sid: str, *, route_name: str, payload: dict[str, Any] | None = None,
@@ -381,15 +390,22 @@ class HostSupervisor:
             # detached-spawn: ok — compute host exits on its own parent-guard (compute_host._parent_guard_loop) and flushes sessions; a supervisor KILL could cut that flush short
             start_new_session=True)
         self._proc = proc
-        for target, name in ((self._drain_stdout, "compute-host-stdout"),
-                             (self._drain_stderr, "compute-host-stderr"),
-                             (self._wait_for_exit, "compute-host-wait")):
-            threading.Thread(target=target, args=(proc,), name=name, daemon=True).start()
-        if not self._hello_event.wait(timeout=_HELLO_TIMEOUT_SECS):
+        try:
+            for target, name in ((self._drain_stdout, "compute-host-stdout"),
+                                 (self._drain_stderr, "compute-host-stderr"),
+                                 (self._wait_for_exit, "compute-host-wait")):
+                threading.Thread(target=target, args=(proc,), name=name, daemon=True).start()
+            if not self._hello_event.wait(timeout=_HELLO_TIMEOUT_SECS):
+                raise RuntimeError(f"compute host did not send hello; stderr={self._stderr_tail[-5:]}")
+            self._validate_hello()
+            self._persist_registry()
+        except BaseException:
+            # Disown before termination so the exit watcher cannot respawn a rejected host.
+            self._proc = None
             self._terminate_process(proc)
-            raise RuntimeError(f"compute host did not send hello; stderr={self._stderr_tail[-5:]}")
-        self._validate_hello()
-        self._persist_registry()
+            self._hello = {}
+            self._hello_event.clear()
+            raise
         logger.info("compute host started pid=%s reason=%s", proc.pid, reason)
 
     def _validate_hello(self) -> None:
@@ -436,6 +452,8 @@ class HostSupervisor:
             except json.JSONDecodeError:
                 logger.warning("compute host emitted invalid json: %r", raw[:200])
                 continue
+            if self._proc is not proc:
+                return
             if isinstance(frame, dict):
                 self._handle_host_frame(frame)
 
@@ -468,21 +486,29 @@ class HostSupervisor:
 
     def _wait_for_exit(self, proc: subprocess.Popen[str]) -> None:
         code = proc.wait()
-        if self._closing:
-            return
         with self._lock:
             if self._proc is not proc:
                 return
             self._proc = None
-        self._remove_registry()
-        self._fail_pending_turns(reason="crash", message=f"compute host exited with code {code}")
-        self._maybe_respawn_after_crash()
+            self._remove_registry()
+            closing = self._closing
+            failure = {"reason": "shutdown" if closing else "crash", "message": f"compute host exited with code {code}"}
+            pending, late = self._detach_pending_locked(failure)
+        self._notify_failed_requests(pending, late, failure)
+        if not closing:
+            self._maybe_respawn_after_crash()
 
-    def _fail_pending_turns(self, *, reason: str, message: str) -> None:
-        with self._lock:
-            pending = self._pending_turns
-            self._pending_turns = {}
-        failure = {"reason": reason, "message": message}
+    def _detach_pending_locked(self, failure: dict) -> tuple[dict, dict]:
+        pending, self._pending_turns = self._pending_turns, {}
+        late, self._late_control_handlers = self._late_control_handlers, {}
+        # A concurrent timeout inspects its queue under this same lock before installing a late handler.
+        for request_id, waiter in self._pending_controls.items():
+            with contextlib.suppress(queue.Full):
+                waiter.put_nowait({"type": "control.error", "request_id": request_id, **failure})
+        self._pending_controls.clear()
+        return pending, late
+
+    def _notify_failed_requests(self, pending: dict, late: dict, failure: dict) -> None:
         for request_id, (sid, cb) in pending.items():
             self.rpc_sink({"jsonrpc": "2.0", "method": "event",
                            "params": {"type": "error", "session_id": sid, "payload": dict(failure)}})
@@ -491,9 +517,6 @@ class HostSupervisor:
                 _call_logged(cb, frame, "compute host error callback failed")
         # A crashed host never emits the late acks timed-out control waiters still expect; fail
         # them too so the client's "still running" notice can't hang.
-        with self._lock:
-            late = self._late_control_handlers
-            self._late_control_handlers = {}
         for request_id, (_registered_at, handler) in late.items():
             frame = {"type": "control.error", "request_id": request_id, **failure}
             _call_logged(handler, frame, "compute host late control error handler failed")

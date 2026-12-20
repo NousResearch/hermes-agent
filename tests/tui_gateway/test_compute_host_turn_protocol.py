@@ -143,6 +143,71 @@ def test_second_turn_start_while_running_is_session_busy(turn_env):
     assert err["request_id"] == "t2" and err["message"] == "session busy"
 
 
+def test_isolated_queue_retries_rejected_batch_on_rotated_generation(turn_env, monkeypatch):
+    out = io.StringIO()
+    host = ComputeHost(stdout=out, heartbeat_secs=0)
+    child = _session(_agent(["ok"]))
+    child["_queued_prompt_generation"] = 1
+    monkeypatch.setitem(server._sessions, "sid", child)
+    parent = _session(None)
+    parent["queued_prompt"] = {"text": "next", "image_paths": ["photo.png"]}
+    sent = []
+    supervisor = types.SimpleNamespace(submit_turn=lambda frame, on_complete: sent.append((frame, on_complete)))
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg: supervisor)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda session: True)
+    monkeypatch.setattr(server, "_compute_host_session_info", lambda session: {})
+    monkeypatch.setattr(server, "_emit", lambda *a: None)
+    try:
+        assert server._drain_queued_prompt("q", "sid", parent)
+        frame, complete = sent[0]
+        host._run_real_turn(frame)
+        complete(_frames(out)[-1])
+        assert len(sent) == 2
+        retry = sent[1][0]
+        assert retry["queued_prompt_generation"] == 1
+        assert retry["text"] == "next" and retry["attached_images"] == ["photo.png"]
+        parent["_turn_cancel_requested"] = True
+        sent[1][1]({"type": "turn.end", "queue_generation": 2, "queue_rejected": True, "interrupted": True})
+        assert len(sent) == 2 and not parent.get("queued_prompt")
+    finally:
+        host.close()
+
+
+def test_close_retires_only_the_requested_child_runtime(turn_env, monkeypatch):
+    out = io.StringIO()
+    host = ComputeHost(stdout=out, heartbeat_secs=0)
+    closed = []
+    session = _session(_agent([]))
+    session["agent"].close = lambda: closed.append("sid")
+    session["_notif_stop"] = threading.Event()
+    monkeypatch.setitem(server._sessions, "sid", session)
+    monkeypatch.setitem(server._sessions, "other", _session(_agent([])))
+    try:
+        host.handle_frame({"type": "session.close", "sid": "sid", "request_id": "close"})
+        ack = _wait(out, lambda f: f.get("request_id") == "close")
+        assert ack["type"] == "control.ack"
+        assert "sid" not in server._sessions and "other" in server._sessions
+        assert session["_notif_stop"].is_set() and closed == ["sid"]
+    finally:
+        host.close()
+
+
+def test_parent_close_releases_existing_host_without_starting_one(turn_env, monkeypatch):
+    retired = []
+    def close_session(sid, *, timeout):
+        retired.append(sid)
+        return {"type": "control.ack"}
+
+    supervisor = types.SimpleNamespace(is_running=lambda: True, close_session=close_session)
+    monkeypatch.setattr(server, "_compute_host_supervisor", supervisor)
+    for sid, active in (("isolated", True), ("lazy", False)):
+        session = _session(None)
+        session.update(_compute_host_active=active, active_session_lease=None)
+        monkeypatch.setitem(server._sessions, sid, session)
+        assert server._close_session_by_id(sid)
+    assert retired == ["isolated"]
+
+
 def test_stale_queued_prompt_generation_ends_turn_as_interrupted(turn_env):
     """A queued prompt whose generation was bumped by an interrupt must not run."""
     out = io.StringIO()

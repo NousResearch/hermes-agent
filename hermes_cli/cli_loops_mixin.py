@@ -66,25 +66,28 @@ class GoalReminder(AutomaticPrompt):
     """Only automatic queue entries are revocable; identical user text is still a user message."""
 
     owner: tuple
+    objective: str
 
     def __new__(cls, text, mgr, *, verify_at=0.0):
         item = super().__new__(cls, text, verify_at=verify_at)
         item.owner = (mgr.session_id, mgr.state.created_at, mgr.state.round)
+        item.objective = mgr.state.goal
         return item
 
     def resolve(self, mgr):
         # The preceding slash command or another viewer may have changed the goal.
         if mgr is None:
             return None
+        mgr.refresh()
         if self.verify_at:
-            mgr.refresh()
             if not (mgr.awaiting_user() and mgr.state.blocker_verify_pending
                     and mgr.state.next_blocker_check_at == self.verify_at):
                 return None
         elif mgr.is_waiting(resuming=True) or not mgr.is_active():
             return None
         if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
-            return str(self)
+            # Keep the original gate diagnostics or blocker instructions, even for multiline goals.
+            return str(self).replace(f"\nGoal: {self.objective}\n", f"\nGoal: {mgr.state.goal}\n", 1)
         return None
 
 

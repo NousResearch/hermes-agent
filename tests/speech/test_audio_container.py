@@ -19,6 +19,8 @@ from speech.audio_container import CONTAINER_TO_EXT, sniff_audio_ext, sniff_cont
 OGG = b"OggS\x00\x02" + b"\x00" * 64
 FLAC = b"fLaC" + b"\x00" * 64
 WAV = b"RIFF\x24\x08\x00\x00WAVEfmt " + b"\x00" * 64
+AIFF = b"FORM\x00\x00\x00\x44AIFF" + b"\x00" * 64
+AIFC = b"FORM\x00\x00\x00\x44AIFC" + b"\x00" * 64
 WEBP = b"RIFF\x24\x08\x00\x00WEBPVP8 " + b"\x00" * 64
 MP3_ID3 = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 64
 MP3_FRAME = b"\xff\xfb\x90\x00" + b"\x00" * 64
@@ -37,6 +39,11 @@ class TestSniffContainer:
             (OGG, "ogg"),
             (FLAC, "flac"),
             (WAV, "wav"),
+            (AIFF, "aiff"),
+            (AIFC, "aiff"),
+            (b"FORM\x00\x00\x00\x04ILBM", None),
+            (b"RIFF\x04\x00\x00\x00AIFF", None),
+            (AIFF[:11], None),
             (MP3_ID3, "mp3"),
             (MP3_FRAME, "mp3"),
             (AAC_ADTS, "aac"),
@@ -91,6 +98,8 @@ class TestInboundCacheUsesSniffer:
             (AAC_ADTS, ".ogg", ".aac"),   # Android ADTS AAC voice note
             (WEBM, ".ogg", ".webm"),
             (FLAC, ".mp3", ".flac"),
+            (AIFF, ".mp3", ".aiff"),
+            (AIFC, ".mp3", ".aiff"),
         ],
     )
     def test_wrong_ext_repaired(self, tmp_path, data, claimed, expected_suffix):

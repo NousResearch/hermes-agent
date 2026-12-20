@@ -47,7 +47,7 @@ class MissionNotFound(LookupError):
 
 def default_missions_root() -> Path:
     """Missions scan root: ``HERMES_MISSIONS_ROOT`` or ``~/plans``."""
-    override = os.environ.get("HERMES_MISSIONS_ROOT")
+    override = os.environ.get("HERMES_MISSIONS_ROOT")  # health: allow HX002 -- operator-set missions root override (explicit; the default is profile-scoped)
     if override:
         return Path(override).expanduser()
     return Path.home() / "plans"

@@ -1011,8 +1011,7 @@ class MCPServerTask:
         self._ready.clear()
 
     def _deregister_tools(self) -> None:
-        for tool_name in list(getattr(self, "_registered_tool_names", [])):
-            _registration._deregister_mcp_tool_all_scopes(self, tool_name)
+        _registration._deregister_mcp_tools_all_scopes(self, list(getattr(self, "_registered_tool_names", [])))
         self._registered_tool_names = []
 
 

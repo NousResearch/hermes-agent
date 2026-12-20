@@ -1063,17 +1063,25 @@ def _server_key_for_task(server) -> object:
 def _deregister_mcp_tool_all_scopes(server, tool_name: str) -> None:
     """Deregister one server tool from every profile overlay that owns it. *server* is the
     live task or a connection key."""
-    from tools.registry import registry
+    _deregister_mcp_tools_all_scopes(server, [tool_name])
 
+
+def _deregister_mcp_tools_all_scopes(server, tool_names: list[str]) -> None:
+    """Reconcile the shared alias once after removing a batch of server tools."""
+    if not tool_names:
+        return
     key = server if isinstance(server, (str, tuple)) else _server_key_for_task(server)
     with _store.lock:
         scopes = set(_store.tool_scopes.get(key, ()))
         if not scopes:
             scopes = {_models._server_registry_scope(key)}
-    for scope in scopes:
-        registry.deregister(tool_name, scope=scope)
-    _forget_mcp_tool_server(tool_name)
-    _restore_server_toolset_alias(key)
+    try:
+        for tool_name in tool_names:
+            for scope in scopes:
+                registry.deregister(tool_name, scope=scope)
+            _forget_mcp_tool_server(tool_name)
+    finally:
+        _restore_server_toolset_alias(key)
 
 
 def _restore_server_toolset_alias(key) -> None:

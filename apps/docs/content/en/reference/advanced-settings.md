@@ -158,7 +158,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | Setting | Default | When to use it |
 |---|---|---|
 | `security.acked_advisories` | `[]` | IDs of notices already acknowledged. This records acknowledgment, not remediation. |
-| `security.protected_instruction_files` | `true` | Request approval for edits to protected instruction files through the file tools. |
+| `security.protected_instruction_files` | `true` | Request approval for edits to protected instruction files through the file tools. `true` = the built-in set (AGENTS.md, CLAUDE.md, SOUL.md, .cursorrules, project-local `.hermes` entries); `false` = off; or a list of basename globs (e.g. `["AGENTS.md"]`) to protect only those files. |
 | `security.protected_instruction_extra_patterns` | `[]` | Additional basename globs for protected instruction files, for example `*.mdc`. |
 | `vault.bitwarden.binary_path` | `""` | Absolute path to `bw`. Empty searches `PATH`. |
 | `vault.onepassword.binary_path` | `""` | Absolute path to `op`. Empty searches `PATH`. |

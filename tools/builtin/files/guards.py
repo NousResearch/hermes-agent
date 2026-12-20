@@ -189,36 +189,53 @@ def _name_key(name: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
-def _protected_instruction_config() -> tuple[bool, list[str]]:
-    """Return ``(enabled, extra_patterns)`` from ``security.protected_instruction_files`` /
-    ``security.protected_instruction_extra_patterns`` (fnmatch on basename). Config read
-    failures keep the gate ON — fail-safe for a security boundary."""
+def _protected_instruction_config() -> tuple[bool, list[str], list[str] | None]:
+    """Return ``(enabled, extra_patterns, scoped_basenames)`` from
+    ``security.protected_instruction_files`` / ``security.protected_instruction_extra_patterns``
+    (fnmatch on basename).
+
+    ``security.protected_instruction_files`` accepts:
+      * ``True`` (default) — the built-in protected set (AGENTS.md/CLAUDE.md/SOUL.md/.cursorrules)
+        plus project-local ``.hermes`` entries; ``scoped_basenames`` is ``None``.
+      * ``False`` — gate off.
+      * a list of basename globs — gate ONLY matching basenames (replaces the built-in set and the
+        project-local ``.hermes`` directory rule); an empty list turns the gate off.
+
+    Config read failures keep the gate ON — fail-safe for a security boundary."""
     try:
         from hermes_cli.config import load_config, cfg_get
         cfg = load_config()
         enabled = cfg_get(cfg, "security", "protected_instruction_files", default=True)
         extra = cfg_get(cfg, "security", "protected_instruction_extra_patterns", default=[])
     except Exception:
-        return True, []
-    if not isinstance(enabled, bool):
-        enabled = True
+        return True, [], None
     if not isinstance(extra, list):
         extra = []
-    return enabled, [str(p) for p in extra if p]
+    extra = [str(p) for p in extra if p]
+    if isinstance(enabled, bool):
+        return enabled, extra, None
+    if isinstance(enabled, list):
+        scoped = [str(p) for p in enabled if p]
+        return bool(scoped), extra, scoped
+    # Any other type is a misconfiguration: keep the full default gate ON.
+    return True, extra, None
 
 
 def _protected_instruction_reason(filepath: str, task_id: str = "default",
                                   *, enabled: bool | None = None,
-                                  extra_patterns: list[str] | None = None) -> str | None:
+                                  extra_patterns: list[str] | None = None,
+                                  basenames: list[str] | None = None) -> str | None:
     """Return a short label when ``filepath`` targets a protected instruction file, else ``None``.
+
     Matches BOTH the normalized input and its realpath so no symlink direction escapes.
 
     Matching runs on BOTH the normalized input path and its realpath so neither a symlink pointing AT a
     protected file (#41351) nor a protected name that is itself a symlink escapes the gate. ``..`` traversal
-    is neutralized by normpath/realpath before the basename compare.
+    is neutralized by normpath/realpath before the basename compare. ``basenames`` (fnmatch globs) replaces
+    the built-in set when given; ``None`` selects the built-in default set.
     """
     if enabled is None or extra_patterns is None:
-        enabled, extra_patterns = _protected_instruction_config()
+        enabled, extra_patterns, basenames = _protected_instruction_config()
     if not enabled:
         return None
 
@@ -240,15 +257,21 @@ def _protected_instruction_reason(filepath: str, task_id: str = "default",
     # Basenames and operator patterns gate EVERYWHERE, the Hermes home included:
     # the live SOUL.md / AGENTS.md and cron ``scripts/`` there steer the agent and
     # no other file-tool guard covers them (#92146).
+    patterns = [*extra_patterns] if basenames is None else [*basenames, *extra_patterns]
     for candidate in (normalized, resolved):
         base = os.path.basename(candidate)
         # Folded keys only ADD matches: the lowercase pair stays, since a glob's ``?`` or ``[ß]`` matches the
         # one-char ``ß`` but not its folded ``ss``.
         keys = (base.lower(), _name_key(base))
-        if keys[1] in _PROTECTED_INSTRUCTION_BASENAMES or any(
-                fnmatch.fnmatch(key, norm(pattern)) for pattern in extra_patterns
+        if (basenames is None and keys[1] in _PROTECTED_INSTRUCTION_BASENAMES) or any(
+                fnmatch.fnmatch(key, norm(pattern)) for pattern in patterns
                 for key, norm in zip(keys, (str.lower, _name_key))):
             return base
+
+    if basenames is not None:
+        # An explicit basename list is the whole scope: it also drops the project-local
+        # ``.hermes`` directory rule below.
+        return None
 
     # The ``.hermes`` component rule below targets PROJECT-LOCAL config, and the home
     # itself is usually named ``.hermes``; without this every state/cache/session write
@@ -360,10 +383,11 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
 def _check_protected_instruction_write(paths: list[str], task_id: str = "default") -> str | None:
     """Gate a write/patch touching protected instruction files. ONE protected file gates
     the ENTIRE multi-file patch (one prompt, all-or-nothing)."""
-    enabled, extra = _protected_instruction_config()
+    enabled, extra, basenames = _protected_instruction_config()
     if not enabled:
         return None
-    reasons = [r for r in (_protected_instruction_reason(p, task_id, enabled=enabled, extra_patterns=extra)
+    reasons = [r for r in (_protected_instruction_reason(p, task_id, enabled=enabled,
+                                                         extra_patterns=extra, basenames=basenames)
                            for p in paths) if r]
     if not reasons:
         return None

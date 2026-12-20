@@ -158,7 +158,7 @@ hermes config set cron.output_retention 100
 | 设置 | 默认值 | 用途 |
 |---|---|---|
 | `security.acked_advisories` | `[]` | 已确认的通知 ID。确认不代表问题已解决。 |
-| `security.protected_instruction_files` | `true` | 文件工具修改受保护的指令文件时请求审批。 |
+| `security.protected_instruction_files` | `true` | 文件工具修改受保护的指令文件时请求审批。`true` = 内置集合（AGENTS.md、CLAUDE.md、SOUL.md、.cursorrules 及项目本地 `.hermes` 条目）；`false` = 关闭；或一个文件名 glob 列表（如 `["AGENTS.md"]`），仅保护这些文件。 |
 | `security.protected_instruction_extra_patterns` | `[]` | 额外保护的指令文件名模式，例如 `*.mdc`。 |
 | `vault.bitwarden.binary_path` | `""` | `bw` 的绝对路径。空值在 `PATH` 中查找。 |
 | `vault.onepassword.binary_path` | `""` | `op` 的绝对路径。空值在 `PATH` 中查找。 |

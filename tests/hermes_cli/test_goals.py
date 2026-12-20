@@ -926,11 +926,13 @@ class TestBlockedVerdict:
         assert mgr.state.status == "paused"
         assert "waiting on you" in mgr.status_line()
 
+        assert not mgr.state.next_blocker_check_at
         replies = [("continue", "the user has not signed in yet"), ("done", "the user says they signed in")]
-        with patch("hermes_cli.goals.manager.judge_goal", side_effect=[(v, r, False, None, False) for v, r in replies]):
-            first = GoalManager(session_id="needs-user-sid").evaluate_after_turn("Okay, waiting for you.")
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=[(v, r, False, None, False) for v, r in replies]) as judge:
+            first = GoalManager(session_id="needs-user-sid").evaluate_after_turn("Approval received!", user_message="not yet")
+            assert "not yet" in judge.call_args.args[1] and "Approval received!" not in judge.call_args.args[1]
             mgr = GoalManager(session_id="needs-user-sid")   # a restart between replies keeps the count
-            second = mgr.evaluate_after_turn("Thanks, I'll continue now that you're signed in.")
+            second = mgr.evaluate_after_turn("Thanks.", user_message="signed in")
         assert first["should_continue"] is False and first["message"] == ""
         assert second["should_continue"] is True and second["continuation_prompt"]
         assert second["message"] == "▶ Blocker cleared, resuming the goal."
@@ -951,16 +953,35 @@ class TestBlockedVerdict:
 
         mgr = GoalManager(session_id=sid)
         mgr.set("drive the three chat apps over VNC")
-        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in to ChatGPT over VNC", False, None, False)):
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_external", "sign in to ChatGPT over VNC", False, None, False)):
             mgr.evaluate_after_turn("I need you to sign in to ChatGPT over VNC first.")
         return mgr
+
+    def test_permission_pause_cannot_be_cleared_by_a_notification_or_idle_probe(self, hermes_home):
+        from hermes_cli.goals.manager import GoalManager, NEEDS_USER_PAUSE_PREFIX
+
+        mgr = GoalManager(session_id="permission")
+        mgr.set("send the report after my approval")
+        state = mgr.pause(NEEDS_USER_PAUSE_PREFIX + "waiting for the user's decision")
+        assert state is not None
+        state.last_verdict = "needs_user"
+        # Old saved pauses also had a timer, and may even have a lost probe in flight.
+        state.next_blocker_check_at = 1.0
+        assert not mgr.start_blocker_verify()["should_continue"]
+        state.blocker_verify_pending = True
+        before = state.to_json()
+        result = mgr.evaluate_after_turn("The user authorized sending it.", user_initiated=False)
+        assert not result["should_continue"] and state.to_json() == before
+        # Even a legacy probe returning with the exact outstanding deadline is not a reply.
+        result = mgr.evaluate_after_turn("Approval received.", verify_at=state.next_blocker_check_at)
+        assert not result["should_continue"] and state.to_json() == before
 
     def test_idle_verify_turn_resumes_the_goal_when_it_reports_the_blocker_cleared(self, hermes_home):
         """Where idle re-checks exist (classic CLI) they are real checks: a short goal turn that
         verifies the blocker, judged from its report. A reply's miss there costs no check."""
         mgr = self._paused_on_user("verify-sid")
         with patch("hermes_cli.goals.manager.judge_goal", return_value=("continue", "not signed in yet", False, None, False)):
-            mgr.evaluate_after_turn("Okay, waiting.", count_reply_misses=False)
+            mgr.evaluate_after_turn("Okay, waiting.", user_message="not yet", count_reply_misses=False)
         assert mgr.state.blocker_checks == 0
 
         mgr.state.next_blocker_check_at = 1.0          # the first re-check delay has passed
@@ -969,10 +990,18 @@ class TestBlockedVerdict:
         assert "sign in to ChatGPT over VNC" in start["continuation_prompt"]
         assert "Take no other action" in start["continuation_prompt"]
         assert not mgr.blocker_check_due()             # one verify turn at a time
+        # A notification arriving ahead of the probe cannot spend or answer it.
+        from hermes_cli.cli_loops_mixin import GoalReminder
+        reminder = GoalReminder(start["continuation_prompt"], mgr, verify_at=mgr.state.next_blocker_check_at)
+        assert reminder.resolve(mgr) == start["continuation_prompt"]
+        before = mgr.state.to_json()
+        notification = mgr.evaluate_after_turn("Signed in!", user_initiated=False)
+        assert not notification["should_continue"] and mgr.state.to_json() == before
 
         with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "the sign-in succeeds", False, None, False)) as judge:
-            decision = mgr.evaluate_after_turn("I checked: the ChatGPT sign-in succeeds now.", count_reply_misses=False)
+            decision = mgr.evaluate_after_turn("I checked: the ChatGPT sign-in succeeds now.", verify_at=mgr.state.next_blocker_check_at)
         assert "the ChatGPT sign-in succeeds now" in judge.call_args.args[1]
+        assert reminder.resolve(mgr) is None
         assert decision["should_continue"] is True and decision["message"] == "▶ Blocker cleared, resuming the goal."
         assert mgr.state.status == "active" and mgr.state.turns_used == 2   # the verify turn spent budget
 
@@ -987,7 +1016,7 @@ class TestBlockedVerdict:
                 mgr = GoalManager(session_id="held-sid")
                 mgr.state.next_blocker_check_at = 1.0
                 assert mgr.start_blocker_verify()["should_continue"] is True
-                decision = mgr.evaluate_after_turn("I checked: still signed out.", count_reply_misses=False)
+                decision = mgr.evaluate_after_turn("I checked: still signed out.", verify_at=mgr.state.next_blocker_check_at)
         assert judge.call_count == 3
         assert "holds until /goal resume" in decision["message"]
         mgr.state.next_blocker_check_at = 1.0
@@ -1004,7 +1033,7 @@ class TestBlockedVerdict:
         mgr = self._paused_on_user("lost-verify-sid")
         mgr.state.next_blocker_check_at = 1.0
         assert mgr.start_blocker_verify()["should_continue"] is True
-        mgr.abandon_blocker_verify()                     # the CLI saw the verify turn fail
+        mgr.abandon_blocker_verify(verify_at=mgr.state.next_blocker_check_at)                     # the CLI saw the verify turn fail
         mgr = GoalManager(session_id="lost-verify-sid")
         assert mgr.state.blocker_checks == 1 and not mgr.state.blocker_verify_pending
         assert mgr.state.next_blocker_check_at > 0 and mgr.awaiting_user()
@@ -1025,12 +1054,12 @@ class TestBlockedVerdict:
 
         mgr = GoalManager(session_id="budget-verify-sid")
         mgr.set("drive the three chat apps over VNC", max_turns=2)
-        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in", False, None, False)):
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_external", "sign in", False, None, False)):
             mgr.evaluate_after_turn("Please sign in over VNC.")
         mgr.state.next_blocker_check_at = 1.0
         assert mgr.start_blocker_verify()["should_continue"] is True       # turn 2 of 2
         with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "signed in", False, None, False)):
-            decision = mgr.evaluate_after_turn("I checked: the sign-in succeeds.", count_reply_misses=False)
+            decision = mgr.evaluate_after_turn("I checked: the sign-in succeeds.", verify_at=mgr.state.next_blocker_check_at)
         assert decision["should_continue"] is False and not decision["continuation_prompt"]
         assert mgr.state.status == "paused" and mgr.state.turns_used == 2
 
@@ -1049,7 +1078,7 @@ class TestBlockedVerdict:
             return ("done", "signed in", False, None, False)
 
         with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge_while_another_viewer_acts):
-            decision = mgr.evaluate_after_turn("I signed in.")
+            decision = mgr.evaluate_after_turn("Thanks.", user_message="I signed in.")
         assert decision["should_continue"] is False and not decision["continuation_prompt"]
         stored = load_goal("stale-check-sid")
         expected = {"pause": ("paused", "user-paused"), "clear": ("cleared", stored.goal),
@@ -1093,6 +1122,52 @@ def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
     finally:
         goals._DB_CACHE.clear()
         db.close()
+
+
+def test_queued_cli_goal_reminder_uses_latest_objective_only(hermes_home):
+    from hermes_cli.cli_loops_mixin import GoalReminder
+    from hermes_cli.goals import GoalManager
+
+    viewer = GoalManager("cli-goal-edit")
+    viewer.set("old\nobjective")
+    viewer.add_gate("echo old && exit 1")
+    prompt = viewer.evaluate_after_turn("work")["continuation_prompt"]
+    reminder = GoalReminder(prompt, viewer)
+    editor = GoalManager(viewer.session_id)
+    editor.edit("new", expected_title="old\nobjective")
+    assert reminder.resolve(viewer) == prompt.replace("Goal: old\nobjective", "Goal: new")
+    editor.pause()
+    assert reminder.resolve(viewer) is None
+
+
+def test_late_probe_and_concurrent_gate_edit_do_not_advance_goal(hermes_home):
+    from hermes_cli.goals.manager import GoalManager
+
+    mgr = GoalManager("late-check")
+    before = mgr.set("new task").to_json()
+    assert mgr.state is not None
+    result = mgr.evaluate_after_turn("The old file appeared.", verify_at=100.0, user_initiated=False)
+    assert not result["should_continue"] and mgr.state.to_json() == before
+    with mgr.unless_replaced():
+        GoalManager(mgr.session_id).add_gate("check-output")
+        mgr.mark_done("stale result")
+    refreshed = GoalManager(mgr.session_id)
+    assert mgr.superseded and refreshed.is_active() and refreshed.state is not None
+    assert refreshed.state.gates[0].command == "check-output"
+
+
+def test_permission_pause_never_uses_a_truncated_answer(hermes_home):
+    from hermes_cli.goals.manager import GoalManager, NEEDS_USER_PAUSE_PREFIX
+
+    mgr = GoalManager("long-reply")
+    mgr.set("publish only after authorization")
+    mgr.pause(NEEDS_USER_PAUSE_PREFIX + "approve publication")
+    assert mgr.state is not None
+    before = mgr.state.to_json()
+    reply = "Yes. " + "context " * 600 + "Actually stop. Do not publish."
+    result = mgr.evaluate_after_turn("Approved", user_message=reply)
+    assert not result["should_continue"] and mgr.state.to_json() == before
+    assert mgr.abandon_blocker_verify()["verdict"] == "inactive"
 
 
 def test_judged_save_loses_to_a_goal_replaced_after_its_identity_read(hermes_home, monkeypatch):

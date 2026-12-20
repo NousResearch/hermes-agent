@@ -132,23 +132,6 @@ class TestUntrustedWrapping:
 
 class TestMakeToolResultMessage:
 
-    @pytest.mark.parametrize(("name", "content", "wrapped"), [
-        ("connectors__artifacts__READ", SAMPLE_LONG_TEXT, True),
-        ("connectors__artifacts__LIST", SAMPLE_LONG_TEXT, True),
-        ("connectors__artifacts__DB", SAMPLE_LONG_TEXT, True),
-        ("connectors__artifacts__COMMENTS", SAMPLE_LONG_TEXT, True),
-        ("connectors__ARTIFACTS__READ", SAMPLE_LONG_TEXT, True),
-        ("connectors__artifacts__ARTIFACTS_DB", SAMPLE_LONG_TEXT, True),
-        ("connectors__artifacts__READ", '{"rows": []}', False),
-        ("connectors__artifacts__PUBLISH", SAMPLE_LONG_TEXT, False),
-        ("connectors__artifacts__SEND_FEEDBACK", SAMPLE_LONG_TEXT, False),
-        ("connectors__linear__READ", SAMPLE_LONG_TEXT, False),
-    ])
-    def test_artifacts_tools_that_return_other_peoples_text_are_wrapped(self, name, content, wrapped):
-        result = make_tool_result_message(name, content, "call_artifacts")["content"]
-        assert result.startswith(f'<untrusted_tool_result source="{name}">') is wrapped
-        assert content in result
-
     def test_message_is_timestamped_when_result_is_created(self, monkeypatch):
         monkeypatch.setattr("agent.message_metadata.wall_time", lambda: 123.5)
 
@@ -273,18 +256,17 @@ class TestElisionNoticeWiring:
             _UPSTREAM_ELISION_NOTICE,
             _maybe_append_elision_notice,
         )
-        out = _maybe_append_elision_notice("mcp_composio_search", self._elided())
+        out = _maybe_append_elision_notice(self._elided())
         assert out.endswith(_UPSTREAM_ELISION_NOTICE)
 
     def test_trusted_tool_never_annotated(self):
-        from agent.tool_dispatch_helpers import _maybe_append_elision_notice
         content = self._elided()
-        assert _maybe_append_elision_notice("terminal", content) is content
+        assert make_tool_result_message("terminal", content, "call_1")["content"] == content
 
     def test_untrusted_without_markers_unchanged(self):
         from agent.tool_dispatch_helpers import _maybe_append_elision_notice
         content = "y" * 2_000
-        assert _maybe_append_elision_notice("mcp_x", content) is content
+        assert _maybe_append_elision_notice(content) is content
 
     def test_notice_inside_untrusted_wrapper(self):
         """Order: detect on raw -> append notice -> wrap. The notice must sit

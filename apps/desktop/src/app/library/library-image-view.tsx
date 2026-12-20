@@ -264,13 +264,13 @@ export function ImageLightbox(props: ImageLightboxProps) {
                 )}
               </p>
             </div>
-            <Button onClick={() => onOpenChat(item)} size="sm">
-              <PixelIcon name="message" />
-              {copy.openChat}
-            </Button>
             <Button onClick={() => onDownload(item)} size="sm" variant="secondary">
               <PixelIcon name="download" />
               {copy.download}
+            </Button>
+            <Button onClick={() => onOpenChat(item)} size="sm">
+              <PixelIcon name="message" />
+              {copy.openChat}
             </Button>
             <DialogPrimitive.Close asChild>
               <Button aria-label={copy.close} size="icon" variant="ghost">

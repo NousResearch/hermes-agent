@@ -58,3 +58,46 @@ def test_provider_auth_refresh_handler_returns_health():
 
     assert resp["result"]["health"]["status"] == "healthy"
     restore.assert_called_once_with("anthropic", newly_minted=False)
+
+
+def test_provider_auth_rpc_error_paths():
+    status_handler = gw_server._methods["provider.auth.status"]
+    refresh_handler = gw_server._methods["provider.auth.refresh"]
+    with patch.object(gw_server, "_ensure_monitor_started"):
+        missing = refresh_handler("req-2", {})
+        assert missing["error"]["code"] == 4002
+        with patch("hermes_cli.provider_auth_monitor.snapshot_provider_auth_health", side_effect=RuntimeError("boom")):
+            status_err = status_handler("req-3", {})
+        assert status_err["error"]["code"] == 5410
+        with patch("hermes_cli.provider_auth_monitor.report_provider_auth_restored", side_effect=RuntimeError("boom")):
+            refresh_err = refresh_handler("req-4", {"provider": "openai-codex"})
+        assert refresh_err["error"]["code"] == 5410
+
+
+def test_deliver_provider_auth_event_scopes_peers_and_launch_home(tmp_path: Path):
+    launch_home = tmp_path / "launch"
+    other_home = tmp_path / "work"
+    launch_home.mkdir()
+    other_home.mkdir()
+
+    peer_other = SimpleNamespace(host_scoped=False, skin_home=str(other_home), write=MagicMock())
+    peer_launch_bound = SimpleNamespace(host_scoped=False, skin_home=str(launch_home), write=MagicMock())
+    peer_unbound = SimpleNamespace(host_scoped=False, skin_home=None, write=MagicMock())
+    peer_host = SimpleNamespace(host_scoped=True, skin_home=None, write=MagicMock())
+
+    health = make_health("openai-codex", AuthHealthStatus.STALE, detail="expired")
+    deliver = gw_server.__dict__["_deliver_provider_auth_event"]
+
+    with patch("hermes_constants.get_process_hermes_home", return_value=launch_home), \
+         patch.dict(gw_server.__dict__, {"_live_transports": [peer_other, peer_launch_bound, peer_unbound, peer_host]}):
+        deliver(health, other_home)
+        assert peer_other.write.call_count == 1
+        assert peer_host.write.call_count == 1
+        assert peer_launch_bound.write.call_count == 0
+        assert peer_unbound.write.call_count == 0
+
+        deliver(health, launch_home)
+        assert peer_other.write.call_count == 1
+        assert peer_host.write.call_count == 2
+        assert peer_launch_bound.write.call_count == 1
+        assert peer_unbound.write.call_count == 1

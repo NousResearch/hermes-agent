@@ -33,6 +33,11 @@ export function providerAuthNoticeKey(provider: string, profile?: null | string)
 
 export function formatTuiStaleNotice(entry: ProviderAuthHealthEntry): string {
   const label = entry.provider_label || entry.provider
+
+  if (entry.reason === 'probe_unreachable') {
+    return `⚠ ${label} verification unavailable — retry Refresh when back online`
+  }
+
   const cmd = entry.cli_command ? `run \`${entry.cli_command}\` to reconnect` : 'sign in again to reconnect'
 
   return `⚠ ${label} OAuth expired — ${cmd}`

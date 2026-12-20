@@ -10,6 +10,7 @@ from hermes_cli.provider_auth_health import (
     AuthHealthStatus,
     StaleReason,
     evaluate_provider_auth_health,
+    make_health,
     verify_and_restore_provider_auth,
 )
 from hermes_cli.provider_auth_monitor import (
@@ -18,6 +19,7 @@ from hermes_cli.provider_auth_monitor import (
     report_provider_auth_failure,
     report_provider_auth_restored,
     reset_monitor_state_for_tests,
+    snapshot_provider_auth_health,
 )
 from hermes_cli.provider_auth_notice import (
     ProviderAuthNoticeTrack,
@@ -213,3 +215,156 @@ def test_cli_notice_twin_dismissal_profile_isolation_and_restore():
     assert changed and restored is not None
     assert visible_stale_providers(track) == []
     assert "reconnected" in format_restored_cli_notice(restored)
+
+
+def test_timer_tick_does_not_overwrite_concurrent_live_401(tmp_path):
+    """P1: a concurrent live 401 landing during a timer evaluation must not be overwritten by HEALTHY."""
+    import threading
+    from hermes_cli import provider_auth_monitor as mon
+
+    home = tmp_path / "home"
+    home.mkdir()
+    events: list[tuple[str, object]] = []
+    unsub = register_health_listener(
+        lambda h: events.append((h.status.value, h.reason)) if h.provider == "openai-codex" else None
+    )
+    gate = threading.Event()
+    reached = threading.Event()
+
+    def _slow_eval(provider: str, *, attempt_refresh: bool = True, profile=None):
+        if provider == "openai-codex":
+            reached.set()
+            gate.wait(timeout=5.0)
+            return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
+        return make_health(provider, AuthHealthStatus.ABSENT, profile=profile)
+
+    try:
+        with patch("hermes_cli.provider_auth_monitor.evaluate_provider_auth_health", side_effect=_slow_eval):
+            t = threading.Thread(target=mon._evaluate_home_once, args=(home,), kwargs={"attempt_refresh": True})
+            t.start()
+            assert reached.wait(timeout=5.0)
+            with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+                report_provider_auth_failure("openai-codex", "HTTP 401")
+            gate.set()
+            t.join(timeout=5.0)
+        with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+            snap = {h.provider: h for h in snapshot_provider_auth_health()}
+        assert snap["openai-codex"].status is AuthHealthStatus.STALE
+        assert snap["openai-codex"].reason is StaleReason.API_REJECTED_401
+        assert events == [("stale", StaleReason.API_REJECTED_401)]
+    finally:
+        unsub()
+
+
+def test_pool_only_anthropic_relogin_fingerprints_credential_pool_and_clears_401(tmp_path):
+    """P1: writing manual:hermes_pkce to credential_pool.anthropic in auth.json clears sticky 401."""
+    import json
+    from hermes_cli import provider_auth_monitor as mon
+
+    home = tmp_path / "home"
+    home.mkdir()
+    auth_file = home / "auth.json"
+    auth_file.write_text(json.dumps({"providers": {}, "credential_pool": {}}), encoding="utf-8")
+
+    fp_before = mon._provider_auth_json_fingerprint(home, "anthropic")
+    auth_file.write_text(
+        json.dumps({
+            "providers": {},
+            "credential_pool": {
+                "anthropic": [{"id": "acc1", "auth_type": "oauth", "source": "manual:hermes_pkce", "access_token": "tok-1"}]
+            },
+        }),
+        encoding="utf-8",
+    )
+    fp_after = mon._provider_auth_json_fingerprint(home, "anthropic")
+    assert fp_after != fp_before
+
+    with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+        report_provider_auth_failure("anthropic", "HTTP 401")
+        with patch(
+            "hermes_cli.provider_auth_monitor.evaluate_provider_auth_health",
+            side_effect=lambda p, **kw: make_health(
+                p, AuthHealthStatus.HEALTHY if p == "anthropic" else AuthHealthStatus.ABSENT
+            ),
+        ):
+            # Timer tick preserves 401; provider-specific changed_providers clears it.
+            mon._evaluate_home_once(home, attempt_refresh=True, changed_providers=None)
+            assert {h.provider: h for h in snapshot_provider_auth_health()}["anthropic"].status is AuthHealthStatus.STALE
+            mon._evaluate_home_once(home, attempt_refresh=False, changed_providers={"anthropic"})
+            assert {h.provider: h for h in snapshot_provider_auth_health()}["anthropic"].status is AuthHealthStatus.HEALTHY
+
+
+def test_probe_unreachable_self_clears_on_timer_and_avoids_expired_wording(tmp_path):
+    """P2: PROBE_UNREACHABLE uses non-expired wording and clears on timer ticks when healthy."""
+    from hermes_cli import provider_auth_monitor as mon
+
+    home = tmp_path / "home"
+    home.mkdir()
+    notice = format_stale_cli_notice({
+        "provider": "openai-codex",
+        "provider_label": "OpenAI Codex",
+        "status": "stale",
+        "reason": "probe_unreachable",
+        "detail": "Could not reach Codex to verify token. Click Refresh to retry.",
+        "cli_command": "hermes auth add openai-codex",
+    })
+    assert "OAuth expired" not in notice
+    assert "verification unavailable" in notice
+
+    with patch("hermes_cli.provider_auth_monitor._current_home_path", return_value=home):
+        report_provider_auth_failure("openai-codex", "unreachable", reason=StaleReason.PROBE_UNREACHABLE)
+        with patch(
+            "hermes_cli.provider_auth_monitor.evaluate_provider_auth_health",
+            return_value=make_health("openai-codex", AuthHealthStatus.HEALTHY),
+        ):
+            mon._evaluate_home_once(home, attempt_refresh=True, changed_providers=None)
+        snap = {h.provider: h for h in snapshot_provider_auth_health()}
+        assert snap["openai-codex"].status is AuthHealthStatus.HEALTHY
+
+
+def test_anthropic_pkce_pool_refresh_error_never_replays_old_refresh_token(tmp_path):
+    """P2: if pool._refresh_entry rotates and raises, never replay pre-call refreshToken."""
+    import json
+    import time
+    from types import SimpleNamespace
+    from hermes_cli.provider_auth_health import _refresh_hermes_anthropic_pkce
+
+    oauth_file = tmp_path / ".anthropic_oauth.json"
+    oauth_file.write_text(
+        json.dumps({"accessToken": "old-tok", "refreshToken": "OLD_RT", "expiresAt": 1}),
+        encoding="utf-8",
+    )
+    entry = SimpleNamespace(auth_type="oauth", source="manual:hermes_pkce", refresh_token="OLD_RT")
+
+    class _RotatingFailPool:
+        def entries(self):
+            return [entry]
+
+        def _refresh_entry(self, _entry, *, force=False):
+            oauth_file.write_text(
+                json.dumps({
+                    "accessToken": "rotated-acc",
+                    "refreshToken": "ROTATED_NEW_RT",
+                    "expiresAt": int((time.time() + 3600) * 1000),
+                }),
+                encoding="utf-8",
+            )
+            raise RuntimeError("post-commit error")
+
+    with patch("agent.credential_pool.load_pool", return_value=_RotatingFailPool()), \
+         patch("agent.anthropic_credentials._get_hermes_oauth_file", return_value=oauth_file), \
+         patch("agent.anthropic_credentials.refresh_anthropic_oauth_pure") as pure_post:
+        tok = _refresh_hermes_anthropic_pkce({"accessToken": "old-tok", "refreshToken": "OLD_RT", "expiresAt": 1})
+    assert tok == "rotated-acc"
+    pure_post.assert_not_called()
+
+
+def test_notify_auth_surface_failure_guards_layer_and_watched_providers():
+    seen = []
+    unsub = register_health_listener(seen.append)
+    try:
+        notify_auth_surface_failure({"layer": "network", "auth_kind": "oauth", "provider": "openai-codex"}, "err")
+        notify_auth_surface_failure({"layer": "auth", "auth_kind": "oauth", "provider": "openrouter"}, "err")
+        assert seen == []
+    finally:
+        unsub()

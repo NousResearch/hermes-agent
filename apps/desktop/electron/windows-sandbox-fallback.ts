@@ -171,6 +171,19 @@ export function writeSandboxMarker(
   writeFileSync(sandboxMarkerPath(dir), `${JSON.stringify(marker)}\n`, 'utf8')
 }
 
+export function recordSandboxBoot(
+  userDataDir: string,
+  marker: SandboxMarker,
+  warn: (line: string) => void,
+  write = writeSandboxMarker
+): void {
+  try {
+    write(userDataDir, marker)
+  } catch (error) {
+    warn(`[sandbox] boot marker write failed: ${String(error)}`)
+  }
+}
+
 export interface SandboxLaunchDecision {
   enable: boolean
   reason: string | null
@@ -305,8 +318,8 @@ export function markerAfterSuccessfulBoot(options: {
  * mid-boot, or the fallback already engaged. Healthy hosts never pay for it —
  * the installer already granted the ACE at install time.
  */
-export function shouldAttemptAclRepair(marker: SandboxMarker | null | undefined): boolean {
-  return marker?.state === 'booting' || marker?.state === 'fallback'
+export function shouldAttemptAclRepair(marker: SandboxMarker | null | undefined, primary: boolean): boolean {
+  return primary && (marker?.state === 'booting' || marker?.state === 'fallback')
 }
 
 /**

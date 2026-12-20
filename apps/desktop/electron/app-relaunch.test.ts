@@ -6,8 +6,19 @@ import path from 'node:path'
 import { buildSync } from 'esbuild'
 import { expect, test, vi } from 'vitest'
 
-import { createAppRelauncher, relaunchApp } from './app-relaunch'
+import { createAppRelauncher, relaunchApp, relaunchForUpdate } from './app-relaunch'
 import { LAUNCHER_READY_FD_ENV } from './linux-launcher-ready'
+
+test('manual and automatic updates keep the launch flags without requesting sandbox recovery', () => {
+  const events: string[] = []
+  const app = recordingApp(events)
+  const argv = ['hermes', '--disable-gpu']
+
+  relaunchForUpdate(app, argv)
+  relaunchForUpdate(app, argv, ['--hermes-bundle-swap-relaunched'])
+
+  expect(events).toEqual(['relaunch --disable-gpu', 'relaunch --disable-gpu --hermes-bundle-swap-relaunched'])
+})
 
 test('a self-relaunch never hands the launcher ready-pipe fd number to the new process', () => {
   const env: NodeJS.ProcessEnv = { [LAUNCHER_READY_FD_ENV]: '4', KEEP: '1' }

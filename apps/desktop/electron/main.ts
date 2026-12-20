@@ -57,7 +57,7 @@ import {
 } from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
-import { createAppRelauncher, relaunchApp } from './app-relaunch'
+import { createAppRelauncher, relaunchApp, relaunchForUpdate } from './app-relaunch'
 import {
   appVersionInfo,
   type AppVersionInfo,
@@ -749,6 +749,7 @@ import {
   grantAllApplicationPackagesAcl,
   markerAfterSuccessfulBoot,
   readSandboxMarker,
+  recordSandboxBoot,
   type SandboxFallbackReason,
   shouldAttemptAclRepair,
   shouldRelaunchForGpuSandboxCrash,
@@ -1076,7 +1077,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
   // skip it (the installer already granted the ACE at install time). Repair
   // targets the install dir only: granting AppContainer read on userData would
   // expose Hermes sessions/config to every packaged app on the machine.
-  if (shouldAttemptAclRepair(priorMarker)) {
+  if (IS_WINDOWS && shouldAttemptAclRepair(priorMarker, isPrimaryInstance)) {
     const exeDir = path.dirname(process.execPath)
     const acl = grantAllApplicationPackagesAcl(exeDir, { execFileSync })
 
@@ -1110,7 +1111,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
   }
 
   if (isPrimaryInstance) {
-    writeSandboxMarker(windowsUserData, sandboxDecision.nextMarker)
+    recordSandboxBoot(windowsUserData, sandboxDecision.nextMarker, console.warn)
   }
 
   // One coalesced Linux GPU-child recovery (#86073, #124843, #121954): the
@@ -2789,8 +2790,7 @@ async function waitForUpdateToFinish() {
       argv: process.argv,
       running: INSTALL_STAMP,
       resourcesPath: process.resourcesPath,
-      relaunch: extraArgs =>
-        relaunchApp(relauncher, { args: [...buildNoSandboxRelaunchArgs(process.argv.slice(1)), ...extraArgs] }),
+      relaunch: extraArgs => relaunchForUpdate(relauncher, process.argv, extraArgs),
       exit: () => void exitAfterBackendShutdown(0),
       log: rememberLog
     })
@@ -16299,7 +16299,7 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 // The relaunch re-executes by path, so the fresh process loads the bundle now there.
 ipcMain.handle('hermes:app:relaunch', async () => {
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
+  relaunchForUpdate(relauncher, process.argv)
   void exitAfterBackendShutdown(0)
 })
 

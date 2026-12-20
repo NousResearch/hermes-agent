@@ -24,6 +24,10 @@ export function relaunchApp(host: RelaunchHost, options: RelaunchOptions, env: N
   host.relaunch(options)
 }
 
+export function relaunchForUpdate(host: RelaunchHost, argv: readonly string[], extraArgs: string[] = []): void {
+  relaunchApp(host, { args: [...argv.slice(1), ...extraArgs] })
+}
+
 export interface AppRelauncher {
   commandLine: { hasSwitch(name: string): boolean }
   relaunch(options: RelaunchOptions): void

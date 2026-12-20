@@ -19,6 +19,7 @@ import {
   markerAfterSuccessfulBoot,
   parseSandboxMarker,
   readSandboxMarker,
+  recordSandboxBoot,
   sandboxMarkerPath,
   shouldAttemptAclRepair,
   shouldRelaunchForGpuSandboxCrash,
@@ -180,11 +181,24 @@ test('marker transitions after a successful boot', () => {
   })
 })
 
+test('a secondary launch never repairs ACLs while the primary is booting or using fallback', () => {
+  assert.equal(shouldAttemptAclRepair({ state: 'booting' }, false), false)
+  assert.equal(shouldAttemptAclRepair({ state: 'fallback' }, false), false)
+})
+
+test('a failed diagnostic marker write warns without aborting startup', () => {
+  const warnings: string[] = []
+  recordSandboxBoot('userData', { state: 'booting' }, line => warnings.push(line), () => {
+    throw new Error('ENOSPC')
+  })
+  assert.match(warnings[0], /ENOSPC/)
+})
+
 test('shouldAttemptAclRepair only fires on evidence of trouble', () => {
-  assert.equal(shouldAttemptAclRepair(null), false)
-  assert.equal(shouldAttemptAclRepair({ state: 'ok' }), false)
-  assert.equal(shouldAttemptAclRepair({ state: 'booting' }), true)
-  assert.equal(shouldAttemptAclRepair({ state: 'fallback' }), true)
+  assert.equal(shouldAttemptAclRepair(null, true), false)
+  assert.equal(shouldAttemptAclRepair({ state: 'ok' }, true), false)
+  assert.equal(shouldAttemptAclRepair({ state: 'booting' }, true), true)
+  assert.equal(shouldAttemptAclRepair({ state: 'fallback' }, true), true)
 })
 
 test('sandbox marker round-trips through the userData file', () => {

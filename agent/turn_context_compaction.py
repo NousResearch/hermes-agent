@@ -119,7 +119,9 @@ def _reanchor(agent: Any, messages: list[Any], user_message: Any) -> int:
     api_content stamp, injection site and persist-override row hit the same dict."""
     from agent.turn_context import reanchor_current_turn_user_idx
 
-    idx = reanchor_current_turn_user_idx(messages, user_message)
+    # The staged uid is immutable: a projection without it (a context engine that rebuilt the rows) leaves the
+    # turn unproven (-1), so no override lands; build_api_messages still sends the turn's context on the wire.
+    idx = reanchor_current_turn_user_idx(messages, user_message, agent._current_turn_message_uid)
     agent._persist_user_message_idx = idx
     return idx
 

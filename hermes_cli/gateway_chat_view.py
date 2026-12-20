@@ -276,6 +276,8 @@ class GatewayChatView:
             handler(admission, payload)
 
     def _session_info(self, admission, payload):
+        if payload.get("model"):
+            self.model = str(payload["model"]).split("/")[-1]
         self.pending = payload.get("pending", self.pending)
         self.generation = payload.get("execution_generation", self.generation)
 

@@ -3025,6 +3025,7 @@ impl AIAgent {
         };
         let context = ToolContext {
             workspace_root: self.config.workspace_root.clone(),
+            hermes_home: self.config.home.clone(),
             path_policy,
             approval,
             store: Arc::clone(&self.store),

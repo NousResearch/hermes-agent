@@ -9,13 +9,14 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 24 checked-in fixture families are:
+The 25 checked-in fixture families are:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
 | `a2a_jsonrpc_contract.json` | `crates/hermes-gateway/tests/parity_golden_a2a.rs` | Bearer-token validation, card wire metadata, and deterministic JSON-RPC validation responses. |
 | `browser_url_policy_contract.json` | `crates/hermes-browser/tests/parity_golden_url_policy.rs` | Fail-closed browser navigation scheme, credential, and private-literal rejection with exact allowlist and denylist host matching. |
 | `cron_schedule_contract.json` | `crates/hermes-cron/tests/parity_golden_cron_schedule.rs` | Deterministic translation and canonical parsing of supported five-field cron and natural-language schedules with exact next UTC occurrences. |
+| `file_safety_and_upload_scan_contract.json` | `crates/hermes-security/tests/parity_golden_file_safety.rs` | Device and process pseudo-file classification, pseudo-filesystem write blocking, project dotenv basename folding, workspace read/write guard decisions, and scoped-secret, private-key-header, size-cap, and credential-path upload scanning. Relative cases are materialized under fixed workspace, home, and sibling-profile roles inside an ephemeral directory. |
 | `gateway_detached_dispatch_contract.json` | `crates/hermes-gateway/tests/parity_golden_detached.rs` | Injective detached route keys with Unicode-whitespace rejection, canonical length-prefixed payload hashing, exactly-once delivery, active-turn deferral, display-kind persistence across reopen, redact-before-truncate byte boundaries, scoped secret redaction, and retention pruning. |
 | `i18n_runtime_hints_contract.json` | `crates/hermes-tui/tests/parity_golden_i18n_hints.rs` | Optional catalog keybinding-hint translation, missing-key fallback, and single-line control and bidirectional-text stripping. |
 | `locale_catalog_keys.json` | `crates/hermes-core/tests/parity_golden.rs` | Sorted top-level and flattened translation keys for each base locale catalog, including required shared keys. |

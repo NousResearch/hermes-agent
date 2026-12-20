@@ -2090,6 +2090,7 @@ mod state_tool_security_tests {
             .unwrap(),
             store: Arc::new(hermes_storage::StateStore::open_in_memory().unwrap()),
             skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            hermes_home: home,
             terminal,
             bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
                 root.to_path_buf(),
@@ -2758,6 +2759,7 @@ mod cron_tool_tests {
             .unwrap(),
             store: Arc::new(StateStore::open_in_memory().unwrap()),
             skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            hermes_home: home,
             terminal,
             bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
                 root.to_path_buf(),

@@ -941,6 +941,7 @@ mod tests {
             .unwrap(),
             store: Arc::new(StateStore::open_in_memory().unwrap()),
             skills: Arc::new(SkillManager::new(&home, Vec::new())),
+            hermes_home: home,
             terminal,
             bg_processes: Arc::new(BackgroundProcessRegistry::new(root.to_path_buf())),
             session_id: SessionId::generate(),

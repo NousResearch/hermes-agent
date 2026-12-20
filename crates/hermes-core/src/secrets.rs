@@ -423,6 +423,32 @@ impl SecretScope {
         self.entries.keys().cloned().collect()
     }
 
+    /// Whether `haystack` contains any non-empty scoped or fallback secret value.
+    ///
+    /// Every stored entry is checked regardless of length, including values
+    /// shorter than the text-redaction floor. With the process-environment
+    /// fallback active, every known environment secret key is checked through
+    /// [`Self::get_respecting_empty`], so an explicitly stored empty value
+    /// suppresses the fallback instead of leaking it.
+    #[must_use]
+    pub fn contains_secret_bytes(&self, haystack: &[u8]) -> bool {
+        if self.entries.values().any(|value| {
+            let needle = value.as_bytes();
+            !needle.is_empty() && contains_byte_slice(haystack, needle)
+        }) {
+            return true;
+        }
+        if !self.fallback_process_env {
+            return false;
+        }
+        KNOWN_ENV_SECRET_KEYS.iter().any(|key| {
+            self.get_respecting_empty(key).is_some_and(|value| {
+                let needle = value.as_bytes();
+                !needle.is_empty() && contains_byte_slice(haystack, needle)
+            })
+        })
+    }
+
     /// Persist all entries atomically to the owning `.env` file with `0600` permissions.
     ///
     /// The temporary file is created directly with owner-only `0600` permissions
@@ -516,6 +542,14 @@ impl SecretScope {
         }
         out
     }
+}
+
+fn contains_byte_slice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// Ownership level requested for a secret-store mutation.
@@ -1155,6 +1189,24 @@ mod tests {
 
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    #[test]
+    fn contains_secret_bytes_matches_short_values_in_text_and_binary() {
+        let mut scope = super::SecretScope::in_memory();
+        let short_value = ["98", "76"].concat();
+        scope
+            .set("SHORT_SCANNED_VALUE", short_value.clone())
+            .unwrap();
+        scope.set("EMPTY_SCANNED_VALUE", "").unwrap();
+
+        assert!(scope.contains_secret_bytes(format!("prefix {short_value} suffix").as_bytes()));
+        let mut binary = b"header\0".to_vec();
+        binary.extend_from_slice(short_value.as_bytes());
+        binary.extend_from_slice(b"\xff\n");
+        assert!(scope.contains_secret_bytes(&binary));
+        assert!(!scope.contains_secret_bytes(b"prefix 98 suffix"));
+        assert!(!scope.contains_secret_bytes(b""));
     }
 
     #[cfg(unix)]

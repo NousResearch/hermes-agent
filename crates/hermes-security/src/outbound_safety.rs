@@ -6,12 +6,76 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::ErrorKind;
+#[cfg(unix)]
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use hermes_core::{HermesError, SecretScope};
+
+use crate::Redactor;
 use crate::approval::{
     SENSITIVE_CREDENTIAL_FILES, SENSITIVE_HERMES_HOME_FILES, SENSITIVE_HOME_DIRS,
     SENSITIVE_SHELL_RC_FILES,
 };
+
+/// Default maximum number of bytes inspected by an outbound upload scan.
+pub const DEFAULT_MAX_UPLOAD_SCAN_BYTES: usize = 4 * 1024 * 1024;
+
+/// Hard upper bound for a caller-selected outbound upload scan limit.
+pub const MAX_UPLOAD_SCAN_CAP_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum distance between a `BEGIN` prefix and its closing armor line.
+const PEM_PRIVATE_KEY_HEADER_WINDOW: usize = 96;
+
+/// Exact device and process pseudo-files that must never be read or uploaded.
+const BLOCKED_DEVICE_PATHS: &[&str] = &[
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/full",
+    "/dev/stdin",
+    "/dev/tty",
+    "/dev/console",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/fd/0",
+    "/dev/fd/1",
+    "/dev/fd/2",
+];
+
+/// Suffixes of `/proc` process-inspection files that leak process memory or fds.
+///
+/// Entries are component-relative and must not start with `/`: a leading slash
+/// introduces `Component::RootDir`, which can never match a suffix of
+/// `/proc/<pid>/...`.
+const BLOCKED_PROC_SUFFIXES: &[&str] = &[
+    "fd/0",
+    "fd/1",
+    "fd/2",
+    "environ",
+    "cmdline",
+    "maps",
+    "smaps",
+    "smaps_rollup",
+    "numa_maps",
+    "mem",
+    "auxv",
+    "pagemap",
+];
+
+/// Case-insensitive project dotenv basenames whose contents may hold credentials.
+const PROJECT_DOTENV_BASENAMES: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.development",
+    ".env.production",
+    ".env.test",
+    ".env.staging",
+    ".envrc",
+];
+
+/// Template basenames that are safe to read and write outside credential roots.
+const SAFE_DOTENV_TEMPLATE_BASENAMES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
 const CREDENTIAL_NAME_GLOBS: &[&str] = &[
     ".env*",
@@ -177,6 +241,55 @@ impl OutboundSafetyPolicy {
         Ok(resolved)
     }
 
+    /// Validate a path before it is read by a workspace tool.
+    ///
+    /// Device and process pseudo-files, protected home credential directories,
+    /// profile credential stores, and project dotenv basenames are refused. The
+    /// raw path is checked before resolution so a device or process file is
+    /// never opened merely to classify it, then the resolved path is checked
+    /// against both the supplied and the canonicalized roots.
+    pub fn check_read_path(&self, raw_path: &Path) -> Result<PathBuf, OutboundPathDenial> {
+        validate_raw_path(raw_path)?;
+        if is_blocked_device_path(raw_path) {
+            return Err(OutboundPathDenial::BlockedDevicePath);
+        }
+
+        let normalized = absolute_normalized(raw_path)?;
+        check_read_candidate(&normalized, &self.homes, &self.hermes_roots)?;
+
+        let resolved = resolve_through_existing_ancestor(&normalized)?;
+        check_read_candidate(&resolved, &self.homes, &self.hermes_roots)?;
+        let canonical_homes = canonical_roots(&self.homes)?;
+        let canonical_hermes_roots = canonical_roots(&self.hermes_roots)?;
+        check_read_candidate(&resolved, &canonical_homes, &canonical_hermes_roots)?;
+        Ok(resolved)
+    }
+
+    /// Validate a path before a workspace tool writes to it.
+    ///
+    /// Device, process, and sysfs pseudo-filesystems are refused, as are broad
+    /// roots, protected home credential directories, profile credential stores,
+    /// project dotenv basenames, credential-like filenames, and shell startup
+    /// files. The three safe template basenames remain writable outside a
+    /// credential directory or store. Both the supplied and the canonicalized
+    /// roots are checked after resolution.
+    pub fn check_write_path(&self, raw_path: &Path) -> Result<PathBuf, OutboundPathDenial> {
+        validate_raw_path(raw_path)?;
+        if is_pseudo_filesystem_write_path(raw_path) {
+            return Err(OutboundPathDenial::PseudoFilesystemWrite);
+        }
+
+        let normalized = absolute_normalized(raw_path)?;
+        check_write_candidate(&normalized, &self.homes, &self.hermes_roots)?;
+
+        let resolved = resolve_through_existing_ancestor(&normalized)?;
+        check_write_candidate(&resolved, &self.homes, &self.hermes_roots)?;
+        let canonical_homes = canonical_roots(&self.homes)?;
+        let canonical_hermes_roots = canonical_roots(&self.hermes_roots)?;
+        check_write_candidate(&resolved, &canonical_homes, &canonical_hermes_roots)?;
+        Ok(resolved)
+    }
+
     fn check_candidate(
         candidate: &Path,
         homes: &[PathBuf],
@@ -223,6 +336,10 @@ pub enum OutboundPathDenial {
     CredentialFileName,
     /// The path belongs to a protected Hermes credential store.
     HermesCredentialStore,
+    /// The path targets a blocked device or process pseudo-file.
+    BlockedDevicePath,
+    /// A write targets a blocked pseudo-filesystem root.
+    PseudoFilesystemWrite,
     /// An upload target is missing or is not a regular file.
     NotRegularFile,
     /// Filesystem inspection failed and the path could not be proven safe.
@@ -239,6 +356,8 @@ impl fmt::Display for OutboundPathDenial {
             Self::HermesCredentialStore => {
                 "outbound path targets a protected Hermes credential store"
             }
+            Self::BlockedDevicePath => "path targets a blocked device or process pseudo-file",
+            Self::PseudoFilesystemWrite => "write targets a blocked pseudo-filesystem root",
             Self::NotRegularFile => "outbound upload is not an existing regular file",
             Self::IoError => "outbound path could not be safely resolved",
         };
@@ -248,14 +367,38 @@ impl fmt::Display for OutboundPathDenial {
 
 impl std::error::Error for OutboundPathDenial {}
 
+/// Validate only the raw lexical form of a path without touching the filesystem.
+///
+/// Callers use this before anchoring a relative workspace path so invalid,
+/// control-character, Windows-device, and NT-namespace spellings cannot be
+/// joined to a trusted root and reinterpreted later.
+pub fn check_raw_path(path: &Path) -> Result<(), OutboundPathDenial> {
+    validate_raw_path(path)
+}
+
 fn validate_raw_path(path: &Path) -> Result<(), OutboundPathDenial> {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    if bytes.is_empty()
-        || bytes.starts_with(b"\\??\\")
-        || bytes.starts_with(b"\\\\")
-        || bytes.starts_with(b"//")
-        || bytes.iter().any(u8::is_ascii_control)
-    {
+    let mut normalized = path.as_os_str().as_encoded_bytes().to_vec();
+    if normalized.is_empty() {
+        return Err(OutboundPathDenial::InvalidPath);
+    }
+    for byte in &mut normalized {
+        if *byte == b'/' {
+            *byte = b'\\';
+        }
+    }
+    let forbidden_prefixes: [&[u8]; 4] = [
+        b"\\??\\",
+        b"\\\\.\\",
+        b"\\\\?\\UNC\\",
+        b"\\\\?\\GLOBALROOT\\",
+    ];
+    let forbidden_namespace = normalized.starts_with(b"\\\\")
+        || forbidden_prefixes.iter().any(|prefix| {
+            normalized
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        });
+    if forbidden_namespace || normalized.iter().any(u8::is_ascii_control) {
         return Err(OutboundPathDenial::InvalidPath);
     }
     let raw = path.as_os_str().to_string_lossy();
@@ -372,6 +515,187 @@ fn upload_metadata_error(error: &std::io::Error) -> OutboundPathDenial {
     } else {
         OutboundPathDenial::IoError
     }
+}
+
+/// Whether `path` names a blocked device or process pseudo-file.
+///
+/// The path is reduced to a collapsed POSIX absolute form first. `/proc` prefix
+/// and suffix components are matched after Unicode case folding, so a
+/// differently-cased spelling cannot evade the process-file guard. `/dev/null`
+/// is deliberately allowed because it is a benign discard sink rather than an
+/// infinite or process-state source.
+#[must_use]
+pub fn is_blocked_device_path(path: &Path) -> bool {
+    let Some(normalized) = normalize_posix_absolute(path) else {
+        return false;
+    };
+    if BLOCKED_DEVICE_PATHS
+        .iter()
+        .any(|blocked| normalized == Path::new(blocked))
+    {
+        return true;
+    }
+    let under_proc = normalized.starts_with(Path::new("/proc"))
+        || path_equals_or_is_under_folded(&normalized, "/proc");
+    if !under_proc || normalized == Path::new("/proc") {
+        return false;
+    }
+    BLOCKED_PROC_SUFFIXES
+        .iter()
+        .any(|suffix| path_ends_with_folded(&normalized, suffix))
+}
+
+/// Whether `path` is an absolute POSIX pseudo-filesystem write target.
+///
+/// `/dev/shm` and paths strictly beneath it are exempt with exact,
+/// case-sensitive matching. `/dev`, `/proc`, and `/sys` are matched after
+/// Unicode case folding, so a differently-cased spelling cannot widen the
+/// exemption or bypass the block.
+#[must_use]
+pub fn is_pseudo_filesystem_write_path(path: &Path) -> bool {
+    let Some(normalized) = normalize_posix_absolute(path) else {
+        return false;
+    };
+    if normalized == Path::new("/dev/shm") || normalized.starts_with(Path::new("/dev/shm")) {
+        return false;
+    }
+    ["/dev", "/proc", "/sys"]
+        .iter()
+        .any(|prefix| path_equals_or_is_under_folded(&normalized, prefix))
+}
+
+/// Whether `name` is a project dotenv basename that may hold scoped credentials.
+///
+/// Matching folds Unicode case, including the long-s character, so alternate
+/// spellings cannot evade the guard. The three explicit template basenames are
+/// not matched by this helper.
+#[must_use]
+pub fn is_project_env_basename(name: &str) -> bool {
+    let folded = fold_for_match(name);
+    PROJECT_DOTENV_BASENAMES
+        .iter()
+        .any(|candidate| folded == *candidate)
+}
+
+fn normalize_posix_absolute(path: &Path) -> Option<PathBuf> {
+    if !path.as_os_str().as_encoded_bytes().starts_with(b"/") {
+        return None;
+    }
+    let normalized = lexical_normalize(path);
+    let mut collapsed = PathBuf::from("/");
+    for component in normalized.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                if !collapsed.pop() {
+                    return Some(PathBuf::from("/"));
+                }
+            }
+            Component::Normal(part) => collapsed.push(part),
+        }
+    }
+    Some(collapsed)
+}
+
+fn path_equals_or_is_under_folded(path: &Path, prefix: &str) -> bool {
+    let mut components = path.components().filter_map(|component| match component {
+        Component::Normal(part) => Some(part),
+        _ => None,
+    });
+    for expected in prefix.split('/').filter(|part| !part.is_empty()) {
+        let Some(component) = components.next() else {
+            return false;
+        };
+        if fold_component(component) != fold_for_match(expected) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the trailing components of `path` equal `suffix` after case folding.
+fn path_ends_with_folded(path: &Path, suffix: &str) -> bool {
+    let components = normal_components(path);
+    let suffix_components = suffix.split('/').count();
+    components
+        .len()
+        .checked_sub(suffix_components)
+        .is_some_and(|start| sensitive_path_starts_at(&components, start, suffix))
+}
+
+fn check_read_candidate(
+    candidate: &Path,
+    homes: &[PathBuf],
+    hermes_roots: &[PathBuf],
+) -> Result<(), OutboundPathDenial> {
+    let normalized = lexical_normalize(candidate);
+    if is_blocked_device_path(&normalized) {
+        return Err(OutboundPathDenial::BlockedDevicePath);
+    }
+    if is_under_sensitive_home_dir(&normalized, homes) {
+        return Err(OutboundPathDenial::HomeCredentialDir);
+    }
+    if is_hermes_credential_store(&normalized, hermes_roots) {
+        return Err(OutboundPathDenial::HermesCredentialStore);
+    }
+    if normalized
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(is_project_env_basename)
+    {
+        return Err(OutboundPathDenial::CredentialFileName);
+    }
+    Ok(())
+}
+
+fn check_write_candidate(
+    candidate: &Path,
+    homes: &[PathBuf],
+    hermes_roots: &[PathBuf],
+) -> Result<(), OutboundPathDenial> {
+    let normalized = lexical_normalize(candidate);
+    if is_pseudo_filesystem_write_path(&normalized) {
+        return Err(OutboundPathDenial::PseudoFilesystemWrite);
+    }
+    if is_broad_root(&normalized, homes, hermes_roots) {
+        return Err(OutboundPathDenial::BroadRoot);
+    }
+    if is_under_sensitive_home_dir(&normalized, homes) {
+        return Err(OutboundPathDenial::HomeCredentialDir);
+    }
+    if is_hermes_credential_store(&normalized, hermes_roots) {
+        return Err(OutboundPathDenial::HermesCredentialStore);
+    }
+    if is_blocked_write_filename(&normalized) {
+        return Err(OutboundPathDenial::CredentialFileName);
+    }
+    Ok(())
+}
+
+fn is_blocked_write_filename(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let folded = fold_for_match(name);
+    if SAFE_DOTENV_TEMPLATE_BASENAMES
+        .iter()
+        .any(|template| folded == *template)
+    {
+        return false;
+    }
+    if is_project_env_basename(name) {
+        return true;
+    }
+    if CREDENTIAL_NAME_GLOBS
+        .iter()
+        .any(|pattern| simple_glob_matches(&folded, pattern))
+    {
+        return true;
+    }
+    SENSITIVE_CREDENTIAL_FILES
+        .iter()
+        .chain(SENSITIVE_SHELL_RC_FILES)
+        .any(|sensitive| folded == fold_for_match(sensitive))
 }
 
 fn is_broad_root(path: &Path, homes: &[PathBuf], hermes_roots: &[PathBuf]) -> bool {
@@ -511,6 +835,369 @@ fn fold_for_match(value: &str) -> String {
     folded
 }
 
+/// Pinned identity of the exact file version that was scanned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedFileIdentity {
+    /// Device identifier.
+    pub dev: u64,
+    /// Inode number.
+    pub ino: u64,
+    /// File size in bytes.
+    pub size_bytes: u64,
+    /// Modification time seconds component.
+    pub mtime_secs: i64,
+    /// Modification time nanoseconds component.
+    pub mtime_nanos: i64,
+    /// Status-change time seconds component.
+    pub ctime_secs: i64,
+    /// Status-change time nanoseconds component.
+    pub ctime_nanos: i64,
+}
+
+/// Content and identity proven by [`OutboundUploadScanner::scan_and_read_file`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct VerifiedUploadPayload {
+    /// Canonical path whose identity and content were verified.
+    pub canonical_path: PathBuf,
+    /// Number of bytes in `bytes`.
+    pub size_bytes: u64,
+    /// Lowercase hexadecimal SHA-256 digest of `bytes`.
+    pub sha256: String,
+    /// Pinned identity observed after the bounded read completed.
+    pub identity: ScannedFileIdentity,
+    /// Exact bytes that passed content scanning.
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for VerifiedUploadPayload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VerifiedUploadPayload")
+            .field("canonical_path", &self.canonical_path)
+            .field("size_bytes", &self.size_bytes)
+            .field("sha256", &self.sha256)
+            .field("identity", &self.identity)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// Result of scanning one outbound upload or export candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadScanOutcome {
+    /// The file passed path validation and content scanning.
+    Clean {
+        /// Canonical path that was scanned.
+        canonical_path: PathBuf,
+        /// Number of bytes inspected.
+        size_bytes: u64,
+        /// Lowercase hexadecimal SHA-256 digest of the scanned bytes.
+        sha256: String,
+        /// Pinned identity observed after the bounded read completed.
+        identity: ScannedFileIdentity,
+    },
+    /// Path validation refused the candidate before any content was read.
+    BlockedPath(OutboundPathDenial),
+    /// Content scanning found credential-shaped material.
+    BlockedSecretContent {
+        /// Stable rule identifier for the match.
+        rule: &'static str,
+    },
+    /// The candidate exceeds the configured scan size limit.
+    FileTooLarge {
+        /// Active scan limit in bytes.
+        max_bytes: usize,
+    },
+}
+
+/// Fail-closed outbound upload and export content scanner.
+///
+/// The scanner validates the path through [`OutboundSafetyPolicy`], pins and
+/// inspects a regular file without following links, and rejects private-key
+/// headers, scoped secret values (including inside binary payloads), and text
+/// that the redactor would change.
+pub struct OutboundUploadScanner<'a> {
+    policy: &'a OutboundSafetyPolicy,
+    secrets: Option<&'a SecretScope>,
+    max_bytes: usize,
+}
+
+impl fmt::Debug for OutboundUploadScanner<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OutboundUploadScanner")
+            .field("max_bytes", &self.max_bytes)
+            .field("has_secrets", &self.secrets.is_some())
+            .finish()
+    }
+}
+
+impl<'a> OutboundUploadScanner<'a> {
+    /// Build a scanner with the default 4 MiB limit.
+    #[must_use]
+    pub fn new(policy: &'a OutboundSafetyPolicy, secrets: Option<&'a SecretScope>) -> Self {
+        Self {
+            policy,
+            secrets,
+            max_bytes: DEFAULT_MAX_UPLOAD_SCAN_BYTES,
+        }
+    }
+
+    /// Build a scanner with an explicit byte limit.
+    ///
+    /// A zero limit and limits above [`MAX_UPLOAD_SCAN_CAP_BYTES`] are rejected
+    /// rather than clamped silently.
+    pub fn with_max_bytes(
+        policy: &'a OutboundSafetyPolicy,
+        secrets: Option<&'a SecretScope>,
+        max_bytes: usize,
+    ) -> Result<Self, HermesError> {
+        if max_bytes == 0 {
+            return Err(HermesError::Validation(
+                "outbound upload scan limit must be greater than zero".to_owned(),
+            ));
+        }
+        if max_bytes > MAX_UPLOAD_SCAN_CAP_BYTES {
+            return Err(HermesError::Validation(format!(
+                "outbound upload scan limit exceeds the {MAX_UPLOAD_SCAN_CAP_BYTES}-byte cap"
+            )));
+        }
+        Ok(Self {
+            policy,
+            secrets,
+            max_bytes,
+        })
+    }
+
+    /// Scan an in-memory payload.
+    ///
+    /// The size check runs first, followed by raw-byte private-key header
+    /// detection, contiguous scoped-secret matching (valid for binary input),
+    /// and finally a text redaction pass.
+    pub fn scan_bytes(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > self.max_bytes {
+            return Err("payload_too_large");
+        }
+        if contains_private_key_header(bytes) {
+            return Err("private_key_material");
+        }
+        if let Some(scope) = self.secrets
+            && scope.contains_secret_bytes(bytes)
+        {
+            return Err("scoped_secret_match");
+        }
+        let text = String::from_utf8_lossy(bytes);
+        if Redactor::redact_text(&text, self.secrets) != text.as_ref() {
+            return Err("redactor_secret_match");
+        }
+        Ok(())
+    }
+
+    /// Validate, open without following links, verify identity, and return the
+    /// exact bytes that passed content scanning.
+    ///
+    /// Device and process pseudo-files are rejected by the raw read guard before
+    /// the upload check or any open. On Unix the opened descriptor and the path
+    /// are identity-pinned before and after the bounded read, and all read,
+    /// upload, and content guards run again before the payload is returned.
+    pub fn scan_and_read_file(
+        &self,
+        raw_path: &Path,
+    ) -> Result<VerifiedUploadPayload, UploadScanOutcome> {
+        if let Err(denial) = self.policy.check_read_path(raw_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+        let canonical_path = match self.policy.check_outbound_upload(raw_path) {
+            Ok(path) => path,
+            Err(denial) => return Err(UploadScanOutcome::BlockedPath(denial)),
+        };
+
+        #[cfg(unix)]
+        {
+            self.scan_and_read_file_unix(canonical_path)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = canonical_path;
+            Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError))
+        }
+    }
+
+    /// Validate, open without following links, and scan one outbound upload.
+    #[must_use]
+    pub fn scan_file(&self, raw_path: &Path) -> UploadScanOutcome {
+        match self.scan_and_read_file(raw_path) {
+            Ok(payload) => UploadScanOutcome::Clean {
+                canonical_path: payload.canonical_path,
+                size_bytes: payload.size_bytes,
+                sha256: payload.sha256,
+                identity: payload.identity,
+            },
+            Err(outcome) => outcome,
+        }
+    }
+
+    #[cfg(unix)]
+    fn scan_and_read_file_unix(
+        &self,
+        canonical_path: PathBuf,
+    ) -> Result<VerifiedUploadPayload, UploadScanOutcome> {
+        use std::os::unix::fs::MetadataExt;
+
+        use rustix::fs::{CWD, Mode, OFlags, openat};
+
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let Ok(descriptor) = openat(CWD, &canonical_path, flags, Mode::empty()) else {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        };
+        let file = std::fs::File::from(descriptor);
+
+        if let Err(denial) = self.policy.check_read_path(&canonical_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+
+        let Ok(path_before) = std::fs::symlink_metadata(&canonical_path) else {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        };
+        let Ok(before) = file.metadata() else {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        };
+        if !before.is_file() {
+            return Err(UploadScanOutcome::BlockedPath(
+                OutboundPathDenial::NotRegularFile,
+            ));
+        }
+        let before_identity = scanned_file_identity(&before);
+        if (before.dev(), before.ino()) != (path_before.dev(), path_before.ino()) {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        }
+        if before.len() > self.max_bytes as u64 {
+            return Err(UploadScanOutcome::FileTooLarge {
+                max_bytes: self.max_bytes,
+            });
+        }
+
+        let mut bytes = Vec::new();
+        let read_limit = self.max_bytes.saturating_add(1) as u64;
+        if (&file).take(read_limit).read_to_end(&mut bytes).is_err() {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        }
+        if bytes.len() > self.max_bytes {
+            return Err(UploadScanOutcome::FileTooLarge {
+                max_bytes: self.max_bytes,
+            });
+        }
+
+        let Ok(after) = file.metadata() else {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        };
+        let Ok(path_after) = std::fs::symlink_metadata(&canonical_path) else {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        };
+        let after_identity = scanned_file_identity(&after);
+        if !after.is_file()
+            || after_identity != before_identity
+            || after.len() != bytes.len() as u64
+            || (path_after.dev(), path_after.ino()) != (before.dev(), before.ino())
+        {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        }
+
+        if let Err(denial) = self.policy.check_read_path(&canonical_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+        if let Err(denial) = self.policy.check_outbound_upload(&canonical_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+
+        let sha256 = Redactor::sha256_hex(&bytes);
+        match self.scan_bytes(&bytes) {
+            Ok(()) => Ok(VerifiedUploadPayload {
+                canonical_path,
+                size_bytes: bytes.len() as u64,
+                sha256,
+                identity: after_identity,
+                bytes,
+            }),
+            Err("payload_too_large") => Err(UploadScanOutcome::FileTooLarge {
+                max_bytes: self.max_bytes,
+            }),
+            Err(rule) => Err(UploadScanOutcome::BlockedSecretContent { rule }),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn scanned_file_identity(metadata: &std::fs::Metadata) -> ScannedFileIdentity {
+    use std::os::unix::fs::MetadataExt;
+
+    ScannedFileIdentity {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+        size_bytes: metadata.len(),
+        mtime_secs: metadata.mtime(),
+        mtime_nanos: metadata.mtime_nsec(),
+        ctime_secs: metadata.ctime(),
+        ctime_nanos: metadata.ctime_nsec(),
+    }
+}
+
+fn contains_private_key_header(bytes: &[u8]) -> bool {
+    const BEGIN: &[u8] = b"-----BEGIN";
+    const CLOSE: &[u8] = b"-----";
+    if bytes.len() < BEGIN.len().saturating_add(CLOSE.len()) {
+        return false;
+    }
+    for start in 0..=bytes.len().saturating_sub(BEGIN.len()) {
+        let Some(candidate) = bytes.get(start..start.saturating_add(BEGIN.len())) else {
+            continue;
+        };
+        if !candidate.eq_ignore_ascii_case(BEGIN) {
+            continue;
+        }
+        let header_start = start.saturating_add(BEGIN.len());
+        let header_end = header_start
+            .saturating_add(PEM_PRIVATE_KEY_HEADER_WINDOW)
+            .min(bytes.len());
+        let Some(window) = bytes.get(header_start..header_end) else {
+            continue;
+        };
+        let Some(close_offset) = window
+            .windows(CLOSE.len())
+            .position(|candidate| candidate == CLOSE)
+        else {
+            continue;
+        };
+        let Some(header) = window.get(..close_offset) else {
+            continue;
+        };
+        if header.iter().any(|byte| matches!(*byte, b'\r' | b'\n')) {
+            continue;
+        }
+        if header_has_private_key_tokens(header) {
+            return true;
+        }
+    }
+    false
+}
+
+fn header_has_private_key_tokens(header: &[u8]) -> bool {
+    let mut saw_private = false;
+    for token in header
+        .split(u8::is_ascii_whitespace)
+        .filter(|token| !token.is_empty())
+    {
+        if token.eq_ignore_ascii_case(b"PRIVATE") {
+            saw_private = true;
+        } else if saw_private && token.eq_ignore_ascii_case(b"KEY") {
+            return true;
+        } else {
+            saw_private = false;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,6 +1252,22 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, b"ordinary test data").unwrap();
+    }
+
+    fn synthetic_pgp_private_key() -> String {
+        [
+            "-----BEGIN ",
+            "PGP ",
+            "PRIVATE",
+            " KEY BLOCK",
+            "-----",
+            "\n",
+        ]
+        .concat()
+    }
+
+    fn synthetic_whitespace_private_key() -> String {
+        ["-----BEGIN", "  ", "PRIVATE", "\t", "KEY", "-----", "\n"].concat()
     }
 
     fn assert_denied(result: &Result<PathBuf, OutboundPathDenial>, expected: OutboundPathDenial) {
@@ -807,6 +1510,10 @@ mod tests {
             "//?/C:/secret.txt",
             "//./PhysicalDrive0",
             "//host/share/secret.txt",
+            "/??/UNC/host/share",
+            r"\??/C:/Windows",
+            r"\/??/UNC/host/share",
+            "//?/GLOBALROOT/Device/Harddisk0",
             "CON",
             "C:CON",
             "C:NUL.txt",
@@ -950,6 +1657,8 @@ mod tests {
             OutboundPathDenial::HomeCredentialDir,
             OutboundPathDenial::CredentialFileName,
             OutboundPathDenial::HermesCredentialStore,
+            OutboundPathDenial::BlockedDevicePath,
+            OutboundPathDenial::PseudoFilesystemWrite,
             OutboundPathDenial::NotRegularFile,
             OutboundPathDenial::IoError,
         ] {
@@ -958,5 +1667,351 @@ mod tests {
             assert!(!message.contains("artifact.txt"));
             assert!(!message.contains("ordinary test data"));
         }
+    }
+
+    #[test]
+    fn device_and_pseudo_filesystem_classification_matches_the_contract() {
+        for path in [
+            "/dev/zero",
+            "/dev/random",
+            "/dev/urandom",
+            "/dev/full",
+            "/dev/fd/0",
+            "/dev/fd/1",
+            "/dev/fd/2",
+            "/dev/stdout",
+            "/proc/self/environ",
+            "/proc/4321/cmdline",
+            "/proc/4321/task/8765/maps",
+            "/proc/self/smaps_rollup",
+        ] {
+            assert!(is_blocked_device_path(Path::new(path)), "{path}");
+        }
+        for path in ["/dev/null", "/dev/shm/note", "/proc/self/status"] {
+            assert!(!is_blocked_device_path(Path::new(path)), "{path}");
+        }
+
+        for path in [
+            "/dev/sda",
+            "/proc/self/mem",
+            "/sys/kernel",
+            "/DEV/SHM/x",
+            "/dev",
+        ] {
+            assert!(is_pseudo_filesystem_write_path(Path::new(path)), "{path}");
+        }
+        for path in ["/dev/shm", "/dev/shm/ok", "proc/self/mem", "relative/dev"] {
+            assert!(!is_pseudo_filesystem_write_path(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn blocked_proc_suffixes_match_components_without_a_root_dir() {
+        for path in [
+            "/proc/self/fd/0",
+            "/proc/self/fd/1",
+            "/proc/self/fd/2",
+            "/proc/4321/environ",
+            "/proc/4321/cmdline",
+            "/proc/4321/maps",
+            "/proc/4321/smaps",
+            "/proc/4321/smaps_rollup",
+            "/proc/4321/numa_maps",
+            "/proc/4321/mem",
+            "/proc/4321/auxv",
+            "/proc/4321/pagemap",
+            "/proc/4321/task/8765/fd/2",
+            "/proc/./self/../self/environ",
+            "/PROC/self/ENVIRON",
+            "/Proc/Self/Fd/1",
+        ] {
+            assert!(is_blocked_device_path(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/proc",
+            "/proc/",
+            "/proc/self/status",
+            "/proc/self/mountinfo",
+            "/procfs/self/environ",
+            "/proc/self/environ.bak",
+            "/proc/self/memory",
+            "proc/self/environ",
+        ] {
+            assert!(!is_blocked_device_path(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn project_env_basenames_fold_case_and_keep_templates_safe() {
+        for name in [
+            ".env",
+            ".env.local",
+            ".env.development",
+            ".env.production",
+            ".env.test",
+            ".env.staging",
+            ".envrc",
+            ".ENV.LOCAL",
+            ".env.\u{17f}taging",
+        ] {
+            assert!(is_project_env_basename(name), "{name}");
+        }
+        for name in [".env.example", ".env.sample", ".env.template", "notes.env"] {
+            assert!(!is_project_env_basename(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn read_and_write_guards_refuse_credentials_and_allow_templates() {
+        let fixture = Fixture::new();
+        write_file(&fixture.workspace.join(".env"));
+        write_file(&fixture.workspace.join(".env.local"));
+        write_file(&fixture.workspace.join(".envrc"));
+        write_file(&fixture.workspace.join(".env.example"));
+        write_file(&fixture.sibling.join("auth.json"));
+        write_file(&fixture.sibling.join("vault/item.json"));
+
+        for name in [".env", ".env.local", ".envrc"] {
+            assert_denied(
+                &fixture
+                    .policy
+                    .check_read_path(&fixture.workspace.join(name)),
+                OutboundPathDenial::CredentialFileName,
+            );
+            assert_denied(
+                &fixture
+                    .policy
+                    .check_write_path(&fixture.workspace.join(name)),
+                OutboundPathDenial::CredentialFileName,
+            );
+        }
+        assert_denied(
+            &fixture.policy.check_read_path(Path::new("/dev/zero")),
+            OutboundPathDenial::BlockedDevicePath,
+        );
+        assert_denied(
+            &fixture
+                .policy
+                .check_read_path(Path::new("/proc/self/environ")),
+            OutboundPathDenial::BlockedDevicePath,
+        );
+        assert_denied(
+            &fixture
+                .policy
+                .check_write_path(Path::new("/proc/sys/kernel")),
+            OutboundPathDenial::PseudoFilesystemWrite,
+        );
+        assert_denied(
+            &fixture
+                .policy
+                .check_read_path(&fixture.sibling.join("auth.json")),
+            OutboundPathDenial::HermesCredentialStore,
+        );
+        assert_denied(
+            &fixture
+                .policy
+                .check_read_path(&fixture.sibling.join("vault/item.json")),
+            OutboundPathDenial::HermesCredentialStore,
+        );
+        for name in [".bashrc", "id_rsa", "server.pem"] {
+            assert_denied(
+                &fixture
+                    .policy
+                    .check_write_path(&fixture.workspace.join(name)),
+                OutboundPathDenial::CredentialFileName,
+            );
+        }
+
+        let template = fixture.workspace.join(".env.example");
+        assert!(fixture.policy.check_read_path(&template).is_ok());
+        assert!(fixture.policy.check_write_path(&template).is_ok());
+        let normal = fixture.workspace.join("notes.txt");
+        write_file(&normal);
+        assert!(fixture.policy.check_read_path(&normal).is_ok());
+        assert!(fixture.policy.check_write_path(&normal).is_ok());
+    }
+
+    #[test]
+    fn upload_scanner_detects_scoped_text_binary_and_private_key_material() {
+        let fixture = Fixture::new();
+        let mut scope = SecretScope::in_memory();
+        let scoped_marker = ["synth", "etic", "upload", "value", "42"].join("-");
+        scope.set("SCANNED_VALUE", scoped_marker.clone()).unwrap();
+        let short_marker = ["98", "76"].concat();
+        scope
+            .set("SHORT_SCANNED_VALUE", short_marker.clone())
+            .unwrap();
+        let scanner = OutboundUploadScanner::new(&fixture.policy, Some(&scope));
+
+        assert_eq!(scanner.scan_bytes(b"ordinary build notes\n"), Ok(()));
+        assert_eq!(
+            scanner.scan_bytes(format!("prefix {scoped_marker} suffix").as_bytes()),
+            Err("scoped_secret_match")
+        );
+        let mut binary = b"header\0".to_vec();
+        binary.extend_from_slice(scoped_marker.as_bytes());
+        binary.extend_from_slice(b"\xff\n");
+        assert_eq!(scanner.scan_bytes(&binary), Err("scoped_secret_match"));
+        assert_eq!(
+            scanner.scan_bytes(format!("short {short_marker} value").as_bytes()),
+            Err("scoped_secret_match")
+        );
+        let mut short_binary = b"binary\0".to_vec();
+        short_binary.extend_from_slice(short_marker.as_bytes());
+        short_binary.extend_from_slice(b"\xff\n");
+        assert_eq!(
+            scanner.scan_bytes(&short_binary),
+            Err("scoped_secret_match")
+        );
+
+        let pem = [
+            "-----BEGIN ",
+            "RSA ",
+            "PRIVATE",
+            " KEY-----",
+            "\n",
+            "synthetic body\n",
+            "-----END ",
+            "RSA ",
+            "PRIVATE",
+            " KEY-----",
+            "\n",
+        ]
+        .concat();
+        assert_eq!(
+            scanner.scan_bytes(pem.as_bytes()),
+            Err("private_key_material")
+        );
+        let ec_header = ["-----BEGIN ", "EC ", "PRIVATE", " KEY-----", "\n"].concat();
+        assert_eq!(
+            scanner.scan_bytes(ec_header.as_bytes()),
+            Err("private_key_material")
+        );
+        assert_eq!(
+            scanner.scan_bytes(synthetic_pgp_private_key().as_bytes()),
+            Err("private_key_material")
+        );
+        assert_eq!(
+            scanner.scan_bytes(synthetic_whitespace_private_key().as_bytes()),
+            Err("private_key_material")
+        );
+
+        let debug = format!("{scanner:?}");
+        assert!(debug.contains("has_secrets: true"), "{debug}");
+        assert!(!debug.contains(&scoped_marker), "{debug}");
+    }
+
+    #[test]
+    fn private_key_header_detection_handles_pgp_and_whitespace_variants() {
+        let pgp = synthetic_pgp_private_key();
+        let whitespace = synthetic_whitespace_private_key();
+        let openssh = ["-----BEGIN ", "OPENSSH ", "PRIVATE", " KEY-----"].concat();
+        let encrypted = ["-----BEGIN ", "ENCRYPTED ", "PRIVATE", " KEY-----"].concat();
+        for header in [pgp, whitespace, openssh, encrypted] {
+            assert!(
+                contains_private_key_header(header.as_bytes()),
+                "header was not detected"
+            );
+        }
+
+        let public = ["-----BEGIN ", "PUBLIC KEY", "-----"].concat();
+        assert!(!contains_private_key_header(public.as_bytes()));
+        let line_broken = ["-----BEGIN ", "PRIVATE", "\n", "KEY", "-----"].concat();
+        assert!(!contains_private_key_header(line_broken.as_bytes()));
+    }
+
+    #[test]
+    fn upload_scanner_rejects_device_paths_before_opening() {
+        let fixture = Fixture::new();
+        let scanner = OutboundUploadScanner::new(&fixture.policy, None);
+        for path in ["/dev/zero", "/proc/self/maps", "/proc/self/environ"] {
+            assert_eq!(
+                scanner.scan_file(Path::new(path)),
+                UploadScanOutcome::BlockedPath(OutboundPathDenial::BlockedDevicePath),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn upload_scanner_caps_limits_and_scans_existing_files() {
+        let fixture = Fixture::new();
+        assert!(OutboundUploadScanner::with_max_bytes(&fixture.policy, None, 0).is_err());
+        assert!(
+            OutboundUploadScanner::with_max_bytes(
+                &fixture.policy,
+                None,
+                MAX_UPLOAD_SCAN_CAP_BYTES.saturating_add(1)
+            )
+            .is_err()
+        );
+
+        let clean = fixture.workspace.join("clean.txt");
+        write_file(&clean);
+        let scanner = OutboundUploadScanner::new(&fixture.policy, None);
+        #[cfg(unix)]
+        {
+            let expected_size = std::fs::metadata(&clean).unwrap().len();
+            let expected_canonical_path = std::fs::canonicalize(&clean).unwrap();
+            let expected_sha256 = Redactor::sha256_hex(b"ordinary test data");
+            let expected_identity = scanned_file_identity(&std::fs::metadata(&clean).unwrap());
+            match scanner.scan_file(&clean) {
+                UploadScanOutcome::Clean {
+                    canonical_path,
+                    size_bytes,
+                    sha256,
+                    identity,
+                } => {
+                    assert_eq!(canonical_path, expected_canonical_path);
+                    assert_eq!(size_bytes, expected_size);
+                    assert_eq!(sha256, expected_sha256);
+                    assert_eq!(identity, expected_identity);
+                }
+                other => panic!("clean scan returned {other:?}"),
+            }
+
+            let payload = scanner.scan_and_read_file(&clean).unwrap();
+            assert_eq!(payload.canonical_path, expected_canonical_path);
+            assert_eq!(payload.size_bytes, expected_size);
+            assert_eq!(payload.sha256, expected_sha256);
+            assert_eq!(payload.identity, expected_identity);
+            assert_eq!(payload.bytes.as_slice(), b"ordinary test data".as_slice());
+            let payload_debug = format!("{payload:?}");
+            assert!(payload_debug.contains("bytes_len: 18"), "{payload_debug}");
+            assert!(
+                !payload_debug.contains("ordinary test data"),
+                "{payload_debug}"
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(
+                scanner.scan_file(&clean),
+                UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError)
+            );
+            assert_eq!(
+                scanner.scan_and_read_file(&clean),
+                Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError))
+            );
+        }
+
+        let large = fixture.workspace.join("large.txt");
+        std::fs::write(&large, b"0123456789abcdef").unwrap();
+        let capped = OutboundUploadScanner::with_max_bytes(&fixture.policy, None, 8).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            capped.scan_file(&large),
+            UploadScanOutcome::FileTooLarge { max_bytes: 8 }
+        );
+        #[cfg(not(unix))]
+        assert_eq!(
+            capped.scan_file(&large),
+            UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError)
+        );
+        assert_eq!(scanner.scan_bytes(b"0123456789abcdef"), Ok(()));
+        assert_eq!(
+            capped.scan_bytes(b"0123456789abcdef"),
+            Err("payload_too_large")
+        );
     }
 }

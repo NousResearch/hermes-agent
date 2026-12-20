@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use hermes_core::{HermesError, HermesResult, SecretScope, SessionId};
+use hermes_core::{HermesError, HermesHome, HermesResult, SecretScope, SessionId};
 use hermes_security::{ApprovalEngine, PathPolicy};
 use hermes_skills::SkillManager;
 use hermes_storage::StateStore;
@@ -68,6 +68,12 @@ pub type SubagentCallback = Arc<
 pub struct ToolContext {
     /// Canonical workspace root used as the default directory for tools.
     pub workspace_root: PathBuf,
+    /// Authoritative profile-scoped Hermes home for this session.
+    ///
+    /// Filesystem tools use this root, plus its base home and sibling profiles,
+    /// for file-safety checks so credential stores cannot be reached through a
+    /// workspace or environment-derived path.
+    pub hermes_home: HermesHome,
     /// Fail-closed confinement policy for every filesystem read and write.
     pub path_policy: PathPolicy,
     /// Command and tool approval policy for this session.

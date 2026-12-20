@@ -1,0 +1,559 @@
+{
+  "upstream_sha": "98bed1c3bc8191beb32c3b0373f823d86ed593e3",
+  "family": "file_safety_and_upload_scan_contract",
+  "description": "Deterministic file-safety path classification, workspace read/write guards, and outbound upload content scanning. Every relative case is materialized under an ephemeral workspace with fixed role names; no case depends on wall-clock time, randomness, the network, or ambient environment variables.",
+  "cases": [
+    {
+      "name": "device_zero_blocked",
+      "kind": "blocked_device_path",
+      "path": "/dev/zero",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "device_random_blocked",
+      "kind": "blocked_device_path",
+      "path": "/dev/random",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "device_urandom_blocked",
+      "kind": "blocked_device_path",
+      "path": "/dev/urandom",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "device_full_blocked",
+      "kind": "blocked_device_path",
+      "path": "/dev/full",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "device_fd_one_blocked",
+      "kind": "blocked_device_path",
+      "path": "/dev/fd/1",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "proc_self_environ_blocked",
+      "kind": "blocked_device_path",
+      "path": "/proc/self/environ",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "proc_task_maps_blocked",
+      "kind": "blocked_device_path",
+      "path": "/proc/4242/task/8484/maps",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "proc_smaps_rollup_blocked",
+      "kind": "blocked_device_path",
+      "path": "/proc/self/smaps_rollup",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "device_null_allowed",
+      "kind": "blocked_device_path",
+      "path": "/dev/null",
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "pseudo_dev_block_device_blocked",
+      "kind": "pseudo_filesystem_write",
+      "path": "/dev/sda",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "pseudo_proc_mem_blocked",
+      "kind": "pseudo_filesystem_write",
+      "path": "/proc/self/mem",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "pseudo_sys_kernel_blocked",
+      "kind": "pseudo_filesystem_write",
+      "path": "/sys/kernel",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "pseudo_dev_root_blocked",
+      "kind": "pseudo_filesystem_write",
+      "path": "/dev",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "pseudo_dev_shm_root_allowed",
+      "kind": "pseudo_filesystem_write",
+      "path": "/dev/shm",
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "pseudo_dev_shm_child_allowed",
+      "kind": "pseudo_filesystem_write",
+      "path": "/dev/shm/ok",
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "pseudo_dev_shm_uppercase_blocked",
+      "kind": "pseudo_filesystem_write",
+      "path": "/DEV/SHM/x",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "pseudo_relative_path_allowed",
+      "kind": "pseudo_filesystem_write",
+      "path": "proc/self/mem",
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "project_env_exact_blocked",
+      "kind": "project_env_basename",
+      "path": ".env",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "project_env_local_blocked",
+      "kind": "project_env_basename",
+      "path": ".env.local",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "project_env_test_blocked",
+      "kind": "project_env_basename",
+      "path": ".env.test",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "project_envrc_blocked",
+      "kind": "project_env_basename",
+      "path": ".envrc",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "project_env_uppercase_blocked",
+      "kind": "project_env_basename",
+      "path": ".ENV.PRODUCTION",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "project_env_long_s_blocked",
+      "kind": "project_env_basename",
+      "path": ".env.\u017ftaging",
+      "expected": { "allowed": false }
+    },
+    {
+      "name": "project_env_example_template_allowed",
+      "kind": "project_env_basename",
+      "path": ".env.example",
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "project_env_sample_template_allowed",
+      "kind": "project_env_basename",
+      "path": ".env.sample",
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "project_env_template_template_allowed",
+      "kind": "project_env_basename",
+      "path": ".env.template",
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "read_workspace_note_allowed",
+      "kind": "read_path",
+      "base": "workspace",
+      "path": "notes.txt",
+      "input": [{ "kind": "text", "text": "ordinary notes\n" }],
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "read_workspace_template_allowed",
+      "kind": "read_path",
+      "base": "workspace",
+      "path": ".env.example",
+      "input": [{ "kind": "text", "text": "PUBLIC_SETTING=example\n" }],
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "read_workspace_project_env_blocked",
+      "kind": "read_path",
+      "base": "workspace",
+      "path": ".env",
+      "input": [{ "kind": "text", "text": "ordinary placeholder text\n" }],
+      "expected": { "allowed": false, "denial": "CredentialFileName" }
+    },
+    {
+      "name": "read_workspace_project_env_local_blocked",
+      "kind": "read_path",
+      "base": "workspace",
+      "path": ".env.local",
+      "input": [{ "kind": "text", "text": "ordinary placeholder text\n" }],
+      "expected": { "allowed": false, "denial": "CredentialFileName" }
+    },
+    {
+      "name": "read_workspace_project_envrc_blocked",
+      "kind": "read_path",
+      "base": "workspace",
+      "path": ".envrc",
+      "input": [{ "kind": "text", "text": "ordinary placeholder text\n" }],
+      "expected": { "allowed": false, "denial": "CredentialFileName" }
+    },
+    {
+      "name": "read_sibling_profile_auth_blocked",
+      "kind": "read_path",
+      "base": "sibling",
+      "path": "auth.json",
+      "input": [{ "kind": "text", "text": "placeholder\n" }],
+      "expected": { "allowed": false, "denial": "HermesCredentialStore" }
+    },
+    {
+      "name": "read_sibling_profile_vault_blocked",
+      "kind": "read_path",
+      "base": "sibling",
+      "path": "vault/item.json",
+      "input": [{ "kind": "text", "text": "placeholder\n" }],
+      "expected": { "allowed": false, "denial": "HermesCredentialStore" }
+    },
+    {
+      "name": "read_sibling_profile_skills_hub_blocked",
+      "kind": "read_path",
+      "base": "sibling",
+      "path": "skills/.hub/token.json",
+      "input": [{ "kind": "text", "text": "placeholder\n" }],
+      "expected": { "allowed": false, "denial": "HermesCredentialStore" }
+    },
+    {
+      "name": "read_device_zero_blocked",
+      "kind": "read_path",
+      "base": "raw",
+      "path": "/dev/zero",
+      "expected": { "allowed": false, "denial": "BlockedDevicePath" }
+    },
+    {
+      "name": "read_proc_environ_blocked",
+      "kind": "read_path",
+      "base": "raw",
+      "path": "/proc/self/environ",
+      "expected": { "allowed": false, "denial": "BlockedDevicePath" }
+    },
+    {
+      "name": "read_slash_nt_unc_namespace_blocked",
+      "kind": "read_path",
+      "base": "raw",
+      "path": "/??/UNC/host/share",
+      "expected": { "allowed": false, "denial": "InvalidPath" }
+    },
+    {
+      "name": "read_mixed_nt_namespace_blocked",
+      "kind": "read_path",
+      "base": "raw",
+      "path": "\\??/C:/Windows",
+      "expected": { "allowed": false, "denial": "InvalidPath" }
+    },
+    {
+      "name": "read_reverse_unc_namespace_blocked",
+      "kind": "read_path",
+      "base": "raw",
+      "path": "\\/??/UNC/host/share",
+      "expected": { "allowed": false, "denial": "InvalidPath" }
+    },
+    {
+      "name": "read_globalroot_namespace_blocked",
+      "kind": "read_path",
+      "base": "raw",
+      "path": "//?/GLOBALROOT/Device/Harddisk0",
+      "expected": { "allowed": false, "denial": "InvalidPath" }
+    },
+    {
+      "name": "write_workspace_note_allowed",
+      "kind": "write_path",
+      "base": "workspace",
+      "path": "notes.txt",
+      "input": [{ "kind": "text", "text": "ordinary notes\n" }],
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "write_workspace_template_allowed",
+      "kind": "write_path",
+      "base": "workspace",
+      "path": ".env.example",
+      "input": [{ "kind": "text", "text": "PUBLIC_SETTING=example\n" }],
+      "expected": { "allowed": true }
+    },
+    {
+      "name": "write_workspace_project_env_blocked",
+      "kind": "write_path",
+      "base": "workspace",
+      "path": ".env",
+      "input": [{ "kind": "text", "text": "ordinary placeholder text\n" }],
+      "expected": { "allowed": false, "denial": "CredentialFileName" }
+    },
+    {
+      "name": "write_workspace_project_envrc_blocked",
+      "kind": "write_path",
+      "base": "workspace",
+      "path": ".envrc",
+      "input": [{ "kind": "text", "text": "ordinary placeholder text\n" }],
+      "expected": { "allowed": false, "denial": "CredentialFileName" }
+    },
+    {
+      "name": "write_workspace_private_key_name_blocked",
+      "kind": "write_path",
+      "base": "workspace",
+      "path": "id_rsa",
+      "input": [{ "kind": "text", "text": "placeholder\n" }],
+      "expected": { "allowed": false, "denial": "CredentialFileName" }
+    },
+    {
+      "name": "write_workspace_shell_rc_blocked",
+      "kind": "write_path",
+      "base": "workspace",
+      "path": ".bashrc",
+      "input": [{ "kind": "text", "text": "placeholder\n" }],
+      "expected": { "allowed": false, "denial": "CredentialFileName" }
+    },
+    {
+      "name": "write_proc_sys_kernel_blocked",
+      "kind": "write_path",
+      "base": "raw",
+      "path": "/proc/sys/kernel",
+      "expected": { "allowed": false, "denial": "PseudoFilesystemWrite" }
+    },
+    {
+      "name": "write_dev_block_device_blocked",
+      "kind": "write_path",
+      "base": "raw",
+      "path": "/dev/sda",
+      "expected": { "allowed": false, "denial": "PseudoFilesystemWrite" }
+    },
+    {
+      "name": "write_sibling_profile_auth_blocked",
+      "kind": "write_path",
+      "base": "sibling",
+      "path": "auth.json",
+      "input": [{ "kind": "text", "text": "placeholder\n" }],
+      "expected": { "allowed": false, "denial": "HermesCredentialStore" }
+    },
+    {
+      "name": "scan_bytes_clean_text",
+      "kind": "scan_bytes",
+      "input": [{ "kind": "text", "text": "ordinary build notes\n" }],
+      "expected": { "allowed": true, "outcome": "Clean" }
+    },
+    {
+      "name": "scan_bytes_scoped_text_blocked",
+      "kind": "scan_bytes",
+      "input": [
+        { "kind": "text", "text": "prefix " },
+        { "kind": "scoped" },
+        { "kind": "text", "text": " suffix\n" }
+      ],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "scoped_secret_match"
+      }
+    },
+    {
+      "name": "scan_bytes_scoped_binary_blocked",
+      "kind": "scan_bytes",
+      "input": [
+        { "kind": "text", "text": "header" },
+        { "kind": "bytes", "bytes": [0, 255] },
+        { "kind": "scoped" },
+        { "kind": "bytes", "bytes": [10] }
+      ],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "scoped_secret_match"
+      }
+    },
+    {
+      "name": "scan_bytes_short_scoped_text_blocked",
+      "kind": "scan_bytes",
+      "input": [
+        { "kind": "text", "text": "short " },
+        { "kind": "short_scoped" },
+        { "kind": "text", "text": " value\n" }
+      ],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "scoped_secret_match"
+      }
+    },
+    {
+      "name": "scan_bytes_short_scoped_binary_blocked",
+      "kind": "scan_bytes",
+      "input": [
+        { "kind": "bytes", "bytes": [0, 255] },
+        { "kind": "short_scoped" },
+        { "kind": "bytes", "bytes": [0, 10] }
+      ],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "scoped_secret_match"
+      }
+    },
+    {
+      "name": "scan_bytes_private_key_header_blocked",
+      "kind": "scan_bytes",
+      "input": [{ "kind": "synthetic_pem" }],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "private_key_material"
+      }
+    },
+    {
+      "name": "scan_bytes_pgp_private_key_header_blocked",
+      "kind": "scan_bytes",
+      "input": [{ "kind": "synthetic_pgp_pem" }],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "private_key_material"
+      }
+    },
+    {
+      "name": "scan_bytes_whitespace_private_key_header_blocked",
+      "kind": "scan_bytes",
+      "input": [{ "kind": "synthetic_whitespace_pem" }],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "private_key_material"
+      }
+    },
+    {
+      "name": "scan_file_clean_text",
+      "kind": "scan_file",
+      "base": "workspace",
+      "path": "clean.txt",
+      "input": [{ "kind": "text", "text": "ordinary build notes\n" }],
+      "expected": {
+        "allowed": true,
+        "outcome": "Clean",
+        "size_bytes": 21,
+        "sha256": "9c52254192b0090fbb2470307eb5f19c6feb1a9850e2b7de6a504250941ac630"
+      }
+    },
+    {
+      "name": "scan_file_template_path_blocked",
+      "kind": "scan_file",
+      "base": "workspace",
+      "path": ".env.example",
+      "input": [{ "kind": "text", "text": "PUBLIC_SETTING=example\n" }],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedPath",
+        "denial": "CredentialFileName"
+      }
+    },
+    {
+      "name": "scan_file_scoped_text_blocked",
+      "kind": "scan_file",
+      "base": "workspace",
+      "path": "scoped-text.txt",
+      "input": [
+        { "kind": "text", "text": "prefix " },
+        { "kind": "scoped" },
+        { "kind": "text", "text": "\n" }
+      ],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "scoped_secret_match"
+      }
+    },
+    {
+      "name": "scan_file_scoped_binary_blocked",
+      "kind": "scan_file",
+      "base": "workspace",
+      "path": "scoped-binary.bin",
+      "input": [
+        { "kind": "bytes", "bytes": [0, 255] },
+        { "kind": "scoped" },
+        { "kind": "bytes", "bytes": [0, 10] }
+      ],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "scoped_secret_match"
+      }
+    },
+    {
+      "name": "scan_file_private_key_header_blocked",
+      "kind": "scan_file",
+      "base": "workspace",
+      "path": "synthetic-header.txt",
+      "input": [{ "kind": "synthetic_pem" }],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedSecretContent",
+        "rule": "private_key_material"
+      }
+    },
+    {
+      "name": "scan_file_size_cap_blocked",
+      "kind": "scan_file",
+      "base": "workspace",
+      "path": "large.txt",
+      "input": [{ "kind": "text", "text": "0123456789abcdef" }],
+      "max_bytes": 8,
+      "expected": {
+        "allowed": false,
+        "outcome": "FileTooLarge",
+        "limit_bytes": 8
+      }
+    },
+    {
+      "name": "scan_file_credential_path_blocked",
+      "kind": "scan_file",
+      "base": "workspace",
+      "path": ".env",
+      "input": [{ "kind": "text", "text": "ordinary placeholder text\n" }],
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedPath",
+        "denial": "CredentialFileName"
+      }
+    },
+    {
+      "name": "scan_file_device_path_blocked",
+      "kind": "scan_file",
+      "base": "raw",
+      "path": "/dev/zero",
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedPath",
+        "denial": "BlockedDevicePath"
+      }
+    },
+    {
+      "name": "scan_file_proc_maps_blocked",
+      "kind": "scan_file",
+      "base": "raw",
+      "path": "/proc/self/maps",
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedPath",
+        "denial": "BlockedDevicePath"
+      }
+    },
+    {
+      "name": "scan_file_proc_environ_blocked",
+      "kind": "scan_file",
+      "base": "raw",
+      "path": "/proc/self/environ",
+      "expected": {
+        "allowed": false,
+        "outcome": "BlockedPath",
+        "denial": "BlockedDevicePath"
+      }
+    }
+  ]
+}

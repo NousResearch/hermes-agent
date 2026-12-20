@@ -5,7 +5,8 @@
 //!
 //! - [`approval`]: mode-driven command and tool gating with a built-in threat table
 //!   and explicit user allow/deny patterns;
-//! - [`outbound_safety`]: fail-closed path validation for outbound media and uploads;
+//! - [`outbound_safety`]: fail-closed path validation for outbound media and uploads,
+//!   workspace file-safety read/write guards, and outbound upload content scanning;
 //! - [`path`]: workspace path confinement for reads and writes, refusing symlink
 //!   escapes and `..` traversal;
 //! - [`ssrf`]: URL and IP validation that blocks private, link-local, cloud
@@ -33,7 +34,12 @@ pub use approval::{
     ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel, is_sensitive_home_credential_path,
 };
 pub use environment::{is_dangerous_env_key, validate_env_entry, validate_env_key};
-pub use outbound_safety::{OutboundPathDenial, OutboundSafetyPolicy};
+pub use outbound_safety::{
+    DEFAULT_MAX_UPLOAD_SCAN_BYTES, MAX_UPLOAD_SCAN_CAP_BYTES, OutboundPathDenial,
+    OutboundSafetyPolicy, OutboundUploadScanner, ScannedFileIdentity, UploadScanOutcome,
+    VerifiedUploadPayload, check_raw_path, is_blocked_device_path, is_project_env_basename,
+    is_pseudo_filesystem_write_path,
+};
 pub use pairing::{
     DEFAULT_LOCKOUT_BASE_SECS, DEFAULT_LOCKOUT_MAX_SECS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS,
     MAX_TRACKED_SENDERS, PairingGate,

@@ -63,6 +63,8 @@ fn denial_name(denial: OutboundPathDenial) -> &'static str {
         OutboundPathDenial::HomeCredentialDir => "HomeCredentialDir",
         OutboundPathDenial::CredentialFileName => "CredentialFileName",
         OutboundPathDenial::HermesCredentialStore => "HermesCredentialStore",
+        OutboundPathDenial::BlockedDevicePath => "BlockedDevicePath",
+        OutboundPathDenial::PseudoFilesystemWrite => "PseudoFilesystemWrite",
         OutboundPathDenial::NotRegularFile => "NotRegularFile",
         OutboundPathDenial::IoError => "IoError",
     }

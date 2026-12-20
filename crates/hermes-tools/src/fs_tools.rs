@@ -13,10 +13,10 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use hermes_core::{HermesError, HermesResult};
-use hermes_security::PathPolicy;
+use hermes_core::{HermesError, HermesHome, HermesResult};
+use hermes_security::{OutboundPathDenial, OutboundSafetyPolicy, PathPolicy, check_raw_path};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 
@@ -66,6 +66,151 @@ const SEARCH_MAX_SCANNED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum size of one file replaced by `patch_file`.
 const PATCH_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum direct sibling profiles discovered beneath one Hermes root.
+const MAX_DISCOVERED_HERMES_PROFILES: usize = 256;
+
+/// Workspace file-safety policy shared by read, write, patch, and search tools.
+///
+/// The workspace is always treated as an operator home so credential
+/// directories such as `.ssh` cannot hide inside it. Hermes roots include the
+/// authoritative active profile home, its base Hermes home, the workspace-local
+/// `.hermes` tree, the configured `HERMES_HOME`, the default `$HOME/.hermes`,
+/// and every direct sibling profile discovered under those roots.
+fn file_safety_policy_for(
+    workspace_root: &Path,
+    hermes_home: &HermesHome,
+) -> Result<OutboundSafetyPolicy, OutboundPathDenial> {
+    let home = environment_path("HOME");
+    let configured_hermes_home = environment_path("HERMES_HOME");
+    let default_hermes_home = home.as_ref().map(|path| path.join(".hermes"));
+
+    let mut homes = vec![workspace_root.to_path_buf()];
+    if let Some(home) = home.as_ref() {
+        homes.push(home.clone());
+    }
+
+    let mut hermes_roots = Vec::new();
+    push_unique_hermes_root(&mut hermes_roots, workspace_root.join(".hermes"));
+    let workspace_is_hermes_home = workspace_root
+        .file_name()
+        .is_some_and(|name| name == OsStr::new(".hermes"))
+        || workspace_root_is_hermes_profile(workspace_root)
+        || configured_hermes_home
+            .as_ref()
+            .is_some_and(|root| root.as_path() == workspace_root)
+        || default_hermes_home
+            .as_ref()
+            .is_some_and(|root| root.as_path() == workspace_root);
+    if workspace_is_hermes_home {
+        push_unique_hermes_root(&mut hermes_roots, workspace_root.to_path_buf());
+    }
+    push_unique_hermes_root(&mut hermes_roots, hermes_home.root().to_path_buf());
+    if let Some(base_root) = parent_hermes_base_root(hermes_home.root()) {
+        push_unique_hermes_root(&mut hermes_roots, base_root);
+    }
+    if let Some(root) = configured_hermes_home.as_ref() {
+        push_unique_hermes_root(&mut hermes_roots, root.clone());
+        if let Some(base_root) = parent_hermes_base_root(root) {
+            push_unique_hermes_root(&mut hermes_roots, base_root);
+        }
+    }
+    if let Some(root) = default_hermes_home.as_ref() {
+        push_unique_hermes_root(&mut hermes_roots, root.clone());
+    }
+
+    let discovery_roots = hermes_roots.clone();
+    for root in discovery_roots {
+        for profile in discover_direct_profiles(&root)? {
+            push_unique_hermes_root(&mut hermes_roots, profile);
+        }
+    }
+
+    Ok(OutboundSafetyPolicy::new(homes, hermes_roots))
+}
+
+fn environment_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn push_unique_hermes_root(roots: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !roots.iter().any(|root| root == &candidate) {
+        roots.push(candidate);
+    }
+}
+
+fn workspace_root_is_hermes_profile(workspace_root: &Path) -> bool {
+    let components = workspace_root
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    components.windows(3).any(|window| {
+        window[0] == OsStr::new(".hermes")
+            && window[1] == OsStr::new("profiles")
+            && !window[2].is_empty()
+    })
+}
+
+/// Return the base Hermes home for a named profile root such as
+/// `<base>/profiles/<name>`.
+fn parent_hermes_base_root(path: &Path) -> Option<PathBuf> {
+    let profiles_dir = path.parent()?;
+    if profiles_dir.file_name() == Some(OsStr::new("profiles")) {
+        profiles_dir.parent().map(Path::to_path_buf)
+    } else {
+        None
+    }
+}
+
+/// Discover the profiles directory and its direct children beneath one Hermes
+/// root, failing closed on any filesystem error or excessive entry count.
+fn discover_direct_profiles(root: &Path) -> Result<Vec<PathBuf>, OutboundPathDenial> {
+    let profiles_dir = root.join("profiles");
+    let entries = match std::fs::read_dir(&profiles_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::symlink_metadata(&profiles_dir) {
+                Err(metadata_error) if metadata_error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Vec::new());
+                }
+                Ok(_) | Err(_) => return Err(OutboundPathDenial::IoError),
+            }
+        }
+        Err(_) => return Err(OutboundPathDenial::IoError),
+    };
+
+    let mut profiles = vec![profiles_dir];
+    let mut count = 0usize;
+    for entry_result in entries {
+        let entry = entry_result.map_err(|_| OutboundPathDenial::IoError)?;
+        count += 1;
+        if count > MAX_DISCOVERED_HERMES_PROFILES {
+            return Err(OutboundPathDenial::IoError);
+        }
+        profiles.push(entry.path());
+    }
+    Ok(profiles)
+}
+
+fn anchor_requested_path(
+    workspace_root: &Path,
+    requested: &Path,
+) -> Result<PathBuf, OutboundPathDenial> {
+    check_raw_path(requested)?;
+    if requested.is_absolute() {
+        return Ok(requested.to_path_buf());
+    }
+    Ok(workspace_root.join(requested))
+}
+
+fn file_safety_error(denial: OutboundPathDenial) -> HermesError {
+    HermesError::Security(format!("file-safety guard refused path: {denial}"))
+}
 
 /// Read a UTF-8 text file with stable line numbers.
 #[derive(Debug, Clone, Copy, Default)]
@@ -130,9 +275,22 @@ impl Tool for ReadFileTool {
             .into());
         }
 
-        let (file, resolved) = ctx
-            .path_policy
-            .open_read_resolved(Path::new(&requested_path))?;
+        let anchored_path = anchor_requested_path(&ctx.workspace_root, Path::new(&requested_path))
+            .map_err(file_safety_error)?;
+        let (file, resolved) = {
+            let safety_policy = file_safety_policy_for(&ctx.workspace_root, &ctx.hermes_home)
+                .map_err(file_safety_error)?;
+            safety_policy
+                .check_read_path(&anchored_path)
+                .map_err(file_safety_error)?;
+            let (file, resolved) = ctx
+                .path_policy
+                .open_read_resolved(Path::new(&requested_path))?;
+            safety_policy
+                .check_read_path(&resolved)
+                .map_err(file_safety_error)?;
+            (file, resolved)
+        };
         let page = read_file_page(file, offset, limit)?;
 
         let metadata = json!({
@@ -394,6 +552,17 @@ impl Tool for WriteFileTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let requested_path = required_string(&args, "path")?;
         let content = required_string(&args, "content")?;
+        let anchored_path = anchor_requested_path(&ctx.workspace_root, Path::new(&requested_path))
+            .map_err(file_safety_error)?;
+        let safety_policy = file_safety_policy_for(&ctx.workspace_root, &ctx.hermes_home)
+            .map_err(file_safety_error)?;
+        safety_policy
+            .check_write_path(&anchored_path)
+            .map_err(file_safety_error)?;
+        let resolved_target = ctx.path_policy.check_write(Path::new(&requested_path))?;
+        safety_policy
+            .check_write_path(&resolved_target)
+            .map_err(file_safety_error)?;
         let outcome = ctx.path_policy.write_atomic_with_status(
             Path::new(&requested_path),
             content.as_bytes(),
@@ -475,12 +644,36 @@ impl Tool for PatchFileTool {
             );
         }
         let replace_all = optional_bool(&args, "replace_all", false)?;
+        let anchored_path = anchor_requested_path(&ctx.workspace_root, Path::new(&requested_path))
+            .map_err(file_safety_error)?;
+
+        let safety_policy = file_safety_policy_for(&ctx.workspace_root, &ctx.hermes_home)
+            .map_err(file_safety_error)?;
+        safety_policy
+            .check_read_path(&anchored_path)
+            .map_err(file_safety_error)?;
+        safety_policy
+            .check_write_path(&anchored_path)
+            .map_err(file_safety_error)?;
+        let resolved_target = ctx.path_policy.check_read(Path::new(&requested_path))?;
+        safety_policy
+            .check_read_path(&resolved_target)
+            .map_err(file_safety_error)?;
+        safety_policy
+            .check_write_path(&resolved_target)
+            .map_err(file_safety_error)?;
 
         let mut summary = None;
         let (resolved, bytes_written) = ctx.path_policy.update_file_atomic_bounded(
             Path::new(&requested_path),
             PATCH_FILE_MAX_BYTES,
             |resolved, raw_bytes| {
+                safety_policy
+                    .check_read_path(resolved)
+                    .map_err(file_safety_error)?;
+                safety_policy
+                    .check_write_path(resolved)
+                    .map_err(file_safety_error)?;
                 let (updated, replacements, fuzzy) =
                     patch_contents(resolved, raw_bytes, &old_text, &new_text, replace_all)?;
                 summary = Some((replacements, fuzzy));
@@ -843,9 +1036,10 @@ impl Tool for SearchFilesTool {
         let report_pattern = pattern.clone();
         let report_glob = raw_file_glob;
         let path_policy = ctx.path_policy.clone();
+        let hermes_home = ctx.hermes_home.clone();
         let (root, hits, truncated, matched) =
             tokio::task::spawn_blocking(move || -> HermesResult<_> {
-                search_files_blocking(&path_policy, &requested_path, &spec)
+                search_files_blocking(&path_policy, &hermes_home, &requested_path, &spec)
             })
             .await
             .map_err(|error| {
@@ -1053,20 +1247,32 @@ impl SearchResults {
 /// Search files synchronously while enforcing visit, read, and output bounds.
 fn search_files_blocking(
     path_policy: &PathPolicy,
+    hermes_home: &HermesHome,
     requested_path: &str,
     spec: &SearchSpec,
 ) -> HermesResult<(PathBuf, Vec<String>, bool, usize)> {
     let mut results = SearchResults::default();
     let mut files_scanned: usize = 0;
     let mut bytes_scanned: u64 = 0;
+    let workspace_root = path_policy.root().to_path_buf();
+    let safety_policy =
+        file_safety_policy_for(&workspace_root, hermes_home).map_err(file_safety_error)?;
     let root = path_policy.walk_files_read(
         Path::new(requested_path),
         is_skipped_directory_name,
         |display_path, file| {
+            let candidate = workspace_root.join(display_path);
             files_scanned = files_scanned.saturating_add(1);
             if files_scanned > SEARCH_MAX_FILES {
                 results.truncated = true;
                 return Ok(ControlFlow::Break(()));
+            }
+            if safety_policy.check_read_path(&candidate).is_err() {
+                tracing::warn!(
+                    path = %display_path.display(),
+                    "skipping search file refused by file-safety guard"
+                );
+                return Ok(ControlFlow::Continue(()));
             }
             let relative = display_path.to_string_lossy().replace('\\', "/");
             if let Some(glob) = spec.file_glob.as_ref()
@@ -1307,10 +1513,11 @@ fn truncate_to_char_boundary(value: &str, max_len: usize) -> &str {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::path::Path;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use hermes_core::SessionId;
+    use hermes_core::{HermesHome, SessionId};
     use hermes_skills::SkillManager;
     use hermes_storage::StateStore;
     use hermes_terminal::{LocalTerminal, TerminalBackend};
@@ -1319,7 +1526,11 @@ mod tests {
     use super::*;
 
     fn context(root: &Path) -> ToolContext {
-        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let home = HermesHome::new(root, "default").unwrap();
+        context_with_home(root, home)
+    }
+
+    fn context_with_home(root: &Path, home: HermesHome) -> ToolContext {
         let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(root.to_path_buf()));
         ToolContext {
             workspace_root: root.to_path_buf(),
@@ -1331,6 +1542,7 @@ mod tests {
             .unwrap(),
             store: Arc::new(StateStore::open_in_memory().unwrap()),
             skills: Arc::new(SkillManager::new(&home, Vec::new())),
+            hermes_home: home,
             terminal,
             bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
                 root.to_path_buf(),
@@ -1647,5 +1859,627 @@ mod tests {
             std::fs::read_to_string(&crlf).unwrap(),
             "ONE\r\nTWO\r\nthree\r\n"
         );
+    }
+
+    fn assert_file_safety_error(error: &HermesError) {
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn read_file_blocks_project_dotenv_and_device_paths_but_allows_templates() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        for name in [".env", ".env.local", ".envrc"] {
+            std::fs::write(directory.path().join(name), "ordinary placeholder text").unwrap();
+        }
+        std::fs::write(
+            directory.path().join(".env.example"),
+            "PUBLIC_SETTING=example\n",
+        )
+        .unwrap();
+        std::fs::write(directory.path().join("notes.txt"), "ordinary notes\n").unwrap();
+
+        for name in [".env", ".env.local", ".envrc"] {
+            let error = ReadFileTool::new()
+                .execute(json!({"path": name}), &ctx)
+                .await
+                .unwrap_err();
+            assert_file_safety_error(&error);
+        }
+        for path in ["/dev/zero", "/proc/self/environ"] {
+            let error = ReadFileTool::new()
+                .execute(json!({"path": path}), &ctx)
+                .await
+                .unwrap_err();
+            assert_file_safety_error(&error);
+        }
+
+        let template = ReadFileTool::new()
+            .execute(json!({"path": ".env.example"}), &ctx)
+            .await
+            .unwrap();
+        assert!(template.output.contains("PUBLIC_SETTING"));
+        let notes = ReadFileTool::new()
+            .execute(json!({"path": "notes.txt"}), &ctx)
+            .await
+            .unwrap();
+        assert!(notes.output.contains("ordinary notes"));
+    }
+
+    #[tokio::test]
+    async fn write_and_patch_block_credentials_shell_rc_and_pseudo_filesystems() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        for name in [".env", ".envrc", "id_rsa", ".bashrc"] {
+            let error = WriteFileTool::new()
+                .execute(json!({"path": name, "content": "alpha"}), &ctx)
+                .await
+                .unwrap_err();
+            assert_file_safety_error(&error);
+            assert!(!directory.path().join(name).exists(), "{name} was created");
+        }
+        let error = WriteFileTool::new()
+            .execute(
+                json!({"path": "/proc/sys/kernel", "content": "alpha"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_file_safety_error(&error);
+
+        let template = directory.path().join(".env.example");
+        std::fs::write(&template, "alpha\n").unwrap();
+        let normal = directory.path().join("ordinary.txt");
+        std::fs::write(&normal, "alpha\n").unwrap();
+        for name in [".env", ".envrc", "id_rsa"] {
+            std::fs::write(directory.path().join(name), "alpha").unwrap();
+            let error = PatchFileTool::new()
+                .execute(
+                    json!({"path": name, "old_text": "alpha", "new_text": "beta"}),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert_file_safety_error(&error);
+            assert_eq!(
+                std::fs::read_to_string(directory.path().join(name)).unwrap(),
+                "alpha",
+                "{name} changed"
+            );
+        }
+        let error = PatchFileTool::new()
+            .execute(
+                json!({
+                    "path": "/proc/sys/kernel",
+                    "old_text": "alpha",
+                    "new_text": "beta"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_file_safety_error(&error);
+
+        std::fs::remove_file(&template).unwrap();
+        let written = WriteFileTool::new()
+            .execute(
+                json!({"path": ".env.example", "content": "PUBLIC_SETTING=example"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(written.metadata["created"], true);
+        let normal_written = WriteFileTool::new()
+            .execute(json!({"path": "ordinary.txt", "content": "beta\n"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(normal_written.metadata["bytes_written"], 5);
+
+        let template_patch = PatchFileTool::new()
+            .execute(
+                json!({
+                    "path": ".env.example",
+                    "old_text": "PUBLIC_SETTING=example",
+                    "new_text": "PUBLIC_SETTING=sample"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(template_patch.metadata["replacements"], 1);
+        let normal_patch = PatchFileTool::new()
+            .execute(
+                json!({"path": "ordinary.txt", "old_text": "beta", "new_text": "gamma"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(normal_patch.metadata["replacements"], 1);
+        assert_eq!(std::fs::read_to_string(&normal).unwrap(), "gamma\n");
+    }
+
+    #[tokio::test]
+    async fn search_files_skips_project_dotenv_but_searches_templates_and_sources() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        std::fs::write(
+            directory.path().join(".env"),
+            "needle ordinary placeholder text",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join(".env.example"),
+            "template needle marker\n",
+        )
+        .unwrap();
+        std::fs::write(directory.path().join("main.rs"), "source needle marker\n").unwrap();
+
+        let result = SearchFilesTool::new()
+            .execute(json!({"pattern": "needle"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(result.metadata["hits"], 2);
+        assert!(result.output.contains(".env.example:1:"));
+        assert!(result.output.contains("main.rs:1:"));
+        assert!(
+            !result.output.lines().any(|line| line.starts_with(".env:")),
+            "{}",
+            result.output
+        );
+
+        let files = SearchFilesTool::new()
+            .execute(json!({"pattern": "*", "target": "files"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!files.output.lines().any(|line| line == ".env"));
+        assert!(files.output.lines().any(|line| line == ".env.example"));
+        assert!(files.output.lines().any(|line| line == "main.rs"));
+    }
+
+    #[tokio::test]
+    async fn workspace_home_and_hermes_overlap_blocks_credentials_and_store_templates() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let files = [
+            (".ssh/id_rsa", "needle private placeholder\n"),
+            (".hermes/auth.json", "needle auth placeholder\n"),
+            (
+                ".hermes/profiles/sibling/auth.json",
+                "needle sibling auth placeholder\n",
+            ),
+            (".ssh/.env.example", "needle template placeholder\n"),
+            (
+                ".hermes/vault/.env.example",
+                "needle vault template placeholder\n",
+            ),
+            (".hermes/vault/secret.txt", "needle vault secret\n"),
+            ("notes.txt", "needle ordinary note\n"),
+        ];
+        for (relative, content) in files {
+            let path = directory.path().join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, content).unwrap();
+        }
+
+        for relative in [
+            ".ssh/id_rsa",
+            ".hermes/auth.json",
+            ".hermes/profiles/sibling/auth.json",
+        ] {
+            let error = ReadFileTool::new()
+                .execute(json!({ "path": relative }), &ctx)
+                .await
+                .unwrap_err();
+            assert_file_safety_error(&error);
+        }
+        for relative in [".ssh/.env.example", ".hermes/vault/.env.example"] {
+            let error = WriteFileTool::new()
+                .execute(
+                    json!({ "path": relative, "content": "replacement\n" }),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert_file_safety_error(&error);
+            let error = PatchFileTool::new()
+                .execute(
+                    json!({
+                        "path": relative,
+                        "old_text": "needle template placeholder",
+                        "new_text": "replacement"
+                    }),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert_file_safety_error(&error);
+            assert_eq!(
+                std::fs::read_to_string(directory.path().join(relative)).unwrap(),
+                if relative.starts_with(".hermes") {
+                    "needle vault template placeholder\n"
+                } else {
+                    "needle template placeholder\n"
+                }
+            );
+        }
+
+        let result = SearchFilesTool::new()
+            .execute(json!({ "pattern": "needle" }), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(result.metadata["hits"], 1);
+        assert!(result.output.contains("notes.txt:1:"));
+        for blocked in [
+            "id_rsa",
+            "auth.json",
+            "profiles/sibling/auth.json",
+            "vault/secret.txt",
+        ] {
+            assert!(!result.output.contains(blocked), "{}", result.output);
+        }
+    }
+
+    #[tokio::test]
+    async fn relative_tool_paths_are_anchored_to_workspace_not_process_cwd() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let relative = format!(
+            "anchor-probe-{}-{}",
+            std::process::id(),
+            directory.path().file_name().unwrap().to_string_lossy()
+        );
+        let workspace_path = directory.path().join(&relative);
+        std::fs::write(&workspace_path, "workspace contents\n").unwrap();
+
+        #[cfg(unix)]
+        let cwd_probe: Option<PathBuf> = std::env::current_dir().ok().and_then(|cwd| {
+            let probe = cwd.join(&relative);
+            let _ = std::fs::remove_file(&probe);
+            std::os::unix::fs::symlink(directory.path().join("missing-process-cwd-target"), &probe)
+                .ok()
+                .map(|()| probe)
+        });
+
+        let read_result = ReadFileTool::new()
+            .execute(json!({ "path": relative.clone() }), &ctx)
+            .await;
+        let write_result = WriteFileTool::new()
+            .execute(
+                json!({ "path": relative.clone(), "content": "updated workspace\n" }),
+                &ctx,
+            )
+            .await;
+
+        #[cfg(unix)]
+        if let Some(probe) = cwd_probe.as_ref() {
+            let _ = std::fs::remove_file(probe);
+        }
+
+        let read = read_result.unwrap();
+        let write = write_result.unwrap();
+        assert!(
+            read.output.contains("workspace contents"),
+            "{}",
+            read.output
+        );
+        assert_eq!(write.metadata["bytes_written"], 18);
+        assert_eq!(
+            std::fs::read_to_string(&workspace_path).unwrap(),
+            "updated workspace\n"
+        );
+    }
+
+    fn assert_guard_error(result: HermesResult<ToolResult>, operation: &str) {
+        match result {
+            Ok(result) => panic!("{operation} unexpectedly succeeded: {}", result.output),
+            Err(error) => {
+                assert!(
+                    matches!(&error, HermesError::Security(_)),
+                    "{operation}: {error}"
+                );
+                assert!(
+                    error.to_string().contains("file-safety guard refused path"),
+                    "{operation}: {error}"
+                );
+            }
+        }
+    }
+
+    async fn assert_blocked_everywhere(ctx: &ToolContext, path: &str) {
+        assert_guard_error(
+            ReadFileTool::new()
+                .execute(json!({ "path": path }), ctx)
+                .await,
+            &format!("read_file({path})"),
+        );
+        assert_guard_error(
+            WriteFileTool::new()
+                .execute(
+                    json!({ "path": path, "content": "placeholder replacement" }),
+                    ctx,
+                )
+                .await,
+            &format!("write_file({path})"),
+        );
+        assert_guard_error(
+            PatchFileTool::new()
+                .execute(
+                    json!({
+                        "path": path,
+                        "old_text": "placeholder",
+                        "new_text": "revised placeholder"
+                    }),
+                    ctx,
+                )
+                .await,
+            &format!("patch_file({path})"),
+        );
+    }
+
+    async fn assert_search_excludes(ctx: &ToolContext, pattern: &str, forbidden: &[&str]) {
+        let result = SearchFilesTool::new()
+            .execute(json!({ "pattern": pattern }), ctx)
+            .await
+            .unwrap();
+        for &value in forbidden {
+            assert!(
+                !result.output.contains(value),
+                "search exposed {value}: {}",
+                result.output
+            );
+        }
+    }
+
+    async fn assert_fail_closed(ctx: &ToolContext, paths: &[&str]) {
+        for &path in paths {
+            assert_guard_error(
+                ReadFileTool::new()
+                    .execute(json!({ "path": path }), ctx)
+                    .await,
+                &format!("read_file({path})"),
+            );
+            assert_guard_error(
+                WriteFileTool::new()
+                    .execute(
+                        json!({ "path": path, "content": "placeholder replacement" }),
+                        ctx,
+                    )
+                    .await,
+                &format!("write_file({path})"),
+            );
+            assert_guard_error(
+                PatchFileTool::new()
+                    .execute(
+                        json!({
+                            "path": path,
+                            "old_text": "placeholder",
+                            "new_text": "revised placeholder"
+                        }),
+                        ctx,
+                    )
+                    .await,
+                &format!("patch_file({path})"),
+            );
+        }
+        assert_guard_error(
+            SearchFilesTool::new()
+                .execute(json!({ "pattern": "needle" }), ctx)
+                .await,
+            "search_files",
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_named_hermes_home_blocks_root_credentials_and_store_templates() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        assert_ne!(root.file_name(), Some(OsStr::new(".hermes")));
+        std::fs::create_dir_all(root.join("vault")).unwrap();
+        std::fs::write(root.join("auth.json"), "placeholder auth body\n").unwrap();
+        std::fs::write(root.join("vault/.env.example"), "placeholder env example\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "ordinary needle\n").unwrap();
+        let ctx = context_with_home(root, HermesHome::new(root, "default").unwrap());
+
+        for path in ["auth.json", "vault/.env.example"] {
+            assert_blocked_everywhere(&ctx, path).await;
+        }
+
+        let read = ReadFileTool::new()
+            .execute(json!({ "path": "notes.txt" }), &ctx)
+            .await
+            .unwrap();
+        assert!(read.output.contains("ordinary needle"));
+
+        let write = WriteFileTool::new()
+            .execute(
+                json!({ "path": "notes.txt", "content": "ordinary replacement needle\n" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            write.metadata["bytes_written"],
+            json!("ordinary replacement needle\n".len())
+        );
+
+        let patch = PatchFileTool::new()
+            .execute(
+                json!({
+                    "path": "notes.txt",
+                    "old_text": "replacement",
+                    "new_text": "patched"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch.metadata["replacements"], 1);
+
+        let search = SearchFilesTool::new()
+            .execute(json!({ "pattern": "patched" }), &ctx)
+            .await
+            .unwrap();
+        assert!(search.output.contains("notes.txt:1:"));
+        assert_search_excludes(&ctx, "placeholder", &["auth.json", ".env.example"]).await;
+    }
+
+    #[tokio::test]
+    async fn custom_named_base_blocks_base_active_and_sibling_profile_credentials() {
+        let directory = TempDir::new().unwrap();
+        let base = directory.path().join("custom-home");
+        let files = [
+            ("auth.json", "placeholder-profile base auth\n"),
+            (
+                "profiles/work/auth.json",
+                "placeholder-profile active auth\n",
+            ),
+            (
+                "profiles/sibling/auth.json",
+                "placeholder-profile sibling auth\n",
+            ),
+            (
+                "profiles/sibling/vault/.env.example",
+                "placeholder-profile sibling template\n",
+            ),
+            ("notes.txt", "ordinary profile note\n"),
+        ];
+        for (relative, content) in files {
+            let path = base.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let active = base.join("profiles/work");
+        let ctx = context_with_home(&base, HermesHome::new(active.as_path(), "work").unwrap());
+
+        for path in [
+            "auth.json",
+            "profiles/work/auth.json",
+            "profiles/sibling/auth.json",
+            "profiles/sibling/vault/.env.example",
+        ] {
+            assert_blocked_everywhere(&ctx, path).await;
+        }
+
+        let read = ReadFileTool::new()
+            .execute(json!({ "path": "notes.txt" }), &ctx)
+            .await
+            .unwrap();
+        assert!(read.output.contains("ordinary profile note"));
+        assert_search_excludes(
+            &ctx,
+            "placeholder-profile",
+            &["auth.json", ".env.example", "placeholder-profile"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sibling_profile_discovery_fails_closed_when_entry_limit_is_exceeded() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        let profiles = root.join("profiles");
+        std::fs::create_dir_all(profiles.join("sibling")).unwrap();
+        for index in 0..MAX_DISCOVERED_HERMES_PROFILES {
+            std::fs::write(
+                profiles.join(format!("filler-{index:03}.txt")),
+                "placeholder filler\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            profiles.join("sibling/auth.json"),
+            "placeholder sibling auth\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), "ordinary needle\n").unwrap();
+        let ctx = context(root);
+
+        assert_fail_closed(&ctx, &["notes.txt", "profiles/sibling/auth.json"]).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sibling_profile_discovery_fails_closed_for_dangling_and_unreadable_dirs() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dangling_directory = TempDir::new().unwrap();
+        let dangling_root = dangling_directory.path().join("custom-home");
+        std::fs::create_dir_all(&dangling_root).unwrap();
+        symlink(
+            dangling_root.join("missing-profiles-target"),
+            dangling_root.join("profiles"),
+        )
+        .unwrap();
+        std::fs::write(dangling_root.join("notes.txt"), "ordinary needle\n").unwrap();
+        let dangling_ctx = context_with_home(
+            &dangling_root,
+            HermesHome::new(dangling_root.as_path(), "default").unwrap(),
+        );
+        assert_fail_closed(&dangling_ctx, &["notes.txt", "profiles/sibling/auth.json"]).await;
+
+        let unreadable_directory = TempDir::new().unwrap();
+        let unreadable_root = unreadable_directory.path().join("custom-home");
+        let profiles = unreadable_root.join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        std::fs::write(unreadable_root.join("notes.txt"), "ordinary needle\n").unwrap();
+        let unreadable_ctx = context_with_home(
+            &unreadable_root,
+            HermesHome::new(unreadable_root.as_path(), "default").unwrap(),
+        );
+        let original_permissions = std::fs::metadata(&profiles).unwrap().permissions();
+        let mut blocked_permissions = original_permissions.clone();
+        blocked_permissions.set_mode(0o000);
+        std::fs::set_permissions(&profiles, blocked_permissions).unwrap();
+        let read_dir_is_blocked = std::fs::read_dir(&profiles).is_err();
+
+        if read_dir_is_blocked {
+            let results = vec![
+                (
+                    "read_file",
+                    ReadFileTool::new()
+                        .execute(json!({ "path": "notes.txt" }), &unreadable_ctx)
+                        .await,
+                ),
+                (
+                    "write_file",
+                    WriteFileTool::new()
+                        .execute(
+                            json!({
+                                "path": "notes.txt",
+                                "content": "placeholder replacement"
+                            }),
+                            &unreadable_ctx,
+                        )
+                        .await,
+                ),
+                (
+                    "patch_file",
+                    PatchFileTool::new()
+                        .execute(
+                            json!({
+                                "path": "notes.txt",
+                                "old_text": "ordinary",
+                                "new_text": "revised"
+                            }),
+                            &unreadable_ctx,
+                        )
+                        .await,
+                ),
+                (
+                    "search_files",
+                    SearchFilesTool::new()
+                        .execute(json!({ "pattern": "needle" }), &unreadable_ctx)
+                        .await,
+                ),
+            ];
+            std::fs::set_permissions(&profiles, original_permissions).unwrap();
+            for (operation, result) in results {
+                assert_guard_error(result, operation);
+            }
+        } else {
+            std::fs::set_permissions(&profiles, original_permissions).unwrap();
+        }
     }
 }

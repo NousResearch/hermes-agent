@@ -2,9 +2,21 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `98bed1c3bc8191beb32c3b0373f823d86ed593e3`
+Pinned commit: `6f23a2c761571e76a3faeec1c49b9e161ae69914`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `6f23a2c76157`
+
+The interval `98bed1c3bc8191beb32c3b0373f823d86ed593e3..6f23a2c761571e76a3faeec1c49b9e161ae69914` contains **6 commits** (**6 non-merge commits** and **0 merge commits**). Individual commits: their diffs touch **19 commit-file entries across 10 distinct files**, summing to **`+274/-66`** (**net `+208`**). Net tree delta: **10 files**, **`+251/-43`** (**net `+208`**). All changed paths are confined to Python modules and tests across the LSP workspace, the parked legacy Bot Chat delivery flow, and the browser sidecar session lifecycle and script harness. No `.rs`, `crates/`, `src/`, root `Cargo.toml`, or `Cargo.lock` path changed.
+
+| Upstream group | Commits | Disposition | Rust accounting |
+|---|---:|---|---|
+| LSP shared-scratch cache keying by profile names (`8c293e332d2` — `agent/lsp/workspace.py`, `tests/agent/lsp/test_workspace.py`) | 1 | N/A | No Rust LSP subsystem exists yet, continuing the earlier LSP workspace accounting. |
+| Parked legacy Bot Chat delivery retry and refusal handling (`cc420a5e382`, `e8ebcd0fb75`, `3bd8ab3d21d`, `473331364f7` — `cron/bot_chat_legacy.py`, `cron/delivery_outcome.py`, `gateway/session_bot.py`, `tests/cron/test_bot_chat_owner_state_refusal.py`) | 4 | N/A | No Rust legacy Bot Chat parked queue counterpart exists. |
+| Distinct sidecar daemon naming for long browser script harness sessions (`6f23a2c7615` — `browser/session_lifecycle.py`, `tools/browser_harness_dirs.py`, `tools/browser_use_cli.py`, `tests/tools/test_browser_use_cli.py`) | 1 | Queued | Tracked under the browser script harness daemon `todo` row in `PARITY.md`. |
+
+No Rust source or regression coverage changed for this interval.
 
 ## Synchronization through `98bed1c3bc81`
 

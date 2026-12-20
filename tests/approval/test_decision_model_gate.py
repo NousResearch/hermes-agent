@@ -348,6 +348,22 @@ def test_a_command_with_no_findings_is_not_scored(monkeypatch, tmp_path, command
     assert asks == []
 
 
+def test_under_enforce_an_unflagged_command_is_still_scored(monkeypatch, tmp_path):
+    """Under enforce the prompt band asks a person on an unflagged command, so it is still scored."""
+    command = "git push origin main"
+    assert gate._command_findings(command) == []
+    _use_config(monkeypatch, _config(enforce=True))
+    calls = _score(monkeypatch, 0.05)
+    records, log_path = _log(monkeypatch, tmp_path)
+    _ask(monkeypatch)
+
+    result = _guards(command)
+
+    assert result["approved"] is True
+    assert len(calls) == 1 and calls[0]["command"] == command
+    assert len(records) == 1 and len(log_path.read_text(encoding="utf-8").splitlines()) == 1
+
+
 def test_a_flagged_pre_approved_command_is_still_scored(monkeypatch, tmp_path):
     """A flagged command nobody is asked about still gets its one call and its one record."""
     command = "rm -rf build"

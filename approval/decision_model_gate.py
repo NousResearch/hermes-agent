@@ -307,9 +307,10 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
     ``(result, reason, model_prompts)``: a result ends the gate (a model pass under ``enforce``);
     ``reason`` is the model's opinion, which the caller appends to what a human is shown, in
     log-only mode too; the last value asks for the human gate even when every finding is already
-    covered by an earlier answer. The block being absent, disabled, the command being read-only
-    and an unreadable command (whose findings only a person may decide) all skip the call, and
-    every run that does call leaves one log record. Nothing here raises into the gate.
+    covered by an earlier answer. The block being absent, disabled, the command being read-only,
+    an unreadable command (whose findings only a person may decide) and, with ``enforce`` off, a
+    command with no findings all skip the call, and every run that does call leaves one log record.
+    Nothing here raises into the gate.
     """
     try:
         config = approval_context._get_approval_config().get("decision_model") or {}
@@ -320,6 +321,11 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
         if decision_model.read_only_command(command, config.get("read_prefixes") or []):
             return None, "", False
         enforce = config.get("enforce") is True
+        if not findings and not enforce:
+            # No pattern flagged this command and the score decides nothing: log-only mode
+            # scores flagged commands only, as the docs state. Under enforce an unflagged command
+            # is still scored, because a score in the prompt band asks a person even then.
+            return None, "", False
         errors: list[str] = []
         result = decision_model.score_command(
             command, config, on_error=lambda kind, text: errors.append(f"{kind}: {text}"))

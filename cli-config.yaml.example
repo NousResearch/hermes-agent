@@ -632,7 +632,8 @@ terminal:
 # Approvals). The block here lists only the decision-model pre-screen, an
 # optional log-only addition to the approval flow:
 approvals:
-  #   decision_model:                  # Pre-screen: score every flagged terminal command with a
+  #   decision_model:                  # Pre-screen: score every flagged terminal command (under
+                                     # enforce: every non-read-only command) with a
                                      # decision-model endpoint and append one record per scored call
                                      # to logs/decision_gate.jsonl. Log-only by default: the model's
                                      # reason is appended to the description of the approval card

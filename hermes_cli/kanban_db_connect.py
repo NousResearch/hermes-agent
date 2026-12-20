@@ -913,6 +913,9 @@ _LATER_TASK_COLUMNS = (
     ("worker_started_at", "worker_started_at INTEGER"),
     # Wake deadline (epoch) of a ``scheduled`` park; NULL = woken only by unblock.
     ("scheduled_until", "scheduled_until INTEGER"),
+    # Opt-in total-admission cap (NULL = uncapped); existing rows start at 0 used, no invented history.
+    ("max_attempts", "max_attempts INTEGER"),
+    ("attempts_used", "attempts_used INTEGER NOT NULL DEFAULT 0"),
 )
 
 _NOTIFY_SUB_COLUMNS = (

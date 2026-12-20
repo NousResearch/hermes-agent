@@ -17,6 +17,8 @@ from typing import Any
 from typing import Iterator
 from typing import Optional
 
+from hermes_cli.kanban_limits.attempts import ADMISSION_OPEN_SQL, EXHAUSTED_REASON
+
 # Patterns in a failed run's recorded error that indicate a quota / auth
 # blocker. These errors won't resolve by retrying immediately — auto-block
 # instead. The auth family is a curated list, not an open `auth\w*` stem: that
@@ -51,6 +53,8 @@ def check_respawn_guard(
     """Return a guard reason if ``task_id`` should NOT be re-spawned, else None.
 
     Called per ready/review row before any claim attempt. Priority order:
+    ``"total_attempts_exhausted"`` (spent opt-in ``max_attempts``; permanent, so it beats
+    the cooldown early returns below, and the claim itself still enforces it),
     ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
     refused — no restart-safe scope — within the cooldown; never counted),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
@@ -70,11 +74,13 @@ def check_respawn_guard(
     passes own those.
     """
     row = conn.execute(
-        "SELECT last_failure_error FROM tasks WHERE id = ?",
+        f"SELECT last_failure_error, NOT {ADMISSION_OPEN_SQL} AS cap_spent FROM tasks WHERE id = ?",
         (task_id,),
     ).fetchone()
     if row is None:
         return None
+    if row["cap_spent"]:
+        return EXHAUSTED_REASON
 
     now = int(time.time())
 

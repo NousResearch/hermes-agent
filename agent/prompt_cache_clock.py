@@ -182,7 +182,8 @@ def stable_prefix_tokens(api_kwargs: dict[str, Any]) -> int:
 
 
 def attempt_facts(api_kwargs: Any) -> Optional[dict[str, Any]]:
-    """What one request payload asks of the cache, stamped with its send time."""
+    """What one request payload asks of the cache, stamped with its send time, and the rough size of its
+    stable system + tools prefix (the route store tells a read of that prefix alone from a hit)."""
     if not isinstance(api_kwargs, dict):
         return None
     options = _wire_field(api_kwargs, "prompt_cache_options")
@@ -191,6 +192,7 @@ def attempt_facts(api_kwargs: Any) -> Optional[dict[str, Any]]:
         "marker_ttl": _marker_ttl(api_kwargs),
         "openai_ttl": options.get("ttl") if isinstance(options, dict) else None,
         "retention": _wire_field(api_kwargs, "prompt_cache_retention"),
+        "stable_prefix_tokens": stable_prefix_tokens(api_kwargs),
     }
 
 
@@ -527,7 +529,8 @@ def _moa_destination(agent: Any) -> tuple[Optional[dict], Optional[dict]]:
 def _learn(previous: Optional[CacheEvent], provider: str, base_url: str, model: str, attempt: dict[str, Any],
            read: int, write: int, at: float, *, upstream: Optional[str] = None, session_id: str = "") -> None:
     """Feed the cross-session route store (``agent.prompt_cache_routes``) with this response: its gap
-    since the same prefix was last touched, against the tier the clock held for it. A reply from another
+    since the same prefix was last touched, against the tier the clock held for it, and what that touch
+    cached (read + write: a first write read nothing, yet cached it all). A reply from another
     upstream than the one that cached the prefix teaches nothing about how long that cache lives."""
     from agent.prompt_cache_routes import observe
 
@@ -536,7 +539,9 @@ def _learn(previous: Optional[CacheEvent], provider: str, base_url: str, model: 
     tier_s = TTL_SECONDS.get(previous.tier or "") if previous is not None else None
     observe(provider=provider, base_url=base_url, model=model, explicit=attempt.get("marker_ttl") is not None,
             read=read, write=write, gap_s=(at - previous.sent_at) if previous is not None else None, tier_s=tier_s,
-            replay=bool(attempt.get("replay")), session_id=session_id)
+            replay=bool(attempt.get("replay")), session_id=session_id,
+            prefix_tokens=attempt.get("stable_prefix_tokens"),
+            previous_cached=(previous.read_tokens + previous.write_tokens) if previous is not None else None)
 
 
 def _learn_silent_miss(agent: Any, usage: Any, *, model: str, provider: str, base_url: str,

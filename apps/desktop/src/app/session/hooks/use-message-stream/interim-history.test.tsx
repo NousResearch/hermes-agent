@@ -42,9 +42,8 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
       {
         id,
         role: 'assistant',
-        content: '',
+        content: text,
         timestamp: id,
-        display_commentary: [text],
         tool_calls: [{ id: name, type: 'function', function: { name, arguments: '{}' } }]
       },
       { id: id + 1, role: 'tool', content: 'ok', tool_call_id: name, tool_name: name, timestamp: id + 1 }
@@ -66,7 +65,7 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
     const toggle = await waitFor(() => view.getByRole('button', { name: /worked/i, expanded: false }))
     expect(view.container.textContent).toContain(notice)
     expect(view.container.textContent).toContain(detail)
-    expect(view.container.textContent).not.toContain('Checking.')
+    expect(view.getAllByText('Checking.')).toHaveLength(1)
     const explanation = view.getByText('Your queued message was saved.')
     expect(
       explanation
@@ -77,7 +76,7 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
     expect(view.container.textContent).toContain('Checking.')
     expect(view.getAllByText('Your queued message was saved.')).toHaveLength(1)
     fireEvent.click(toggle)
-    expect(view.container.textContent).not.toContain('Checking.')
+    expect(view.getAllByText('Checking.')).toHaveLength(1)
     expect(view.container.textContent).toContain('Your queued message was saved.')
     view.unmount()
   }

@@ -504,7 +504,7 @@ class GatewayGoalsMixin:
                 return "a delegation of this session is still running"
             if row_round and mgr.state.edited_round_key:
                 # The queued text predates the edit. Rebuild only this automatic wake, never user input.
-                event.text = mgr.next_continuation_prompt()
+                event.text = mgr.next_continuation_prompt(queued=event.text)
             return ""
         try:
             reason = await cast("GatewayRunner", self)._run_in_executor_with_context(current)

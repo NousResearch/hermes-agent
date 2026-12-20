@@ -313,6 +313,8 @@ export async function runDefaultPluginsPreflight(
 
   return new Promise<DefaultPluginsPreflightResult>(resolve => {
     let settled = false
+  let generation = 0
+  const pending = new WeakMap<{ ran: boolean }, Promise<void>>()
     let timedOut = false
     let aborted = false
     let stdout = ''
@@ -572,6 +574,8 @@ const SETTLED_PREFLIGHT_EXIT_CODES = new Set([0])
 export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunnerDeps<TResult>) {
   const preflight = deps.runPreflight ?? runDefaultPluginsPreflight
   let settled = false
+  let generation = 0
+  const pending = new WeakMap<{ ran: boolean }, Promise<void>>()
 
   async function prepare<TBackend extends PreflightBackend>(
     backend: TBackend,
@@ -585,13 +589,12 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
 
     throwIfPreflightAborted(signal)
 
-    if (!options.once || !options.once.ran) {
-      if (options.once) {
-        options.once.ran = true
-      }
-
+    const check = async () => {
       if (!settled || options.recheck) {
+        const attempt = ++generation
+        settled = false
         await options.onBefore?.()
+        throwIfPreflightAborted(signal)
 
         const result = await preflight(spawnBackend, {
           cwd,
@@ -603,11 +606,30 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
         })
 
         throwIfPreflightAborted(signal, result.aborted)
-        settled = !result.timedOut && result.exitCode !== null && SETTLED_PREFLIGHT_EXIT_CODES.has(result.exitCode)
+        // An older, slower dial must not overwrite the latest restart outcome.
+        if (attempt === generation) {
+          settled = !result.timedOut && result.exitCode !== null && SETTLED_PREFLIGHT_EXIT_CODES.has(result.exitCode)
+        }
       }
 
       await options.onAfter?.()
     }
+
+    const { once } = options
+    if (!once) {
+      await check()
+    } else if (!once.ran) {
+      // Publish before invoking hooks so concurrent starts observe the same failure or completion.
+      let work = pending.get(once)
+      if (!work) {
+        work = Promise.resolve().then(check).then(() => {
+          once.ran = true
+        }).finally(() => pending.delete(once))
+        pending.set(once, work)
+      }
+      await work
+    }
+    throwIfPreflightAborted(signal)
 
     return () => {
       throwIfPreflightAborted(deps.getSignal())

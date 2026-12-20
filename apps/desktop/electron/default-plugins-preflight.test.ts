@@ -763,3 +763,64 @@ test('a preflight skipped by policy is run again by the next start, once install
 
   expect(ran).toEqual([4, 0])
 })
+
+test('concurrent starts sharing a boot token wait for preflight and retry after a failed hook', async () => {
+  const controller = new AbortController()
+  const runEnsure = vi.fn(async () => 'ok')
+  const runPreflight = vi.fn(async () => ({
+    skipped: false, exitCode: 0, timedOut: false, aborted: false,
+    elapsedMs: 1, payload: null, error: null, logLine: null
+  }))
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure,
+    runPreflight,
+    log: () => undefined,
+    getSignal: () => controller.signal
+  })
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+  const once = { ran: false }
+  const onBefore = vi.fn(async () => { throw new Error('boot interrupted') })
+  const start = () => runner.run(backend, 'default', { once, onBefore })
+  const outcomes = await Promise.allSettled([start(), start()])
+  expect(outcomes.map(result => result.status)).toEqual(['rejected', 'rejected'])
+  expect(onBefore).toHaveBeenCalledTimes(1)
+  expect(runEnsure).not.toHaveBeenCalled()
+
+  await Promise.all([runner.run(backend, 'default', { once }), runner.run(backend, 'default', { once })])
+  expect(runPreflight).toHaveBeenCalledTimes(1)
+  expect(runEnsure).toHaveBeenCalledTimes(2)
+})
+
+test('a late success cannot suppress retry after a newer preflight timed out', async () => {
+  let release!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
+  let attempts = 0
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure: async () => 'ok',
+    log: () => undefined,
+    getSignal: () => new AbortController().signal,
+    runPreflight: async () => {
+      const current = ++attempts
+      if (current === 1) { await slow }
+      return {
+        skipped: false, exitCode: 0, timedOut: current === 2, aborted: false,
+        elapsedMs: 1, payload: null, error: null, logLine: null
+      }
+    }
+  })
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+  const first = runner.run(backend, 'default')
+  await runner.run(backend, 'default', { recheck: true })
+  release()
+  await first
+  await runner.run(backend, 'default')
+  expect(attempts).toBe(3)
+})

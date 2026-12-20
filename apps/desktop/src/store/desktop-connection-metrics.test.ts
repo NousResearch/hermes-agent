@@ -207,6 +207,21 @@ describe('desktop connection metrics', () => {
     }
   })
 
+  it('does not let a fresh opt-in authorize a queued layout from the previous permit', async () => {
+    localStorage.setItem('first-permit', '1')
+    setConnectionMetricsPermit(() => 'first-permit')
+    const pending = noteConnectionInUse('local', null)
+
+    localStorage.removeItem('first-permit')
+    localStorage.setItem('new-permit', '1')
+    setConnectionMetricsPermit(() => 'new-permit')
+    await pending
+    expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toBeNull()
+    await activateConnectionScope('local')
+    await noteConnectionInUse('local', null)
+    expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toContain('"cards"')
+  })
+
   it('refreshes an unchanged window after a peer replaced its sample', async () => {
     const day = Date.parse(new Date(DAY1).toISOString().slice(0, 10))
 

@@ -18,7 +18,7 @@
 import type { SharedMetricsDesktopConnectionInventory, SharedMetricsDesktopConnectionsParams } from '@hermes/shared'
 
 import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global'
-import { readJson, writeJson } from '@/lib/storage'
+import { readJson, readKey, writeJson } from '@/lib/storage'
 import { isTimeoutError } from '@/lib/with-timeout'
 
 import { $connectionsRegistry } from './connection-registry-state'
@@ -77,7 +77,13 @@ let held: { at: number; key: string }[] = []
 let flushing = false
 /** The bound collector's consent permit (desktop-metrics): a window whose cached gate outlived a
  *  withdrawal elsewhere records nothing. */
-let permitted: () => boolean = () => true
+type Permit = boolean | string
+let permitted: () => Permit = () => true
+
+function stillGranted(permit: Permit): boolean {
+  return typeof permit === 'string' ? readKey(permit) === '1' : Boolean(permit && permitted())
+}
+
 /** This window's record changes, in order; `navigator.locks` orders them against other windows. */
 let chain: Promise<void> = Promise.resolve()
 const RECORD_LOCK = `${CONNECTION_METRICS_KEY}.write`
@@ -107,7 +113,7 @@ function serialize(task: () => Promise<void> | void): Promise<void> {
   return next
 }
 
-export function setConnectionMetricsPermit(permit: () => boolean): void {
+export function setConnectionMetricsPermit(permit: () => Permit): void {
   permitted = permit
 }
 
@@ -213,8 +219,14 @@ function commit(scope: string, outcomes: readonly { at: number; key: string }[])
     return Promise.resolve()
   }
 
+  const permit = permitted()
+
   // Each outcome lands on the UTC day it finished, even when its scope's read came after midnight.
   return serialize(() => {
+    if (!stillGranted(permit)) {
+      return
+    }
+
     for (const { at, key } of outcomes) {
       mutateScopeDay(scope, entry => {
         entry.switches[key] = (entry.switches[key] ?? 0) + 1
@@ -248,7 +260,9 @@ export function activateConnectionScope(scope: string): Promise<void> {
 /** The user worked in the bound scope while its collection is on: its connection was used today.
  *  `connectionId` '' or null is the local pool. */
 export function noteConnectionInUse(scope: string, connectionId: string | null, now = Date.now()): Promise<void> {
-  if (!permitted()) {
+  const permit = permitted()
+
+  if (!permit) {
     return Promise.resolve()
   }
 
@@ -271,7 +285,11 @@ export function noteConnectionInUse(scope: string, connectionId: string | null, 
 
   lastNoted = { day, id, key, scope }
 
-  return serialize(() =>
+  return serialize(() => {
+    if (!stillGranted(permit)) {
+      return
+    }
+
     mutateScopeDay(scope, entry => {
       if (!entry.appearance || now >= entry.appearance.at) {
         entry.appearance = { at: now, values }
@@ -284,7 +302,8 @@ export function noteConnectionInUse(scope: string, connectionId: string | null, 
       if (kind && !entry.kinds.includes(kind)) {
         entry.kinds.push(kind)
       }
-    }, now))
+    }, now)
+  })
 }
 
 /** A picker commits after pointerdown/keydown. Refresh only this window's already sampled
@@ -483,29 +502,35 @@ function mergeDay(scopes: Record<string, ScopeDay>, registry: DesktopConnections
 
 // Older gateways refuse extra inventory fields before the handler runs. Keep their
 // connection counts, but never retry an ambiguous network failure with a different payload.
-async function sendConnectionReport(request: SharedMetricsRequester, params: SharedMetricsDesktopConnectionsParams) {
-  const send = (inventory: SharedMetricsDesktopConnectionInventory) =>
-    request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...params, inventory })
-  const inventory = params.inventory ?? {}
-
+async function sendConnectionReport(
+  request: SharedMetricsRequester,
+  params: SharedMetricsDesktopConnectionsParams,
+  through: string,
+  permit: Permit
+) {
   try {
-    return await send(inventory)
+    return await request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...params })
   } catch (error) {
     const refusal = error as { code?: number; data?: { reason?: string } } | null
     const invalid = refusal?.code === 4000 || (refusal?.code === 4001 && refusal.data?.reason === 'invalid_params')
 
-    if (!invalid || !inventory.sidebar_style) {
+    if (!invalid || !params.inventory?.sidebar_style) {
       throw error
     }
 
-    const legacy = { ...inventory }
+    // A scope may have withdrawn while the first request was in flight.
+    const { day } = params
+    const record = read()
+    const scopes = record.days[day]
+    const registry = $connectionsRegistry.get()
 
-    delete legacy.sidebar_style
-    delete legacy.portal_density
-    delete legacy.session_list_density
-    delete legacy.shell
+    if (!registry || !scopes || record.sent[day] !== through || !stillGranted(permit)) {
+      return undefined
+    }
 
-    return send(legacy)
+    return request<{ recorded?: boolean }>('shared_metrics.desktop_connections', {
+      day, ...mergeDay(scopes, registry), inventory: connectionInventory(registry)
+    })
   }
 }
 
@@ -517,6 +542,7 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
   }
 
   const today = utcDay(now)
+  const permit = permitted()
 
   for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
     const claim: { params?: SharedMetricsDesktopConnectionsParams } = {}
@@ -537,11 +563,11 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
       claim.params = { day, ...mergeDay(scopes, registry) }
     })
 
-    if (!claim.params) {
+    if (!claim.params || !stillGranted(permit)) {
       continue
     }
 
-    const result = await sendConnectionReport(request, claim.params)
+    const result = await sendConnectionReport(request, claim.params, through, permit)
 
     if (result?.recorded !== true) {
       return

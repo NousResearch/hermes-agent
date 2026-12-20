@@ -116,5 +116,9 @@ export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, tar
     return
   }
 
+  if (pendingCreates.has(newSessionTabKey(target)) || frontUntouchedDraftTab(target)) {
+    return
+  }
+
   singleFlight(newSessionTabKey(target), create)
 }

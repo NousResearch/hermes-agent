@@ -15,6 +15,8 @@ import {
   $activeSessionId,
   $selectedStoredSessionId,
   $sessions,
+  $sessionsLoadError,
+  $sessionsLoading,
   getSessionOwnerHints,
   sessionMatchesStoredId
 } from '@/store/session'
@@ -40,6 +42,62 @@ const draftIsEmpty = (target: string, scope: string): boolean => {
 
 const sameRoute = (a: AgentProfileRoute, b: AgentProfileRoute): boolean =>
   a.connectionId === b.connectionId && normalizeProfileKey(a.profile) === normalizeProfileKey(b.profile)
+
+/** A new-tab request's owner and folder scope: the agent card's "+" and the sidebar "+". */
+export interface DraftTabTarget {
+  cwd?: null | string
+  profile?: string
+  route?: AgentProfileRoute | null
+}
+
+const ownerRoutesOf = (tile: SessionTile): AgentProfileRoute[] => {
+  const hints = getSessionOwnerHints(tile.storedSessionId)
+
+  if (hints.length > 0) {
+    return hints
+  }
+
+  return tile.ownerRoute ? [tile.ownerRoute] : []
+}
+
+function ownerOfTarget(target: DraftTabTarget): null | { profile: string; route: AgentProfileRoute | null } {
+  if (target.route === undefined && target.profile === undefined) {
+    return defaultNewSessionTarget()
+  }
+
+  const route = target.route !== undefined ? target.route : resolveNewChatOwnerRoute(target.profile)
+  const profile = normalizeProfileKey(
+    target.profile || target.route?.profile || $newChatProfile.get() || $activeGatewayProfile.get()
+  )
+
+  return { profile, route: route ?? null }
+}
+
+function ownedByTarget(routes: AgentProfileRoute[], legacyProfile: string, target: DraftTabTarget): boolean {
+  const owner = ownerOfTarget(target)
+
+  if (!owner) {
+    return true
+  }
+
+  if (owner.route) {
+    return routes.some(route => sameRoute(route, owner.route!))
+  }
+
+  return routes.length === 0 && normalizeProfileKey(legacyProfile) === normalizeProfileKey(owner.profile)
+}
+
+function targetProjectCwd(target: DraftTabTarget): string {
+  if (target.cwd === null) {
+    return ''
+  }
+
+  if (typeof target.cwd === 'string') {
+    return target.cwd.trim()
+  }
+
+  return resolveNewSessionCwd(target.route?.targetProfile || target.route?.profile || target.profile)
+}
 
 /**
  * A blank draft is only a stand-in for a new session when it already belongs
@@ -84,25 +142,43 @@ const inNewChatProject = (cwd: string, profile?: string): boolean =>
 /**
  * A Sessions tab nobody has used: no listed row, a bound runtime whose state
  * reads zero messages and idle, nothing typed, nothing queued. A tab whose
- * state is not known yet (restored, still resuming, failed) is NOT untouched:
- * unknown never reads as empty.
+ * state is not known yet (restored, still resuming, failed) is NOT untouched,
+ * except a persisted draft restored before its runtime binds: once the session
+ * list loaded cleanly without it, its id is an unlisted draft.
  */
-export function isUntouchedDraftTile(tile: SessionTile): boolean {
-  if ((tile.workspaceMode ?? 'sessions') !== 'sessions' || tile.error || !tile.runtimeId) {
+export function isUntouchedDraftTile(tile: SessionTile, target?: DraftTabTarget): boolean {
+  if ((tile.workspaceMode ?? 'sessions') !== 'sessions' || tile.error) {
     return false
   }
 
-  const state = $sessionStates.get()[tile.runtimeId]
+  const state = tile.runtimeId ? $sessionStates.get()[tile.runtimeId] : undefined
+
+  // A persisted draft binds its runtime on mount. Until then only the loaded session list tells
+  // it apart from a restored listed chat: an id the list does not know is an unlisted draft.
+  if (
+    !state &&
+    (tile.runtimeId ||
+      $sessionsLoading.get() ||
+      $sessionsLoadError.get() ||
+      $sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)))
+  ) {
+    return false
+  }
+
+  if (state && (state.messages.length > 0 || state.busy)) {
+    return false
+  }
+
+  const routes = ownerRoutesOf(tile)
+  const legacyProfile = tile.ownerProfile || 'default'
+  // shortcut: a restored tab has no recorded folder until its state hydrates, so it reads as Home.
+  const cwd = (tile.runtimeId ? draftTabFolder(tile.runtimeId) : undefined) ?? state?.cwd ?? ''
 
   return (
-    Boolean(state) &&
-    state.messages.length === 0 &&
-    !state.busy &&
-    ownedByDefault(getSessionOwnerHints(tile.storedSessionId), tile.ownerProfile || 'default') &&
-    inNewChatProject(
-      draftTabFolder(tile.runtimeId) ?? state.cwd ?? '',
-      tile.ownerRoute?.profile || tile.ownerProfile
-    ) &&
+    (target
+      ? ownedByTarget(routes, legacyProfile, target) && projectOf(cwd) === projectOf(targetProjectCwd(target))
+      : ownedByDefault(routes, legacyProfile) &&
+        inNewChatProject(cwd, tile.ownerRoute?.profile || tile.ownerProfile)) &&
     !$sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)) &&
     draftIsEmpty(`tile:${tile.storedSessionId}`, tile.storedSessionId) &&
     !hasQueued(tile.storedSessionId, tile.runtimeId)
@@ -129,15 +205,15 @@ function mainIsUntouchedDraft(): boolean {
  * instead of minting another identical "New session" tab, so repeated clicks land on the one pending draft (#145594).
  * Returns true when a draft was fronted and the caller must not create one.
  */
-export function frontUntouchedDraftTab(): boolean {
-  if (mainIsUntouchedDraft()) {
+export function frontUntouchedDraftTab(target?: DraftTabTarget): boolean {
+  if (!target && mainIsUntouchedDraft()) {
     revealTreePane('workspace')
     noteActiveTreeGroup(null)
 
     return true
   }
 
-  const tile = $sessionTiles.get().find(isUntouchedDraftTile)
+  const tile = $sessionTiles.get().find(candidate => isUntouchedDraftTile(candidate, target))
 
   return Boolean(tile && focusOpenSession(tile.storedSessionId) === 'tile')
 }

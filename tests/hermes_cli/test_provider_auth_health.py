@@ -231,7 +231,7 @@ def test_timer_tick_does_not_overwrite_concurrent_live_401(tmp_path):
     gate = threading.Event()
     reached = threading.Event()
 
-    def _slow_eval(provider: str, *, attempt_refresh: bool = True, profile=None):
+    def _slow_eval(provider: str, *, attempt_refresh: bool = True, profile=None, **_kw):
         if provider == "openai-codex":
             reached.set()
             gate.wait(timeout=5.0)

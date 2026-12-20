@@ -271,18 +271,12 @@ def _evaluate_home_once(
         with bind_profile_scope(home):
             for provider in targets:
                 try:
-                    try:
-                        health = evaluate_provider_auth_health(
-                            provider,
-                            attempt_refresh=attempt_refresh,
-                            profile=prof,
-                            raise_on_transient=True,
-                        )
-                    except TypeError:
-                        # Tolerate monkeypatched test doubles that don't accept raise_on_transient.
-                        health = evaluate_provider_auth_health(
-                            provider, attempt_refresh=attempt_refresh, profile=prof
-                        )
+                    health = evaluate_provider_auth_health(
+                        provider,
+                        attempt_refresh=attempt_refresh,
+                        profile=prof,
+                        raise_on_transient=True,
+                    )
                     _publish_if_changed(home_key, health, preserve_stale=(changed_providers is None))
                 except TransientAuthEvalError:
                     # Keep prior state (including PROBE_UNREACHABLE or API_REJECTED_401) on transient errors.

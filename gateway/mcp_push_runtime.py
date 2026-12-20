@@ -51,7 +51,7 @@ def start_profile_push(authority):
 
 def _read_cursor(path):
     try:
-        state = json.loads(path.read_text(encoding='utf-8'))
+        state = json.loads(path.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):

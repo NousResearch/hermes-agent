@@ -45,6 +45,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
+from approval.skill_versions import recover_skill_restore, snapshot_skill
 from tools.skill_usage import _held_locks, skill_file_lock
 
 logger = logging.getLogger(__name__)
@@ -880,6 +881,11 @@ def skill_manage(
     # to a helper: guards, ledger capture, patch matching, validation, rollback,
     # and the atomic replacement all belong to the same ownership window.
     with _skill_mutation_lock(name):
+        try:
+            recover_skill_restore(name, root=_skills_dir())
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Cannot safely recover skill %s: %s", name, exc)
+            return json.dumps(_err("Interrupted skill rollback needs review before editing."))
         # Ledger pre-capture: telemetry, not a gate — failures must NEVER block the mutation. delete
         # destroys the whole package (consolidation may have re-homed support files first), so
         # complete it from the newest curator backup or a restore is hollow.
@@ -891,6 +897,13 @@ def skill_manage(
             _pre = _find_skill(name)
             _ledger_before = _ledger.capture_before(
                 _pre["path"] if _pre else None, complete_package=(action == "delete"), skill=name)
+        if _skill_gate_bypass.get() and action in {"edit", "patch", "write_file", "remove_file", "delete"}:
+            if existing := _find_skill(name):
+                try:
+                    snapshot_skill(name, existing["path"], reason=f"pre-approval:{action}")
+                except (OSError, ValueError) as exc:
+                    logger.warning("Cannot snapshot skill before approval: %s", exc)
+                    return json.dumps(_err("Cannot safely snapshot skill before approval."))
         handler = _ACTION_HANDLERS.get(action, lambda a: _err(
             f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
         result = handler({"name": name, **args})

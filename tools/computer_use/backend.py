@@ -55,6 +55,7 @@ class CaptureResult:
     # ``max_elements`` the backend asked the driver's AX walk to stop at (0 = unbounded / not applicable);
     # ``len(elements) >= ax_max_elements > 0`` means the tree may be truncated.
     ax_max_elements: int = 0
+    ax_truncated: bool = False  # driver signal, including walks using a driver-defined limit
 
 
 @dataclass

@@ -99,6 +99,17 @@ def _cua_configured_ax_max_elements() -> int:
     except (TypeError, ValueError):
         return _DEFAULT_AX_MAX_ELEMENTS
 
+def _search_ax_limit(limit: int) -> int:
+    """Only widen an inherited fast-path default, never an explicit or managed 200."""
+    if limit != _DEFAULT_AX_MAX_ELEMENTS:
+        return limit
+    # health: allow PLC0415 -- importing CLI config adds ~23ms to cold backend import; like _computer_use_cfg, defer to use
+    from hermes_cli.config_effective import load_user_config_effective
+    # Keep explicit limits through last-good recovery without merging defaults.
+    settings = load_user_config_effective().get("computer_use") or {}
+    return limit if "ax_max_elements" in settings else 2000
+
+
 def _manifest_is_mode_independent(path: str) -> bool:
     """True when this manifest may accompany any permission mode: v1/v2 declare ``mode: bounded`` and abort
     startup under an unrestricted runtime; v3 has no mode and is the ceiling the driver accepts alongside any

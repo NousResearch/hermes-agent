@@ -331,6 +331,29 @@ the model substitutes the platform's idiomatic shortcut and app name):
 During all of this, your cursor stays wherever you left it and the email
 app never comes to front.
 
+## Finding a control in a crowded window
+
+Use `computer_use(action="capture", app="Mail", query="Archive")` to find a
+control that wasn't in the first capture. The query is a literal,
+case-insensitive substring of a role or the first 120 characters of a
+redacted accessibility label. It doesn't search pixels or hidden field
+values. Pick the matching role and pass its **original** `index` to
+`computer_use(action="click", element=...)` before another capture changes
+the snapshot. Search does not click or change input permissions.
+
+A query returns text instead of an image, with up to 20 matches in tree
+order. `match_count` counts matches in the captured tree; `truncated_matches`
+counts matches omitted from the reply. If `walk_truncated` is true, the
+walk may have stopped early, so even zero matches is inconclusive. Narrow
+the window or use the app's own search. Use a window, not `app="screen"`
+or `mode="vision"`, which have no accessibility tree.
+
+On the default driver, a query requests up to 2,000 elements instead of
+200 and allows up to eight seconds for the walk where supported. An explicit
+`computer_use.ax_max_elements` applies to both captures and searches, even
+if set to 200. Set it to 0 to use the driver's own limit, not an unlimited
+walk. Other backends may only search their regular accessibility snapshot.
+
 ## Receiving the actual screenshot
 
 Screenshots taken during computer control are normally internal — they exist

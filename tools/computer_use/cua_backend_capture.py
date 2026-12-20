@@ -254,7 +254,7 @@ class _CaptureMixin:
         # macOS list_windows returns the localized app name (e.g. "計算機"), so `app="Calculator"` legitimately misses.
         return self._match_windows_for_app(windows, app) or self._failed_capture(mode, _NO_APP_MATCH_MSG.format(app=app))
 
-    def _gws_args(self) -> dict[str, Any]:
+    def _gws_args(self, *, focused: bool = False) -> dict[str, Any]:
         """``get_window_state`` args.
 
         ``max_elements`` bounds the DRIVER's accessibility walk, not just its response: tool.py caps the
@@ -267,7 +267,14 @@ class _CaptureMixin:
         args: dict[str, Any] = {"pid": self._active_pid, "window_id": self._active_window_id,
                                 "session": self._session_id}
         from tools.computer_use import cua_backend as _cb  # lazy: cua_backend imports this module at import time
-        if capped := _cb._cua_configured_ax_max_elements():
+        capped = _cb._cua_configured_ax_max_elements()
+        if focused:
+            capped = _cb._search_ax_limit(capped)
+            # The driver's 1s default can stop well before the node cap on dense AT-SPI tables.
+            for key, value in (("timeout_ms", 8000), ("include_screenshot", False)):
+                if self._session.supports_input_property("get_window_state", key):
+                    args[key] = value
+        if capped:
             args["max_elements"] = capped
         # Cua >= 0.35 defaults to compact Markdown without tokens or frames.
         if self._session.supports_input_value("get_window_state", "tree_format", "elements"):
@@ -299,12 +306,12 @@ class _CaptureMixin:
                 png_b64, image_mime_type = cli_out["images"][0], "image/png"
         return png_b64, image_mime_type, [], window_title
 
-    def _capture_window_state(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
-        """AX tree + screenshot. Returns ``(png_b64, mime, elements, window_title)``."""
+    def _capture_window_state(self, args: dict[str, Any]) -> tuple[Optional[str], Optional[str], list[UIElement], str, bool]:
+        """AX tree, optional screenshot, and the driver's walk truncation signal."""
         # A flaky bridge can return a degenerate result (no screenshot AND no parseable tree) WITHOUT raising
         # — a silent 0x0 to the model. Distinct from the EAGAIN path handled in call_tool: here MCP "succeeded".
         gws_out = self._fetch_or_refetch(
-            "get_window_state", self._gws_args(), 30.0, "get_window_state", _gws_is_empty,
+            "get_window_state", args, 30.0, "get_window_state", _gws_is_empty,
             "cua-driver get_window_state returned an empty result over MCP (pid=%s window_id=%s); re-fetching via CLI "
             "transport", self._active_pid, self._active_window_id)
         tree, window_title = _tree_and_title(gws_out)
@@ -321,10 +328,15 @@ class _CaptureMixin:
         window_title = window_title or next((e.label for e in elements if e.role == "AXWindow"), "")
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
-        return *_image_from_tool_result(gws_out), elements, window_title
+        truncated = (gws_out.get("structuredContent") or {}).get("truncated") is True
+        return *_image_from_tool_result(gws_out), elements, window_title, truncated
+
+    def capture_for_search(self, **target) -> CaptureResult:
+        """Opt into a deeper walk for this capture only, without sending search text to the driver."""
+        return self.capture(mode="ax", **target, focused=True)
 
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,
-                window_id: Optional[int] = None) -> CaptureResult:
+                window_id: Optional[int] = None, *, focused: bool = False) -> CaptureResult:
         """Capture the frontmost on-screen window or an exact known target: `list_windows` +
         `get_window_state` (ax/som) or `screenshot` (vision). Only the structured
         ``structuredContent.windows`` shape is supported."""
@@ -334,6 +346,8 @@ class _CaptureMixin:
         # Full-screen lane bypasses enumeration entirely (also keeps screenshots working when Windows UIA
         # enumeration hangs). app='desktop' deliberately does NOT take it: desktop icons stay clickable.
         if not exact_target and app and app.strip().lower() in _FULL_SCREEN_SENTINELS:
+            if focused:
+                return self._failed_capture(mode, "<query needs a window, not a full-screen capture>")
             return self._capture_full_screen(mode)
         windows = self._resolve_capture_windows(mode, app, pid, window_id)
         if isinstance(windows, CaptureResult):
@@ -344,12 +358,17 @@ class _CaptureMixin:
         # to the frontmost window.
         if app or not self._last_app:
             self._last_app = app_name or app or ""
-        png_b64, image_mime_type, elements, window_title = (
-            self._capture_vision() if mode == "vision" else self._capture_window_state())
+        limit, truncated = 0, False
+        if mode == "vision":
+            png_b64, image_mime_type, elements, window_title = self._capture_vision()
+        else:
+            args = self._gws_args(focused=focused)
+            limit = args.get("max_elements", 0)
+            png_b64, image_mime_type, elements, window_title, truncated = self._capture_window_state(args)
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,
-                             ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0))
+                             ax_max_elements=limit, ax_truncated=truncated)
 
     def _capture_full_screen(self, mode: str) -> CaptureResult:
         """Composited PrtScn-style grab via `get_desktop_state` (the shell window would only show wallpaper + icons).

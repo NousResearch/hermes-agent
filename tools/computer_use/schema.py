@@ -34,22 +34,25 @@ _PROPERTIES: dict[str, Any] = {
             "focus_app",
         ],
         "description": (
-            "Which action to perform. `capture` is free (no side effects). All other actions "
-            "require approval unless auto-approved. Use `set_value` for select/popup elements and "
-            "sliders — it selects the matching option directly without opening the native menu (no "
-            "focus steal)."
+            "Capture is read-only. Input needs approval unless auto-approved. For sliders and popups, "
+            "set_value selects directly without opening a menu or stealing focus."
         ),
     },
     "mode": {
         "type": "string",
         "enum": ["som", "vision", "ax"],
         "description": (
-            "Capture mode. `som` is a screenshot with numbered overlays on every "
-            "interactable element plus the AX tree — best for vision models, lets you click by "
-            "element index. `vision` is a plain screenshot. `ax` is the accessibility tree only "
-            "(no image; useful for text-only models)."
+            "Capture: som = numbered screenshot + accessibility tree (preferred for vision models); "
+            "vision = plain screenshot; ax = tree only."
         ),
         "default": "som",
+    },
+    "query": {
+        "type": "string",
+        "description": (
+            "Capture: deeper AX search by literal case-insensitive label or role substring. "
+            "Returns up to 20 matches with original indices, no image."
+        ),
     },
     "app": {
         "type": "string",
@@ -76,10 +79,7 @@ _PROPERTIES: dict[str, Any] = {
     },
     "element": {
         "type": "integer",
-        "description": (
-            "The 1-based SOM index returned by the last `capture(mode='som')` call. Strongly "
-            "preferred over raw coordinates."
-        ),
+        "description": "Index from the latest capture (including query). Prefer over coordinates.",
     },
     "coordinate": {
         "type": "array",

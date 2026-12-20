@@ -25,6 +25,7 @@ from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
+from agent.redact import redact_derived_text
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _positive_int
 
@@ -530,8 +531,19 @@ def _do_scroll(backend, action, args, **delivery):
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
+    query = args.get("query")
+    if query is not None and (not isinstance(query, str) or not query.strip() or mode == "vision"):
+        return json.dumps({"error": "query requires nonblank text and a capture with accessibility elements (som or ax)"})
     # pid/window_id forwarded only when given so older backends keep their defaults.
-    cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
+    target = {k: args[k] for k in ("pid", "window_id") if args.get(k) is not None}
+    target["app"] = args.get("app")
+    if query is not None:
+        # Backends without a dedicated search walk can still filter their normal AX snapshot.
+        capture = getattr(backend, "capture_for_search", None) or partial(backend.capture, mode="ax")
+        cap = capture(**target)
+        fence()
+        return _search_response(cap, query)
+    cap = backend.capture(mode=mode, **target)
     fence()
     return _capture_response(cap, session_id=session_id)
 
@@ -673,6 +685,7 @@ def _text_response(res: ActionResult) -> str:
 
 # AX `elements` cap: dense UIs publish 500+ nodes (one capture would exhaust context); the full tree spills to a file.
 _DEFAULT_MAX_ELEMENTS = 100
+_MAX_SEARCH_MATCHES = 20
 # Some providers reject images below 8x8 before the model sees the result; such captures fall back to text.
 _MIN_PROVIDER_IMAGE_DIMENSION = 8
 # Some AX trees (Discord/Slack via UIA, Electron chat clients) expose ENTIRE message bodies as labels; uncapped
@@ -699,6 +712,41 @@ def _element_to_dict(e: UIElement) -> dict[str, Any]:
     return {"index": e.index, "role": e.role, "label": e.label[:_MAX_ELEMENT_LABEL_CHARS],
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
+
+def _search_response(cap: CaptureResult, query: str) -> str:
+    """Only match what we can show: counts must not reveal hidden text either.
+
+    Redact BEFORE slicing (a partial secret might not be recognised). Keep the
+    driver's snapshot intact: input resolves original indices to opaque tokens.
+    """
+    if not cap.elements:
+        reason = cap.note or (cap.window_title if not cap.app else "")
+        return json.dumps({
+            "error": redact_derived_text(reason) if reason else "No accessibility elements to search; try a window screenshot.",
+            "walk_truncated": cap.ax_truncated,
+        })
+    needle = query.casefold()
+    matches = []
+    count = 0
+    for element in cap.elements:
+        role = redact_derived_text(element.role)[:_MAX_ELEMENT_LABEL_CHARS]
+        label = redact_derived_text(element.label)
+        visible = label[:_MAX_ELEMENT_LABEL_CHARS]
+        if needle not in visible.casefold() and needle not in role.casefold():
+            continue
+        count += 1
+        if len(matches) < _MAX_SEARCH_MATCHES:
+            matches.append({"index": element.index, "role": role, "label": visible,
+                            **({"label_truncated": True} if len(label) > len(visible) else {})})
+    return json.dumps({
+        "mode": "ax", "app": redact_derived_text(cap.app)[:_MAX_ELEMENT_LABEL_CHARS],
+        "window_title": redact_derived_text(cap.window_title)[:_MAX_ELEMENT_LABEL_CHARS],
+        "elements": matches, "match_count": count, "truncated_matches": count - len(matches),
+        "total_elements": len(cap.elements), "walk_limit": cap.ax_max_elements or None,
+        "walk_truncated": cap.ax_truncated or len(cap.elements) >= cap.ax_max_elements > 0,
+        **({"note": redact_derived_text(cap.note)} if cap.note else {}),
+    })
+
 
 def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
     out = [f"  #{e.index} {e.role} {e.label.replace(chr(10), ' ')[:60]!r} "

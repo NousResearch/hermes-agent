@@ -1,5 +1,3 @@
-import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@madronis/react";
-import { useTheme } from "@madronis/themes";
 import {
   Activity,
   Eye,
@@ -17,6 +15,7 @@ import type React from "react";
 import { useEffect, useId, useState } from "react";
 import { getDefaultGatewayUrl } from "@/api/gatewayClient";
 import type { ConnectionState, HealthResponse } from "@/api/types";
+import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, useTheme } from "../ui";
 
 export interface SettingsViewProps {
   gatewayUrl: string;
@@ -93,7 +92,7 @@ export function SettingsView({
         </h2>
         <p className="mt-1 mb-0 text-xs text-content-muted">
           Configure Hermes gateway endpoint, session-scoped bearer credentials, live latency
-          telemetry, and Madronis theme preferences.
+          telemetry, and interface theme preferences.
         </p>
       </div>
 
@@ -276,7 +275,7 @@ export function SettingsView({
             <CardHeader>
               <CardTitle className="text-base">Appearance &amp; Accessibility</CardTitle>
               <p className="mt-1 mb-0 text-xs text-content-muted">
-                Madronis Obsidian-Violet palette powered by <code>@madronis/themes</code>.
+                Dashboard palette with light, dark, and high-contrast modes.
               </p>
             </CardHeader>
             <CardContent className="space-y-4">

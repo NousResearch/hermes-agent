@@ -1,10 +1,8 @@
-import { MotionProvider } from "@madronis/motion";
-import { Toaster, ToastProvider, TooltipProvider } from "@madronis/react";
-import { ThemeProvider } from "@madronis/themes";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ThemeAttributesBridge } from "./theme/ThemeAttributesBridge";
+import { MotionProvider, ThemeProvider, Toaster, ToastProvider, TooltipProvider } from "./ui";
 import "./styles/app.css";
 
 const rootElement = document.getElementById("root");

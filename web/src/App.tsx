@@ -1,5 +1,3 @@
-import { MadronisLogoMark } from "@madronis/icons";
-import { Alert, Badge } from "@madronis/react";
 import { History, Layers, Menu, MessageSquare, Settings, X } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
@@ -12,6 +10,7 @@ import { ChatView } from "@/views/ChatView";
 import { OperationsView } from "@/views/OperationsView";
 import { SessionsView } from "@/views/SessionsView";
 import { SettingsView } from "@/views/SettingsView";
+import { Alert, Badge, LogoMark } from "./ui";
 
 export type DashboardTab = "chat" | "sessions" | "operations" | "settings";
 
@@ -83,7 +82,7 @@ export function App({
               aria-hidden="true"
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg shadow-sm"
             >
-              <MadronisLogoMark size={20} />
+              <LogoMark size={20} />
             </span>
             <div className="min-w-0">
               <h1 className="m-0 truncate text-sm font-bold tracking-tight text-content">

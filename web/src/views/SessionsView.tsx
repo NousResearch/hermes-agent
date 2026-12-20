@@ -1,4 +1,3 @@
-import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@madronis/react";
 import {
   Clock,
   GitFork,
@@ -22,6 +21,7 @@ import type {
   UndoSessionResponse,
 } from "@/api/types";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
+import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle } from "../ui";
 
 export interface SessionsViewProps {
   sessions: SessionMetadata[];

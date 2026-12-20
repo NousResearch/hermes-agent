@@ -1,6 +1,6 @@
 (() => {
   try {
-    const raw = window.localStorage.getItem("madronis-ux-theme");
+    const raw = window.localStorage.getItem("hermes-theme");
     const parsed = raw ? JSON.parse(raw) : {};
     const mode =
       parsed.mode === "light" || parsed.mode === "dark" || parsed.mode === "system"

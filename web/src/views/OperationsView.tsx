@@ -1,17 +1,4 @@
 import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from "@madronis/react";
-import {
   BookOpen,
   CalendarClock,
   ChevronDown,
@@ -53,6 +40,19 @@ import type {
   UpsertMemoryRequest,
 } from "@/api/types";
 import type { CreateJobInput } from "@/state/useGatewayDashboard";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "../ui";
 
 export interface OperationsViewProps {
   connectionState: ConnectionState;

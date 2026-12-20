@@ -1,8 +1,8 @@
-import { ThemeProvider } from "@madronis/themes";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { ThemeAttributesBridge } from "@/theme/ThemeAttributesBridge";
 import { ThemeToggle } from "@/theme/ThemeToggle";
+import { ThemeProvider } from "../ui";
 import { expectNoA11yViolations } from "./setup";
 
 describe("ThemeToggle & ThemeAttributesBridge", () => {

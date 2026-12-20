@@ -1,9 +1,9 @@
-import { useTheme } from "@madronis/themes";
 import { useLayoutEffect } from "react";
+import { useTheme } from "../ui";
 
 /**
- * Synchronizes `@madronis/themes` context state onto `document.documentElement`
- * so both Madronis `--ux-*` variables and Tailwind `dark:` variants stay in lockstep.
+ * Synchronizes the active theme context onto `document.documentElement`
+ * so both shared `--ux-*` variables and Tailwind `dark:` variants stay in lockstep.
  */
 export function ThemeAttributesBridge(): null {
   const { resolvedTheme, accent, contrast, density } = useTheme();

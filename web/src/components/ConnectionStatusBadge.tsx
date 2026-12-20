@@ -1,7 +1,7 @@
-import { Badge } from "@madronis/react";
 import { Activity, Wifi, WifiOff } from "lucide-react";
 import type React from "react";
 import type { ConnectionState } from "@/api/types";
+import { Badge } from "../ui";
 
 export interface ConnectionStatusBadgeProps {
   state: ConnectionState;

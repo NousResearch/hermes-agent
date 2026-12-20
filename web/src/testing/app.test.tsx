@@ -1,6 +1,3 @@
-import { MotionProvider } from "@madronis/motion";
-import { ToastProvider, TooltipProvider } from "@madronis/react";
-import { ThemeProvider } from "@madronis/themes";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type React from "react";
 import { describe, expect, it } from "vitest";
@@ -9,6 +6,7 @@ import { HermesGatewayClient, type WebSocketLike } from "@/api/gatewayClient";
 import type { RpcRequest } from "@/api/types";
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { ThemeAttributesBridge } from "@/theme/ThemeAttributesBridge";
+import { MotionProvider, ThemeProvider, ToastProvider, TooltipProvider } from "../ui";
 import { expectNoA11yViolations } from "./setup";
 
 class ScriptedWebSocket implements WebSocketLike {
@@ -185,7 +183,7 @@ function renderWithProviders(
 describe("SafeMarkdown XSS defense", () => {
   it("renders raw HTML and javascript: links inertly without executing markup", () => {
     const payload =
-      "<script>window.__xss=1</script><img src=x onerror=alert(1)> [evil](javascript:alert(1)) [safe](https://madronis.dev)";
+      "<script>window.__xss=1</script><img src=x onerror=alert(1)> [evil](javascript:alert(1)) [safe](https://example.invalid)";
     const { container } = render(<SafeMarkdown text={payload} />);
 
     expect(container.querySelector("script")).toBeNull();
@@ -193,7 +191,7 @@ describe("SafeMarkdown XSS defense", () => {
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
     expect(screen.getByText(/<script>window\.__xss=1<\/script>/)).toBeInTheDocument();
     const safeLink = screen.getByRole("link", { name: "safe" });
-    expect(safeLink).toHaveAttribute("href", "https://madronis.dev");
+    expect(safeLink).toHaveAttribute("href", "https://example.invalid");
     expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
   });
 });

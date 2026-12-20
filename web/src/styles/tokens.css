@@ -1,0 +1,220 @@
+/*
+ * Hermes dashboard design tokens.
+ *
+ * Components consume the semantic --ux-* variables below through Tailwind
+ * utilities mapped in @theme inline. Theme attributes are written by
+ * theme-init.js before hydration and kept in sync by ThemeAttributesBridge.
+ */
+
+:root,
+[data-ux-theme="light"],
+[data-theme="light"] {
+  color-scheme: light;
+
+  --ux-font-sans:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --ux-font-mono:
+    ui-monospace, "SFMono-Regular", "Cascadia Code", "Liberation Mono", Menlo, monospace;
+  --ux-radius-sm: 0.375rem;
+  --ux-radius-md: 0.5rem;
+  --ux-radius-lg: 0.75rem;
+  --ux-radius-xl: 1rem;
+
+  --ux-canvas: #fafafb;
+  --ux-surface: #ffffff;
+  --ux-elevated: #ffffff;
+  --ux-inset: #f4f2fa;
+  --ux-deep: #e8e5f2;
+
+  --ux-text-primary: #111827;
+  --ux-text-secondary: #374151;
+  --ux-text-muted: #4b5563;
+
+  --ux-border-subtle: #e5e7eb;
+  --ux-border-control: #6b7280;
+  --ux-border-strong: #374151;
+
+  --ux-accent-primary: #6d28d9;
+  --ux-accent-hover: #5b21b6;
+  --ux-accent-fg: #ffffff;
+  --ux-accent-text: #6d28d9;
+  --ux-accent-tint: #f3f0ff;
+  --ux-accent-tint-strong: #e6e0ff;
+  --ux-accent-border: #6d28d9;
+
+  --ux-accent-purple-primary: var(--ux-accent-primary);
+  --ux-accent-purple-hover: var(--ux-accent-hover);
+  --ux-accent-purple-fg: var(--ux-accent-fg);
+  --ux-accent-purple-text: var(--ux-accent-text);
+  --ux-accent-purple-tint: var(--ux-accent-tint);
+  --ux-accent-purple-tint-strong: var(--ux-accent-tint-strong);
+  --ux-accent-purple-border: var(--ux-accent-border);
+
+  --ux-status-ok-bg: #ecfdf5;
+  --ux-status-ok-border: #a7f3d0;
+  --ux-status-ok-fg: #047857;
+  --ux-status-warning-bg: #fffbeb;
+  --ux-status-warning-border: #fde68a;
+  --ux-status-warning-fg: #92400e;
+  --ux-status-danger-bg: #fef2f2;
+  --ux-status-danger-border: #fecaca;
+  --ux-status-danger-fg: #b91c1c;
+  --ux-status-info-bg: #eff6ff;
+  --ux-status-info-border: #bfdbfe;
+  --ux-status-info-fg: #1d4ed8;
+
+  --ux-sev-low-bg: #eef2ff;
+  --ux-sev-low-fg: #3730a3;
+  --ux-sev-medium-bg: #fff7ed;
+  --ux-sev-medium-fg: #9a3412;
+  --ux-sev-high-bg: #fef2f2;
+  --ux-sev-high-fg: #b91c1c;
+
+  --ux-overlay-scrim: rgb(15 23 42 / 0.55);
+  --ux-focus-ring-color: #6d28d9;
+  --ux-shadow-overlay:
+    0 24px 48px -24px rgb(15 23 42 / 0.35), 0 12px 24px -18px rgb(15 23 42 / 0.22);
+}
+
+[data-ux-theme="dark"],
+[data-theme="dark"],
+.dark {
+  color-scheme: dark;
+
+  --ux-canvas: #0d0a12;
+  --ux-surface: #15101e;
+  --ux-elevated: #1e172c;
+  --ux-inset: #100c18;
+  --ux-deep: #08060c;
+
+  --ux-text-primary: #f5f3ff;
+  --ux-text-secondary: #d4cdf0;
+  --ux-text-muted: #a69cc4;
+
+  --ux-border-subtle: #2a213d;
+  --ux-border-control: #524570;
+  --ux-border-strong: #8b5cf6;
+
+  --ux-accent-primary: #8b5cf6;
+  --ux-accent-hover: #a78bfa;
+  --ux-accent-fg: #0d0a12;
+  --ux-accent-text: #c4b5fd;
+  --ux-accent-tint: #231938;
+  --ux-accent-tint-strong: #332554;
+  --ux-accent-border: #8b5cf6;
+
+  --ux-accent-purple-primary: var(--ux-accent-primary);
+  --ux-accent-purple-hover: var(--ux-accent-hover);
+  --ux-accent-purple-fg: var(--ux-accent-fg);
+  --ux-accent-purple-text: var(--ux-accent-text);
+  --ux-accent-purple-tint: var(--ux-accent-tint);
+  --ux-accent-purple-tint-strong: var(--ux-accent-tint-strong);
+  --ux-accent-purple-border: var(--ux-accent-border);
+
+  --ux-status-ok-bg: #052e22;
+  --ux-status-ok-border: #166534;
+  --ux-status-ok-fg: #86efac;
+  --ux-status-warning-bg: #3a2a0b;
+  --ux-status-warning-border: #a16207;
+  --ux-status-warning-fg: #fde68a;
+  --ux-status-danger-bg: #3b1117;
+  --ux-status-danger-border: #991b1b;
+  --ux-status-danger-fg: #fca5a5;
+  --ux-status-info-bg: #10243f;
+  --ux-status-info-border: #1d4ed8;
+  --ux-status-info-fg: #93c5fd;
+
+  --ux-sev-low-bg: #1e1b4b;
+  --ux-sev-low-fg: #c7d2fe;
+  --ux-sev-medium-bg: #3a2410;
+  --ux-sev-medium-fg: #fdba74;
+  --ux-sev-high-bg: #3b1117;
+  --ux-sev-high-fg: #fca5a5;
+
+  --ux-overlay-scrim: rgb(3 2 6 / 0.74);
+  --ux-focus-ring-color: #a78bfa;
+  --ux-shadow-overlay: 0 24px 56px -24px rgb(0 0 0 / 0.72), 0 12px 28px -18px rgb(0 0 0 / 0.55);
+}
+
+[data-ux-contrast="high"][data-ux-theme="dark"],
+[data-ux-contrast="high"][data-theme="dark"],
+[data-ux-contrast="high"].dark {
+  --ux-border-subtle: #6d5a96;
+  --ux-border-control: #c4b5fd;
+  --ux-border-strong: #ddd6fe;
+  --ux-text-secondary: #ede9fe;
+  --ux-text-muted: #ddd6fe;
+  --ux-status-ok-border: #22c55e;
+  --ux-status-warning-border: #f59e0b;
+  --ux-status-danger-border: #ef4444;
+  --ux-status-info-border: #60a5fa;
+  --ux-focus-ring-color: #fde047;
+}
+
+[data-ux-contrast="high"][data-ux-theme="light"],
+[data-ux-contrast="high"][data-theme="light"] {
+  --ux-border-subtle: #6b7280;
+  --ux-border-control: #111827;
+  --ux-border-strong: #030712;
+  --ux-text-secondary: #1f2937;
+  --ux-text-muted: #1f2937;
+  --ux-status-ok-border: #047857;
+  --ux-status-warning-border: #b45309;
+  --ux-status-danger-border: #b91c1c;
+  --ux-status-info-border: #1d4ed8;
+  --ux-focus-ring-color: #6d28d9;
+}
+
+@theme inline {
+  --color-canvas: var(--ux-canvas);
+  --color-surface: var(--ux-surface);
+  --color-elevated: var(--ux-elevated);
+  --color-inset: var(--ux-inset);
+  --color-deep: var(--ux-deep);
+
+  --color-content: var(--ux-text-primary);
+  --color-content-secondary: var(--ux-text-secondary);
+  --color-content-muted: var(--ux-text-muted);
+
+  --color-line-subtle: var(--ux-border-subtle);
+  --color-line-control: var(--ux-border-control);
+  --color-line-strong: var(--ux-border-strong);
+
+  --color-accent: var(--ux-accent-primary);
+  --color-accent-hover: var(--ux-accent-hover);
+  --color-accent-fg: var(--ux-accent-fg);
+  --color-accent-text: var(--ux-accent-text);
+  --color-accent-tint: var(--ux-accent-tint);
+  --color-accent-tint-strong: var(--ux-accent-tint-strong);
+  --color-accent-border: var(--ux-accent-border);
+
+  --color-status-ok-bg: var(--ux-status-ok-bg);
+  --color-status-ok-border: var(--ux-status-ok-border);
+  --color-status-ok-fg: var(--ux-status-ok-fg);
+  --color-status-warning-bg: var(--ux-status-warning-bg);
+  --color-status-warning-border: var(--ux-status-warning-border);
+  --color-status-warning-fg: var(--ux-status-warning-fg);
+  --color-status-danger-bg: var(--ux-status-danger-bg);
+  --color-status-danger-border: var(--ux-status-danger-border);
+  --color-status-danger-fg: var(--ux-status-danger-fg);
+  --color-status-info-bg: var(--ux-status-info-bg);
+  --color-status-info-border: var(--ux-status-info-border);
+  --color-status-info-fg: var(--ux-status-info-fg);
+
+  --color-sev-low-bg: var(--ux-sev-low-bg);
+  --color-sev-low-fg: var(--ux-sev-low-fg);
+  --color-sev-medium-bg: var(--ux-sev-medium-bg);
+  --color-sev-medium-fg: var(--ux-sev-medium-fg);
+  --color-sev-high-bg: var(--ux-sev-high-bg);
+  --color-sev-high-fg: var(--ux-sev-high-fg);
+
+  --color-overlay-scrim: var(--ux-overlay-scrim);
+
+  --font-sans: var(--ux-font-sans);
+  --font-mono: var(--ux-font-mono);
+  --radius-sm: var(--ux-radius-sm);
+  --radius-md: var(--ux-radius-md);
+  --radius-lg: var(--ux-radius-lg);
+  --radius-xl: var(--ux-radius-xl);
+  --shadow-overlay: var(--ux-shadow-overlay);
+}

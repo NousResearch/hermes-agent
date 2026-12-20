@@ -17,14 +17,6 @@
     "test:a11y": "vitest run -t a11y"
   },
   "dependencies": {
-    "@madronis/hooks": "file:./vendor/madronis-hooks-0.1.0.tgz",
-    "@madronis/icons": "file:./vendor/madronis-icons-0.1.0.tgz",
-    "@madronis/motion": "file:./vendor/madronis-motion-0.1.0.tgz",
-    "@madronis/primitives": "file:./vendor/madronis-primitives-0.1.0.tgz",
-    "@madronis/react": "file:./vendor/madronis-react-0.1.0.tgz",
-    "@madronis/themes": "file:./vendor/madronis-themes-0.1.0.tgz",
-    "@madronis/tokens": "file:./vendor/madronis-tokens-0.1.0.tgz",
-    "@madronis/utilities": "file:./vendor/madronis-utilities-0.1.0.tgz",
     "lucide-react": "1.77.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -52,14 +44,6 @@
   },
   "overrides": {
     "react": "$react",
-    "react-dom": "$react-dom",
-    "@madronis/hooks": "$@madronis/hooks",
-    "@madronis/icons": "$@madronis/icons",
-    "@madronis/motion": "$@madronis/motion",
-    "@madronis/primitives": "$@madronis/primitives",
-    "@madronis/react": "$@madronis/react",
-    "@madronis/themes": "$@madronis/themes",
-    "@madronis/tokens": "$@madronis/tokens",
-    "@madronis/utilities": "$@madronis/utilities"
+    "react-dom": "$react-dom"
   }
 }

@@ -1,6 +1,6 @@
-import { useTheme } from "@madronis/themes";
 import { Monitor, Moon, Sun } from "lucide-react";
 import type React from "react";
+import { useTheme } from "../ui";
 
 const NEXT_MODE = {
   dark: "light",

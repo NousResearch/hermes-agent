@@ -40,12 +40,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (
-            id.includes("@madronis/") ||
-            id.includes("@radix-ui/") ||
-            id.includes("lucide-react") ||
-            id.includes("motion")
-          ) {
+          if (id.includes("@radix-ui/") || id.includes("lucide-react") || id.includes("motion")) {
             return "vendor-ui";
           }
           return undefined;

@@ -200,7 +200,7 @@ describe("HermesGatewayClient", () => {
     const themeInitPath = path.join(webRoot, "public", "theme-init.js");
     expect(fs.existsSync(themeInitPath)).toBe(true);
     const themeInit = fs.readFileSync(themeInitPath, "utf8");
-    expect(themeInit).toContain("madronis-ux-theme");
+    expect(themeInit).toContain("hermes-theme");
     expect(themeInit).toContain("dataset.uxTheme");
   });
 
@@ -745,7 +745,7 @@ describe("HermesGatewayClient", () => {
                 id: "m-1",
                 scope: "agent",
                 key: "deploy/region",
-                content: "eu-west-2",
+                content: "us-east-1",
                 tags: ["ops"],
                 updated_at: "2026-12-17T01:00:00Z",
               },
@@ -833,7 +833,7 @@ describe("HermesGatewayClient", () => {
     expect(calls[7]?.url).toBe("http://127.0.0.1:8787/api/jobs/job%2Fa%3Fb%3D1");
 
     const memories = await client.listMemory("agent", 25);
-    expect(memories[0]?.content).toBe("eu-west-2");
+    expect(memories[0]?.content).toBe("us-east-1");
     expect(calls[8]?.url).toBe("http://127.0.0.1:8787/api/memory?scope=agent&limit=25");
 
     const saved = await client.upsertMemory({
@@ -1024,7 +1024,7 @@ describe("HermesGatewayClient", () => {
                   id: "m-9",
                   scope: "agent",
                   key: "deploy.region",
-                  content: "eu-west-2",
+                  content: "us-east-1",
                   tags: ["ops"],
                   updated_at: "2026-12-17T02:00:00Z",
                 },

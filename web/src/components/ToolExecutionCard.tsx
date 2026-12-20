@@ -1,8 +1,8 @@
-import { Badge } from "@madronis/react";
 import { CheckCircle2, ChevronDown, ChevronRight, Loader2, Terminal, XCircle } from "lucide-react";
 import type React from "react";
 import { useState } from "react";
 import type { LiveToolRun } from "@/api/types";
+import { Badge } from "../ui";
 
 export interface ToolExecutionCardProps {
   tool: LiveToolRun;

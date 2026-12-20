@@ -1,4 +1,3 @@
-import { Alert, Badge, Button, Card, CardContent, CardHeader } from "@madronis/react";
 import {
   Bot,
   Brain,
@@ -23,6 +22,7 @@ import type {
 import { SafeMarkdown } from "@/components/SafeMarkdown";
 import { ToolExecutionCard } from "@/components/ToolExecutionCard";
 import type { ChatTransportMode } from "@/state/useGatewayDashboard";
+import { Alert, Badge, Button, Card, CardContent, CardHeader } from "../ui";
 
 export interface ChatViewProps {
   connectionState: ConnectionState;

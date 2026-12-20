@@ -846,7 +846,7 @@ describe("useGatewayDashboard session isolation and approvals", () => {
         id: "m-1",
         scope: "agent",
         key: "region",
-        content: "eu-west-2",
+        content: "us-east-1",
         tags: ["ops"],
         updated_at: "2026-12-17T00:00:00Z",
       },
@@ -868,7 +868,7 @@ describe("useGatewayDashboard session isolation and approvals", () => {
     expect(result.current.pairingStatus).toEqual({ tracked_senders: 2, locked: true });
     expect(result.current.memoryDisabled).toBe(false);
     expect(result.current.memory).toHaveLength(1);
-    expect(result.current.memory[0]?.content).toBe("eu-west-2");
+    expect(result.current.memory[0]?.content).toBe("us-east-1");
 
     // Memory upsert & delete
     await act(async () => {

@@ -1,8 +1,8 @@
-import { Badge, Button } from "@madronis/react";
 import { ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
 import type React from "react";
 import { useEffect, useId, useRef } from "react";
 import type { ApprovalChoice, PendingApproval } from "@/api/types";
+import { Badge, Button } from "../ui";
 
 export interface ApprovalModalProps {
   request: PendingApproval | null;

@@ -1,6 +1,3 @@
-import { MotionProvider } from "@madronis/motion";
-import { ToastProvider, TooltipProvider } from "@madronis/react";
-import { ThemeProvider } from "@madronis/themes";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type React from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -8,6 +5,7 @@ import type { CronJobRecord, MemoryEntry, SessionMetadata } from "@/api/types";
 import { ThemeAttributesBridge } from "@/theme/ThemeAttributesBridge";
 import { OperationsView } from "@/views/OperationsView";
 import { SessionsView } from "@/views/SessionsView";
+import { MotionProvider, ThemeProvider, ToastProvider, TooltipProvider } from "../ui";
 import { expectNoA11yViolations } from "./setup";
 
 function Providers({ children }: { children: React.ReactNode }): React.JSX.Element {
@@ -42,8 +40,8 @@ const SAMPLE_MEMORY: MemoryEntry[] = [
     id: "m-agent",
     scope: "agent",
     key: "deploy.region",
-    summary: "eu-west-2",
-    content: "eu-west-2",
+    summary: "us-east-1",
+    content: "us-east-1",
     tags: ["ops"],
     updatedAt: "2026-12-17T00:00:00Z",
   },

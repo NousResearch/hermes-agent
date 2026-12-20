@@ -17,7 +17,6 @@ FROM --platform=$BUILDPLATFORM docker.io/library/node:26.13.1-trixie@sha256:e18c
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
-COPY web/vendor ./vendor
 RUN npm ci
 
 COPY web/index.html web/tsconfig.json web/vite.config.ts web/biome.json ./

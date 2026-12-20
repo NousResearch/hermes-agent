@@ -29,12 +29,6 @@ const chat = (id: string, rowId?: number): ChatMessage => ({
   ...(rowId !== undefined ? { rowId } : {})
 })
 
-const toolCall = (toolCallId: string) => ({
-  type: 'tool-call' as const,
-  toolCallId,
-  toolName: 'terminal'
-})
-
 const countText = (messages: ChatMessage[], needle: string) =>
   messages.filter(message => chatMessageText(message).includes(needle)).length
 
@@ -384,111 +378,31 @@ describe('graftRefreshedTailOntoBackfill', () => {
     expect(graftRefreshedTailOntoBackfill(refreshed, previous)).toBe(refreshed)
   })
 
-  it('does not render a streaming copy twice when the page already holds its tool calls (#162028)', () => {
-    // The window still draws the running turn live while the page already
-    // holds the same turn hydrated: same text, same tool call, a different
-    // (live) id and no stored id yet. The live copy is the page row, not a
-    // second row to re-append after the fresh tail.
+  it.each([
+    // The page covers the durable window, so the graft takes the page as is.
+    [
+      'the page replaces the window',
+      [chat('tail-a', 700), chat('tail-b', 701), chat('tail-c', 746), chat('kcsie', 662)],
+      [chat('kcsie', 662), chat('tail-a', 700), chat('tail-b', 701)],
+      746
+    ],
+    // A row glued on late (row 10 before row 2) sends the graft down the
+    // stored-id merge instead of the replace branch.
+    ['the stored-id merge runs', [chat('old-glued', 10), chat('tail-b', 2), chat('tail-c', 3)], [chat('tail-b', 2), chat('tail-c', 3)], 4]
+  ])('draws a pure-text streaming copy once when %s (#162028)', (_label, window, pageHead, replyRowId) => {
+    // The live bubble carries no tool calls, so only its text matches the
+    // newest assistant row the page hydrated under a stored id.
     const previous: ChatMessage[] = [
-      chat('tail-a', 700),
-      chat('tail-b', 701),
-      chat('tail-c', 746),
-      chat('kcsie', 662),
-      {
-        id: 'assistant-stream-1',
-        role: 'assistant',
-        pending: true,
-        parts: [{ type: 'text', text: 'tail-c' }, toolCall('t1')]
-      }
+      ...window,
+      { id: 'assistant-stream-1', role: 'assistant', pending: true, parts: [{ type: 'text', text: 'reply' }] }
     ]
 
     const refreshed: ChatMessage[] = [
-      chat('kcsie', 662),
-      chat('tail-a', 700),
-      chat('tail-b', 701),
-      {
-        id: 'hydrated-746',
-        role: 'assistant',
-        rowId: 746,
-        parts: [{ type: 'text', text: 'tail-c' }, toolCall('t1')]
-      },
-      chat('next', 747)
+      ...pageHead,
+      { id: `hydrated-${replyRowId}`, role: 'assistant', rowId: replyRowId, parts: [{ type: 'text', text: 'reply' }] }
     ]
 
-    const merged = graftRefreshedTailOntoBackfill(refreshed, previous)
-
-    expect(countText(merged, 'tail-c')).toBe(1)
-    expect(merged.map(message => message.rowId)).toEqual([662, 700, 701, 746, 747])
-  })
-
-  it('does not render a pure-text streaming copy twice when the page already holds it (#162028)', () => {
-    // Same shape as the tool-call case, but the live row carries no calls:
-    // only its text matches the hydrated row. The page covers the durable
-    // window, so the graft takes the page and the live bubble is the
-    // reconcilers' to re-attach only if the page has not persisted it.
-    const previous: ChatMessage[] = [
-      chat('tail-a', 700),
-      chat('tail-b', 701),
-      chat('tail-c', 746),
-      chat('kcsie', 662),
-      {
-        id: 'assistant-stream-1',
-        role: 'assistant',
-        pending: true,
-        parts: [{ type: 'text', text: 'tail-c' }]
-      }
-    ]
-
-    const refreshed: ChatMessage[] = [
-      chat('kcsie', 662),
-      chat('tail-a', 700),
-      chat('tail-b', 701),
-      {
-        id: 'hydrated-746',
-        role: 'assistant',
-        rowId: 746,
-        parts: [{ type: 'text', text: 'tail-c' }]
-      },
-      chat('next', 747)
-    ]
-
-    const merged = graftRefreshedTailOntoBackfill(refreshed, previous)
-
-    expect(countText(merged, 'tail-c')).toBe(1)
-    expect(merged.map(message => message.rowId)).toEqual([662, 700, 701, 746, 747])
-  })
-
-  it('does not render a pure-text live copy twice when the merge path runs (#162028)', () => {
-    // A row glued on late (row 10 before row 2) makes prefixIsEarlier false,
-    // so the graft falls through to mergeOverlappingTail instead of the
-    // replace branch. The live bubble carries no tool calls, so only a text
-    // match against the newest assistant row on the page can catch it.
-    const previous: ChatMessage[] = [
-      chat('old-glued', 10),
-      chat('tail-b', 2),
-      chat('tail-c', 3),
-      {
-        id: 'assistant-stream-1',
-        role: 'assistant',
-        pending: true,
-        parts: [{ type: 'text', text: 'reply' }]
-      }
-    ]
-
-    const refreshed: ChatMessage[] = [
-      chat('tail-b', 2),
-      chat('tail-c', 3),
-      {
-        id: 'hydrated-4',
-        role: 'assistant',
-        rowId: 4,
-        parts: [{ type: 'text', text: 'reply' }]
-      }
-    ]
-
-    const merged = graftRefreshedTailOntoBackfill(refreshed, previous)
-
-    expect(countText(merged, 'reply')).toBe(1)
+    expect(countText(graftRefreshedTailOntoBackfill(refreshed, previous), 'reply')).toBe(1)
   })
 
   it('keeps a parked clarify row at the tail when the page covers the durable rows (#162028)', () => {

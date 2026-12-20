@@ -151,31 +151,125 @@ def _strip_quotes(word: str) -> str:
     return word
 
 
-def _expansion_in_command_position(command: str) -> bool:
-    """True when a ``$`` expansion stands where the command word of a simple command would be.
+def _has_unquoted_expansion(word: str) -> bool:
+    """True when *word* holds an expansion marker the shell would evaluate, at any position.
 
-    ``C=curl; $C … | sh`` and ``X=rm -rf; $X victim`` hide the command word behind a variable: the
-    detector needs the literal verb, so the class behind the expansion is invisible to this scan.
-    After leading assignments and reserved words, a first word that starts with ``$`` is such a
-    case. A stage that starts with a wrapper (``sudo``, ``env``, ``time``, ``xargs`` and the like)
-    takes options, option arguments and assignments before the real command word, and this scan
-    cannot tell an option argument from the command word (``sudo -u root $X``), so any expansion
-    word in a wrapper's stage counts. An expansion after a literal command word is an argument
-    (``rm -rf $BUILD``) and changes nothing.
+    Walks the word with the same quoting and escaping :func:`_split_quote_aware` honours: a
+    backslash escapes the next character, single quotes are literal, and double quotes still
+    expand. Both ``$`` (``$X``, ``${X}``) and a backtick count, so a mid-word expansion such as
+    ``cu${X}l`` is as dynamic as a leading one.
+    """
+    quote: str | None = None
+    i, n = 0, len(word)
+    while i < n:
+        ch = word[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+                i += 1
+                continue
+            if ch in "$`":
+                return True
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            i += 1
+            continue
+        if ch in "$`":
+            return True
+        i += 1
+    return False
+
+
+def _prefix_start(words: list[str]) -> int:
+    """Index of the first word of a stage past leading reserved words and assignments."""
+    start = 0
+    while start < len(words) and (words[start] in _RESERVED_WORDS
+                                  or _ASSIGNMENT_RE.match(words[start])):
+        start += 1
+    return start
+
+
+def _command_candidates(words: list[str], start: int) -> list[int]:
+    """Indices in a stage that may hold its command word.
+
+    A wrapper (``sudo``, ``env``, ``time``, ``xargs`` and the like) takes options, option
+    arguments and assignments before the real command word, and this scan cannot tell an option
+    argument from the command word, so every word after a wrapper is a candidate. Otherwise only
+    the first word past the prefixes is.
+    """
+    if words[start] in _WRAPPERS:
+        return list(range(start + 1, len(words)))
+    return [start]
+
+
+def _expansion_in_command_position(command: str) -> bool:
+    """True when a ``$`` or backtick expansion stands where a simple command's word would be.
+
+    ``C=curl; $C … | sh``, ``X=cu; cu${X}l …`` and ``C=curl; $C …`` hide the command word behind
+    an expansion: the detector needs the literal verb, so the class behind it is invisible. After
+    leading assignments and reserved words, an expansion anywhere in the command word counts. A
+    stage that starts with a wrapper (``sudo``, ``env``, ``time``, ``xargs`` and the like) takes
+    options, option arguments and assignments before the real command word, and this scan cannot
+    tell an option argument from the command word (``sudo -u root $X``), so any non-assignment
+    word in a wrapper's stage carrying an expansion counts. An expansion after a literal command
+    word is an argument (``rm -rf $BUILD``) and changes nothing.
     """
     for statement in _statement_texts(command):
         for stage in _pipeline_stages(statement):
-            words = [_strip_quotes(word) for word in _stage_words(stage)]
-            while words and (words[0] in _RESERVED_WORDS or _ASSIGNMENT_RE.match(words[0])):
-                words.pop(0)
-            if not words:
+            raw = _stage_words(stage)
+            words = [_strip_quotes(word) for word in raw]
+            start = _prefix_start(words)
+            if start >= len(words):
                 continue
-            if words[0] in _WRAPPERS:
-                if any(word.startswith("$") for word in words):
-                    return True
+            if words[start] in _WRAPPERS:
+                for word, plain in zip(raw[start:], words[start:]):
+                    if _ASSIGNMENT_RE.match(plain):
+                        continue
+                    if _has_unquoted_expansion(word):
+                        return True
                 continue
-            if words[0].startswith("$"):
+            if _has_unquoted_expansion(raw[start]):
                 return True
+    return False
+
+
+_SHELL_BINARIES = frozenset({"sh", "bash", "dash", "ksh", "zsh", "ash"})
+
+
+def _dynamic_code_carrier(command: str) -> bool:
+    """True when a command position re-parses shell text this scan cannot follow.
+
+    ``eval`` takes its arguments as shell code, so the scan cannot see the command word inside
+    it. A shell binary (``sh``, ``bash``, ``dash``, ``ksh``, ``zsh``, ``ash``, with or without a
+    path prefix) run with ``-c`` or ``-lc`` re-parses its payload the same way, and a payload
+    carrying a ``$`` or backtick anywhere — quoted or not — can hide that code behind an
+    expansion. Both are dynamic code carriers: never call such a scan complete.
+    """
+    for statement in _statement_texts(command):
+        for stage in _pipeline_stages(statement):
+            raw = _stage_words(stage)
+            words = [_strip_quotes(word) for word in raw]
+            start = _prefix_start(words)
+            if start >= len(words):
+                continue
+            for index in _command_candidates(words, start):
+                name = words[index].rsplit("/", 1)[-1].lower()
+                if name == "eval":
+                    return True
+                if name in _SHELL_BINARIES:
+                    found, payload = _patterns._bash_exec_payload(words[index + 1:])
+                    if found and payload and ("$" in payload or "`" in payload):
+                        return True
     return False
 
 
@@ -251,6 +345,11 @@ def dangerous_class_scan(command: str) -> tuple[set[str], bool]:
         # ``C=curl; $C …`` hides the command word behind a variable: the detector needs the
         # literal verb, so the class behind the expansion is invisible to this scan. Never call
         # such a scan complete, so no class listing can wave it through.
+        complete = False
+    if _dynamic_code_carrier(text):
+        # ``eval`` and ``sh -c`` re-parse their arguments as shell code; a payload carrying a
+        # ``$`` or backtick can hide its command word from this scan. Never call such a scan
+        # complete, so no class listing can wave it through.
         complete = False
     return keys, complete
 

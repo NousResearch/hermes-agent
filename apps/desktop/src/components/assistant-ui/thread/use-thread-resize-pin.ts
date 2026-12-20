@@ -442,10 +442,13 @@ export function useThreadResizePin({
       const down = hold.active && top > lastTop && (navigating || readerMoved(el, 'down'))
 
       if (!atEnd && (up || down)) {
-        // The first move can share a frame with a new line. Count only how
-        // far the reader moved from the followed end, not that line too.
-        const gap = hold.active ? next.scrollHeight - next.clientHeight - top : lastTop - top
-        hold.set(true, navigating ? undefined : gap)
+        // Between gestures a reply can grow by screens. Only accumulate
+        // the reader's own movement; a restored offset has no such baseline.
+        const previous = hold.active ? hold.readerGap : 0
+        const gap = previous === undefined || isTimelineJumping(el) || isSelecting(el)
+          ? undefined
+          : Math.max(0, previous + lastTop - top)
+        hold.set(true, gap)
       } else if (down && atEnd) {
         hold.set(false)
         void scrollToBottom('instant')

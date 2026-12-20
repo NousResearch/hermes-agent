@@ -8,16 +8,21 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
 
 from pm.filesystem import long_root
 from pm.package import InstallError
+
+LOG = logging.getLogger(__name__)
+_PROC_ROOT = Path("/proc")
 
 
 def _require_install_allowed(explicit: bool) -> None:
@@ -334,32 +339,271 @@ def ensure_python_tool(
     return tool
 
 
-def _open_fd_targets_under(root_resolved: Path) -> set[str]:
-    """Resolved paths under *root_resolved* currently held open via ``/proc/*/fd`` (POSIX best-effort)."""
-    proc = Path("/proc")
-    if os.name == "nt" or not proc.is_dir():
-        return set()
-    prefix = str(root_resolved) + os.sep
-    root_str = str(root_resolved)
-    held: set[str] = set()
-    try:
-        pids = [d for d in os.listdir(proc) if d.isdigit()]
-    except OSError:
-        return held
-    for pid in pids:
-        fd_dir = proc / pid / "fd"
+def _root_spellings(root: Path, root_resolved: Path) -> tuple[str, ...]:
+    resolved_str = str(root_resolved)
+    candidates = [resolved_str, os.path.abspath(root)]
+    if sys.platform == "darwin":
+        data_prefix = "/System/Volumes/Data"
+        if resolved_str.startswith(data_prefix + "/"):
+            candidates.append(resolved_str.removeprefix(data_prefix))
+        elif resolved_str.startswith("/"):
+            candidates.append(data_prefix + resolved_str)
+    cleaned = [c.rstrip(os.sep) for c in candidates if c.rstrip(os.sep)]
+    return tuple(dict.fromkeys(cleaned))
+
+
+def _normalize_under_root(
+    raw: str, root_resolved_str: str, root_spellings: tuple[str, ...],
+) -> str | None:
+    for base in root_spellings:
+        if raw == base:
+            return root_resolved_str
+        if raw.startswith(base + os.sep):
+            return root_resolved_str + raw[len(base):]
+    return None
+
+
+def _record_cmdline_token(
+    token: str, root_resolved_str: str, root_spellings: tuple[str, ...], held: set[str],
+) -> None:
+    matched = _normalize_under_root(token, root_resolved_str, root_spellings)
+    if matched is not None:
+        held.add(matched)
+        return
+    if "gen-" not in token or not os.path.isabs(token):
+        return
+    path = Path(token)
+    for resolver in (lambda p: p.parent.resolve() / p.name, lambda p: p.resolve()):
         try:
-            fds = os.listdir(fd_dir)
+            candidate = str(resolver(path))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        matched = _normalize_under_root(candidate, root_resolved_str, root_spellings)
+        if matched is not None:
+            held.add(matched)
+            return
+
+
+def _scan_proc_pid(
+    pid_dir: Path,
+    *,
+    is_self: bool,
+    root_str: str,
+    root_spellings: tuple[str, ...],
+    held: set[str],
+) -> bool:
+    readable = False
+    fd_dir = pid_dir / "fd"
+    try:
+        fds = os.listdir(fd_dir)
+        readable = True
+    except OSError:
+        fds = []
+    for fd in fds:
+        try:
+            raw = os.readlink(fd_dir / fd).removesuffix(" (deleted)")
         except OSError:
             continue
-        for fd in fds:
-            try:
-                raw = os.readlink(fd_dir / fd).removesuffix(" (deleted)")
-            except OSError:
-                continue
-            if raw == root_str or raw.startswith(prefix):
-                held.add(raw)
+        matched = _normalize_under_root(raw, root_str, root_spellings)
+        if matched is not None:
+            held.add(matched)
+
+    for link_name in ("cwd", "exe"):
+        try:
+            raw = os.readlink(pid_dir / link_name).removesuffix(" (deleted)")
+            readable = True
+        except OSError:
+            continue
+        matched = _normalize_under_root(raw, root_str, root_spellings)
+        if matched is not None:
+            held.add(matched)
+
+    try:
+        maps_text = (pid_dir / "maps").read_text(encoding="utf-8-sig", errors="replace")
+        readable = True
+    except OSError:
+        maps_text = ""
+    if maps_text and any(base in maps_text for base in root_spellings):
+        for line in maps_text.splitlines():
+            parts = line.split(None, 5)
+            if len(parts) == 6:
+                matched = _normalize_under_root(
+                    parts[5].removesuffix(" (deleted)"), root_str, root_spellings,
+                )
+                if matched is not None:
+                    held.add(matched)
+
+    if not is_self:
+        try:
+            cmdline_bytes = (pid_dir / "cmdline").read_bytes()
+        except OSError:
+            cmdline_bytes = b""
+        if cmdline_bytes and (
+            b"gen-" in cmdline_bytes
+            or any(base.encode("utf-8", "surrogateescape") in cmdline_bytes for base in root_spellings)
+        ):
+            for raw_arg in cmdline_bytes.split(b"\0"):
+                if raw_arg:
+                    _record_cmdline_token(os.fsdecode(raw_arg), root_str, root_spellings, held)
+    return readable
+
+
+def _proc_holder_targets_under(
+    root_resolved: Path,
+    root_spellings: tuple[str, ...],
+    *,
+    proc_root: Path = _PROC_ROOT,
+) -> set[str] | None:
+    """Scan ``/proc/<pid>/{fd,cwd,exe,maps,cmdline}``; ``None`` if ``/proc`` cannot be inspected."""
+    try:
+        pids = [d for d in os.listdir(proc_root) if d.isdigit()]
+    except OSError:
+        return None
+    if not pids:
+        return None
+    self_pid = str(os.getpid())
+    if (proc_root / self_pid).exists():
+        try:
+            os.listdir(proc_root / self_pid / "fd")
+        except OSError:
+            return None
+
+    root_str = str(root_resolved)
+    held: set[str] = set()
+    inspected = 0
+    for pid in pids:
+        if _scan_proc_pid(
+            proc_root / pid,
+            is_self=(pid == self_pid),
+            root_str=root_str,
+            root_spellings=root_spellings,
+            held=held,
+        ):
+            inspected += 1
+    return held if inspected > 0 else None
+
+
+def _resolve_posix_tool(name: str, known_dirs: tuple[str, ...]) -> str | None:
+    try:
+        from hermes_platform.resolver import locate_command
+    except ModuleNotFoundError as exc:
+        if exc.name != "hermes_platform" and not "hermes_platform".startswith(f"{exc.name}."):
+            raise
+    else:
+        resolved = locate_command(name, known_dirs=known_dirs)
+        return resolved.command[0] if resolved.found else None
+    for directory in known_dirs:
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _add_ps_holder_targets(
+    root_resolved_str: str,
+    root_spellings: tuple[str, ...],
+    held: set[str],
+) -> None:
+    """Supplement ``lsof`` with ``ps`` command lines so symlinked venv entrypoints count."""
+    ps_bin = _resolve_posix_tool("ps", ("/bin", "/usr/bin"))
+    if ps_bin is None:
+        return
+    try:
+        out = subprocess.run(
+            [ps_bin, "-A", "-ww", "-opid=", "-ocommand="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    if out.returncode != 0:
+        return
+    self_pid = str(os.getpid())
+    patterns = [
+        re.compile(re.escape(base + os.sep) + r"(gen-[0-9a-f]{32})(?=$|[\s/\"'])")
+        for base in root_spellings
+    ]
+    for line in out.stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or parts[0] == self_pid or "gen-" not in parts[1]:
+            continue
+        command = parts[1]
+        matched_line = False
+        for pattern in patterns:
+            for match in pattern.finditer(command):
+                held.add(root_resolved_str + os.sep + match.group(1))
+                matched_line = True
+        if not matched_line:
+            for token in command.split():
+                if "gen-" in token:
+                    _record_cmdline_token(token, root_resolved_str, root_spellings, held)
+
+
+def _lsof_holder_targets_under(
+    root_resolved: Path,
+    root_spellings: tuple[str, ...],
+) -> set[str] | None:
+    """Scan open FDs, ``cwd``, ``txt`` and mmap regions via ``lsof`` on POSIX hosts without ``/proc``."""
+    lsof = _resolve_posix_tool("lsof", ("/usr/sbin", "/usr/bin"))
+    if lsof is None:
+        return None
+    try:
+        out = subprocess.run(
+            [lsof, "-n", "-P", "-F", "pn"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode not in (0, 1):
+        return None
+
+    root_str = str(root_resolved)
+    self_tag = f"p{os.getpid()}"
+    saw_self = False
+    saw_pathname = False
+    held: set[str] = set()
+    for line in out.stdout.splitlines():
+        if line == self_tag:
+            saw_self = True
+        elif line.startswith("n"):
+            raw = line[1:]
+            if raw.startswith("/"):
+                saw_pathname = True
+            matched = _normalize_under_root(raw, root_str, root_spellings)
+            if matched is not None:
+                held.add(matched)
+    if not saw_pathname or (out.returncode == 1 and not saw_self):
+        return None
+
+    _add_ps_holder_targets(root_str, root_spellings, held)
     return held
+
+
+def _open_fd_targets_under(
+    root_resolved: Path,
+    *,
+    root: Path | None = None,
+    proc_root: Path | None = None,
+) -> set[str] | None:
+    """Resolved paths under *root_resolved* held by live processes, or ``None`` if probing fails."""
+    if os.name == "nt":
+        return set()
+    spellings = _root_spellings(root or root_resolved, root_resolved)
+    active_proc = _PROC_ROOT if proc_root is None else proc_root
+    if (active_proc / "self" / "fd").is_dir():
+        return _proc_holder_targets_under(root_resolved, spellings, proc_root=active_proc)
+    return _lsof_holder_targets_under(root_resolved, spellings)
 
 
 def collect_environment_generations(
@@ -369,8 +613,10 @@ def collect_environment_generations(
 
     Preserves the generation named in ``active.json``, generations younger than
     *min_age_seconds*, the generation running the current interpreter, and any
-    generation holding an open file descriptor. Yields immediately when an
-    install holds ``.install.lock`` or ``active.json`` is missing/invalid.
+    generation referenced by a live process (open file descriptor, working
+    directory, executable, or memory-mapped file). Yields immediately when an
+    install holds ``.install.lock``, ``active.json`` is missing/invalid, or
+    live-holder probing fails.
     """
     from pm.filesystem import lock_fd
 
@@ -393,7 +639,13 @@ def collect_environment_generations(
         root_resolved = root.resolve()
         root_str = str(root_resolved)
         root_prefix = root_str + os.sep
-        held_targets = _open_fd_targets_under(root_resolved)
+        held_targets = _open_fd_targets_under(root_resolved, root=root)
+        if held_targets is None:
+            LOG.warning(
+                "cannot inspect live environment holders under %s; skipping generation collection",
+                root_resolved,
+            )
+            return removed
         raw_prefix = os.path.abspath(sys.prefix)
         active_prefix: Path | None = None
         if raw_prefix == root_str or raw_prefix.startswith(root_prefix):
@@ -425,6 +677,10 @@ def collect_environment_generations(
             gen_prefix = gen_str + os.sep
             if any(h == gen_str or h.startswith(gen_prefix) for h in held_targets):
                 continue
-            shutil.rmtree(long_root(entry))
+            try:
+                shutil.rmtree(long_root(entry))
+            except OSError as exc:
+                LOG.warning("failed to remove superseded environment generation %s: %s", entry, exc)
+                continue
             removed.append(entry)
     return removed

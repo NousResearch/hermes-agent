@@ -29,6 +29,12 @@ def test_program_snapshot_and_state_are_local_to_the_backend_and_lease():
     assert "error" in plan('state.n=99;step({action:"key",keys:"a",app:"other"})')
     assert "error" in plan('state.n=99;click(1,1);throw Error("stop")')
     assert plan('emit(state.n)')["output"] == [11]
+    backend._last_app = "Editor"
+    for invalid in ({"app": "Browser"}, {"window_id": 99}, {"pid": 73}, {"delivery_mode": "invalid"}):
+        args = {"code": "state.n=99;emit(elements)", **invalid}
+        result = json.loads(tool._dispatch(backend, "program", args, session_id="session"))
+        assert "error" in result and "output" not in result
+    assert plan('emit(state.n)')["output"] == [11]
     capture(other, 1)
     assert plan('emit(state.n ?? 0)', other)["output"] == [0]
     # Recapturing the same native IDs still retires the previously approved control indices.

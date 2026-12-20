@@ -651,12 +651,17 @@ def _do_scroll(backend, action, args, **delivery):
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
+    app = args.get("app")
     if isinstance(getattr(backend, "notebook", None), Notebook):
+        previous = backend._last_target
+        # An exact refresh bypasses app discovery. Preserve identity only for the same pair.
+        if previous and all(_positive_int(args.get(k)) == previous[k] for k in ("pid", "window_id")):
+            app = backend._last_app or app
         backend._clear_active_target()
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
     # pid/window_id forwarded only when given so older backends keep their defaults.
-    cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
+    cap = backend.capture(mode=mode, app=app, **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
     _remember_capture(backend, cap)
     return _capture_response(cap, session_id=session_id)
@@ -671,7 +676,7 @@ def _remember_capture(backend, cap: CaptureResult) -> None:
     book.target = dict(target)
 
 
-def _sequence_error(backend, args, target):
+def _sequence_target_error(backend, args, target):
     if args.get("delivery_mode") not in (None, "background", "foreground"):
         return json.dumps({"error": "invalid delivery_mode"})
     if any(_positive_int(target.get(k)) is None or (
@@ -679,6 +684,12 @@ def _sequence_error(backend, args, target):
         return json.dumps({"error": "Capture the intended window by pid and window_id first."})
     if args.get("app") and (not isinstance(args["app"], str) or _input_target_mismatch(backend, args["app"])):
         return json.dumps({"error": "Capture the requested app before running a sequence."})
+    return None
+
+
+def _sequence_error(backend, args, target):
+    if error := _sequence_target_error(backend, args, target):
+        return error
     steps = _batch_steps(args)
     if isinstance(steps, str):
         return steps
@@ -721,6 +732,8 @@ def _do_program(backend, action, args, fence, session_id):
     if not session_id or not book.target or book.target != getattr(backend, "_last_target", None):
         return json.dumps({"error": "program needs a fresh window capture in this session"})
     target = book.target
+    if error := _sequence_target_error(backend, args, target):
+        return error
     try:
         steps, state, output = program.evaluate(args.get("code"), book.elements, book.state)
     except ValueError as exc:

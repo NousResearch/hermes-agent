@@ -5,7 +5,7 @@
 real turn finalizer. After the compaction the same invariants as the automatic suite are asserted:
 
 * no user message is lost from state.db (live, or archived as summarized history);
-* the live rows equal the host's in-memory history (what the TUI keeps and sends next);
+* the live rows in replay order equal the host's in-memory history (what the TUI keeps and sends next);
 * the next turn from the in-memory history AND the next turn from a fresh agent resumed off state.db
   (the gateway shape) both send exactly the persisted history (+ the new message);
 * a failed summary never commits: history and state.db stay byte-identical.
@@ -21,14 +21,17 @@ from tests.e2e.core.compaction._helpers import (
     GOOD_SUMMARY_TOKEN,
     MARKER_RE,
     Scenario,
+    TurnSpec,
     active_rows,
     assert_db_matches_history,
     assert_db_recoverable,
+    assert_tool_pairs,
     db_rows,
     generate_transcript,
+    norm_db_history,
     norm_list,
-    _row_msg,
 )
+from tests.fakes.fake_llm_provider import Text
 
 # Manual tests keep the automatic trigger out of the way so only the command under test compacts.
 HIGH_THRESHOLD = 60_000
@@ -54,7 +57,7 @@ def _compress_via_tui(sc: Scenario, args: str) -> int:
 
 
 def _live(sc: Scenario) -> list[tuple]:
-    return norm_list(_row_msg(r) for r in active_rows(db_rows(sc.db_path, sc.session_id)))
+    return norm_db_history(db_rows(sc.db_path, sc.session_id))
 
 
 def _run_after(sc: Scenario, specs, where: str) -> None:
@@ -66,6 +69,49 @@ def _run_after(sc: Scenario, specs, where: str) -> None:
         sc.run_turn(spec)
     sc.resume_from_db()
     sc.run_turn(specs[-1])
+
+
+def test_resume_replays_parallel_results_in_call_order(make_scenario):
+    """Seed a fast second result on disk without depending on worker scheduling."""
+    sc = make_scenario(threshold_tokens=HIGH_THRESHOLD)
+    calls = [{"id": cid, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+             for cid in ("call_slow", "call_fast")]
+    sc.build_agent()._flush_messages_to_session_db([
+        {"role": "user", "content": "Read both files"},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+        {"role": "tool", "tool_call_id": "call_fast", "content": "second"},
+        {"role": "tool", "tool_call_id": "call_slow", "content": "first"},
+        {"role": "assistant", "content": "Read both."},
+    ])
+    rows = db_rows(sc.db_path, sc.session_id)
+    assert [r["tool_call_id"] for r in rows if r["role"] == "tool"] == ["call_fast", "call_slow"]
+
+    sc.resume_from_db()
+    rec = sc.run_turn(TurnSpec("U1x1x123abc", "U1x1x123abc compare them", [Text("done")], "chat"))
+    sent = rec.main_requests[0]["messages"]
+    assert [(m["tool_call_id"], m["content"]) for m in sent if m["role"] == "tool"] == [
+        ("call_slow", "first"), ("call_fast", "second")]
+
+
+def test_parallel_batch_split_by_system_row_is_not_reordered():
+    """A system row splitting parallel results stays visible instead of matching canonical order."""
+    calls = [{"id": cid, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+             for cid in ("call_slow", "call_fast")]
+    base = {"role": "assistant", "content": "", "tool_calls": calls, "tool_call_id": None, "active": 1}
+    fast = {"role": "tool", "content": "second", "tool_calls": None, "tool_call_id": "call_fast", "active": 1}
+    slow = {"role": "tool", "content": "first", "tool_calls": None, "tool_call_id": "call_slow", "active": 1}
+    note = {"role": "system", "content": "bookkeeping", "tool_calls": None, "tool_call_id": None, "active": 1}
+    canonical = norm_list([
+        {"role": "assistant", "content": "", "tool_calls": calls},
+        {"role": "tool", "content": "first", "tool_call_id": "call_slow"},
+        {"role": "tool", "content": "second", "tool_call_id": "call_fast"},
+    ])
+    assert norm_db_history([base, fast, slow]) == canonical
+    assert norm_db_history([base, fast, slow, note]) == canonical
+    for split in ([base, fast, note, slow], [base, slow, note, fast], [base, note, slow, fast]):
+        assert norm_db_history(split) != canonical
+        with pytest.raises(AssertionError, match="unanswered before system"):
+            assert_tool_pairs(split, "split batch")
 
 
 # Each boundary form once; seeds alternate so both seeded session shapes meet full and partial compress.

@@ -4407,6 +4407,9 @@ export const esOverrides = {
       goalDoneTurns: (turns: number) => `${turns} ${turns === 1 ? 'turno' : 'turnos'}`,
       goalTurn: (turn: number) => `Turno ${turn}`,
       goalActions: 'Acciones del objetivo',
+      copyGoal: 'Copiar objetivo',
+      editGoal: 'Editar objetivo',
+      stopGoal: 'Detener objetivo',
       viewDetails: 'Ver detalles',
       addCriterion: 'Añadir criterio',
       addCriterionDialogTitle: 'Añadir criterio',
@@ -5292,6 +5295,7 @@ export const esOverrides = {
     zoneMenuLabel: title => `Opciones de zona para ${title}`,
     lastTabKeptTitle: 'La última pestaña permanece',
     resizePanes: 'Cambiar tamaño de los paneles',
+    closePane: 'Cerrar panel y conservar pestañas',
     lastTabKeptBody:
       'Esta zona necesita al menos una pestaña visible. Muestra otra pestaña primero, o colapsa toda la barra lateral.',
     toggleStripTab: title => `Alternar pestaña ${title}`,
@@ -5983,6 +5987,7 @@ export const esOverrides = {
       'Este chat está abierto como transcripción de solo lectura: el envío está desactivado.',
     machineUnreachable: machine =>
       machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
+    chatUpdatesPaused: 'Actualizaciones y envío en pausa',
     sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:

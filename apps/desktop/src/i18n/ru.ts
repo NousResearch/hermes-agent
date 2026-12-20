@@ -4197,6 +4197,9 @@ export const ruOverrides = {
       goalDoneTurns: turns => `${turns} ${RU_PLURAL(turns, 'ход', 'хода', 'ходов')}`,
       goalTurn: turn => `Ход ${turn}`,
       goalActions: 'Действия с целью',
+      copyGoal: 'Копировать цель',
+      editGoal: 'Изменить цель',
+      stopGoal: 'Остановить цель',
       viewDetails: 'Подробнее',
       addCriterion: 'Добавить критерий',
       addCriterionDialogTitle: 'Добавить критерий',
@@ -5020,6 +5023,7 @@ export const ruOverrides = {
     zoneMenuLabel: title => `Параметры зоны для ${title}`,
     lastTabKeptTitle: 'Последняя вкладка остаётся',
     resizePanes: 'Изменить размер панелей',
+    closePane: 'Закрыть панель и сохранить вкладки',
     lastTabKeptBody:
       'В этой зоне нужна хотя бы одна видимая вкладка. Сначала покажите другую вкладку или сверните всю боковую панель.',
     toggleStripTab: title => `Переключить вкладку ${title}`,
@@ -5492,6 +5496,7 @@ export const ruOverrides = {
     readOnlyTranscriptBody: 'Ни один подключённый бэкенд пока не заявил права на этот старый чат, поэтому он открылся как стенограмма только для чтения. История цела, отправка сообщений отключена, пока бэкенд не заявит права.',
     readOnlyTranscriptSendBlocked: 'Этот чат открыт как стенограмма только для чтения — отправка сообщений отключена.',
     machineUnreachable: machine => (machine ? `Нет связи с ${machine}` : 'Нет связи с машиной'),
+    chatUpdatesPaused: 'Обновления и отправка приостановлены',
     sessionReconnectFailed: 'Не удалось переподключиться к этому сеансу',
     resumeStrandedTitle: 'Не удалось загрузить этот сеанс',
     resumeStrandedBody:

@@ -77,10 +77,12 @@ def step_migrate_config() -> dict:
         get_config_path,
         get_env_path,
         migrate_config,
+        read_raw_config_readonly,
     )
     from hermes_cli.config_migrations import (
         SUPPORT_FLOOR_VERSION,
         migration_due,
+        pending_lsp_defaults,
         support_floor_message,
     )
     from hermes_cli.config_migrations_browser import agent_browser_env_pending
@@ -91,12 +93,11 @@ def step_migrate_config() -> dict:
     current_ver = 0 if stamp is None else stamp
     if not migration_due(current_ver, latest_ver):
         return {"ok": True, "skipped": "up-to-date"}
-    if current_ver < SUPPORT_FLOOR_VERSION and not (stamp is None and agent_browser_env_pending()):
+    adopt = stamp is None and (agent_browser_env_pending() or pending_lsp_defaults(read_raw_config_readonly()))
+    if current_ver < SUPPORT_FLOOR_VERSION and not adopt:
         # migrate_config() refuses sub-floor configs and leaves the file
         # untouched; warn instead of failing the boot. An unstamped config is
-        # left alone too, unless its .env still holds AGENT_BROWSER_* settings
-        # nothing reads any more: migrate_config() gives it the legacy-key
-        # steps (v52's move among them) and a stamp.
+        # left alone unless it needs browser adoption or the one-time LSP reset.
         logger.warning("config migration skipped: %s", support_floor_message())
         return {"ok": True, "skipped": "below-support-floor"}
 

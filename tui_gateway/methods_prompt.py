@@ -4,12 +4,20 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import contextlib
 
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+
+    _ok: Callable[[Any, dict], dict]
+    _err: Callable[..., dict]
+    _sess: Callable[[dict, Any], tuple[Any, Any]]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -764,7 +772,7 @@ def _submit_to_ledger_owner(rid, sid, session, text, params, refusal) -> dict:
             why = "an image cannot join its queue, so it was removed from this message"
     else:
         try:
-            receipt = owner_forward.forward_prompt(sid, session, text)
+            receipt = owner_forward.forward_prompt(sid, session, text, goal_resume=params.get("goal_resume"))
         except owner_forward.OwnerNotRunning:
             return not_owned  # no gateway runs the ledger's work: it will not end on its own
         except owner_forward.OwnerUnconfirmed:
@@ -846,11 +854,17 @@ def _claim_submit_turn(
     internal_hosted_submit):
     """``_lock_in_submit_turn``, with an ownership refusal answered like the precheck's (outside history_lock:
     the ledger-owner forward and image unstaging take it)."""
+    original = text
+    if token := params.get("goal_resume"):
+        media = bool(session.get("attached_images") or session.get("attached_media"))
+        text = _resolved_resume_text(session, text, token, media=media)  # ty: ignore[unresolved-reference]  # server globals
+        if text is None:
+            return _ok(rid, {"status": "cancelled"}), {}, None  # ty: ignore[unresolved-reference]  # server globals
     err, fields = _lock_in_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind)
     if isinstance(err, str):  # the idle reaper released the lease after the precheck; nothing was written
-        return _slot_refusal(rid, sid, session, text, params, err, internal_hosted_submit), {}
-    return err, fields
+        return _slot_refusal(rid, sid, session, original, params, err, internal_hosted_submit), {}, None
+    return err, fields, text
 
 
 # Per-turn client surfaces that carry a model-bound note (session_notifications._hud_surface_note);
@@ -955,14 +969,14 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 4009, "session busy")
         busy_response = _handle_busy_submit(
             rid, sid, session, text, busy_transport, queued=bool(params.get("queued")), turn_author=turn_author,
-            display_kind=display_kind, display_metadata=display_metadata)
+            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"))
         if busy_response is not None:
             return busy_response
     raw_rebind_ids = params.get("rebind_survivor_row_ids")
     requested_rebind_ids = (
         {r for r in raw_rebind_ids if isinstance(r, int) and not isinstance(r, bool)}
         if isinstance(raw_rebind_ids, list) else None)
-    err, survivor_fields = _claim_submit_turn(
+    err, survivor_fields, text = _claim_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
         internal_hosted_submit)
     if err is not None:
@@ -1455,7 +1469,7 @@ def _(rid, params: dict) -> dict:
     # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
     if (session.get("agent") is None and session.get("agent_ready") is not None
             and not session.get("_compute_host_active")):
-        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        return _ok(rid, {"approvals": []})
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 
@@ -1486,6 +1500,19 @@ def _(rid, params: dict) -> dict:
         lambda a: a.resolve_gateway_approval(
             session["session_key"], params.get("choice", "deny"),
             resolve_all=params.get("all", False), request_id=params.get("request_id")))
+
+
+@method("approval.save_rule")
+def _(rid, params: dict) -> dict:
+    """Turn an expired approval's proposed rule into this profile's saved rule for next time. The
+    expired action stays refused: this writes the rule and nothing else."""
+    session, err = _sess(params, rid)
+    if err:
+        return err
+    if not isinstance(request_id := params.get("request_id"), str) or not request_id:
+        return _err(rid, 4006, "request_id required")
+    from approval.expired_rules import save_rule
+    return _ok(rid, save_rule(session["session_key"], request_id))
 
 
 # ── attachments ─────────────────────────────────────────────────────────────

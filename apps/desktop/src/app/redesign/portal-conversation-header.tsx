@@ -19,7 +19,10 @@ import {
   $narrowViewport,
   $paneVisible,
   activateTreePane,
-  closeTabPane
+  closeTabPane,
+  displayedPaneInGroup,
+  moveTreePanes,
+  noteActiveTreeGroup
 } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -31,6 +34,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { PaneStripGlyph } from '@/components/ui/pane-tab'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import {
@@ -42,6 +46,7 @@ import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
@@ -61,7 +66,8 @@ import {
   classifyPortalZone,
   isConversationPane,
   isPageTabPane,
-  type PortalConversationZones
+  type PortalConversationZones,
+  visibleConversationGroups
 } from './portal-zone-stripless'
 
 export function usePortalConversation(paneId: string) {
@@ -91,6 +97,39 @@ function shouldShowCompactWorkspacePageNav(opts: {
   )
 }
 
+/** Close the split, not its conversations. Resolve both groups at click time: a stale
+ *  button must never close the last chat or move a tab out of a newly focused page. */
+function closeConversationPane(groupId: string) {
+  const groups = visibleConversationGroups($layoutTree.get())
+  const source = groups.find(group => group.id === groupId)
+  const target =
+    groups.find(group => group.id !== groupId && group.panes.includes('workspace')) ??
+    groups.find(group => group.id !== groupId)
+
+  if (!source || !target) {
+    return
+  }
+
+  const active = displayedPaneInGroup(target)
+  const before = source.panes.includes('workspace') ? target.panes[0] : null
+
+  moveTreePanes(source.panes, { before, groupId: target.id, pos: 'center' }, active)
+  noteActiveTreeGroup(target.id)
+  rememberSessionTileStack(active)
+}
+
+function CloseConversationPane({ groupId }: { groupId: string }) {
+  const { t } = useI18n()
+
+  return (
+    <PaneStripGlyph
+      icon={<Codicon name="close" size="0.875rem" />}
+      label={t.zones.closePane}
+      onSelect={() => closeConversationPane(groupId)}
+    />
+  )
+}
+
 /** Conversation-zone chrome for one panel of the (possibly split) chat canvas.
  *
  *  A split puts several conversations on the same canvas: each needs its own tab chrome —
@@ -111,6 +150,14 @@ function conversationZoneChrome(opts: {
   const isSplit = zones.count > 1
   const isLeading = !isSplit || zones.leadingId === node.id
   const isTrailing = !isSplit || zones.trailingId === node.id
+  // Outside the scroller: a single tab, overflow and the compact picker all keep the same exit.
+  const conversationHeader = (
+    <>
+      {isSplit && <CloseConversationPane groupId={node.id} />}
+      {isTrailing &&
+        (isAdvanced ? <PortalConversationHeader paneId={active} /> : <PortalSimpleStackedTools paneId={active} />)}
+    </>
+  )
 
   if (!isAdvanced) {
     // One chat keeps the lone floating toggle: no top bar, no tabs — but only the workspace
@@ -123,7 +170,7 @@ function conversationZoneChrome(opts: {
     if (shown.length > 1 || isSplit || active !== 'workspace') {
       return {
         conversationBar: true,
-        conversationHeader: isTrailing ? <PortalSimpleStackedTools paneId={active} /> : null,
+        conversationHeader,
         headerLeading: compact && isLeading ? <PortalCompactNavToggle paneId={active} /> : null,
         hideNewTab: true,
         stripless: true,
@@ -151,7 +198,7 @@ function conversationZoneChrome(opts: {
 
   return {
     conversationBar: true,
-    conversationHeader: isTrailing ? <PortalConversationHeader paneId={active} /> : null,
+    conversationHeader,
     headerLeading: compact && isLeading ? <PortalCompactNavToggle paneId={active} /> : null,
     stripless: true,
     stripTrailing:

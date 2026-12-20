@@ -40,6 +40,19 @@ export const ruApproval: ApprovalCopy = {
     alwaysDescription:
       'Сайт добавляется в разрешённые сайты этого профиля. Hermes больше не спросит о нём ни в одном чате.'
   },
+  effect: {
+    sendsTo: 'Кому отправить',
+    draftFor: 'Черновик для',
+    draftNotSent: 'Сообщение сохранится в черновиках без отправки.',
+    deletesIn: 'Где удалить',
+    actsAs: 'Аккаунт',
+    accountUnknown: 'Текущий аккаунт (Hermes узнает его при первом обращении к приложению)',
+    undoable: 'Действие можно отменить.',
+    notUndoable: 'Действие нельзя отменить.',
+    recipientsUnread: 'Hermes не прочитал список получателей',
+    undoUnknown: 'Hermes не может определить, можно ли отменить действие.',
+    unread: 'Hermes не прочитал'
+  },
   device: {
     badge: 'Ваш компьютер',
     badgeHint: 'Выполнено на вашем компьютере, а не на машине агента.',
@@ -49,5 +62,30 @@ export const ruApproval: ApprovalCopy = {
     allow: 'Разрешить',
     deny: 'Не разрешать',
     askFailed: 'Не удалось сохранить ответ'
+  },
+  runsOn: {
+    device: 'Выполнится на вашем компьютере',
+    deviceHint: 'Через это приложение, вне машины или песочницы агента. Разрешайте только то, что хотите сделать на этом компьютере.',
+    ssh: 'Выполнится на SSH-хосте агента',
+    docker: 'Выполнится в Docker-контейнере агента',
+    sandbox: 'Выполнится в облачной песочнице агента',
+    other: name => `Выполнится в среде ${name} агента`,
+    agentHint: 'Команда может затронуть подключённые файлы.'
+  },
+  boundary: {
+    hostLabel: 'Где',
+    toolHost: 'Хост инструментов агента',
+    device: 'Ваш компьютер',
+    availabilityLabel: 'Доступность',
+    availability: { verified: 'Проверено сейчас', configured: 'Настроено, ещё не проверено', unavailable: 'Недоступно', unknown: 'Неизвестно' },
+    unavailableNotice: 'Сейчас недоступно. Команда не будет выполнена, и Hermes не выполнит её где-то ещё вместо этого.',
+    filesLabel: 'Файлы',
+    files: { host: 'Вся эта машина', device: 'Весь ваш компьютер', unknown: 'Не сообщается' },
+    filesNone: 'Папки не подключены',
+    filesMore: count => `ещё ${count}`,
+    hostAccess: 'доступ к хосту включён',
+    networkLabel: 'Сеть',
+    network: { unrestricted: 'Без ограничений песочницы', on: 'Вкл.', off: 'Выкл.', unknown: 'Не сообщается' },
+    source: { verified: 'проверено', configured: 'настроено', unknown: 'неизвестно' }
   }
 }

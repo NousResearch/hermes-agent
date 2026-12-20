@@ -439,6 +439,8 @@ def _goal_followup_after_turn(
                 decision = goal_mgr.evaluate_after_turn(
                     raw, user_initiated=bool(user_message), user_message=user_message,
                     active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
+                if goal_mgr.superseded:
+                    decision = goal_mgr.continue_after_edit(decision) or decision
             if goal_mgr.superseded:
                 return None
             if verdict_msg := decision.get("message") or "":

@@ -5,7 +5,8 @@ Compare two or more local backends (say, Hermes' managed llama-server and an
 MLX server you started yourself) on the SAME machine, model, quantization,
 sampling settings and case set. For every request it records time to first
 token, total time, the server process's peak resident memory (when a PID is
-given), and whether the answer passed the case's check (vision keyword, exact
+given and proven to own the loopback listener behind ``base_url``), and
+whether the answer passed the case's check (vision keyword, exact
 tool call, text keyword). Every failure is kept in the results file.
 
 Nothing is sent unless you pass ``--run``: without it the spec is only
@@ -28,6 +29,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import socket
 import statistics
 import subprocess
@@ -45,7 +47,7 @@ import psutil
 
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -214,7 +216,7 @@ def validate_spec(spec: dict) -> None:
         errors.append("runs must include at least 1 cold and 2 warm repetitions")
     if len({bool(b.get("restart_argv")) for b in backends}) > 1:
         errors.append("either every backend or none sets 'restart_argv'; mixed cold protocols are not comparable")
-    if runs.get("cold", 0) > 1 and any(not b.get("restart_argv") for b in backends):
+    if _int_at_least(runs.get("cold"), 2) and any(not b.get("restart_argv") for b in backends):
         errors.append("more than 1 cold repetition needs 'restart_argv' on every backend; "
                       "without a restart later requests are warm")
     if errors:
@@ -366,6 +368,7 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
         tool_calls = delta.get("tool_calls") or []
         if not isinstance(tool_calls, list):
             raise ValueError("malformed tool_calls delta")
+        has_token = bool(content)
         for tc in tool_calls:
             if not isinstance(tc, dict):
                 raise ValueError("malformed tool call delta")
@@ -376,7 +379,8 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
                 raise ValueError("malformed tool call function delta")
             slot["name"] += name or ""
             slot["arguments"] += arguments or ""
-        if ttft is None and (content or tool_calls):
+            has_token |= bool(name or arguments)
+        if ttft is None and has_token:
             ttft = time.perf_counter() - started
         if choices[0].get("finish_reason"):
             done = finished = True
@@ -414,11 +418,64 @@ def _current_pid(backend: dict) -> int | None:
     pid_file = backend.get("server_pid_file")
     if pid_file:
         try:
-            return int(Path(pid_file).read_text(encoding="utf-8-sig").strip())
+            pid = int(Path(pid_file).read_text(encoding="utf-8-sig").strip())
+            return pid if 0 < pid <= 2**31 - 1 else None
         except (OSError, ValueError):
             return None
     pid = backend.get("server_pid")
     return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
+
+
+def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """``value`` as an address, an IPv4-mapped IPv6 address (a dual-stack socket) as its IPv4 form."""
+    try:
+        ip = ipaddress.ip_address(value.split("%", 1)[0])
+    except ValueError:
+        return None
+    return ip.ipv4_mapped or ip if isinstance(ip, ipaddress.IPv6Address) else ip
+
+
+def _serves(pid: int | None, base_url: str, timeout: float = 2.0, polls: int = 50) -> bool:
+    """Whether ``pid`` itself owns the loopback listener behind ``base_url``; False when not provable.
+
+    A PID file or ``server_pid`` is only a claim: an unrelated live process (a sleeping child) would
+    pass a liveness check and lend its RSS. Proof comes from the OS's socket table of ``pid`` itself
+    (psutil; per-process, so it needs no root on macOS): it holds a TCP listener on the URL's port at a
+    loopback or wildcard address, *and* it holds the accepted end of a fresh probe connection from
+    this harness, so another socket shadowing that port cannot stand in. Gone, access denied or
+    unreadable is False.
+    """
+    if not pid or not _is_loopback(base_url):
+        return False
+    url = urllib.parse.urlsplit(base_url)
+    port = url.port or (443 if url.scheme == "https" else 80)
+    wait = threading.Event()  # not time.sleep: polls stay real while a caller fakes the clock
+    try:
+        proc = psutil.Process(pid)
+        with socket.create_connection((url.hostname, port), timeout=timeout) as probe:
+            ours = (_ip(probe.getsockname()[0]), probe.getsockname()[1])
+            for _ in range(polls):  # the server accepts the probe asynchronously
+                listening = accepted = False
+                for conn in proc.net_connections(kind="tcp"):
+                    if not conn.laddr or conn.laddr.port != port:
+                        continue
+                    local = _ip(conn.laddr.ip)
+                    if conn.status == psutil.CONN_LISTEN:
+                        listening |= local is not None and (local.is_loopback or local.is_unspecified)
+                    elif conn.raddr and (_ip(conn.raddr.ip), conn.raddr.port) == ours:
+                        accepted |= local is not None and local.is_loopback
+                if listening and accepted:
+                    return True
+                wait.wait(0.02)
+    except (psutil.Error, OSError):
+        return False
+    return False
+
+
+def _owned_pid(backend: dict) -> int | None:
+    """The configured server PID, only when it provably serves ``base_url`` (see ``_serves``)."""
+    pid = _current_pid(backend)
+    return pid if _serves(pid, backend["base_url"]) else None
 
 
 def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], phase: str, timeout: float,
@@ -431,7 +488,8 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
         row["error"] = f"{type(exc).__name__}: {exc}"
         return row
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with _PeakRss(_current_pid(backend)) as rss:
+    owner = _owned_pid(backend)  # RSS of a process not proven to serve base_url is not evidence
+    with _PeakRss(owner) as rss:
         started = time.perf_counter()  # after the body is built: encoding time is not server latency
         try:
             with _open(req, timeout) as resp:
@@ -444,7 +502,8 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
             # One bad reply is a failed row, never a lost run.
             row["total_s"] = round(time.perf_counter() - started, 4)
             row["error"] = f"{type(exc).__name__}: {exc}"
-    row["peak_rss_mb"] = rss.peak_mb
+    # A PID file that moved on mid-request no longer names the process that was sampled.
+    row["peak_rss_mb"] = rss.peak_mb if owner is not None and _current_pid(backend) == owner else None
     return row
 
 
@@ -460,8 +519,10 @@ def _restart(backend: dict, timeout: float) -> str:
 
     ``restart_argv`` must exit once the server has been (re)launched in the background; the
     command and the readiness wait share one ``timeout`` budget. Ready means ``server_pid_file``
-    names a live process other than the one before the restart, that old process is gone, and
-    ``/models`` answers: an early-returning command can never pass the old warm server off as cold.
+    names a live process other than the one before the restart, that old process is gone,
+    ``/models`` answers, and that new process itself owns the loopback listener serving
+    ``base_url`` (``_serves``): neither an early-returning command nor an unrelated live process
+    named in the PID file can pass the old warm server off as cold.
     """
     argv = backend.get("restart_argv")
     if not argv:
@@ -475,15 +536,18 @@ def _restart(backend: dict, timeout: float) -> str:
         if new_pid != old_pid and _alive(new_pid) and not _alive(old_pid):
             try:
                 with _open(models, min(2.0, left)):
-                    return "restarted"
+                    pass
             except (http.client.HTTPException, OSError):
                 pass
+            else:
+                if _serves(new_pid, backend["base_url"], min(2.0, max(left, 0.01))):
+                    return "restarted"
         time.sleep(0.2)
-    raise TimeoutError(f"{backend['name']} did not come back as a new process after restart")
+    raise TimeoutError(f"{backend['name']} did not come back as a new process serving its base_url after restart")
 
 
 def _positive_int(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+    return value if _int_at_least(value, 1) else None
 
 
 def _context_reports(url: str, payload: Any, model_id: str) -> list[int]:
@@ -491,7 +555,10 @@ def _context_reports(url: str, payload: Any, model_id: str) -> list[int]:
     if not isinstance(payload, dict):
         return []
     if url.endswith("/props"):  # llama.cpp: trust it only when it names the selected model
-        names = {payload.get("model_alias"), Path(str(payload.get("model_path") or "")).name}
+        alias, path = payload.get("model_alias"), payload.get("model_path")
+        if any(v is not None and not isinstance(v, str) for v in (alias, path)):
+            return []
+        names = (alias, Path(path or "").name)
         settings = payload.get("default_generation_settings")
         found = _positive_int(settings.get("n_ctx")) if isinstance(settings, dict) else None
         return [found] if model_id in names and found else []
@@ -613,17 +680,36 @@ def validate_results(results: Any) -> None:
     if not isinstance(results, dict) or results.get("schema") != SCHEMA_VERSION:
         raise InvalidComparison(f"results must use schema {SCHEMA_VERSION}; re-run with this harness version")
     missing = [k for k in RESULT_KEYS if not results.get(k)]
-    if missing or not results["host"].get("host_id"):
+    host = results.get("host")
+    if missing or not isinstance(host, dict) or not _nonempty_str(host.get("host_id")):
         raise InvalidComparison(f"results lack required metadata: {missing or ['host.host_id']}")
     try:
+        apple = host["system"] == "darwin" and host["arch"] == "arm64"
+        if host.get("apple_silicon") is not apple:
+            raise InvalidComparison("inconsistent host eligibility")
         names = [b["name"] for b in results["backends"]]
+        if len(set(names)) != len(names) or len(names) < 2:
+            raise InvalidComparison("need distinct backends")
         if results["baseline"] not in names or any(not b.get("definition") for b in results["backends"]):
             raise InvalidComparison("results lack a baseline or backend definitions")
         kinds = {b["cold_kind"] for b in results["backends"]}
         if len(kinds) != 1 or not kinds <= {"first_request", "restarted"}:
             raise InvalidComparison(f"backends used different or unknown cold protocols: {sorted(map(str, kinds))}")
         manifest = results["manifest"]
-        instances = 1 if kinds == {"first_request"} else manifest["runs"]["cold"] * len(manifest["cases"])
+        cases, runs = manifest["cases"], manifest["runs"]
+        cold, warm = runs["cold"], runs["warm"]
+        if (not isinstance(cases, list) or not cases or not all(_nonempty_str(c) for c in cases)
+                or len(set(cases)) != len(cases) or not _int_at_least(cold, 1) or not _int_at_least(warm, 2)
+                or ("first_request" in kinds and cold != 1)
+                or (cold + warm) * len(cases) * len(names) > len(results["rows"])):
+            raise InvalidComparison("invalid or incomplete run manifest")
+        for row in results["rows"]:
+            if (row["kind"] not in CASE_KINDS or not isinstance(row["ok"], bool)
+                    or not _int_at_least(row["rep"], 0)
+                    or any(row[k] is not None and not _positive(row[k])
+                           for k in ("ttft_s", "total_s", "peak_rss_mb"))):
+                raise InvalidComparison("invalid measurement")
+        instances = 1 if kinds == {"first_request"} else cold * len(cases)
         for backend in results["backends"]:
             got = sorted([r["phase"], r["case"], r["rep"]] for r in results["rows"] if r["backend"] == backend["name"])
             if got != expected_matrix(manifest, backend["cold_kind"]):
@@ -633,7 +719,7 @@ def validate_results(results: Any) -> None:
                 raise InvalidComparison(f"{backend['name']}: needs one context reading per server instance")
         if any(r["backend"] not in names for r in results["rows"]):
             raise InvalidComparison("results contain rows for an undeclared backend")
-    except (KeyError, TypeError) as exc:
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
         raise InvalidComparison(f"malformed results: {exc!r}") from exc
 
 
@@ -656,7 +742,7 @@ def merge_results(results: list[dict]) -> dict:
 
 
 def _positive(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 and math.isfinite(value)
 
 
 def _median(values: list[float]) -> float | None:
@@ -697,21 +783,23 @@ def verdict(results: dict, summary: dict) -> dict:
         raise InvalidComparison(f"baseline {baseline!r} has no rows")
     base = summary[baseline]
     notes = []
-    if not results.get("host", {}).get("apple_silicon"):
+    apple = results.get("host", {}).get("apple_silicon") is True
+    if not apple:
         notes.append("not measured on Apple silicon: no Apple performance conclusion can be drawn")
     winners = []
     for name, cand in summary.items():
         if name == baseline:
             continue
-        if not (base["complete"] and cand["complete"]):
+        if not all(side["complete"] and _positive(side["warm_ttft_median_s"]) for side in (base, cand)):
             notes.append(f"{name}: a request failed or lacks a positive timing on one side; insufficient evidence")
             continue
         gain = 1 - cand["warm_ttft_median_s"] / base["warm_ttft_median_s"]
         if gain < MIN_SPEEDUP:
             notes.append(f"{name}: warm first-token gain {gain:.0%} is below the {MIN_SPEEDUP:.0%} bar")
             continue
-        if cand["peak_rss_mb"] is None or base["peak_rss_mb"] is None:
-            notes.append(f"{name}: peak memory unknown on one side (set 'server_pid' or 'server_pid_file'); "
+        if not all(_positive(side["peak_rss_mb"]) for side in (base, cand)):
+            notes.append(f"{name}: peak memory unknown on one side (set 'server_pid' or 'server_pid_file' to the "
+                         "process that itself owns base_url's loopback listener); "
                          "insufficient evidence")
             continue
         if cand["peak_rss_mb"] > base["peak_rss_mb"]:
@@ -725,7 +813,6 @@ def verdict(results: dict, summary: dict) -> dict:
         notes.append(f"context window not verified as {want} on every backend (reported: {reported}); "
                      "no candidate can clear the bar")
         winners = []
-    apple = bool(results.get("host", {}).get("apple_silicon"))
     return {
         "keep_defaults": True,  # this harness never changes defaults; it only reports evidence
         "candidate_cleared_bar": winners if apple else [],

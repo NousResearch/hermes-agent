@@ -23,6 +23,7 @@ import subprocess
 import threading
 import time
 from collections import OrderedDict
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -110,6 +111,81 @@ class CredentialPersistError(RuntimeError):
     def __init__(self, path: Any, cause: BaseException) -> None:
         super().__init__(f"failed to durably persist rotated Anthropic credentials to {path}: {cause}")
         self.path = path
+
+
+def _claude_owner(oauth: Any) -> Optional[tuple[str, str]]:
+    """The Keychain account names the macOS user, not the Anthropic login."""
+    if not isinstance(oauth, dict):
+        return None
+    account, org = oauth.get("accountUuid"), oauth.get("organizationUuid", "")
+    if not isinstance(account, str) or not account.strip() or not isinstance(org, str):
+        return None
+    return account, org
+
+
+class ClaudeCodeKeychainTooLarge(ValueError):
+    """The local preflight stopped a refresh before spending the single-use grant."""
+
+    def __init__(self, account: str, oauth: dict[str, Any]):
+        super().__init__("Claude Code Keychain item too large to update safely; refresh refused")
+        self.account = account
+        self.owner = _claude_owner(oauth)
+
+
+def renewed_claude_code_login(blocked: ClaudeCodeKeychainTooLarge, access: str) -> Optional[dict[str, Any]]:
+    """Re-read once under the existing lock. Never switch accounts within a bound refresh."""
+    from agent.credential_sources import adopt_claude_code_login_enabled
+    from hermes_cli.auth import is_source_suppressed
+    if not blocked.owner or not adopt_claude_code_login_enabled() or is_source_suppressed("anthropic", "claude_code"):
+        return None
+    try:
+        item = _find_claude_code_keychain_item()
+        # A missing item can mean the owner moved to the file. An unreadable
+        # item or a different login must not be bypassed via a stale file.
+        if item is not None:
+            if item[0] != blocked.account or _claude_owner(item[1].get("claudeAiOauth")) != blocked.owner:
+                return None
+            # Compare with the selected bearer: renewal can precede the preflight snapshot.
+            if renewed := _usable_claude_renewal(_claude_oauth_record(item[1], "macos_keychain"), access):
+                return renewed
+        data = _load_json_if_exists(claude_code_credentials_path(), "Claude Code credentials")
+        if not isinstance(data, dict) or _claude_owner(data.get("claudeAiOauth")) != blocked.owner:
+            return None
+        return _usable_claude_renewal(_claude_oauth_record(data, "claude_code_credentials_file"), access)
+    except (KeychainUnreadableError, OSError, ValueError):
+        return None
+
+
+def _usable_claude_renewal(creds: Optional[dict[str, Any]], access: str) -> Optional[dict[str, Any]]:
+    if not creds or not creds["expiresAt"] or not is_claude_code_token_valid(creds):
+        return None
+    # An owner can re-issue just the bearer. A changed refresh token alone
+    # must never cause us to send the same failed bearer again.
+    if creds["accessToken"] == access:
+        return None
+    values = [creds["accessToken"]]
+    if creds["refreshToken"] not in (None, ""):
+        values.append(creds["refreshToken"])
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        if is_rotation_consumed_uncommitted(value, source_path=claude_code_credentials_path()):
+            return None
+    return creds
+
+
+# The public token resolver is fail-soft and can still find another source. Keep just
+# the refusal bit, scoped to this resolution, never an exception or credential.
+_keychain_blocked: ContextVar[Optional[bool]] = ContextVar("claude_code_keychain_blocked", default=None)
+
+
+@contextlib.contextmanager
+def capture_claude_code_refusal():
+    token = _keychain_blocked.set(False)
+    try:
+        yield _keychain_blocked.get
+    finally:
+        _keychain_blocked.reset(token)
 
 
 class KeychainUnreadableError(RuntimeError):
@@ -514,12 +590,11 @@ def granted_scopes_kwargs(refreshed: dict[str, Any]) -> dict[str, Any]:
 
 def refresh_anthropic_oauth_pure(refresh_token: str, *, use_json: bool = False) -> dict[str, Any]:
     """Refresh an Anthropic OAuth token without mutating local credential files (or spending a Claude Code token
-    whose Keychain item could not take the rotation, see ``claude_code_keychain_blocks_refresh``)."""
+    whose Keychain item could not take the rotation, see ``_check_claude_code_keychain_refresh``)."""
     import urllib.parse
     if not refresh_token:
         raise ValueError("refresh_token is required")
-    if claude_code_keychain_blocks_refresh(refresh_token):  # every refresh path (direct + pool) POSTs through here
-        raise ValueError("Claude Code Keychain item cannot take the rotated token; refresh refused")
+    _check_claude_code_keychain_refresh(refresh_token)  # direct and pooled paths both POST here
     payload = {"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": _OAUTH_CLIENT_ID}
     encode, content_type = ((json.dumps, "application/json") if use_json
                             else (urllib.parse.urlencode, "application/x-www-form-urlencoded"))
@@ -564,6 +639,16 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
                 return None
             try:
                 refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=False)
+            except ClaudeCodeKeychainTooLarge as blocked:
+                # The locked read may itself have switched accounts since selection.
+                selected = creds.get("accessToken", "")
+                if refresh_token == creds.get("refreshToken"):
+                    renewed = renewed_claude_code_login(blocked, current_token or selected)
+                    if renewed and renewed["accessToken"] != selected:
+                        return renewed["accessToken"]
+                if _keychain_blocked.get() is not None:
+                    _keychain_blocked.set(True)
+                return None
             except Exception as e:
                 if is_terminal_anthropic_refresh_error(e):
                     _DEAD_REFRESH_TOKEN_FINGERPRINTS.add(fingerprint)
@@ -704,8 +789,8 @@ def _is_claude_code_file_token(refresh_token: str) -> bool:
     return bool(record) and record.get("refreshToken") == refresh_token
 
 
-def claude_code_keychain_blocks_refresh(refresh_token: str) -> bool:
-    """True when spending *refresh_token* would leave the Claude Code Keychain item holding a spent token.
+def _check_claude_code_keychain_refresh(refresh_token: str) -> None:
+    """Raise when spending *refresh_token* would leave the Claude Code Keychain item holding a spent token.
 
     Checked BEFORE the refresh POST (#123184): the item holds *refresh_token* but is too big for one
     ``security -i`` update line, or the item exists but cannot be read while *refresh_token* is Claude Code's
@@ -715,18 +800,28 @@ def claude_code_keychain_blocks_refresh(refresh_token: str) -> bool:
         item = _keychain_item_holding(refresh_token)
     except KeychainUnreadableError as e:
         if not _is_claude_code_file_token(refresh_token):
-            return False
+            return
         logger.warning(
             "Not refreshing the Claude Code login: its macOS Keychain item could not be read (%s), so a refresh "
             "might sign Claude Code out. Run 'hermes auth add anthropic' to give Hermes its own login.", e)
-        return True
+        raise ValueError("Claude Code Keychain item cannot take the rotated token; refresh refused") from e
     if item is None or _keychain_line_length(*item) + _KEYCHAIN_ROTATION_HEADROOM <= _SECURITY_I_LINE_LIMIT:
-        return False
+        return
     logger.warning(
         "Not refreshing the Claude Code login: its macOS Keychain item is too large to update safely "
         "(security -i line limit %d bytes), and refreshing without updating it would sign Claude Code out. "
-        "Run 'hermes auth add anthropic' to give Hermes its own login.", _SECURITY_I_LINE_LIMIT)
-    return True
+        "Renew it in Claude Code and retry, or run 'hermes auth add anthropic' for a separate login.",
+        _SECURITY_I_LINE_LIMIT)
+    raise ClaudeCodeKeychainTooLarge(item[0], item[1]["claudeAiOauth"])
+
+
+def claude_code_keychain_blocks_refresh(refresh_token: str) -> bool:
+    """Boolean preflight for callers that do not need the specific refusal."""
+    try:
+        _check_claude_code_keychain_refresh(refresh_token)
+    except ValueError:
+        return True
+    return False
 
 
 _KEYCHAIN_STORE = f"the macOS Keychain item {_CLAUDE_CODE_KEYCHAIN_SERVICE!r}"
@@ -893,6 +988,10 @@ def resolve_anthropic_token(*, model: Optional[str] = None) -> Optional[str]:
     instead of being handed straight back to the caller that just saw it rate-limited."""
     token = select_anthropic_fallback(lambda: _resolve_anthropic_pool_token(skip_borrowed=True),
                                       _resolve_claude_code_token_from_credentials)
+    # A configured OAuth token can still win after trying the borrowed login. If
+    # that token is benched below, the diagnosis is a cooldown, not the refusal.
+    if token and _keychain_blocked.get():
+        _keychain_blocked.set(False)
     return _available_anthropic_token(token, model)
 
 

@@ -216,13 +216,17 @@ export function reconcilePersistedLiveTurn(
   // before the correction for model alternation. It is neither a final reply
   // nor a tool round. Both the backward scan and candidate validation must
   // see the same boundaries; the user row still needs an exact match.
-  const source = rows.filter((row, index) =>
-    row.role !== 'assistant' ||
-    row.display_kind !== 'hidden' ||
-    hasTools(row) ||
-    rows[index + 1]?.role !== 'user' ||
-    rows[index + 1]?.display_kind !== 'steer'
-  )
+  const source = rows.filter((row, index) => {
+    const next = rows[index + 1]
+    if (row.role !== 'assistant' || row.display_kind !== 'hidden' || hasTools(row) || next?.role !== 'user') {
+      return true
+    }
+    // _apply_active_turn_redirect writes an empty checkpoint and an untagged
+    // correction. Never cross a possible new opening prompt on that evidence.
+    const plainRedirect = row.content === '' && next.display_kind == null &&
+      userText(String(next.content ?? '')) !== userText(inflight.user ?? '')
+    return next.display_kind !== 'steer' && !plainRedirect
+  })
   const turn = locateTurn(source, messages, inflight)
 
   if (!turn) {

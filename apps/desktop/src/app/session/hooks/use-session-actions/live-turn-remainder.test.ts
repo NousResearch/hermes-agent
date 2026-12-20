@@ -176,10 +176,21 @@ it('keeps a steered tool turn anchored across hidden checkpoints and projected u
     expect.soft(merged?.map(chatMessageText)).toEqual([prompt, progress, correction, 'Done.'])
     expect.soft(merged?.at(-1)).toMatchObject({ id: 'assistant-stream-runtime', pending: true })
   }
+  // A redirect before any output writes a blank checkpoint and plain user row.
+  const blank: SessionMessage = { id: 4, role: 'assistant', content: '', display_kind: 'hidden' }
+  const redirect = [...before, blank, { id: 5, role: 'user' as const, content: correction }]
+  const resumed = reconcilePersistedLiveTurn(toChatMessages(redirect), [], redirect, projection)
+  expect(resumed?.map(chatMessageText)).toEqual([prompt, progress, correction, 'Done.'])
+
   const hidden: SessionMessage = { id: 4, role: 'assistant', content: '[response interrupted]', display_kind: 'hidden' }
   const nextPrompt: SessionMessage = { id: 5, role: 'user', content: correction }
   const unrelated = [...before, hidden, nextPrompt]
   expect(reconcilePersistedLiveTurn(toChatMessages(unrelated), [], unrelated, projection)).toBeNull()
+
+  const repeated = [...before, blank, { ...nextPrompt, content: prompt }]
+  const repeatedProjection = { ...projection, inflight: { ...projection.inflight, corrections: [prompt] } }
+  const distinct = reconcilePersistedLiveTurn(toChatMessages(repeated), [], repeated, repeatedProjection)
+  expect(distinct?.filter(message => message.role === 'user')).toHaveLength(3)
 
   const visible: SessionMessage = { id: 4, role: 'assistant', content: 'A finished reply' }
   const separate = [...before, visible, steer]

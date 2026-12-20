@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextvars
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Any
 
 _REMOTE_SANDBOX = frozenset({"modal", "managed_modal", "daytona", "vercel_sandbox"})
 
@@ -140,12 +141,14 @@ def _docker_network(config: dict, extra: _ExtraArgs) -> dict:
     return {"policy": extra.network or "on", "source": "configured"}
 
 
-_UNKNOWN_MOUNTS = {"scope": "unknown", "source": "unknown"}
-_UNKNOWN_NETWORK = {"policy": "unknown", "source": "unknown"}
+_UNKNOWN_MOUNTS: dict[str, Any] = {"scope": "unknown", "source": "unknown"}
+_UNKNOWN_NETWORK: dict[str, Any] = {"policy": "unknown", "source": "unknown"}
 
 
 def _docker_facts(config: dict | None, has_host_access: bool) -> dict:
     """Mounts and network from the docker_* keys; both unknown when the configuration could not be read."""
+    mounts: dict[str, Any]
+    network: dict[str, Any]
     if config is None:
         mounts, network = dict(_UNKNOWN_MOUNTS), dict(_UNKNOWN_NETWORK)
     else:

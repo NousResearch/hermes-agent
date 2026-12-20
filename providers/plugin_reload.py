@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import uuid
+from importlib import machinery
 from pathlib import Path
 
 from hermes_cli.home_data_layout import PROVIDER_PLUGIN_SNAPSHOT_PARTS
@@ -146,6 +147,39 @@ def _new_root() -> Path:
             shutil.rmtree(long_root(claim), ignore_errors=True)
     atexit.register(_release_root, root, owner_fd, os.getpid())
     return root
+
+
+class _SnapshotLoader(machinery.SourceFileLoader):
+    # A frozen source path is unique to this process. A redirected pyc would outlive its
+    # source even on a clean exit, and no later process could reuse it (#173406).
+    def get_code(self, fullname: str):
+        return self.source_to_code(self.get_data(self.path), self.path)
+
+
+class _SnapshotFinder(machinery.FileFinder):
+    """Keep lazy imports on the same loader, including through nested and namespace packages."""
+
+    def __init__(self, path: str):
+        super().__init__(
+            path,
+            (machinery.ExtensionFileLoader, machinery.EXTENSION_SUFFIXES),
+            (_SnapshotLoader, machinery.SOURCE_SUFFIXES),
+            (machinery.SourcelessFileLoader, machinery.BYTECODE_SUFFIXES),
+        )
+
+    def find_spec(self, fullname: str, target=None):
+        spec = super().find_spec(fullname, target)
+        if spec is not None and spec.submodule_search_locations:
+            for path in spec.submodule_search_locations:
+                sys.path_importer_cache[path] = _SnapshotFinder(path)
+        return spec
+
+
+def snapshot_loader(plugin_dir: Path, module_name: str) -> _SnapshotLoader:
+    # Only the private copy gets a finder. Don't change the interpreter's bytecode policy
+    # while plugin code imports other libraries or other threads are importing.
+    sys.path_importer_cache[str(plugin_dir)] = _SnapshotFinder(str(plugin_dir))
+    return _SnapshotLoader(module_name, str(plugin_dir / "__init__.py"))
 
 
 def _snapshot(plugin_dir: Path, module_name: str) -> Path:

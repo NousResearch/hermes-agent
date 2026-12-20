@@ -201,6 +201,46 @@ def test_retained_release_survives_temp_cleanup_and_update(installation, tmp_pat
     assert not Path(ready["root"]).exists()
 
 
+@pytest.mark.parametrize("mode, expected", [("normal", 0), ("crash", 17)])
+def test_snapshot_imports_leave_no_bytecode_mirrors(installation, tmp_path, mode, expected):
+    # A new random root on every start makes even a single cached __init__ a leak (#173406).
+    home, plugin, os_temp = installation
+    # Reach a module below a namespace package, not just an immediate sibling of __init__.
+    (plugin / "client").mkdir()
+    (plugin / "lazy.py").rename(plugin / "client" / "impl.py")
+    (plugin / "lazy.py").write_text("from .client.impl import value\n", encoding="utf-8")
+    prefix = tmp_path / "pycache"
+    env = hermes_child_env(
+        ("PATH", "SYSTEMROOT"), HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(home),
+        TMPDIR=str(os_temp), TEMP=str(os_temp), TMP=str(os_temp), PYTHONPYCACHEPREFIX=str(prefix),
+    )
+    child = textwrap.dedent("""
+        import os
+        import sys
+        from pathlib import Path
+        import providers
+        from providers import plugin_reload
+
+        profile = providers.get_provider_profile("snapshot-demo")
+        package = sys.modules[type(profile).__module__]
+        assert package.__name__ + ".lazy" not in sys.modules
+        assert profile.create_client(access="lazy") == "v1"
+        assert not sys.dont_write_bytecode
+        assert Path(providers.__cached__).is_relative_to(os.environ["PYTHONPYCACHEPREFIX"])
+        assert Path(providers.__cached__).is_file()
+        print(plugin_reload._snapshot_root, flush=True)
+        if sys.argv[1] == "crash":
+            os._exit(17)
+    """)
+    result = subprocess.run([sys.executable, "-c", child, mode], cwd=_REPO, env=env,
+                            capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == expected, result.stderr
+    root = Path(result.stdout.strip())
+    assert root.is_absolute()
+    assert root.is_dir() == (mode == "crash")
+    assert not list(prefix.rglob(root.name))
+
+
 def test_process_exit_removes_only_its_own_snapshot(installation, tmp_path, record_property):
     home, _plugin, os_temp = installation
     with _provider_process(home, os_temp, tmp_path / "second.stderr") as (second, read_second):

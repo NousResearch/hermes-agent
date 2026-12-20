@@ -94,6 +94,69 @@ def _row_count(db_path: Path) -> int:
         conn.close()
 
 
+@pytest.mark.parametrize("entrypoint", ["update-helper", "quick-snapshot"])
+@pytest.mark.parametrize("damage", ["zeroed", "truncated", "missing", "valid"])
+def test_bad_staged_store_copy_refuses_before_touching_live_files(
+    live_db_with_hot_wal, snapshot_db, monkeypatch, capsys, entrypoint, damage,
+):
+    """The real state.db store route must validate its staging copy before publication (#161384)."""
+    from hermes_cli import backup
+    from hermes_cli import sqlite_safe_read
+    from persistence.sqlite.admin import _backup
+
+    live = live_db_with_hot_wal
+    before = {suffix: _sidecar(live, suffix).read_bytes() for suffix in ("", "-wal")}
+    real_connect = sqlite_safe_read.connect_tracked
+    real_copy = _backup._safe_copy_db
+    staged_checks = []
+    real_verify = _backup.verify_sqlite_integrity
+
+    def fail_destination_open(path, *args, **kwargs):
+        if str(path) == str(live):
+            raise sqlite3.OperationalError("forced destination-open failure")
+        return real_connect(path, *args, **kwargs)
+
+    def copy_then_damage(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        if copied and Path(dst).name == ".state.db.snap_restore" and damage != "valid":
+            if damage == "missing":
+                Path(dst).unlink()
+            else:
+                Path(dst).write_bytes(bytes(4096) if damage == "zeroed" else b"SQLite format 3\x00")
+        return copied
+
+    def verify(path, **kwargs):
+        result = real_verify(path, **kwargs)
+        if Path(path).name == ".state.db.snap_restore":
+            staged_checks.append(result)
+        return result
+
+    monkeypatch.setattr(sqlite_safe_read, "connect_tracked", fail_destination_open)
+    monkeypatch.setattr(_backup, "_safe_copy_db", copy_then_damage)
+    monkeypatch.setattr(_backup, "verify_sqlite_integrity", verify)
+    monkeypatch.setattr(_backup, "foreign_state_db_holders", lambda _path: [])
+    if entrypoint == "update-helper":
+        result = _restore_state_db_from_snapshot(live, snapshot_db)
+    else:
+        (snapshot_db.parent / "manifest.json").write_text('{"files": ["state.db"]}')
+        result = backup.restore_quick_snapshot(snapshot_db.parent.name, hermes_home=live.parent)
+
+    if damage == "valid":
+        assert result is True
+        assert staged_checks and staged_checks[-1]["valid"] is True
+        assert _row_count(live) == SNAPSHOT_ROWS
+        assert not live.with_name(".state.db.snap_restore").exists()
+        return
+    assert result is False
+    assert staged_checks and staged_checks[-1]["valid"] is not True
+    assert {suffix: _sidecar(live, suffix).read_bytes() for suffix in before} == before
+    assert _sidecar(live, "-shm").exists()
+    assert not live.with_name(".state.db.snap_restore").exists()
+    output = capsys.readouterr().out
+    assert "Staged restore copy failed integrity" in output
+    assert staged_checks[-1]["message"] in output
+
+
 def test_torn_restore_is_what_the_guard_prevents(live_db_with_hot_wal, snapshot_db):
     """Pin the SQLite behaviour that makes the guard necessary.
 

@@ -141,6 +141,33 @@ def test_three_rounds_with_an_active_goal_leave_one_continuation(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("hermes_home")
+async def test_edit_retargets_waiting_wake_and_discards_old_verdict():
+    from types import SimpleNamespace
+    from gateway.run import GatewayRunner
+    from gateway.run_goals import goal_round_key
+    from hermes_cli.goals import GoalManager
+
+    runner = object.__new__(GatewayRunner)
+    entry = SimpleNamespace(session_id="edit-queued")
+    judging = GoalManager(entry.session_id)
+    key = goal_round_key(judging.set("original"))
+    event = runner._synthetic_prompt_event(_slack_thread_source(), judging.next_continuation_prompt())
+    event._goal_round = key
+    with judging.unless_replaced():
+        GoalManager(entry.session_id).edit("revised", expected_title="original", round_key=key)
+        judging.mark_done("old verdict")
+        assert judging.superseded
+        decision = judging.continue_after_edit()
+        assert decision and decision["should_continue"] and judging.state.turns_used == 1
+    assert await runner._goal_continuation_is_current(event, entry)
+    assert event.text == decision["continuation_prompt"] and "Goal: revised" in event.text
+    judging.pause()
+    judging.resume()
+    assert not await runner._goal_continuation_is_current(event, entry)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("hermes_home")
 async def test_messaging_fifo_keeps_one_continuation():
     """The messaging (adapter FIFO) path: three judged rounds while the first continuation still
     waits in the pending slot leave exactly one; at execution it does not run while a delegation

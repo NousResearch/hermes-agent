@@ -58,6 +58,82 @@ interface GoalSectionProps {
   onFeedback: (error: string | null, success: string | null) => void
 }
 
+type GoalStrings = ReturnType<typeof useI18n>['t']['statusStack']
+
+function goalHeader(goal: SessionControlGoal, sessionBusy: boolean, nowMs: number, s: GoalStrings) {
+  const ctrl = s.control
+  const displayState = goalDisplayState(goal)
+  const visibleState = goalActionState(displayState)
+  const idleMs = goalIdleMs(goal, sessionBusy, nowMs)
+  const dismissable = goalIsDismissable(goal, idleMs)
+  // A stale goal is not "active" in any sense the user cares about: drop the live colour.
+  const iconClass = dismissable ? GOAL_STATE_ICON_CLASS.done : GOAL_STATE_ICON_CLASS[displayState]
+  const stateLabel = s[GOAL_STATE_LABEL_KEY[displayState]]
+
+  const turnsLabel =
+    visibleState === 'done'
+      ? `${stateLabel} · ${ctrl.goalDoneTurns(goal.turns_used)}`
+      : goal.max_turns > 0
+        ? `${stateLabel} · ${ctrl.goalActiveTurns(goal.turns_used, goal.max_turns)}`
+        : goal.turns_used > 0
+          ? `${stateLabel} · ${ctrl.goalTurn(goal.turns_used)}`
+          : stateLabel
+
+  const headerLabel =
+    dismissable && visibleState !== 'done' && idleMs !== null
+      ? `${turnsLabel} · ${goalIdleLabel(idleMs, ctrl)}`
+      : turnsLabel
+
+  return { visibleState, dismissable, iconClass, headerLabel }
+}
+
+function goalActions(
+  goal: SessionControlGoal,
+  visibleState: ReturnType<typeof goalActionState>,
+  ctrl: GoalStrings['control'],
+  edit: () => void,
+  handleAction: (action: SessionControlAction) => void
+) {
+  const actions: { icon: string; label: string; run: () => void; extraTurns?: number }[] = []
+
+  if (goal.status !== 'done') {
+    actions.push({ icon: 'edit', label: ctrl.editGoal, run: edit })
+  }
+  if (visibleState === 'waiting') {
+    actions.push({ icon: 'play', label: ctrl.resumeNow, run: () => void handleAction('goal.unwait') })
+  }
+  if (visibleState === 'active' || visibleState === 'waiting') {
+    actions.push({ icon: 'debug-pause', label: ctrl.pauseGoal, run: () => void handleAction('goal.pause') })
+  } else if (visibleState === 'paused') {
+    actions.push({
+      icon: 'play',
+      label: goalResumeLabel(goal, ctrl),
+      run: () => void handleAction('goal.resume'),
+      extraTurns: goalBudgetSpent(goal) ? goal.max_turns : undefined
+    })
+  }
+
+  return actions
+}
+
+function goalHasDetails(goal: SessionControlGoal) {
+  return Boolean(
+    goal.contract.outcome ||
+    goal.contract.verification ||
+    goal.contract.constraints ||
+    goal.contract.boundaries ||
+    goal.contract.stop_when ||
+    goal.wait_barrier ||
+    goal.gates.length > 0
+  )
+}
+
+function goalStopAction(dismissable: boolean, ctrl: GoalStrings['control'], dismiss: () => void, clear: () => void) {
+  return dismissable
+    ? { label: ctrl.dismissGoal, menuLabel: ctrl.dismissGoal, icon: 'close', menuIcon: 'close', run: dismiss }
+    : { label: ctrl.stopGoal, menuLabel: ctrl.clearGoal, icon: 'debug-stop', menuIcon: 'trash', run: clear }
+}
+
 export const SessionControlGoalSection = memo(function SessionControlGoalSection({
   goal,
   sessionId,
@@ -158,30 +234,8 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
     [onFeedback, ctrl]
   )
 
-  const displayState = goalDisplayState(goal)
-  const visibleState = goalActionState(displayState)
-  const idleMs = goalIdleMs(goal, sessionBusy, nowMs)
-  const dismissable = goalIsDismissable(goal, idleMs)
-  // A stale goal is not "active" in any sense the user cares about: drop the live colour.
-  const iconClass = dismissable ? GOAL_STATE_ICON_CLASS.done : GOAL_STATE_ICON_CLASS[displayState]
-  const stateLabel = s[GOAL_STATE_LABEL_KEY[displayState]]
-
-  const turnsLabel =
-    visibleState === 'done'
-      ? `${stateLabel} · ${ctrl.goalDoneTurns(goal.turns_used)}`
-      : goal.max_turns > 0
-        ? `${stateLabel} · ${ctrl.goalActiveTurns(goal.turns_used, goal.max_turns)}`
-        : goal.turns_used > 0
-          ? `${stateLabel} · ${ctrl.goalTurn(goal.turns_used)}`
-          : stateLabel
-
-  const headerLabel =
-    dismissable && visibleState !== 'done' && idleMs !== null
-      ? `${turnsLabel} · ${goalIdleLabel(idleMs, ctrl)}`
-      : turnsLabel
-
+  const { visibleState, dismissable, iconClass, headerLabel } = goalHeader(goal, sessionBusy, nowMs, s)
   const dismissGoal = () => void handleAction('goal.clear')
-  const resumeLabel = goalResumeLabel(goal, ctrl)
 
   const confirmClearGoal = () => {
     setConfirmState({
@@ -224,34 +278,9 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
     setAddCriterionOpen(true)
   }
 
-  const actions: { icon: string; label: string; run: () => void; extraTurns?: number }[] = []
-
-  if (goal.status !== 'done') {
-    actions.push({ icon: 'edit', label: ctrl.editGoal, run: () => setEditing(true) })
-  }
-  if (visibleState === 'waiting') {
-    actions.push({ icon: 'play', label: ctrl.resumeNow, run: () => void handleAction('goal.unwait') })
-  }
-  if (visibleState === 'active' || visibleState === 'waiting') {
-    actions.push({ icon: 'debug-pause', label: ctrl.pauseGoal, run: () => void handleAction('goal.pause') })
-  } else if (visibleState === 'paused') {
-    actions.push({
-      icon: 'play',
-      label: resumeLabel,
-      run: () => void handleAction('goal.resume'),
-      extraTurns: goalBudgetSpent(goal) ? goal.max_turns : undefined
-    })
-  }
-
-  const hasDetails = Boolean(
-    goal.contract.outcome ||
-    goal.contract.verification ||
-    goal.contract.constraints ||
-    goal.contract.boundaries ||
-    goal.contract.stop_when ||
-    goal.wait_barrier ||
-    goal.gates.length > 0
-  )
+  const actions = goalActions(goal, visibleState, ctrl, () => setEditing(true), handleAction)
+  const hasDetails = goalHasDetails(goal)
+  const stop = goalStopAction(dismissable, ctrl, dismissGoal, confirmClearGoal)
 
   return (
     <>
@@ -282,18 +311,18 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
                       </Button>
                     </Tip>
                   ))}
-                  <Tip label={dismissable ? ctrl.dismissGoal : ctrl.stopGoal}>
+                  <Tip label={stop.label}>
                     <Button
-                      aria-label={dismissable ? ctrl.dismissGoal : ctrl.stopGoal}
+                      aria-label={stop.label}
                       className="size-6 rounded-md text-muted-foreground/70 hover:text-destructive"
                       data-slot={dismissable ? 'goal-dismiss' : 'goal-stop'}
                       disabled={isBusy}
-                      onClick={dismissable ? dismissGoal : confirmClearGoal}
+                      onClick={stop.run}
                       size="icon-xs"
                       type="button"
                       variant="ghost"
                     >
-                      <Codicon name={dismissable ? 'close' : 'debug-stop'} size="0.8rem" />
+                      <Codicon name={stop.icon} size="0.8rem" />
                     </Button>
                   </Tip>
                 </span>
@@ -461,11 +490,11 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
           ))}
           <ContextMenuItem
             disabled={isBusy}
-            onSelect={dismissable ? dismissGoal : confirmClearGoal}
+            onSelect={stop.run}
             variant={dismissable ? 'default' : 'destructive'}
           >
-            <Codicon name={dismissable ? 'close' : 'trash'} size="0.8rem" />
-            <span>{dismissable ? ctrl.dismissGoal : ctrl.clearGoal}</span>
+            <Codicon name={stop.menuIcon} size="0.8rem" />
+            <span>{stop.menuLabel}</span>
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>

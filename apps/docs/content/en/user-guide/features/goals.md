@@ -63,7 +63,7 @@ What you'll see:
 | `/goal show` | Print the active goal's completion contract. |
 | `/goal` or `/goal status` | Show the current goal, its status, and turns used. |
 | `/goal pause` | Stop the auto-continuation loop without clearing the goal. |
-| `/goal resume [N]` or `/goal continue [N]` | Resume a paused goal with a fresh turn counter. Omit `N` to reuse its budget, or give a positive integer for the new round. |
+| `/goal resume [N]` or `/goal continue [N]` | Keep the current turn count and remaining turns. An exhausted budget renews automatically. Give a positive `N` to start a fresh round of `N` turns. |
 | `/goal clear` | Drop the goal entirely. |
 | `/goal wait <pid> [reason]` | Park the loop on a background process — it stops re-poking the agent every turn while the process runs, and auto-resumes when it exits. |
 | `/goal unwait` | Drop the wait barrier and resume the loop immediately. |
@@ -220,7 +220,7 @@ Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the
 ⏸ Goal paused — 250/250 turns used. Use /goal resume to keep going, or /goal clear to stop.
 ```
 
-`/goal resume` resets the counter to zero, so you can keep going in measured chunks.
+If you pause at 8/12, `/goal resume` keeps you at 8/12 with four turns left. At 12/12, resuming gives you another 12 turns. `/goal resume 5` explicitly starts a new five-turn round.
 
 ### User messages always preempt
 

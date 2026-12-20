@@ -556,6 +556,8 @@ class GoalState:
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
     resumed_at: float = 0.0
+    # A queued wake belongs to this round even after an in-place change of objective.
+    edited_round_key: str = ""
     criteria_initialized: bool = False
     evidence: dict[str, list[str]] = field(default_factory=dict)
 
@@ -585,6 +587,7 @@ class GoalState:
             last_reason=data.get("last_reason"),
             paused_reason=data.get("paused_reason"),
             resumed_at=float(data.get("resumed_at") or 0),
+            edited_round_key=str(data.get("edited_round_key") or ""),
             blocker_since=float(data.get("blocker_since") or 0),
             blocker_seq=data.get("blocker_seq"),
             criteria_initialized=bool(data.get("criteria_initialized")),
@@ -1344,20 +1347,36 @@ class GoalManager:
         )
         return self._save()
 
-    def edit(self, text: str, *, expected_title: str) -> GoalState:
+    def edit(self, text: str, *, expected_title: str, round_key: str = "") -> GoalState:
         """Edit the current objective without restarting the round or replacing a concurrent update."""
         state = self._require_goal()
-        if state.status not in ("active", "paused") or state.goal != expected_title:
+        if state.goal != expected_title:
             raise ValueError("Goal changed. Reopen the editor to see the current goal.")
         if not text.strip():
             raise ValueError("goal text is empty")
         with self.unless_replaced():
+            state.edited_round_key = round_key or state.edited_round_key
             state.goal = text.strip()
             self._save()
         if self.superseded:
             self.refresh()
             raise RuntimeError("Goal changed while saving. Try again.")
         return state
+
+    def continue_after_edit(self) -> Optional[dict[str, Any]]:
+        """Discard a late verdict about the old objective, but still account for the turn."""
+        previous, current = self._judged, load_goal(self.session_id)
+        if not previous or not current or current.status != "active" or current.goal == previous["goal"]:
+            return None
+        if _identity(current) != dict(previous, goal=current.goal, edited_round_key=current.edited_round_key):
+            return None  # another change (including pause/resume or a replacement) wins
+        self._state, self._judged, self.superseded = current, _identity(current), False
+        current.turns_used += 1
+        current.last_turn_at = time.time()
+        if current.turns_used >= current.max_turns:
+            return self._budget_pause(current, "continue", "goal edited")
+        self._save()
+        return _decision("active", True, self.next_continuation_prompt(), "continue", "goal edited", "")
 
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
         """Attach or replace the completion contract on the active goal."""
@@ -1391,6 +1410,7 @@ class GoalManager:
         # the budget carries over. Automatic blocker checks stay in the same round.
         if reset_budget is not False:
             self._state.round += 1
+            self._state.edited_round_key = ""
             if reset_budget or max_turns or self._state.turns_used >= self._state.max_turns:
                 self._state.turns_used = 0
         return self._save()

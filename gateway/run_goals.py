@@ -38,6 +38,8 @@ def goal_round_key(state: Any) -> str:
     goal text lands in an admission id."""
     import hashlib
     import json
+    if key := getattr(state, "edited_round_key", ""):
+        return key
     ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
     return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
 
@@ -402,9 +404,12 @@ class GatewayGoalsMixin:
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             with mgr.unless_replaced():
-                return mgr.evaluate_after_turn(
+                result = mgr.evaluate_after_turn(
                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
+                if mgr.superseded:
+                    return mgr.continue_after_edit() or result
+                return result
         decision = await self._run_in_executor_with_context(
             judge,
         )
@@ -497,6 +502,9 @@ class GatewayGoalsMixin:
                     return "goal parked on a wait barrier"
             if count_active_delegations(sid):
                 return "a delegation of this session is still running"
+            if row_round and mgr.state.edited_round_key:
+                # The queued text predates the edit. Rebuild only this automatic wake, never user input.
+                event.text = mgr.next_continuation_prompt()
             return ""
         try:
             reason = await cast("GatewayRunner", self)._run_in_executor_with_context(current)

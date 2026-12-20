@@ -332,7 +332,7 @@ def _validate_action_args(rid, action: str, args: dict):
     if action == "goal.edit":
         text, expected = args.get("text"), args.get("expected_title")
         if not isinstance(text, str) or not text.strip() or not isinstance(expected, str):
-            return None, _err(rid, 4004, "goal text and original title are required")
+            return None, _err(rid, 4004, "goal text and original title are required")  # ty: ignore[unresolved-reference]  # bound by method_ctx
         return {"text": text.strip(), "expected_title": expected}, None
     if action == "subgoal.add":
         text = args.get("text")

@@ -139,6 +139,22 @@ def _sleeper():
     return _child("-c", "import time; time.sleep(60)")
 
 
+def _launching(pid_file, start, owned):
+    """A fake restart command that launches a fresh test-owned direct child (``start()``), as a real
+    one would, and writes its PID; ``owned`` collects the children for the test to reap."""
+    def run(*a, **k):
+        child = start()
+        owned.append(child)
+        pid_file.write_text(str(child.pid))
+    return run
+
+
+def _reap(children):
+    for child in children:
+        child.kill()
+        child.wait()
+
+
 def _spec(tmp_path, fast, slow):
     (tmp_path / "red.png").write_bytes(PNG + b"fake")
     return {
@@ -318,7 +334,9 @@ def _results(host, rss=(100.0, 90.0), context=4096):
                          "ttft_s": ttft, "total_s": ttft, "peak_rss_mb": mem, "error": None})
     return {"schema": harness.SCHEMA_VERSION, "host": host, "baseline": "base", "cases_fingerprint": "f",
             "manifest": {"cases": ["c"], "runs": {"cold": 1, "warm": 2}},
-            "matched": {"settings": {"context_tokens": 4096}}, "rows": rows,
+            "matched": {"hardware": {"chip": "synthetic", "memory_gb": 16},
+                        "model": {"family": "test", "quantization": "4bit"},
+                        "settings": {"temperature": 0, "max_tokens": 64, "context_tokens": 4096}}, "rows": rows,
             "backends": [{"name": n, "model_id": "m", "definition": n, "cold_kind": "first_request",
                           "context_tokens_reported": [context]} for n in ("base", "cand")]}
 
@@ -351,8 +369,15 @@ def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
 
 
 @pytest.mark.parametrize("mutate, reason", [
-    (lambda r: r.__setitem__("schema", 4), "schema"),
+    (lambda r: r.__setitem__("schema", 5), "schema"),
     (lambda r: r.pop("manifest"), "metadata"),
+    (lambda r: r["matched"].pop("hardware"), "matched"),
+    (lambda r: r["matched"].pop("model"), "matched"),
+    (lambda r: r["matched"]["model"].update(family=[]), "matched"),
+    (lambda r: r["matched"]["settings"].update(context_tokens=True), "matched"),
+    (lambda r: r["backends"][0].pop("model_id"), "definitions"),
+    (lambda r: r["backends"][0].update(context_tokens_reported=[4096.0]), "context reading"),
+    (lambda r: r["rows"][-1].update(kind="vision"), "case kind"),
     (lambda r: r.update(host={**_LINUX_HOST, "apple_silicon": "false"}), "host"),
     (lambda r: r.update(host={**_LINUX_HOST, "apple_silicon": True}), "host"),
     (lambda r: r["manifest"]["runs"].update(warm=1), "manifest"),
@@ -432,17 +457,18 @@ def test_readiness_survives_http_protocol_errors(tmp_path, monkeypatch):
 
     pid_file = tmp_path / "pid"
     srv, _ = _server(0.0, "x")
-    relay, port = _relay(srv.server_port)  # a direct child owns the listener its PID file names
+    port, owned = _free_port(), []  # the restart launches a direct child owning the listener its PID file names
     monkeypatch.setattr(harness, "_open", flaky)
-    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(relay.pid)))
+    monkeypatch.setattr(harness.subprocess, "run",
+                        _launching(pid_file, lambda: _relay(srv.server_port, port)[0], owned))
     monkeypatch.setattr(harness.time, "sleep", lambda s: None)
     try:
         backend = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "restart_argv": ["restart"],
                    "server_pid_file": str(pid_file)}
-        assert harness._restart(backend, 5) == "restarted" and len(calls) == 2
+        ident = harness._restart(backend, 5)
+        assert ident is not None and ident[0] == owned[0].pid and len(calls) == 2
     finally:
-        relay.kill()
-        relay.wait()
+        _reap(owned)
         srv.shutdown()
 
 
@@ -504,13 +530,11 @@ def test_ttft_clock_starts_after_request_construction(tmp_path, monkeypatch):
 
 
 def test_restart_shares_one_timeout_budget(tmp_path, monkeypatch):
-    import os
-
     now = [0.0]
-    pid_file = tmp_path / "pid"
+    pid_file, owned = tmp_path / "pid", []
     monkeypatch.setattr(harness.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: (now.__setitem__(0, now[0] + 4.5),
-                                                                    pid_file.write_text(str(os.getpid()))))
+    launch = _launching(pid_file, _sleeper, owned)  # a fresh direct child, so readiness gets probed
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: (now.__setitem__(0, now[0] + 4.5), launch()))
     seen = []
 
     def never_ready(url, timeout):
@@ -520,9 +544,12 @@ def test_restart_shares_one_timeout_budget(tmp_path, monkeypatch):
 
     monkeypatch.setattr(harness, "_open", never_ready)
     monkeypatch.setattr(harness.time, "sleep", lambda s: None)
-    with pytest.raises(TimeoutError):
-        harness._restart({"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"],
-                          "server_pid_file": str(pid_file)}, 5)
+    try:
+        with pytest.raises(TimeoutError):
+            harness._restart({"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"],
+                              "server_pid_file": str(pid_file)}, 5)
+    finally:
+        _reap(owned)
     assert seen == [0.5]  # only what the restart command left of the budget
 
 
@@ -543,6 +570,24 @@ def test_peak_rss_is_sampled_in_process_and_fails_closed(monkeypatch):
 def test_malformed_model_identity_does_not_certify_context():
     props = {"model_alias": ["m"], "default_generation_settings": {"n_ctx": 4096}}
     assert harness._context_reports("http://localhost/props", props, "m") == []
+
+
+@pytest.mark.parametrize("bad", [
+    {"delta": []}, {"delta": False}, {"delta": {"tool_calls": {}}},
+    {"delta": {"tool_calls": [{"function": []}]}},
+    {"delta": {}, "finish_reason": True}, {"delta": {}, "finish_reason": "bogus"},
+])
+def test_invalid_stream_fields_cannot_complete_an_answer(bad):
+    answer = {"choices": [{"delta": {"content": "Paris"}}]}
+    with pytest.raises(ValueError, match="malformed"):
+        harness._read_stream(_stream(answer, {"choices": [bad]}), time.perf_counter())
+
+
+def test_finished_answer_cannot_be_extended():
+    end = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+    late = {"choices": [{"delta": {"content": "Paris"}}]}
+    with pytest.raises(ValueError, match="malformed"):
+        harness._read_stream(_stream(end, late), time.perf_counter())
 
 
 def test_empty_tool_delta_does_not_start_timer(monkeypatch):
@@ -640,15 +685,33 @@ def test_failed_restart_is_a_failed_cold_row_with_unverified_context(tmp_path, s
     (fast, _), (slow, _) = servers
     spec = _spec(tmp_path, fast, slow)
     for b in spec["backends"]:
-        b.update(restart_argv=[sys.executable, "-c", "raise SystemExit(1)"],
+        b.update(restart_argv=[sys.executable, "-c", "raise SystemExit(3)", "http://user:tok@secret.example/x",
+                               "/srv/secret/model.gguf"],
                  server_pid_file=str(tmp_path / f"{b['name']}.pid"))
     results = harness.run(spec, tmp_path, timeout=5)
     cold = [r for r in results["rows"] if r["phase"] == "cold"]
-    assert len(cold) == 4 and all(not r["ok"] and "restart failed" in r["error"] for r in cold)
+    assert len(cold) == 4
+    assert all(not r["ok"] and r["error"] == "restart failed: CalledProcessError (exit status 3)" for r in cold)
+    persisted = json.dumps(results)
+    assert not any(s in persisted for s in ("secret", "tok@", sys.executable, "SystemExit", str(tmp_path)))
+    # No instance was ever certified: warm-up and warm rows fail closed instead of timing whatever answers.
+    assert all(not r["ok"] and "certified" in r["error"] for r in results["rows"] if r["phase"] != "cold")
     assert all(b["cold_kind"] == "restarted" and b["context_tokens_reported"] == [None, None]
                for b in results["backends"])
     rep = harness.verdict(results, harness.summarize(harness.merge_results([results])))
     assert rep["candidate_cleared_bar"] == [] and any("insufficient" in n for n in rep["notes"])
+
+
+@pytest.mark.parametrize("exc, persisted", [
+    (harness.subprocess.CalledProcessError(-9, ["/srv/secret/bin", "http://secret.example"]),
+     "restart failed: CalledProcessError (exit status -9)"),
+    (harness.subprocess.TimeoutExpired(["/srv/secret/bin", "--url", "http://secret.example"], 5),
+     "restart failed: TimeoutExpired"),
+    (FileNotFoundError(2, "No such file", "/srv/secret/bin"), "restart failed: FileNotFoundError"),
+    (TimeoutError("b did not come back after /srv/secret"), "restart failed: TimeoutError"),
+])
+def test_restart_failures_persist_type_and_exit_status_only(exc, persisted):
+    assert harness._restart_failure(exc) == persisted
 
 
 def test_restart_waits_for_a_new_process_and_for_the_old_one_to_go(tmp_path, monkeypatch):
@@ -659,17 +722,19 @@ def test_restart_waits_for_a_new_process_and_for_the_old_one_to_go(tmp_path, mon
     pid_file.write_text(str(dead))
     seen = []
     polls = [0]
+    owned = []
 
     def late_pid_file(*a, **k):  # the command returns before the PID file is updated
         pass
 
     srv, _ = _server(0.0, "x")
-    relay, port = _relay(srv.server_port)  # a direct child owns the listener the new PID must prove
+    port = _free_port()
 
-    def sleep(_):
+    def sleep(_):  # the server the restart launched comes up, and only then names itself in the PID file
         polls[0] += 1
         if polls[0] == 3:
-            pid_file.write_text(str(relay.pid))
+            owned.append(_relay(srv.server_port, port)[0])  # a direct child owning the listener
+            pid_file.write_text(str(owned[-1].pid))
 
     monkeypatch.setattr(harness.subprocess, "run", late_pid_file)
     monkeypatch.setattr(harness.time, "sleep", sleep)
@@ -677,23 +742,106 @@ def test_restart_waits_for_a_new_process_and_for_the_old_one_to_go(tmp_path, mon
     backend = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "restart_argv": ["r"],
                "server_pid_file": str(pid_file)}
     try:
-        assert harness._restart(backend, 5) == "restarted"
+        ident = harness._restart(backend, 5)
+        relay = owned[0]
+        assert ident is not None and ident == harness._identity(relay.pid) and ident[0] == relay.pid
         assert seen == [str(relay.pid)]  # /models was never taken as readiness for the old PID
 
         # A new PID while the old process still runs is not a restart: fail closed.
-        new = _sleeper()
-        try:
-            pid_file.write_text(str(relay.pid))  # the old instance, still running
-            monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(new.pid)))
-            monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
-            with pytest.raises(TimeoutError, match="new process"):
-                harness._restart(backend, 0.2)
-        finally:
-            new.kill()
-            new.wait()
+        pid_file.write_text(str(relay.pid))  # the old instance, still running
+        monkeypatch.setattr(harness.subprocess, "run", _launching(pid_file, _sleeper, owned))
+        monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
+        with pytest.raises(TimeoutError, match="new process"):
+            harness._restart(backend, 0.2)
+    finally:
+        _reap(owned)
+        srv.shutdown()
+
+
+@pytest.mark.parametrize("before", ["missing", "dead", "same"])
+def test_restart_rejects_a_stale_pid_naming_a_listener_that_predates_it(tmp_path, monkeypatch, before):
+    # The old warm server keeps serving base_url. Whatever the PID file said before (nothing, a dead
+    # PID, or that very listener), a command that writes the pre-existing listener's PID is no restart.
+    real_sleep = time.sleep
+    srv, _ = _server(0.0, "x")
+    relay, port = _relay(srv.server_port)
+    gone = _sleeper()
+    gone.kill()
+    gone.wait()
+    pid_file = tmp_path / "pid"
+    if before != "missing":
+        pid_file.write_text(str(gone.pid if before == "dead" else relay.pid))
+    backend = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "restart_argv": ["r"],
+               "server_pid_file": str(pid_file)}
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(relay.pid)))
+    monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
+    try:
+        assert harness._serves(relay.pid, backend["base_url"]) is True  # it would pass every other check
+        with pytest.raises(TimeoutError, match="new process"):
+            harness._restart(backend, 0.5)
     finally:
         relay.kill()
         relay.wait()
+        srv.shutdown()
+
+
+def test_readings_bound_to_a_restarted_instance_fail_closed_after_a_pid_switch(tmp_path):
+    srv, _ = _server(0.0, "x")
+    relay, port = _relay(srv.server_port)
+    other = _sleeper()
+    pid_file = tmp_path / "pid"
+    pid_file.write_text(str(relay.pid))
+    base = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "model_id": "m", "server_pid_file": str(pid_file)}
+    case = harness.Case(id="t", kind="text", prompt="p", expect_any=("square",))
+    spec = {"settings": {"temperature": 0, "max_tokens": 8}}
+    try:
+        ident = harness._identity(relay.pid)
+        assert ident is not None
+        bound = {**base, harness._INSTANCE: ident}
+        row = harness.measure(spec, bound, case, {}, "warm", 5)
+        assert row["ok"] and row["peak_rss_mb"] is not None
+        assert harness.probe_context(bound, 5) == 4096
+        # Same PID, other creation time: a reused PID is another instance.
+        reused = {**base, harness._INSTANCE: (relay.pid, ident[1] - 1.0)}
+        assert harness.measure(spec, reused, case, {}, "warm", 5)["ok"] is False
+        assert harness.probe_context(reused, 5) is None
+        # The PID file switched to another process: nothing more is attributed to the certified instance.
+        pid_file.write_text(str(other.pid))
+        row = harness.measure(spec, bound, case, {}, "warm", 5)
+        assert not row["ok"] and row["peak_rss_mb"] is None and row["ttft_s"] is None and "certified" in row["error"]
+        assert harness.probe_context(bound, 5) is None
+        # Never certified (the restart failed): fail closed too.
+        pid_file.write_text(str(relay.pid))
+        assert harness.measure(spec, {**base, harness._INSTANCE: None}, case, {}, "warm", 5)["ok"] is False
+        assert harness.probe_context({**base, harness._INSTANCE: None}, 5) is None
+    finally:
+        _reap([relay, other])
+        srv.shutdown()
+
+
+def test_a_pid_switch_mid_request_discards_the_row(tmp_path, monkeypatch):
+    import io
+
+    srv, _ = _server(0.0, "x")
+    relay, port = _relay(srv.server_port)
+    other = _sleeper()
+    pid_file = tmp_path / "pid"
+    pid_file.write_text(str(relay.pid))
+    bound = {"name": "b", "base_url": f"http://127.0.0.1:{port}/v1", "model_id": "m",
+             "server_pid_file": str(pid_file), harness._INSTANCE: harness._identity(relay.pid)}
+    answer = b"\n".join(_stream({"choices": [{"delta": {"content": "square"}, "finish_reason": "stop"}]}))
+
+    def switching(req, timeout):
+        pid_file.write_text(str(other.pid))  # another process took over while the request ran
+        return io.BytesIO(answer)
+
+    monkeypatch.setattr(harness, "_open", switching)
+    case = harness.Case(id="t", kind="text", prompt="p", expect_any=("square",))
+    try:
+        row = harness.measure({"settings": {"temperature": 0, "max_tokens": 8}}, bound, case, {}, "warm", 5)
+        assert row["ok"] is False and row["peak_rss_mb"] is None and "changed" in row["error"]
+    finally:
+        _reap([relay, other])
         srv.shutdown()
 
 
@@ -703,20 +851,22 @@ def test_an_unrelated_live_pid_neither_certifies_a_cold_start_nor_lends_its_rss(
     real_sleep = time.sleep
     srv, _ = _server(0.0, "x")
     relay, port = _relay(srv.server_port)  # the warm server keeps answering /models on base_url
-    gone, stranger = _sleeper(), _sleeper()  # direct children: the old instance, and an unrelated sleeper
+    gone = _sleeper()  # a direct child: the old instance
     gone.kill()
     gone.wait()
-    pid_file = tmp_path / "pid"
+    pid_file, owned = tmp_path / "pid", []
     pid_file.write_text(str(gone.pid))
     base_url = f"http://127.0.0.1:{port}/v1"
     try:
-        # The old PID is gone and the PID file names a new live process, but that process serves nothing.
-        monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(stranger.pid)))
+        # The old PID is gone and the PID file names a new live process created by the restart (an
+        # unrelated sleeper, also a direct child), but that process serves nothing.
+        monkeypatch.setattr(harness.subprocess, "run", _launching(pid_file, _sleeper, owned))
         monkeypatch.setattr(harness, "_open", lambda url, timeout: io.BytesIO(b"{}"))
         monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
         with pytest.raises(TimeoutError, match="serving its base_url"):
             harness._restart({"name": "b", "base_url": base_url, "restart_argv": ["r"],
                               "server_pid_file": str(pid_file)}, 0.5)
+        stranger = owned[0]
         assert harness._serves(stranger.pid, base_url) is False
         assert harness._serves(relay.pid, base_url) is True  # the listener's real owner
         assert harness._serves(relay.pid, f"http://localhost:{port}/v1") is True
@@ -731,9 +881,7 @@ def test_an_unrelated_live_pid_neither_certifies_a_cold_start_nor_lends_its_rss(
                                   case, {}, "warm", 5)
             assert row["ok"] and (row["peak_rss_mb"] is not None) is has_rss
     finally:
-        for child in (stranger, relay):
-            child.kill()
-            child.wait()
+        _reap([relay, *owned])
         srv.shutdown()
 
 
@@ -751,7 +899,7 @@ def test_context_is_verified_on_every_restarted_instance(tmp_path, servers, monk
         row.update(ok=True, ttft_s=t, total_s=t, peak_rss_mb=10.0)
         return row
 
-    monkeypatch.setattr(harness, "_restart", lambda b, t: "restarted")
+    monkeypatch.setattr(harness, "_restart", lambda b, t: (4242, 1.0))  # a certified (pid, created) identity
     monkeypatch.setattr(harness, "measure", fake_measure)
 
     def run_with(readings):

@@ -47,7 +47,7 @@ import psutil
 
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -114,14 +114,25 @@ def _check_required(view: dict, name: str) -> list[str]:
         if not isinstance(section, dict):
             errors.append(f"{name}: '{key}' must be an object")
             continue
-        errors.extend(f"{name}: '{key}.{field}' is required" for field in required if section.get(field) in (None, ""))
+        for field in required:
+            value = section.get(field)
+            if key == "model" or field == "chip":
+                valid = _nonempty_str(value)
+            elif field == "memory_gb":
+                valid = _positive(value)
+            elif field == "temperature":
+                valid = value is not None
+            else:
+                valid = _int_at_least(value, 1)
+            if not valid:
+                errors.append(f"{name}: '{key}.{field}' is required and must have a valid value")
     settings = view.get("settings")
     if isinstance(settings, dict):
         unknown = sorted(set(settings) - set(ALLOWED_SETTINGS))
         if unknown:
             errors.append(f"{name}: unsupported settings {unknown} (supported: {list(ALLOWED_SETTINGS)})")
         for field, value in settings.items():
-            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 errors.append(f"{name}: 'settings.{field}' must be a number")
     return errors
 
@@ -355,9 +366,12 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
         choices = chunk.get("choices") if isinstance(chunk, dict) else None
         if finished and _is_stats_trailer(chunk, choices):
             continue  # usage/timings sent after the answer finished: not part of the answer
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        if finished or not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
             raise ValueError(f"malformed stream chunk: {data[:200]}")
-        delta = choices[0].get("delta") or {}
+        reason = choices[0].get("finish_reason")
+        if reason not in (None, "stop", "tool_calls", "function_call", "length", "content_filter"):
+            raise ValueError("malformed finish reason")
+        delta = choices[0].get("delta", {})
         if not isinstance(delta, dict):
             raise ValueError("malformed stream delta")
         content = delta.get("content")
@@ -365,7 +379,7 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
             raise ValueError("malformed content delta")
         if content:
             text.append(content)
-        tool_calls = delta.get("tool_calls") or []
+        tool_calls = delta.get("tool_calls", [])
         if not isinstance(tool_calls, list):
             raise ValueError("malformed tool_calls delta")
         has_token = bool(content)
@@ -373,7 +387,7 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
             if not isinstance(tc, dict):
                 raise ValueError("malformed tool call delta")
             slot = calls.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
-            fn = tc.get("function") or {}
+            fn = tc.get("function", {})
             name, arguments = (fn.get("name"), fn.get("arguments")) if isinstance(fn, dict) else (0, 0)
             if not all(v is None or isinstance(v, str) for v in (name, arguments)):
                 raise ValueError("malformed tool call function delta")
@@ -382,7 +396,7 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
             has_token |= bool(name or arguments)
         if ttft is None and has_token:
             ttft = time.perf_counter() - started
-        if choices[0].get("finish_reason"):
+        if reason is not None:
             done = finished = True
     if not done:
         raise IncompleteStream("stream ended before a finish_reason or [DONE]")
@@ -478,6 +492,48 @@ def _owned_pid(backend: dict) -> int | None:
     return pid if _serves(pid, backend["base_url"]) else None
 
 
+# Instance identity is (pid, creation time): a PID alone can be reused or name a process that predates
+# the restart. ``_INSTANCE`` on a backend dict binds every later reading to the instance ``_restart``
+# certified; a missing certification (``None``) fails every bound reading closed.
+_INSTANCE = "_certified_instance"
+# Conservative bound on how coarsely the OS stamps process creation (Linux: 1/CLK_TCK, 10 ms), so a
+# process created after the restart began can never be stamped at or before that moment.
+_CREATE_TIME_GRANULARITY_S = 0.02
+
+
+def _identity(pid: int | None) -> tuple[int, float] | None:
+    """``(pid, creation time)`` of a live, non-zombie process; None when gone or unreadable."""
+    if not pid:
+        return None
+    try:
+        proc = psutil.Process(pid)
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return None
+        return pid, proc.create_time()
+    except (psutil.Error, OSError, ValueError, TypeError):
+        return None
+
+
+def _process_clock() -> tuple[float, float | None]:
+    """Now, on the clock psutil stamps process creation with, and (Linux) the boot epoch it hangs off.
+
+    Linux creation times are clock ticks since boot plus ``/proc/stat``'s whole-second boot time, so
+    ``time.time()`` can run up to a second ahead of them; read the same boot-relative clock instead.
+    """
+    if sys.platform.startswith("linux") and hasattr(time, "CLOCK_BOOTTIME"):
+        boot = psutil.boot_time()
+        return boot + time.clock_gettime(time.CLOCK_BOOTTIME), boot
+    return time.time(), None
+
+
+def _bound_instance_ok(backend: dict) -> bool:
+    """Whether a reading may be attributed to the instance this backend is bound to (True if unbound)."""
+    if _INSTANCE not in backend:
+        return True
+    ident = backend[_INSTANCE]
+    return ident is not None and _current_pid(backend) == ident[0] and _identity(ident[0]) == ident
+
+
 def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], phase: str, timeout: float,
             rep: int = 0) -> dict:
     row = _row(backend, case, phase, rep)
@@ -486,6 +542,9 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
         data = json.dumps(build_request(spec, backend, case, images)).encode("utf-8")
     except (ValueError, TypeError, KeyError) as exc:
         row["error"] = f"{type(exc).__name__}: {exc}"
+        return row
+    if not _bound_instance_ok(backend):  # fail closed: never time a server the restart did not certify
+        row["error"] = "server instance not the certified restarted instance"
         return row
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     owner = _owned_pid(backend)  # RSS of a process not proven to serve base_url is not evidence
@@ -504,46 +563,58 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
             row["error"] = f"{type(exc).__name__}: {exc}"
     # A PID file that moved on mid-request no longer names the process that was sampled.
     row["peak_rss_mb"] = rss.peak_mb if owner is not None and _current_pid(backend) == owner else None
+    if not _bound_instance_ok(backend):  # the instance changed under the request: none of it is evidence
+        row.update(ok=False, peak_rss_mb=None, error="server instance changed during the request")
     return row
 
 
-def _alive(pid: int | None) -> bool:
-    try:
-        return pid is not None and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except (psutil.Error, OSError):
-        return False
-
-
-def _restart(backend: dict, timeout: float) -> str:
+def _restart(backend: dict, timeout: float) -> tuple[int, float] | None:
     """Run the backend's short-lived restart command, then wait for a new server process to answer.
 
     ``restart_argv`` must exit once the server has been (re)launched in the background; the
     command and the readiness wait share one ``timeout`` budget. Ready means ``server_pid_file``
-    names a live process other than the one before the restart, that old process is gone,
-    ``/models`` answers, and that new process itself owns the loopback listener serving
-    ``base_url`` (``_serves``): neither an early-returning command nor an unrelated live process
-    named in the PID file can pass the old warm server off as cold.
+    names a live process *created after the restart began* (so a stale or missing PID file cannot
+    be satisfied by a listener that already existed), the instance named before the restart is
+    gone (its PID dead or reused by another process), ``/models`` answers, and that new process
+    itself owns the loopback listener serving ``base_url`` (``_serves``), still unchanged once the
+    checks finish. Returns that instance's ``(pid, creation time)``, to which callers bind every
+    later reading (``_INSTANCE``); None without ``restart_argv``. Anything else fails closed.
     """
     argv = backend.get("restart_argv")
     if not argv:
-        return "first_request"
+        return None
     deadline = time.monotonic() + timeout
-    old_pid = _current_pid(backend)
-    subprocess.run(argv, check=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    old = _identity(_current_pid(backend))
+    began, boot = _process_clock()
+    # Let the creation-time clock tick past ``began`` before the command can create anything, so
+    # "stamped after began" is provable despite coarse OS stamps (real wait: tests may fake sleep).
+    threading.Event().wait(_CREATE_TIME_GRANULARITY_S)
+    subprocess.run(argv, check=True, timeout=max(deadline - time.monotonic(), 0.001), stdin=subprocess.DEVNULL)
     models = backend["base_url"].rstrip("/") + "/models"
     while (left := deadline - time.monotonic()) > 0:
         new_pid = _current_pid(backend)
-        if new_pid != old_pid and _alive(new_pid) and not _alive(old_pid):
+        new = _identity(new_pid)
+        fresh = (new is not None and new[1] > began
+                 and (boot is None or psutil.boot_time() == boot))  # a stepped clock proves nothing
+        if fresh and (old is None or _identity(old[0]) != old):
             try:
                 with _open(models, min(2.0, left)):
                     pass
             except (http.client.HTTPException, OSError):
                 pass
             else:
-                if _serves(new_pid, backend["base_url"], min(2.0, max(left, 0.01))):
-                    return "restarted"
+                if (_serves(new_pid, backend["base_url"], min(2.0, max(left, 0.01)))
+                        and _current_pid(backend) == new_pid and _identity(new_pid) == new):
+                    return new
         time.sleep(0.2)
     raise TimeoutError(f"{backend['name']} did not come back as a new process serving its base_url after restart")
+
+
+def _restart_failure(exc: BaseException) -> str:
+    """A restart failure as persisted: exception type and exit status only, never argv, URLs or paths."""
+    status = getattr(exc, "returncode", None) if isinstance(exc, subprocess.CalledProcessError) else None
+    detail = f" (exit status {status})" if isinstance(status, int) and not isinstance(status, bool) else ""
+    return f"restart failed: {type(exc).__name__}{detail}"
 
 
 def _positive_int(value: Any) -> int | None:
@@ -568,7 +639,13 @@ def _context_reports(url: str, payload: Any, model_id: str) -> list[int]:
 
 
 def probe_context(backend: dict, timeout: float) -> int | None:
-    """The selected model's loaded context window; None when unknown or reports conflict."""
+    """The selected model's loaded context window; None when unknown or reports conflict.
+
+    On a backend bound to a restarted instance (``_INSTANCE``), None unless that same instance
+    answered: checked before and after the probe.
+    """
+    if not _bound_instance_ok(backend):
+        return None
     base = backend["base_url"].rstrip("/")
     reports: list[int] = []
     for url in (base.removesuffix("/v1") + "/props", base + "/models"):
@@ -578,6 +655,8 @@ def probe_context(backend: dict, timeout: float) -> int | None:
         except (http.client.HTTPException, OSError, ValueError):
             continue
         reports.extend(_context_reports(url, payload, backend["model_id"]))
+    if not _bound_instance_ok(backend):
+        return None
     return reports[0] if reports and len(set(reports)) == 1 else None
 
 
@@ -624,6 +703,7 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
     restarts = bool(spec["backends"][0].get("restart_argv"))
     rows: list[dict] = []
     context: dict[str, list[int | None]] = {}
+    instances: dict[str, dict] = {}  # restarted backends, bound to their last certified instance
     for backend in spec["backends"]:
         readings = context[backend["name"]] = []
         if not restarts:
@@ -633,24 +713,28 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
                         for i, case in enumerate(cases))
             readings.append(probe_context(backend, timeout))
             continue
+        last: dict = {**backend, _INSTANCE: None}  # no certified instance yet: warm rows fail closed
         for rep in range(spec["runs"]["cold"]):
             for case in cases:  # restart before every request labelled cold
                 try:
-                    _restart(backend, timeout)
+                    instance = {**backend, _INSTANCE: _restart(backend, timeout)}
                 except (OSError, subprocess.SubprocessError, TimeoutError, InvalidComparison) as exc:
-                    rows.append(_row(backend, case, "cold", rep, f"restart failed: {exc}"))
+                    rows.append(_row(backend, case, "cold", rep, _restart_failure(exc)))
                     readings.append(None)  # an instance that never came up has no verified context
                     continue
-                rows.append(measure(spec, backend, case, images, "cold", timeout, rep))
-                readings.append(probe_context(backend, timeout))  # every instance, not just the last
+                last = instance  # cold, its context and later warm rows are bound to this very instance
+                rows.append(measure(spec, instance, case, images, "cold", timeout, rep))
+                readings.append(probe_context(instance, timeout))  # every instance, not just the last
+        instances[backend["name"]] = last
         # The last instance serves the warm rounds: warm every case on it once, as without restarts.
-        rows.extend(measure(spec, backend, case, images, "warmup", timeout) for case in cases)
+        rows.extend(measure(spec, last, case, images, "warmup", timeout) for case in cases)
     # Warm rounds alternate backends so slow drift (thermal, background load) hits each side.
     # Rotate the starting backend each round so no side always runs first.
     for rep in range(spec["runs"]["warm"]):
         shift = rep % len(spec["backends"])
         for backend in spec["backends"][shift:] + spec["backends"][:shift]:
-            rows.extend(measure(spec, backend, case, images, "warm", timeout, rep) for case in cases)
+            bound = instances.get(backend["name"], backend)
+            rows.extend(measure(spec, bound, case, images, "warm", timeout, rep) for case in cases)
     return {
         "schema": SCHEMA_VERSION,
         "label": spec.get("label", ""),
@@ -684,13 +768,18 @@ def validate_results(results: Any) -> None:
     if missing or not isinstance(host, dict) or not _nonempty_str(host.get("host_id")):
         raise InvalidComparison(f"results lack required metadata: {missing or ['host.host_id']}")
     try:
+        if not isinstance(results["matched"], dict) or _check_required(results["matched"], "report"):
+            raise InvalidComparison("invalid matched hardware, model or settings")
+        if not all(_nonempty_str(host.get(k)) for k in ("system", "arch")):
+            raise InvalidComparison("invalid host metadata")
         apple = host["system"] == "darwin" and host["arch"] == "arm64"
         if host.get("apple_silicon") is not apple:
             raise InvalidComparison("inconsistent host eligibility")
         names = [b["name"] for b in results["backends"]]
         if len(set(names)) != len(names) or len(names) < 2:
             raise InvalidComparison("need distinct backends")
-        if results["baseline"] not in names or any(not b.get("definition") for b in results["backends"]):
+        if results["baseline"] not in names or any(
+                not _nonempty_str(b.get(k)) for b in results["backends"] for k in ("definition", "model_id", "name")):
             raise InvalidComparison("results lack a baseline or backend definitions")
         kinds = {b["cold_kind"] for b in results["backends"]}
         if len(kinds) != 1 or not kinds <= {"first_request", "restarted"}:
@@ -703,8 +792,11 @@ def validate_results(results: Any) -> None:
                 or ("first_request" in kinds and cold != 1)
                 or (cold + warm) * len(cases) * len(names) > len(results["rows"])):
             raise InvalidComparison("invalid or incomplete run manifest")
+        case_kinds = {}
         for row in results["rows"]:
-            if (row["kind"] not in CASE_KINDS or not isinstance(row["ok"], bool)
+            if row["kind"] not in CASE_KINDS or case_kinds.setdefault(row["case"], row["kind"]) != row["kind"]:
+                raise InvalidComparison("unknown or inconsistent case kind")
+            if (not isinstance(row["ok"], bool)
                     or not _int_at_least(row["rep"], 0)
                     or any(row[k] is not None and not _positive(row[k])
                            for k in ("ttft_s", "total_s", "peak_rss_mb"))):
@@ -715,7 +807,8 @@ def validate_results(results: Any) -> None:
             if got != expected_matrix(manifest, backend["cold_kind"]):
                 raise InvalidComparison(f"{backend['name']}: samples do not match the run manifest")
             readings = backend["context_tokens_reported"]
-            if not isinstance(readings, list) or len(readings) != instances:
+            if (not isinstance(readings, list) or len(readings) != instances
+                    or any(v is not None and not _int_at_least(v, 1) for v in readings)):
                 raise InvalidComparison(f"{backend['name']}: needs one context reading per server instance")
         if any(r["backend"] not in names for r in results["rows"]):
             raise InvalidComparison("results contain rows for an undeclared backend")

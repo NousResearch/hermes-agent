@@ -199,18 +199,27 @@ def test_create_task_explicit_scratch_beats_board(fresh_home, tmp_path):
     finally:
         conn.close()
 
-def test_gateway_profile_path_resolves_projects_profile_name(fresh_home, tmp_path, monkeypatch):
-    """Gateway authorities carry profile_id as a home path, not a Projects profile key."""
+def test_policy_scope_maps_gateway_profile_home_to_projects_name(fresh_home, tmp_path, monkeypatch):
+    """Exercise policy_scope with the production authority.profile_id=str(home) shape."""
+    from contextlib import nullcontext
+    from contextvars import ContextVar
+    from types import SimpleNamespace
+
+    import agent.runtime_cwd as runtime_cwd
+    import agent.runtime_scope as runtime_scope
+    import gateway.session_local_editor as session_editor
+    import gateway.session_local_mcp as session_mcp
+    import gateway.session_persistence as persistence
+    import gateway.session_policy as session_policy
+    import terminal_backends.terminal_scope as terminal_scope
+
     profile_home = tmp_path / "hermes" / "profiles" / "alpha"
     profile_home.mkdir(parents=True)
     repo = tmp_path / "repo"
     repo.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
-    try:
-        import hermes_constants
-        monkeypatch.setattr(hermes_constants, "_cached_default_hermes_root", None)
-    except (ImportError, AttributeError):
-        pass
+    import hermes_constants
+    monkeypatch.setattr(hermes_constants, "_cached_default_hermes_root", None)
 
     with pdb.connect_closing() as pconn:
         pdb.create_project(
@@ -218,12 +227,28 @@ def test_gateway_profile_path_resolves_projects_profile_name(fresh_home, tmp_pat
         )
     kb.create_board("alpha-workspace-board", name="Alpha Workspace Board")
 
-    # gateway/run_runtime.py sets authority.profile_id=str(home), while Projects
-    # rows store the canonical profile name ("alpha").
-    production_profile_id = str(profile_home)
-    profile_name = pdb.shared_projects_root(Path(production_profile_id))[1]
-    assert production_profile_id != profile_name
-    assert profile_name == "alpha"
-    assert kb.project_board_for_path(
-        str(repo), home=profile_home, profile=profile_name,
-    ) == "alpha-workspace-board"
+    authority = SimpleNamespace(profile_id=str(profile_home))
+    monkeypatch.setattr(
+        persistence, "authority_persistence",
+        lambda _authority: SimpleNamespace(scope=SimpleNamespace(profile_dir=profile_home)),
+    )
+    cwd_token = ContextVar("test_policy_scope_cwd").set(str(repo))
+    monkeypatch.setattr(runtime_cwd, "set_session_cwd", lambda _cwd: cwd_token)
+    monkeypatch.setattr(runtime_scope, "bind_terminal_policy", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(terminal_scope, "reset_terminal_scope", lambda _token: None)
+    monkeypatch.setattr(session_editor, "editor_scope", lambda _policy: nullcontext())
+    monkeypatch.setattr(session_mcp, "editor_mcp_scope", lambda *_args: nullcontext())
+    monkeypatch.setattr(session_policy, "workspace_ready", lambda _policy: True)
+
+    policy = SimpleNamespace(
+        cwd=str(repo),
+        terminal_json="{}",
+        read_profile=lambda _authority, for_turn=True: None,
+        config_secret_ref=None,
+        follows_profile=False,
+        ignore_user_config=False,
+        client_env_scope=lambda: nullcontext(),
+    )
+    with session_policy.policy_scope(policy, authority=authority):
+        assert kb.session_project_board_slug() == "alpha-workspace-board"
+        assert kb.get_current_board() == "alpha-workspace-board"

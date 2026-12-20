@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import enum
 import hashlib
 import os
 import re
@@ -112,6 +113,14 @@ def _quiet_sync(call, default=None):
         return call()
     except Exception:
         return default
+
+
+class _AccountView(enum.Enum):
+    """How much account detail a reply may carry under ``privacy.private_account_usage``."""
+
+    OPEN = "open"            # setting off: everything, as before
+    OWNER = "owner"          # setting on, owner's private chat: everything, missing data said so
+    WITHHELD = "withheld"    # setting on, anywhere else: session stats only plus a DM invite
 
 
 # The session-row fields /status reads: the route fallback, the token total and the title.
@@ -265,11 +274,12 @@ def _agents_delegation_lines(d: dict) -> list[str]:
     return lines
 
 
-def _usage_agent_stats_lines(agent) -> list[str]:
+def _usage_agent_stats_lines(agent, *, include_rate_limits: bool = True) -> list[str]:
     """/usage session block for a live agent: rate limits, token breakdown (matches the CLI),
-    context window and compression count."""
+    context window and compression count. *include_rate_limits* False drops the provider's cached
+    account rate-limit line (account detail ``privacy.private_account_usage`` withholds)."""
     lines: list[str] = []
-    rl_state = agent.get_rate_limit_state()
+    rl_state = agent.get_rate_limit_state() if include_rate_limits else None
     if rl_state and rl_state.has_data:
         from agent.rate_limit_tracker import format_rate_limit_compact
         lines += [t("gateway.usage.rate_limits", state=format_rate_limit_compact(rl_state)), ""]
@@ -446,7 +456,7 @@ class GatewayStatusCommandsMixin:
     def _status_account_usage_lines(self, source, provider: str) -> list[str]:
         """The provider's account usage when its ``account_usage_policy()`` sets ``show_in_status``,
         read under the owning profile (its plugins and login). Fail-open: never breaks /status."""
-        if not provider:
+        if not provider or self._account_usage_view(source) is _AccountView.WITHHELD:
             return []
         from hermes_cli.status_report import account_usage_status_lines
         try:
@@ -668,7 +678,7 @@ class GatewayStatusCommandsMixin:
     async def _handle_topup_command(self, event: MessageEvent) -> str:
         """Handle /topup -- show the Nous balance and hand off to the portal. Does NOT charge, confirm,
         or track payment (that happens in the browser; the next /topup shows the new balance)."""
-        if (withheld := await self._billing_withheld_reply(event)) is not None:
+        if (withheld := await self._billing_withheld_reply(event, "/topup")) is not None:
             return withheld
         from agent.account_usage_nous import build_credits_view
         view = await _quiet(lambda: asyncio.to_thread(build_credits_view, markdown=True))
@@ -690,16 +700,14 @@ class GatewayStatusCommandsMixin:
         route = routes.get(sub)
         return t("gateway.topup.billing_usage") if route is None else await route(event)
 
-    async def _billing_withheld_reply(self, event: MessageEvent) -> str | None:
-        """The private-chat pointer when ``privacy.private_account_usage`` withholds the Nous balance
-        and plan from this chat (shared, or a non-owner DM); None to show them. Fetches nothing."""
-        source = getattr(event, "source", None)
-        if await asyncio.to_thread(self._private_account_usage_on, source) and not self._is_private_owner_chat(source):
-            return t("gateway.usage.private_only", command="/billing")
-        return None
+    async def _billing_withheld_reply(self, event: MessageEvent, command: str) -> str | None:
+        """The private-chat pointer to *command* when ``privacy.private_account_usage`` withholds the
+        Nous balance and plan from this chat (shared, or a non-owner DM); None to show them. Fetches nothing."""
+        view = await asyncio.to_thread(self._account_usage_view, getattr(event, "source", None))
+        return t("gateway.usage.private_only", command=command) if view is _AccountView.WITHHELD else None
 
     async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
-        if (withheld := await self._billing_withheld_reply(event)) is not None:
+        if (withheld := await self._billing_withheld_reply(event, "/billing upgrade")) is not None:
             return withheld
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
@@ -785,14 +793,15 @@ class GatewayStatusCommandsMixin:
 
         # Opt-in (privacy.private_account_usage): plan, spend and resets go only to the owner in a
         # private chat; elsewhere nothing account-side is fetched and the owner is invited to a DM.
-        private_view = await asyncio.to_thread(self._private_account_usage_on, source)
-        if private_view and not self._is_private_owner_chat(source):
+        view = await asyncio.to_thread(self._account_usage_view, source)
+        withheld = view is _AccountView.WITHHELD
+        if withheld:
             if wants_reset:
                 return t("gateway.usage.private_only", command="/usage")
             account_lines, credits_lines = [], [t("gateway.usage.private_only", command="/usage")]
         else:
             blocks = await self._usage_account_blocks(source, session_key, agent, args if wants_reset else None,
-                                                      mark_unknown=private_view)
+                                                      mark_unknown=view is _AccountView.OWNER)
             if isinstance(blocks, str):
                 return blocks
             account_lines, credits_lines = blocks
@@ -806,7 +815,7 @@ class GatewayStatusCommandsMixin:
                     lines.extend(block)
             return "\n".join(lines)
         if agent and hasattr(agent, "session_total_tokens") and agent.session_api_calls > 0:
-            lines = _usage_agent_stats_lines(agent)
+            lines = _usage_agent_stats_lines(agent, include_rate_limits=not withheld)
             # Per-category breakdown (chars/4 estimate, same engine as the desktop popover): prompt
             # / tools / skills / memory off the live agent, conversation from the transcript.
             breakdown_lines = await asyncio.to_thread(self._context_breakdown_lines, agent, source)
@@ -897,14 +906,27 @@ class GatewayStatusCommandsMixin:
             account_lines = [t("gateway.usage.account_unknown", provider=provider or "?")]
         return account_lines, credits_lines
 
-    def _private_account_usage_on(self, source) -> bool:
-        """``privacy.private_account_usage`` of the profile that owns *source* (fail-open: off)."""
-        from gateway.run import _load_gateway_config
+    def _account_usage_view(self, source) -> _AccountView:
+        """How much account detail (plan, spend, resets, rate limits) a reply to *source* may carry."""
+        if not self._private_account_usage_on(source):
+            return _AccountView.OPEN
+        return _AccountView.OWNER if self._is_private_owner_chat(source) else _AccountView.WITHHELD
 
-        def _read():
+    def _private_account_usage_on(self, source) -> bool:
+        """``privacy.private_account_usage`` of the profile that owns *source*. An absent file or key is
+        off; a config that cannot be read fails closed (on), so a broken file never exposes account
+        detail in a shared chat."""
+        from gateway.run import _gateway_config_home
+        from hermes_cli.config_effective import load_user_config_effective
+
+        try:
             with self._profile_scope_for_source(source):
-                return (_load_gateway_config().get("privacy") or {}).get("private_account_usage", False)
-        return _quiet_sync(_read, False) is True
+                config = load_user_config_effective(_gateway_config_home() / "config.yaml",
+                                                    fail_closed=True, backup=False)
+            return (config.get("privacy") or {}).get("private_account_usage", False) is True
+        except Exception:  # health: allow BLE001 -- any unreadable config withholds account detail
+            logger.warning("privacy.private_account_usage unreadable; withholding account usage", exc_info=True)
+            return True
 
     def _is_private_owner_chat(self, source) -> bool:
         """A one-to-one chat with the bot's owner: admin when slash gating is on, any allowed user otherwise."""

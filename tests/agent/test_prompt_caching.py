@@ -867,3 +867,18 @@ def test_only_a_positive_catalog_cache_write_price_buys_markers(cache_write, mar
     with patch("providers.get_provider_profile", return_value=profile), \
             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=rows):
         assert catalog_cache_markers("nous", "https://n.example/v1", "m") is markers
+
+
+def test_markers_are_isolated_across_requests_with_shared_multimodal_parts():
+    image = {"type": "image", "source": {"data": "sample"}}
+    text = {"type": "text", "text": "describe"}
+    messages = [{"role": "user", "content": [image, text]}]
+    before = copy.deepcopy(messages)
+    first = apply_anthropic_cache_control(messages, cache_ttl="5m")
+    second = apply_anthropic_cache_control(messages, cache_ttl="1h")
+    assert first[0]["content"][0] is image
+    assert first[0]["content"][-1] is not text
+    assert second[0]["content"][-1]["cache_control"]["ttl"] == "1h"
+    second[0]["content"][-1].pop("cache_control")
+    assert "cache_control" in first[0]["content"][-1]
+    assert messages == before

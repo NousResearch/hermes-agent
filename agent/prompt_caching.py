@@ -543,8 +543,8 @@ def apply_anthropic_cache_control(
     marker and the remaining two go to the latest cacheable non-system messages; otherwise
     the legacy system-and-3 layout applies. Idempotent: prior decoration is stripped from a
     per-message copy first, so a second call (or messages a prior call already planned) can never
-    accumulate past 4 markers (#90971). Returns a shallow list copy with deep copies of modified
-    messages.
+    accumulate past 4 markers (#90971). Copies the containers it decorates. Untouched nested
+    payloads remain shared and callers must treat them as read-only.
     """
     if not api_messages:
         return api_messages

@@ -80,3 +80,13 @@ def test_required_remapping_preserves_nested_input():
     snapshot = copy.deepcopy(tools)
     schema_sanitizer.sanitize_tool_schemas(tools)
     assert tools == snapshot
+
+
+def test_schema_results_do_not_share_mutable_properties_across_requests():
+    params = {"type": "object", "properties": {"choice": {"type": "string", "enum": ["a", "b"]}}}
+    tools = [{"type": "function", "function": {"name": "choose", "parameters": params}}]
+    first = schema_sanitizer.sanitize_tool_schemas(tools)
+    first[0]["function"]["parameters"]["properties"]["choice"]["enum"].append("c")
+    second = schema_sanitizer.sanitize_tool_schemas(tools)
+    assert second[0]["function"]["parameters"]["properties"]["choice"]["enum"] == ["a", "b"]
+    assert params["properties"]["choice"]["enum"] == ["a", "b"]

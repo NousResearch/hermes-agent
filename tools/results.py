@@ -811,6 +811,19 @@ def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
                      command_output="exit_code" in payload)
 
 
+def _quotes_mcp_boundary(text: str) -> bool:
+    # Match the archive reader's splitlines semantics without rewriting the file.
+    if _ENVELOPE_METADATA_TAG not in text or _ENVELOPE_METADATA_TAG not in text.splitlines():
+        return False
+    # Unicode line separators are legal inside JSON strings. Don't append a
+    # synthetic trailer to an otherwise parseable JSON document.
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return True
+    return False
+
+
 def _pageable_text(content: str) -> _Pageable:
     """Split a JSON tool result into the text it wraps and its metadata, else keep *content* whole.
 
@@ -848,7 +861,7 @@ def _pageable_text(content: str) -> _Pageable:
     # Text can itself quote a complete trailer. Always terminate such a result
     # with its actual fields (even {}), so the last standalone opening tag
     # identifies the boundary. JSON strings escape embedded line breaks.
-    quoted = f"\n\n{_ENVELOPE_METADATA_TAG}\n" in text
+    quoted = _quotes_mcp_boundary(text)
     if not extras and not quoted:
         return _Pageable(text)
     try:

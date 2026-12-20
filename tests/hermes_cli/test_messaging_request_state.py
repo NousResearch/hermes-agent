@@ -20,6 +20,8 @@ def test_cards_share_one_snapshot_but_the_next_request_refreshes_it(tmp_path, mo
     monkeypatch.setattr(messaging, "load_env", dict)
     monkeypatch.setattr(messaging, "get_secret_source_values", lambda home: {})
     monkeypatch.setattr(messaging, "served_profile_runtime", lambda *args: None)
+    monkeypatch.setattr(messaging, "read_runtime_status", lambda **_kwargs: None)
+    monkeypatch.setattr(messaging, "_relay_channel_view", lambda home: (frozenset(), False))
     yaml = Mock(return_value={})
     gateway = Mock(return_value=config.GatewayConfig())
     monkeypatch.setattr(messaging, "load_config", yaml)
@@ -29,3 +31,14 @@ def test_cards_share_one_snapshot_but_the_next_request_refreshes_it(tmp_path, mo
         cards = messaging._platform_payloads(tmp_path if scoped else None, entries)
         assert [card["gateway_running"] for card in cards] == [running, running]
     assert (yaml.call_count, gateway.call_count) == ((2, 0) if scoped else (0, 2))
+    # Each request asked about the profile it describes, once.
+    assert [call.kwargs["profile_dir"] for call in live.call_args_list] == [tmp_path if scoped else None] * 2
+
+
+def test_no_entries_read_no_gateway_state(monkeypatch):
+    live = Mock()
+    monkeypatch.setattr(messaging, "resolve_gateway_liveness", live)
+    monkeypatch.setattr(messaging, "load_env", Mock(side_effect=AssertionError("read the profile's .env")))
+
+    assert messaging._platform_payloads(None, []) == []
+    live.assert_not_called()

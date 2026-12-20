@@ -61,6 +61,21 @@ def _bind_and_resume(proc: subprocess.Popen, request: dict, request_path: Path) 
     resume_suspended_child(proc)
 
 
+#: The paused gateways' chosen elevation, read from this child's stdin (``_elevation_handoff``).
+_handed_elevation = ""
+
+
+def _elevation_handoff(request: dict) -> str:
+    """Windows: which gateways this update paused chose elevation, for the completion child that
+    relaunches them, handed over its stdin pipe only (never a file the child or a later recovery
+    reads). From the module this process already loaded: the parent never imports the new tree."""
+    module = sys.modules.get("hermes_cli.gateway_windows_unelevated")
+    handoff = getattr(module, "paused_elevation_handoff", None)
+    if os.name != "nt" or handoff is None or not request.get("windows_resume"):
+        return ""
+    return handoff(request["windows_resume"])
+
+
 def run_completion(request: dict) -> dict:
     """Wait for new code; zero exit without a correlated terminal result fails closed."""
     root = Path(request["source"])
@@ -81,6 +96,9 @@ def run_completion(request: dict) -> dict:
         result_path = Path(directory) / "result.json"
         request = {**request, "stdout_isatty": sys.stdout.isatty()}
         request["bytecode_cache"] = str(Path(directory) / "bytecode")
+        handoff = _elevation_handoff(request)
+        if handoff:
+            request["elevation_handoff"] = True  # the child reads its stdin only when told to
         _write_json(request_path, request)
         command = [sys.executable, "-I", "-S", "-u", "-X", "utf8", "-X", f"pycache_prefix={request['bytecode_cache']}",
                    str(root / "hermes_cli/update_completion.py"),
@@ -105,13 +123,16 @@ def run_completion(request: dict) -> dict:
             # detached-spawn: ok — awaited; holds the checkout lock fd so an update finishes atomically even if this parent dies
             **({"start_new_session": True, "pass_fds": checkout_lock_fds(root)} if os.name == "posix" else
                {"creationflags": subprocess.CREATE_NO_WINDOW | CREATE_SUSPENDED}))
-        if os.name == "nt":
+        if os.name == "nt" and not handoff:
             proc.stdin.close()  # immediate EOF, never a wait no writer can end
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             # A failure here unwinds through the cleanup below, never orphans the child.
             if os.name != "posix":
                 _bind_and_resume(proc, request, request_path)
+                if handoff:  # after the resume: a suspended child never drains a full pipe
+                    proc.stdin.write(handoff.encode("utf-8"))
+                    proc.stdin.close()  # then EOF, so every prompt still reads non-interactive
             while True:
                 chunk = proc.stdout.read1(8192)
                 sys.stdout.write(decoder.decode(chunk, final=not chunk))
@@ -146,6 +167,9 @@ def run_completion(request: dict) -> dict:
             raise
         finally:
             proc.stdout.close()
+            stdin = getattr(proc, "stdin", None)
+            if stdin is not None:
+                stdin.close()
         code = _exit_status(code)
         try:
             result = json.loads(result_path.read_text(encoding="utf-8-sig"))
@@ -390,9 +414,15 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
     # and dependency graph. No application maintenance runs in this bootstrap.
     from hermes_cli.update_lock import checkout_lock_fds
 
-    # health: allow HX006 -- the prepared completion child is the update's build; it runs to the end
-    code = _exit_status(subprocess.call(command, cwd=root, env=activation_environment(root),
-                                        pass_fds=checkout_lock_fds(root)))
+    # The --prepared child relaunches the paused gateways: it gets the stdin this one already read.
+    cwd, env, fds = root, activation_environment(root), checkout_lock_fds(root)
+    if _handed_elevation:
+        # health: allow HX006 -- the prepared completion child is the update's build; it runs to the end
+        code = subprocess.run(command, cwd=cwd, env=env, pass_fds=fds, input=_handed_elevation.encode("utf-8"), check=False).returncode
+    else:
+        # health: allow HX006 -- the prepared completion child is the update's build; it runs to the end
+        code = subprocess.call(command, cwd=cwd, env=env, pass_fds=fds)
+    code = _exit_status(code)
     if not result_path.exists():
         return _settle_after_commit(request, result_path, "completion",
                                     f"the completion process exited {code} without a result")
@@ -597,6 +627,12 @@ def main() -> int:
     request = json.loads(request_path.read_text(encoding="utf-8-sig"))
     if request["schema"] != 1:
         raise ValueError("unsupported source completion request")
+    global _handed_elevation
+    if request.get("elevation_handoff") and os.name == "nt":  # first, before anything else reads stdin
+        try:
+            _handed_elevation = sys.stdin.read()
+        except (OSError, ValueError):
+            _handed_elevation = ""
     # -I -S keeps the checkout off sys.path, so the install-root owner is run from its file.
     root = Path(runpy.run_path(str(Path(__file__).with_name("_startup_fast.py")))["project_root_str"]())
     if root != Path(request["source"]).resolve():
@@ -612,6 +648,9 @@ def main() -> int:
         # after PM selection, before importing any application dependencies.
         from pm.environments import activate_dependencies
         activate_dependencies(root)
+        if _handed_elevation:
+            from hermes_cli.gateway_windows_unelevated import adopt_paused_elevation
+            adopt_paused_elevation(_handed_elevation)
         return _finish(request, result_path)
     return _bootstrap(request, request_path, result_path)
 

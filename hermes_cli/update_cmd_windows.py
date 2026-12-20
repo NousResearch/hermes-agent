@@ -1131,8 +1131,6 @@ def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
     if not running_pids:
         return _cold_start_pause_token(adopted, claims)
     unmapped_pids = [pid for pid in running_pids if pid not in profile_processes and pid not in service_gateway_pids]
-    from hermes_cli.gateway_windows_unelevated import remember_kept_elevation
-    remember_kept_elevation(running_pids)  # each gateway's chosen elevation, read while it still runs
     from gateway.status import get_process_start_time
     from hermes_cli.update_fleet_scope import gateway_pid_home
     born = {int(pid): get_process_start_time(int(pid)) for pid in running_pids}  # the processes discovered
@@ -1170,6 +1168,9 @@ def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
                         service_profiles={str(s.name): str(s.profile) for s in service_gateways})
     with _abort_on_error("Could not record the gateways this update pauses"):
         pause_record.record_pause(intended, adopted, claims)
+        # Each gateway's chosen elevation, by this pause's identity, read while it still runs.
+        from hermes_cli.gateway_windows_unelevated import remember_paused_elevation
+        remember_paused_elevation(intended)
         # Intent alone is not a stop. Only committed socket dispatches and issued legacy markers
         # leave live restart debt; a crash in the read-only wait leaves every sibling serving.
         pause_record.mark_stop_requested(
@@ -1882,11 +1883,13 @@ def _resume_paused_set(token: dict) -> None:
     profiles = dict(token.get("profiles") or {})
     unmapped = list(token.get("unmapped") or [])
     if profiles or any(u.get("argv") for u in unmapped):
-        launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped)
-        if launched or launched_unmapped:
-            attempt(lambda: _verify_relaunched_gateways_alive(token, launched, launched_unmapped))
-        else:
-            token["relaunched_profiles"] = []
+        from hermes_cli.gateway_windows_unelevated import resuming_paused_elevation
+        with resuming_paused_elevation(token):  # each keeps the elevation it chose before this pause
+            launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped)
+            if launched or launched_unmapped:
+                attempt(lambda: _verify_relaunched_gateways_alive(token, launched, launched_unmapped))
+            else:
+                token["relaunched_profiles"] = []
         not_launched = sorted(set(profiles) - set(launched)) + [
             f"pid {u.get('pid')}" for u in unmapped if u not in launched_unmapped]
         if not_launched:

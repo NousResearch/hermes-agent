@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import json
 import os
 import subprocess
 import sys
@@ -76,8 +77,12 @@ _elevation_kept = False
 #: it to the desktop's normal token even in the foreground, None (unset) the gateway's own rule.
 _keep_requested: ContextVar[bool | None] = ContextVar("hermes_keep_elevation", default=None)
 
-#: Replaced gateways that had chosen elevation (``remember_kept_elevation``, ``replacement_argv``).
-_kept_at_pause: set[int] = set()
+#: Per update pause (``pause_id``): the ``(pid, creation time)`` of each paused gateway that chose
+#: elevation (``remember_paused_elevation``). In memory, handed only to the completion child.
+_kept_by_pause: dict[str, set[tuple[str, str | None]]] = {}
+
+#: PIDs whose replacement keeps elevation while a paused set is resumed (``resuming_paused_elevation``).
+_resumed_kept: ContextVar[frozenset[int] | None] = ContextVar("hermes_resumed_kept_elevation", default=None)
 
 
 def kept_elevation() -> bool:
@@ -138,7 +143,9 @@ def target_keeps_elevation(pid: int | None) -> bool:
     if sys.platform != "win32" or not pid or pid == os.getpid():
         return False
     argv, environ = _live_runtime(pid)
-    return argv is not None and chose_elevation(elevated=pid_elevated(pid), argv=argv, environ=environ)
+    from hermes_dir_acl import process_elevation
+
+    return argv is not None and chose_elevation(elevated=process_elevation(pid), argv=argv, environ=environ)
 
 
 def caller_chose_elevation() -> bool:
@@ -184,23 +191,59 @@ def deciding_restart_elevation(command):
     return run
 
 
-def remember_kept_elevation(pids) -> None:
-    """``hermes update`` stops its gateways before relaunching them: decide each one's elevation
-    while it is still live. Held in this process's memory only, so an update resumed by a later
-    process relaunches them at the normal level."""
-    _kept_at_pause.update(pid for pid in pids if target_keeps_elevation(pid))
+def remember_paused_elevation(pause: dict) -> None:
+    """``hermes update`` stops its gateways before relaunching them: record, while each is still
+    live, which ones chose elevation, by this pause's identity (``pause_id`` and each gateway's
+    ``(pid, creation time)`` from ``identities``). Process memory only: the completion child gets
+    it through its stdin (``paused_elevation_handoff``), never the durable recovery record, so a
+    recovery by a later process relaunches them at the normal level."""
+    identities = pause.get("identities") or {}
+    _kept_by_pause[str(pause.get("pause_id"))] = {
+        (str(pid), ct) for pid, ct in identities.items() if target_keeps_elevation(int(pid))}
+
+
+def paused_elevation_handoff(token: dict | None) -> str:
+    """This process's record for *token*'s pause, as the text the completion child adopts; empty
+    when there is nothing to keep."""
+    pause_id = str((token or {}).get("pause_id"))
+    kept = sorted(_kept_by_pause.get(pause_id) or (), key=lambda ident: ident[0])
+    return json.dumps({"pause_id": pause_id, "kept": [list(ident) for ident in kept]}) if kept else ""
+
+
+def adopt_paused_elevation(text: str) -> None:
+    """Take over the parent's record from ``paused_elevation_handoff``; anything malformed keeps nothing."""
+    try:
+        data = json.loads(text) if text.strip() else {}
+        kept = {(str(pid), ct if ct is None else str(ct)) for pid, ct in data.get("kept") or ()}
+    except (ValueError, TypeError, AttributeError):
+        return
+    if kept:
+        _kept_by_pause[str(data.get("pause_id"))] = kept
+
+
+@contextmanager
+def resuming_paused_elevation(token: dict) -> Iterator[None]:
+    """While the block relaunches and verifies *token*'s paused gateways, each one keeps elevation
+    exactly when this pause recorded it for that same ``(pid, creation time)``."""
+    kept = _kept_by_pause.get(str(token.get("pause_id"))) or set()
+    pids = frozenset(int(pid) for pid, ct in (token.get("identities") or {}).items() if (str(pid), ct) in kept)
+    reset = _resumed_kept.set(pids)
+    try:
+        yield
+    finally:
+        _resumed_kept.reset(reset)
 
 
 def replacement_argv(old_pid: int, run_argv: list[str]) -> list[str]:
     """*run_argv* for the gateway replacing *old_pid*: it carries ``--keep-elevation`` exactly when
-    the old gateway chose its elevation (read live, or before ``hermes update`` stopped it), so a
-    rebuilt command keeps the choice and a replayed one never upgrades a gateway that runs normally."""
+    the old gateway chose its elevation (recorded by the update pause being resumed, else read
+    live), so a rebuilt command keeps the choice and a replayed one never upgrades a normal one."""
     if sys.platform != "win32":
         return run_argv
     argv = [arg for arg in run_argv if arg != KEEP_ELEVATION_FLAG]
-    if old_pid not in _kept_at_pause and target_keeps_elevation(old_pid):
-        _kept_at_pause.add(old_pid)  # the update's readiness check expects the same argv after it exits
-    return [*argv, KEEP_ELEVATION_FLAG] if old_pid in _kept_at_pause else argv
+    resumed = _resumed_kept.get()
+    kept = int(old_pid) in resumed if resumed is not None else target_keeps_elevation(old_pid)
+    return [*argv, KEEP_ELEVATION_FLAG] if kept else argv
 
 
 def keep_elevation_args() -> list[str]:
@@ -373,23 +416,6 @@ def spawn_as_child_of(parent_process: int, argv: list[str], *, cwd: str, env: di
             k.DeleteProcThreadAttributeList(attrs)
         for dup in remote:  # the parent's copies: the child holds its own
             k.DuplicateHandle(parent, dup, None, None, 0, False, _DUPLICATE_CLOSE_SOURCE)
-
-
-def pid_elevated(pid: int) -> bool | None:
-    """``TokenElevation`` of process *pid*; None off Windows or when it cannot be read."""
-    if sys.platform != "win32" or pid <= 0:
-        return None
-    k = _kernel32()
-    process = k.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid) or 0
-    if not process:
-        return None
-    try:
-        facts = _token_facts(k, process)
-        return None if facts is None else bool(facts[1])
-    except OSError:  # the token's SID could not be read: unknown
-        return None
-    finally:
-        k.CloseHandle(process)
 
 
 def _stdio_log() -> str:

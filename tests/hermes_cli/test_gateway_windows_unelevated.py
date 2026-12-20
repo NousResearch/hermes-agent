@@ -44,6 +44,38 @@ def test_a_restart_decided_normal_never_runs_elevated(requested, shell, refused)
     assert must_refuse_elevated_run(requested, shell) is refused
 
 
+def test_an_update_hands_each_paused_gateways_choice_to_the_child_that_relaunches_it(monkeypatch):
+    """The pause reads each gateway's choice while it runs; the completion child (a fresh process:
+    an empty record) adopts the parent's stdin handoff; the relaunch and its readiness check then
+    keep elevation for exactly those paused identities, once the gateways are gone. A recycled PID,
+    another pause, or no resume in progress falls back to the live read, which keeps nothing."""
+    from types import SimpleNamespace
+
+    from hermes_cli import gateway_windows_unelevated as unelevated
+
+    monkeypatch.setattr(unelevated, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(unelevated, "_kept_by_pause", {})
+    pause = {"pause_id": "p1", "identities": {"101": "ct:1.000", "202": "ct:2.000"}}
+    monkeypatch.setattr(unelevated, "target_keeps_elevation", lambda pid: pid == 101)  # live, at pause time
+    unelevated.remember_paused_elevation(pause)
+    handoff = unelevated.paused_elevation_handoff(pause)
+
+    monkeypatch.setattr(unelevated, "_kept_by_pause", {})  # the completion child starts empty...
+    monkeypatch.setattr(unelevated, "target_keeps_elevation", lambda pid: False)  # ...the gateways are gone
+    unelevated.adopt_paused_elevation(handoff)
+    run = ["python.exe", "-m", "hermes_cli.main", "gateway", "run"]
+    with unelevated.resuming_paused_elevation(pause):
+        assert unelevated.replacement_argv(101, run) == [*run, KEEP_ELEVATION_FLAG]
+        assert unelevated.replacement_argv(202, [*run, KEEP_ELEVATION_FLAG]) == run  # a replayed flag is dropped
+    for other in ({"pause_id": "p1", "identities": {"101": "ct:9.000"}},   # same PID, another process
+                  {"pause_id": "p2", "identities": pause["identities"]}):  # another pause
+        with unelevated.resuming_paused_elevation(other):
+            assert unelevated.replacement_argv(101, run) == run
+    assert unelevated.replacement_argv(101, run) == run  # outside a resume: the live read decides
+    unelevated.adopt_paused_elevation("not json")  # a malformed handoff adds nothing
+    assert unelevated.paused_elevation_handoff({"pause_id": "p2"}) == ""
+
+
 def test_the_keep_flag_reaches_the_restart_and_the_respawned_run():
     """``/restart`` runs ``gateway restart --keep-elevation`` and the replacement runs ``gateway run
     --keep-elevation``: a parser that refused either would leave the gateway down after the stop."""

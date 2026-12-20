@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback } from 'react'
 
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { useI18n } from '@/i18n'
 import { $backendTransitions, transitionProfileKey } from '@/store/backend-transition'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -18,7 +19,9 @@ export interface ChatConnectionStatus {
   connectionName: null | string
   /** This chat's machine cannot take a send (offline, dialing, or a dead resume). */
   connectionUnusable: boolean
-  /** Inline copy for the composer strip, null when the chat can send. */
+  /** The visible composer strip, after a quiet window for normal switches. */
+  banner: null | string
+  /** Immediate reason for read-only history and blocked Enter feedback. */
   notice: null | string
   /** The bounded retry gave up with nothing painted: the full-pane wall owns it. */
   blocksFullPane: boolean
@@ -147,9 +150,10 @@ export function useChatConnectionStatus({
   const failure = connectionNotice({
     connectionLost, connectionName, hasPaintedTranscript, restarting, resumeError, resumeExhausted, t
   })
-  const notice = !restarting && pending && !resumeFailed && !connectionLost
-    ? t.desktop.chatUpdatesPaused
-    : failure
+  const waiting = !restarting && pending && !resumeFailed && !connectionLost
+  const notice = waiting ? t.desktop.chatUpdatesPaused : failure
+  const slow = useDelayedLoading(waiting && JSON.stringify([resolvedConnectionId, effectiveProfile, resumeId]), 2_000)
+  const banner = slow ? notice : failure
   const retry = useCallback(() => {
     if (resumeId) {
       onRetryResume(resumeId)
@@ -166,5 +170,5 @@ export function useChatConnectionStatus({
     void ensureGatewayForAgent(resolvedConnectionId, effectiveProfile, { wake: true }).catch(() => undefined)
   }, [activeConnectionId, connections?.primary, effectiveProfile, onRetryResume, resumeId, resolvedConnectionId])
 
-  return { blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, resumeExhausted, retry }
+  return { banner, blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, resumeExhausted, retry }
 }

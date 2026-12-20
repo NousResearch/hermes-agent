@@ -86,7 +86,9 @@ def _read_text_with_timeout(
     return None
 
 
-def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
+def _scan_context_content(
+    content: str, filename: str, *, user_authored: bool = False, clean_context_scans: Optional[set[str]] = None,
+) -> str:
     """Scan a context file (AGENTS.md, .cursorrules, SOUL.md) for injection; matches are BLOCKED.
 
     "context" scope only (strict-scope SSH-backdoor/persistence/exfil patterns are too aggressive for a
@@ -103,8 +105,15 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
     """
     # A leading UTF-8 BOM is a Windows-editor artifact, not an injection.
     content = content.removeprefix("\ufeff")
+    # Reuse only a clean scan of the exact current text. Discovery, path checks and reads have
+    # already run for this child, and blocked content still emits its own warning.
+    if clean_context_scans is not None and content in clean_context_scans:
+        return content
     findings = _scan_for_threats(content, scope="context")
     if not findings:
+        # Bound memory retained during a large batch without limiting what gets scanned.
+        if clean_context_scans is not None and len(clean_context_scans) < 16 and len(content) <= 64_000:
+            clean_context_scans.add(content)
         return content
     if user_authored:
         logger.warning("Context file %s matched injection pattern(s) %s; loaded anyway because it is the "
@@ -1656,9 +1665,12 @@ def _read_context_file(path: Path, root: Optional[Path] = None) -> Optional[str]
         return ""
 
 
-def _context_section(content: str, label: str, warn_name: str, path: Path, context_length: Optional[int]) -> str:
+def _context_section(
+    content: str, label: str, warn_name: str, path: Path, context_length: Optional[int],
+    clean_context_scans: Optional[set[str]] = None,
+) -> str:
     """Threat-scan *content*, render it as ``## <label>``, cap it to the budget (*warn_name* labels warnings)."""
-    body = f"## {label}\n\n{_scan_context_content(content, label)}"
+    body = f"## {label}\n\n{_scan_context_content(content, label, clean_context_scans=clean_context_scans)}"
     return _truncate_content(body, warn_name, context_length=context_length, read_path=str(path))
 
 
@@ -1777,15 +1789,20 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
     return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
-def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_hermes_md(
+    cwd_path: Path, context_length: Optional[int] = None, clean_context_scans: Optional[set[str]] = None,
+) -> str:
     """.hermes.md / HERMES.md — nearest match walking up to the git root."""
     for label, path, content in _hermes_md_candidates(cwd_path):
         if content:
-            return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
+            return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length,
+                                    clean_context_scans)
     return ""
 
 
-def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_agents_md(
+    cwd_path: Path, context_length: Optional[int] = None, clean_context_scans: Optional[set[str]] = None,
+) -> str:
     """AGENTS.md — merged directory chain from git root down to cwd.
 
     Each directory on the chain (see ``_agents_md_candidates``) contributes its ``AGENTS.override.md`` /
@@ -1801,7 +1818,7 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     for label, candidate, content in _agents_md_candidates(cwd_path):
         if content and content not in seen_content:  # else: empty, or an identical copy along the chain
             seen_content.add(content)
-            sections.append(_context_section(content, label, label, candidate, context_length))
+            sections.append(_context_section(content, label, label, candidate, context_length, clean_context_scans))
     if len(sections) <= 1:
         return sections[0] if sections else ""
     # Per-file budgets applied above; also cap the merged chain so a deep monorepo can't multiply the budget.
@@ -1809,18 +1826,22 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
                              read_path=str(cwd_path.resolve() / "AGENTS.md"))
 
 
-def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_claude_md(
+    cwd_path: Path, context_length: Optional[int] = None, clean_context_scans: Optional[set[str]] = None,
+) -> str:
     """CLAUDE.md / claude.md — cwd only."""
     for name, path, content in _claude_md_candidates(cwd_path):
         if content:
-            return _context_section(content, name, "CLAUDE.md", path, context_length)
+            return _context_section(content, name, "CLAUDE.md", path, context_length, clean_context_scans)
     return ""
 
 
-def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_cursorrules(
+    cwd_path: Path, context_length: Optional[int] = None, clean_context_scans: Optional[set[str]] = None,
+) -> str:
     """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated."""
     cursorrules_content = "".join(
-        f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
+        f"## {label}\n\n{_scan_context_content(content, label, clean_context_scans=clean_context_scans)}\n\n"
         for label, _path, content in _cursorrules_candidates(cwd_path) if content
     )
     if not cursorrules_content:
@@ -1832,12 +1853,14 @@ def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> s
 def build_context_files_prompt(
     cwd: Optional[str] = None, skip_soul: bool = False, context_length: Optional[int] = None,
     allow_install_tree_fallback: bool = False, home_override: Path | None = None,
+    *, clean_context_scans: Optional[set[str]] = None,
 ) -> str:
     """Discover and load context files for the system prompt (each capped, see ``_get_context_file_max_chars``).
 
     Only ONE project context type loads, first found wins: .hermes.md/HERMES.md (walk to git root) →
     AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
     from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
+    ``clean_context_scans`` optionally reuses clean project-text scans within one spawn batch, not file reads.
     """
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
@@ -1854,8 +1877,10 @@ def build_context_files_prompt(
         )
         sections = []
     else:
-        sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
-                    or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
+        sections = [_load_hermes_md(cwd_path, context_length, clean_context_scans)
+                    or _load_agents_md(cwd_path, context_length, clean_context_scans)
+                    or _load_claude_md(cwd_path, context_length, clean_context_scans)
+                    or _load_cursorrules(cwd_path, context_length, clean_context_scans)]
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]

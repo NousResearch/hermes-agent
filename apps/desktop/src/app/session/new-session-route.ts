@@ -1,4 +1,7 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
+
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, clearProfilePick, profilePickedInWindow } from '@/store/default-profile'
 import { notifyError } from '@/store/notifications'
 import {
@@ -44,6 +47,20 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
 
   if (!saved) {
     return null
+  }
+
+  // Recheck the cached startup preference at use time: the row may have
+  // become tool-only (or been removed) since the default was loaded.
+  if (saved.connectionId !== null) {
+    const registry = $connectionsRegistry.get()
+
+    if (registry) {
+      const connection = registry.connections.find(item => item.id === saved.connectionId)
+
+      if (!connection || isAgentToolsOnlyConnection(connection)) {
+        return null
+      }
+    }
   }
 
   // A captured target can explicitly choose the legacy profile door (null

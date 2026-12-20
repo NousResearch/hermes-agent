@@ -121,6 +121,38 @@ async def test_webapp_test_probes_a_tool_only_ssh_host_without_a_gateway_tunnel(
     assert result["ssh"]["hermes_installed"] is False
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pre_annotated", [False, True])
+async def test_webapp_test_does_not_persist_or_trust_indeterminate_discovery(monkeypatch, tmp_path, pre_annotated):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    saved = store.save_connection({
+        "kind": "ssh", "label": "Unknown box", "host": "unknown.example", "agentExec": True,
+    })[0]
+    if pre_annotated:
+        updated, matched = store.set_agent_tools_only(saved["id"], True, expected=saved)
+        assert matched and updated is not None
+        saved = updated
+
+    async def inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(probe, "run_in_threadpool", inline)
+    monkeypatch.setattr("hermes_cli.machines_cmd.probe_ssh_machine", lambda entry: {
+        "id": entry["id"], "label": entry["label"], "target": "ssh://unknown.example", "ok": True,
+        "os": "Linux", "arch": "x86_64", "hostname": "unknown", "hermes_installed": False,
+        "hermes_path": None, "hermes_status": "indeterminate",
+    })
+    monkeypatch.setattr(ssh, "ensure_tunnel", lambda entry: (_ for _ in ()).throw(
+        ssh.SshReachError("unreachable", "gateway tunnel probe failed")))
+
+    with pytest.raises(ssh.SshReachError):
+        await probe.probe_connection(saved["id"])
+    row = store.find_connection(saved["id"])
+    assert row is not None
+    assert row.get("agentToolsOnly") is pre_annotated
+
+
 @pytest.mark.parametrize("failure", ["auth-failed", "unreachable", "host-key-changed", "credential"])
 def test_ssh_test_reports_reach_failures_and_keeps_the_webapp_gate(connection, status_server, monkeypatch, failure):
     for key in ("gateway_runner", "listener_public_url", "webapp_home"):

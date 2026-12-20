@@ -293,7 +293,7 @@ test('locateHermes throws (no silent fallback) when an EXPLICIT path is not exec
 
 test('locateHermes falls back to the login-shell command -v probe', async () => {
   const ssh = fakeSsh([
-    [/command -v hermes/, '/home/u/.local/bin/hermes\n'],
+    [/command -v hermes/, 'HERMES_LOGIN_PROBE:FOUND:/home/u/.local/bin/hermes\n'],
     [/\[ -x .*\.local\/bin\/hermes/, 'OK']
   ])
 
@@ -307,7 +307,7 @@ test('locateHermes preserves an installer wrapper instead of resolving its inter
   // `<python> serve --help` failed outright (#74411). The wrapper itself is
   // executable and forwards args correctly — return it untouched.
   const ssh = fakeSsh([
-    [/command -v hermes/, '/home/u/.local/bin/hermes\n'],
+    [/command -v hermes/, 'HERMES_LOGIN_PROBE:FOUND:/home/u/.local/bin/hermes\n'],
     [/\[ -x .*\.local\/bin\/hermes/, 'OK'],
     // If the removed python3 wrapper-parser were ever reintroduced, this rule
     // would reward it with an interpreter path and the assertions below fail.
@@ -337,7 +337,7 @@ test('locateHermes returns an explicit remoteHermesPath unchanged', async () => 
 test('locateHermes falls back to ~/.local/bin/hermes when the login-shell probe misses', async () => {
   // ~/.local/bin is the non-root installer's command location (scripts/install.sh).
   const ssh = fakeSsh([
-    [/command -v hermes/, ''],
+    [/command -v hermes/, 'HERMES_LOGIN_PROBE:UNAVAILABLE\n'],
     [/\[ -x .*\.local\/bin\/hermes/, 'OK']
   ])
 
@@ -350,7 +350,7 @@ test('locateHermes tries the conventional venv path last', async () => {
 })
 
 test('locateHermes throws a hermes-not-found error with an install hint', async () => {
-  const ssh = fakeSsh([]) // nothing is executable
+  const ssh = fakeSsh([[/command -v hermes/, 'HERMES_LOGIN_PROBE:ABSENT\n']]) // nothing is executable
   await assert.rejects(
     () => locateHermes(ssh, ''),
     (err: any) => {
@@ -364,7 +364,7 @@ test('locateHermes throws a hermes-not-found error with an install hint', async 
 
 test('locateHermes uses a login shell for the command -v probe', async () => {
   const ssh = fakeSsh([
-    [/command -v hermes/, '/x/hermes'],
+    [/command -v hermes/, 'HERMES_LOGIN_PROBE:FOUND:/x/hermes\n'],
     [/\[ -x/, 'OK']
   ])
 
@@ -377,7 +377,7 @@ test('locateHermes uses a login shell for the command -v probe', async () => {
 
 test('locateHermes skips an invalid PATH candidate without masking transport errors', async () => {
   const ssh = fakeSsh([
-    [/command -v hermes/, 'hermes\n'],
+    [/command -v hermes/, 'HERMES_LOGIN_PROBE:FOUND:hermes\n'],
     [/\[ -x .*\.local\/bin\/hermes/, 'OK']
   ])
 
@@ -385,7 +385,19 @@ test('locateHermes skips an invalid PATH candidate without masking transport err
 })
 
 test('locateHermes reports indeterminate discovery for an invalid PATH candidate', async () => {
-  const ssh = fakeSsh([[/command -v hermes/, 'hermes\n']])
+  const ssh = fakeSsh([[/command -v hermes/, 'HERMES_LOGIN_PROBE:FOUND:hermes\n']])
+
+  await assert.rejects(
+    () => locateHermes(ssh, ''),
+    (err: any) => {
+      assert.equal(err.kind, 'hermes-discovery-incomplete')
+      return true
+    }
+  )
+})
+
+test('locateHermes treats empty probe output as indeterminate, not absent', async () => {
+  const ssh = fakeSsh([[/command -v hermes/, '']])
 
   await assert.rejects(
     () => locateHermes(ssh, ''),

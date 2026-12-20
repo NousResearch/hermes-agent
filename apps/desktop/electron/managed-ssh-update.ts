@@ -772,9 +772,11 @@ async function executeManagedRemoteUpdate(
   target: RemoteUpdateTarget,
   correlationId: string,
   options: Parameters<typeof waitForManagedRemoteUpdate>[2] = {},
-  onLaunchProved: () => Promise<void> = async () => {}
+  onLaunchProved: () => Promise<void> = async () => {},
+  onBeforeLaunch: () => Promise<void> = async () => {}
 ): Promise<RemoteUpdateProof> {
   await assertManagedUpdatePreflightClear(target, correlationId)
+  await onBeforeLaunch()
   await launchManagedRemoteUpdate(target, correlationId)
   await onLaunchProved()
 

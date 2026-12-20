@@ -89,6 +89,31 @@ export function createBrowserProfileBridge({
 
   const readDefault = (): DesktopProfileRoute | null => readBrowserStartupProfile(basePath)
 
+  // A saved default is only usable while its saved connection still resolves
+  // as a gateway here; tool-only rows are gateways' machines, not backends.
+  const defaultRouteUsable = async (route: DesktopProfileRoute | null): Promise<boolean> => {
+    if (!route || route.connectionId === null || route.connectionId === LOCAL_CONNECTION_ID) {
+      return true
+    }
+
+    if (!relays) {
+      return false
+    }
+
+    try {
+      await relays.gateways()
+    } catch {
+      return false
+    }
+
+    return Boolean(relays.gateway(route.connectionId))
+  }
+
+  const effectiveDefault = async (): Promise<DesktopProfileRoute | null> => {
+    const route = readDefault()
+    return route && (await defaultRouteUsable(route)) ? route : null
+  }
+
   const remember = async (profile: string | null) => {
     const selected = profile?.trim() || null
     const url = new URL(window.location.href)
@@ -204,9 +229,12 @@ export function createBrowserProfileBridge({
     profile: {
       ...(bootstrap ? { downloadArchive } : {}),
       get: async () => ({ profile: currentProfile() }),
-      getDefault: async () => readDefault(),
+      getDefault: async () => effectiveDefault(),
       setDefault: async value => {
         const route = requireProfileRoute(value)
+        if (!(await defaultRouteUsable(route))) {
+          throw new Error(`No connection with id "${route.connectionId}"`)
+        }
         window.localStorage.setItem(storageKey, JSON.stringify(route))
         listeners.forEach(listener => listener(route, 'chosen'))
 

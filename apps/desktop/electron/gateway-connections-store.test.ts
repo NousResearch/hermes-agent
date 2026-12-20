@@ -932,6 +932,59 @@ test('rebase drops the annotation when the edit moves the discovery target', () 
   assert.equal(saved?.agentToolsOnly, undefined)
 })
 
+test('rebase does not transfer a concurrent probe verdict onto an old target', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const mover = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'old.test', user: 'me' }] })
+  )
+  const snapshot = reader.read()
+  mover.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row =>
+      row.id === 'hand' ? { ...row, host: 'new.test', agentToolsOnly: true } : row
+    )
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, label: 'Renamed' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.label, 'Renamed')
+  assert.equal(saved?.host, 'new.test')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('rebase drops the annotation when an intentional retarget races another probe', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const mover = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'old.test', user: 'me' }] })
+  )
+  const snapshot = reader.read()
+  mover.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row =>
+      row.id === 'hand' ? { ...row, host: 'other.test', agentToolsOnly: true } : row
+    )
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, host: 'third.test' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.host, 'third.test')
+  assert.equal(saved?.agentToolsOnly, undefined)
+})
+
 test('normalizeRegistry drops primary and last-used ids that point at a tool-only row', () => {
   const normalized = normalizeRegistry({
     version: 2,

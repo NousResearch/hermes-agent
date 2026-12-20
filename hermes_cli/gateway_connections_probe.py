@@ -80,17 +80,17 @@ async def probe_connection(connection_id: str, actor_token: str = "") -> dict[st
 
         if discovery.get("ok"):
             status = discovery.get("hermes_status")
-            if status not in ("found", "absent"):
-                status = "found" if discovery.get("hermes_installed") else "absent"
+            matched = False
             if (
                 not current.get("remoteHermesPath")
                 and discovery.get("os") in ("Linux", "Darwin")
                 and status in ("found", "absent")
             ):
-                store.set_agent_tools_only(connection_id, status == "absent", expected=current)
-                current = store.find_connection(connection_id) or current
+                updated, matched = store.set_agent_tools_only(connection_id, status == "absent", expected=current)
+                if matched:
+                    current = updated or store.find_connection(connection_id) or current
 
-            if current.get("agentToolsOnly") is True and status == "absent":
+            if matched and current.get("agentToolsOnly") is True and status == "absent":
                 return {
                     "ok": True,
                     "baseUrl": None,

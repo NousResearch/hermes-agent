@@ -8873,6 +8873,49 @@ async function effectiveSshConfigFingerprint(sshConfig) {
   return crypto.createHash('sha256').update(output).digest('hex')
 }
 
+function sshDiscoveryTarget(config: any) {
+  const normalized = normalizeSshConfig({
+    mode: 'ssh',
+    host: config?.host,
+    user: config?.user,
+    port: config?.port,
+    remoteHermesPath: config?.remoteHermesPath
+  })
+
+  return normalized
+    ? {
+        host: normalized.host || '',
+        user: normalized.user || '',
+        port: normalized.port ?? 22,
+        remoteHermesPath: normalized.remoteHermesPath || ''
+      }
+    : null
+}
+
+function assertSshDiscoveryEligible(target: any): void {
+  if (!target) {
+    return
+  }
+
+  const match = readDesktopConnectionsRegistry().connections.find(
+    connection =>
+      connection.kind === 'ssh' &&
+      isAgentToolsOnlyConnection(connection) &&
+      sameSshTarget(connection, target)
+  )
+
+  if (!match) {
+    return
+  }
+
+  const error: any = new Error(
+    `"${match.label || match.id}" is an SSH machine saved for agent tools only; it does not run a Hermes gateway.`
+  )
+
+  error.kind = 'tool-only'
+  throw error
+}
+
 async function bootstrapSshConnection(
   profile,
   sshConfig,
@@ -8881,17 +8924,28 @@ async function bootstrapSshConnection(
   resolvedEffectiveFingerprint?,
   metadata: any = {}
 ) {
+  const baseMetadata = metadata || {}
+  const discoveryTarget = sshDiscoveryTarget(sshConfig)
+  const enrichedMetadata = {
+    ...baseMetadata,
+    discoveryTarget,
+    primaryBackendRole:
+      baseMetadata.primaryBackendRole === true ||
+      baseMetadata.primaryRegistryScope === true ||
+      baseMetadata.managedScope === 'primary'
+  }
   const scope = sshScopeKey(profile)
   const reuseToken = decryptDesktopSecret(sshReuseTokenEnvelope(reuseSource, sshOwnershipKey(profile)))
   const effectiveConfigFingerprint = resolvedEffectiveFingerprint || (await effectiveSshConfigFingerprint(sshConfig))
+  assertSshDiscoveryEligible(discoveryTarget)
   const resolvedConfig = { ...sshConfig, effectiveConfigFingerprint }
   const fingerprint = sshConfigFingerprint(scope, resolvedConfig)
 
   return sshBootstrapCoordinator.start(
     scope,
     fingerprint,
-    lease => bootstrapSshConnectionInner(profile, resolvedConfig, reuseToken, source, metadata, fingerprint, lease),
-    metadata
+    lease => bootstrapSshConnectionInner(profile, resolvedConfig, reuseToken, source, enrichedMetadata, fingerprint, lease),
+    enrichedMetadata
   )
 }
 
@@ -9058,6 +9112,8 @@ async function sshBootstrapConnection(result, source, hostLabel) {
 }
 
 async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, source, metadata, fingerprint, lease) {
+  const discoveryTarget = metadata.discoveryTarget || sshDiscoveryTarget(sshConfig)
+  assertSshDiscoveryEligible(discoveryTarget)
   const scope = sshScopeKey(profile)
   const hostLabel = sshConfig.user ? `${sshConfig.user}@${sshConfig.host}` : sshConfig.host
   const existing = sshConnections.get(scope)
@@ -9139,6 +9195,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
 
   await fenceManagedSshBootstrapPublication({
     assertCanPublish: () => {
+      assertSshDiscoveryEligible(discoveryTarget)
       if (metadata.registryConnectionId) {
         managedConnectionUpdateGate.assertCanDial(
           metadata.registryConnectionId,
@@ -9182,6 +9239,8 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
         // per-profile pools also use bare keys. Only startHermes' explicit call
         // site may label a registry-qualified SSH scope as the primary backend.
         primaryRegistryScope: metadata.primaryRegistryScope === true,
+        primaryBackendRole: metadata.primaryBackendRole === true || metadata.primaryRegistryScope === true,
+        discoveryTarget,
         ...(result.gateway
           ? { gateway: result.gateway, unregisterGatewayTickets: registerRemoteGatewayTickets(result.baseUrl, result.gateway.endpoint, result.gateway.tickets) }
           : {})
@@ -9309,6 +9368,7 @@ async function resolveRemoteBackend(
         managedScope: 'primary',
         managedUpdateCorrelation: managedPrimary.correlationId,
         primaryRegistryScope: true,
+        primaryBackendRole: true,
         registryConnectionId: source.id
       }
     )
@@ -9352,6 +9412,7 @@ async function resolveRemoteBackend(
         managedScope: options.primary ? 'primary' : options.poolKey ? 'pool' : 'transient',
         poolKey: options.poolKey || '',
         primaryRegistryScope: options.primary === true && Boolean(route.connectionId),
+        primaryBackendRole: options.primary === true,
         registryConnectionId: route.connectionId || ''
       }
     )
@@ -9701,6 +9762,19 @@ function sendConnectionApplied() {
 // keeps talking to the OLD endpoint indefinitely.
 function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'tool-only' | 'updated' }) {
   sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:connections:changed', payload)
+
+  // Registry eligibility changes can retire or restore the saved default.
+  // Republish the effective default so open renderers drop a default that
+  // became tool-only instead of sending generic New Session to the refused row.
+  const savedDefault = desktopProfilePreferences.getDefault()
+  const exposedDefault = usableDefaultProfileRoute(savedDefault)
+
+  sendToEveryWindow(
+    BrowserWindow.getAllWindows(),
+    'hermes:profile:default:changed',
+    exposedDefault,
+    exposedDefault ? 'renamed' : 'removed'
+  )
 }
 
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
@@ -10547,6 +10621,7 @@ async function updateManagedSshConnection(source, correlationId) {
   }
 
   let ephemeral: null | { close: () => Promise<void>; target: RemoteUpdateTarget } = null
+  let launchIntent = false
   let launchAttempted = false
   const firstState = scopes.find(scope => scope.state)?.state
 
@@ -10562,13 +10637,21 @@ async function updateManagedSshConnection(source, correlationId) {
     preflightRemote: () => assertManagedUpdatePreflightClear(target, correlationId),
     drainScope: drainManagedSshScope,
     updateRemote: () =>
-      executeManagedRemoteUpdate(target, correlationId, {}, async () => {
-        assertManagedSshSourceCurrent(sourceSnapshot)
-        markManagedSshRecoveryLaunching(source.id, correlationId)
-        launchAttempted = true
-      }),
+      executeManagedRemoteUpdate(
+        target,
+        correlationId,
+        {},
+        async () => {
+          launchAttempted = true
+        },
+        async () => {
+          assertManagedSshSourceCurrent(sourceSnapshot)
+          markManagedSshRecoveryLaunching(source.id, correlationId)
+          launchIntent = true
+        }
+      ),
     awaitRestoreClearance: () =>
-      waitForManagedRemoteClearance(target, correlationId, { requireTerminal: launchAttempted }),
+      waitForManagedRemoteClearance(target, correlationId, { requireTerminal: launchAttempted || launchIntent }),
     closeTransports: async () => {
       const transports = new Set<any>(
         scopes
@@ -10712,10 +10795,16 @@ async function resumeManagedSshRecoveries() {
 // called when the connection is removed from the registry.
 async function stopRegistryConnectionBackends(connectionId) {
   const prefix = backendScopePrefix(connectionId)
+  const beforeRegistry = readDesktopConnectionsRegistry()
+  const beforeSource = beforeRegistry.connections.find(connection => connection.id === connectionId)
+  const sourceTarget = beforeSource?.kind === 'ssh' ? sshDiscoveryTarget(beforeSource) : null
+  const matchesRetiredTarget = (target: any) => Boolean(sourceTarget && target && sameSshTarget(sourceTarget, target))
   const activeEntries = [...sshBootstrapCoordinator.active]
   const ownedActive = activeEntries.filter(
     entry =>
-      String(entry.scope).startsWith(prefix) || entry.metadata?.registryConnectionId === connectionId
+      String(entry.scope).startsWith(prefix) ||
+      entry.metadata?.registryConnectionId === connectionId ||
+      matchesRetiredTarget(entry.metadata?.discoveryTarget)
   )
   const ownedActiveScopes = new Set(ownedActive.map(entry => String(entry.scope)))
   const poolKeys = new Set<string>()
@@ -10726,6 +10815,7 @@ async function stopRegistryConnectionBackends(connectionId) {
     if (
       String(key).startsWith(prefix) ||
       state?.registryConnectionId === connectionId ||
+      matchesRetiredTarget(state?.discoveryTarget) ||
       ownedActiveScopes.has(String(key))
     ) {
       poolKeys.add(String(key))
@@ -10742,6 +10832,7 @@ async function stopRegistryConnectionBackends(connectionId) {
         ([scope, state]) =>
           String(scope).startsWith(prefix) ||
           state.registryConnectionId === connectionId ||
+          matchesRetiredTarget(state.discoveryTarget) ||
           ownedActiveScopes.has(String(scope))
       )
       .map(([scope]) => String(scope)),
@@ -10752,10 +10843,17 @@ async function stopRegistryConnectionBackends(connectionId) {
     [...sshScopes].some(scope => {
       const state = sshConnections.get(scope)
 
-      return state?.registryConnectionId === connectionId && state.primaryRegistryScope === true
+      return (
+        Boolean(state) &&
+        (state.registryConnectionId === connectionId || matchesRetiredTarget(state.discoveryTarget)) &&
+        (state.primaryBackendRole === true || state.primaryRegistryScope === true)
+      )
     }) ||
     ownedActive.some(
-      entry => entry.metadata?.registryConnectionId === connectionId && entry.metadata?.primaryRegistryScope === true
+      entry =>
+        (entry.metadata?.registryConnectionId === connectionId ||
+          matchesRetiredTarget(entry.metadata?.discoveryTarget)) &&
+        (entry.metadata?.primaryBackendRole === true || entry.metadata?.primaryRegistryScope === true)
     )
 
   await Promise.all(

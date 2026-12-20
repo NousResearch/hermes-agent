@@ -48,6 +48,24 @@ def test_the_python_normalizer_matches_the_typescript_one_on_the_shared_fixture(
         assert got == expected, payload
 
 
+def test_public_save_cannot_set_or_clear_the_probe_annotation(home):
+    created, _ = store.save_connection({"kind": "ssh", "label": "Tools", "host": "tools.example",
+                                         "agentToolsOnly": True})
+    assert created.get("agentToolsOnly") is None
+    annotated, matched = store.set_agent_tools_only(created["id"], True, expected=created)
+    assert matched and annotated is not None and annotated["agentToolsOnly"] is True
+
+    renamed, _ = store.save_connection({"id": created["id"], "kind": "ssh", "label": "Renamed",
+                                        "agentToolsOnly": False})
+    assert renamed["label"] == "Renamed"
+    assert renamed.get("agentToolsOnly") is True
+
+    moved, _ = store.save_connection({"id": created["id"], "kind": "ssh", "label": "Moved",
+                                      "host": "moved.example"})
+    assert moved["host"] == "moved.example"
+    assert moved.get("agentToolsOnly") is None
+
+
 def test_a_profile_home_names_the_root_store_and_writes_land_owner_only(home):
     assert store.store_path() == home / "gateway-connections.json"
     assert store.tokens_path() == home / "gateway-connection-tokens.json"

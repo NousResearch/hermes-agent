@@ -505,14 +505,37 @@ function rebaseToolOnlyAnnotation(
     return next
   }
 
-  const out = { ...next }
-
-  if (!base || !disk || disk.kind !== 'ssh' || !sameSshTarget(base, next)) {
+  if (!base) {
+    const out = { ...next }
     delete out.agentToolsOnly
     return out
   }
 
-  if (disk.agentToolsOnly === true) {
+  let out: RegistryConnection = { ...next }
+  const callerKeptTarget = base.kind === 'ssh' && sameSshTarget(base, next)
+
+  // Label-only edits rebase onto a concurrent retarget instead of moving the
+  // row back to the host it named. The caller never chose a target move.
+  if (
+    callerKeptTarget &&
+    base.kind === 'ssh' &&
+    disk &&
+    disk.kind === 'ssh' &&
+    !sameSshTarget(base, disk)
+  ) {
+    out = {
+      ...out,
+      host: disk.host,
+      user: disk.user,
+      port: disk.port,
+      remoteHermesPath: disk.remoteHermesPath
+    }
+  }
+
+  const finalMatchesDiskTarget =
+    Boolean(disk && disk.kind === 'ssh') && sameSshTarget(out, disk as RegistryConnection)
+
+  if (finalMatchesDiskTarget && disk?.agentToolsOnly === true) {
     out.agentToolsOnly = true
   } else {
     delete out.agentToolsOnly

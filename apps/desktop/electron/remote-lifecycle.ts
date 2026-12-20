@@ -276,16 +276,9 @@ async function locateHermes(ssh, remoteHermesPath) {
     } else {
       loginProbeFailed = true
     }
-  } else if (loginLines.length > 0) {
-    const last = loginLines[loginLines.length - 1]
-
-    if (last === '~' || last.startsWith('~/') || last.startsWith('/')) {
-      loginCandidate = last
-    } else {
-      loginProbeFailed = true
-    }
   } else {
-    loginAbsent = true
+    // Empty or unrecognized output is not proof of absence.
+    loginProbeFailed = true
   }
 
   if (loginCandidate) {

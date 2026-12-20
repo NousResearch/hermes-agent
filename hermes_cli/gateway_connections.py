@@ -295,7 +295,7 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
     target collision and :class:`ConnectionStoreError` on any other invalid payload."""
     if not isinstance(payload, dict):
         raise ConnectionStoreError("A connection save needs a JSON object.")
-    payload = {k: v for k, v in payload.items() if k not in SERVER_FIELDS}
+    payload = {k: v for k, v in payload.items() if k not in SERVER_FIELDS and k != "agentToolsOnly"}
 
     def change(registry: dict):
         existing = next((c for c in registry["connections"] if payload.get("id") and c["id"] == payload["id"]), None)

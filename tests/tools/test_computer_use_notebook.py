@@ -21,7 +21,7 @@ def test_program_snapshot_and_state_are_local_to_the_backend_and_lease():
         tool._remember_capture(b, cap)
 
     def plan(code, b=backend):
-        return json.loads(tool._dispatch(b, "program", {"code": code}, session_id="session"))
+        return json.loads(tool._dispatch(b, "program", {"code": code, "capture_after": False}, session_id="session"))
 
     capture(backend, 1)
     assert plan('state.n=find("Save")[0].index;emit(state.n)')["output"] == [11]
@@ -47,3 +47,24 @@ def test_program_snapshot_and_state_are_local_to_the_backend_and_lease():
     assert "error" in plan('emit(state.n)')
     capture(backend, 2)
     assert plan('emit(state.n ?? 0)')["output"] == [0]
+
+def test_notebook_reuses_functions_for_one_owner_but_never_across_a_lease_or_restart():
+    pytest.importorskip("quickjs")
+    backend = CuaDriverBackend()
+    target = {"pid": 41, "window_id": 12}
+    cap = CaptureResult(mode="ax", width=0, height=0, elements=[UIElement(index=11, role="button", label="Send")])
+
+    def plan(code, epoch=1):
+        backend.notebook.scope("session", epoch)
+        backend._set_active_target(target)
+        tool._remember_capture(backend, cap)
+        return json.loads(tool._dispatch(backend, "program", {"code": code, "capture_after": False}, session_id="session"))
+
+    try:
+        assert plan('function nameOf(){return find(/send/i)[0].label}; var n=target.pid; emit(n)')["output"] == [41]
+        assert plan('emit([nameOf(), n, target.window_id])')["output"] == [["Send", 41, 12]]
+        assert plan('emit(typeof nameOf); var fresh = 5', 2)["output"] == ["undefined"]
+        backend._handle_transport_reset()
+        assert plan('emit(typeof fresh)', 2)["output"] == ["undefined"]
+    finally:
+        backend.stop()

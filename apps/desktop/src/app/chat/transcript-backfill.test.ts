@@ -29,6 +29,10 @@ const chat = (id: string, rowId?: number): ChatMessage => ({
   ...(rowId !== undefined ? { rowId } : {})
 })
 
+const text = (value: string) => ({ type: 'text' as const, text: value })
+
+const toolCall = (toolCallId: string) => ({ type: 'tool-call' as const, toolCallId, toolName: 'terminal' })
+
 const countText = (messages: ChatMessage[], needle: string) =>
   messages.filter(message => chatMessageText(message).includes(needle)).length
 
@@ -403,6 +407,45 @@ describe('graftRefreshedTailOntoBackfill', () => {
     ]
 
     expect(countText(graftRefreshedTailOntoBackfill(refreshed, previous), 'reply')).toBe(1)
+  })
+
+  it.each([
+    // The stored fold has the call but not the final answer streamed after it.
+    ['a final answer the page has not stored', [text('reading'), toolCall('bg-1'), text('final answer')], 'final answer'],
+    // A call with no id cannot be matched to a stored one.
+    ['a call with no id', [text('reading'), toolCall('bg-1'), toolCall('')], 'reading']
+  ])('keeps a live tool bubble with %s (#162028)', (_label, parts, needle) => {
+    const previous: ChatMessage[] = [
+      chat('old-glued', 10),
+      chat('tail-b', 2),
+      chat('tail-c', 3),
+      { id: 'assistant-stream-1', role: 'assistant', pending: true, parts }
+    ]
+
+    const refreshed: ChatMessage[] = [
+      chat('tail-b', 2),
+      chat('tail-c', 3),
+      { id: 'hydrated-4', role: 'assistant', rowId: 4, parts: [text('reading'), toolCall('bg-1')] }
+    ]
+
+    const merged = graftRefreshedTailOntoBackfill(refreshed, previous)
+
+    expect(merged.some(message => message.id === 'assistant-stream-1')).toBe(true)
+    expect(countText(merged, needle)).toBe(needle === 'reading' ? 2 : 1)
+  })
+
+  it('keeps a standalone interim row when the page reaches back before the window (#162028)', () => {
+    // No reconciler restores an `assistant-interim-*` row, so it must not
+    // let the page replace the window it is part of.
+    const previous: ChatMessage[] = [
+      chat('tail-a', 700),
+      chat('tail-b', 701),
+      { id: 'assistant-interim-9', role: 'assistant', pending: false, interim: true, parts: [text('checking...')] }
+    ]
+
+    const refreshed: ChatMessage[] = [chat('older', 699), chat('tail-a', 700), chat('tail-b', 701)]
+
+    expect(countText(graftRefreshedTailOntoBackfill(refreshed, previous), 'checking...')).toBe(1)
   })
 
   it('keeps a parked clarify row at the tail when the page covers the durable rows (#162028)', () => {

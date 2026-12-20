@@ -373,10 +373,15 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
  * is the transcript now on screen, whether a compaction rewrite or a different
  * session, and replaces the window. A live stream bubble never blocks the
  * replace: the page cannot carry it by id, and the callers' pending-turn
- * reconcilers re-attach a live row the page has not persisted yet.
+ * reconcilers re-attach a live row the page has not persisted yet. A
+ * standalone interim row is not one of those: they never restore it.
  */
 function isLiveStreamBubble(message: ChatMessage): boolean {
-  return message.role === 'assistant' && message.rowId === undefined && (message.pending === true || message.interim === true)
+  return (
+    message.role === 'assistant' &&
+    message.rowId === undefined &&
+    (message.pending === true || (message.interim === true && message.id.startsWith('assistant-stream-')))
+  )
 }
 
 function pageCoversWindow(previous: ChatMessage[], refreshedIds: Set<string>, refreshedRowIds: Set<number>): boolean {
@@ -496,6 +501,23 @@ function toolCallIdsOf(message: ChatMessage): string[] {
   return ids
 }
 
+/** A stored row holds a live tool bubble when it carries every one of its
+ *  calls and all of its text. A call with no id, or text the row lacks (a
+ *  final answer not stored yet), keeps the live bubble. */
+function rowHoldsLiveToolBubble(row: ChatMessage, live: ChatMessage, liveToolCalls: string[]): boolean {
+  if (row.role !== 'assistant' || live.parts.some(part => part.type === 'tool-call' && !part.toolCallId)) {
+    return false
+  }
+
+  const rowToolCalls = new Set(toolCallIdsOf(row))
+  const rowText = chatMessageText(row)
+
+  return (
+    liveToolCalls.every(id => rowToolCalls.has(id)) &&
+    live.parts.every(part => part.type !== 'text' || rowText.includes(part.text.trim()))
+  )
+}
+
 /**
  * Stored-id merge for a page that overlaps the window but does not anchor in
  * front of it. A row with no stored id travels with the next stored row after
@@ -561,16 +583,16 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     return true
   }
 
-  // The page rows that actually land on screen, and the tool calls each one
-  // already carries. A live row whose calls one fresh row already holds is
-  // that row's streaming copy under a live id, not a second row: the page's
-  // copy wins and the live one is not re-appended. A live bubble with no
-  // calls matches by text against the newest assistant row on the page
+  // The page rows that actually land on screen. A live row one fresh row
+  // already holds whole (every tool call and all of its text) is that row's
+  // streaming copy under a live id, not a second row: the page's copy wins
+  // and the live one is not re-appended. A live bubble with no calls matches
+  // by text against the newest assistant reply of the page's latest turn
   // instead. Computed before placing the previous window so the check sees
   // the filtered page, not the raw one.
   const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
-  const freshToolCalls = freshRows.map(message => ({ role: message.role, toolCallIds: new Set(toolCallIdsOf(message)) }))
-  const lastFreshAssistant = [...freshRows].reverse().find(message => message.role === 'assistant')
+  const latestTurn = freshRows.slice(freshRows.findLastIndex(message => message.role === 'user') + 1)
+  const lastFreshAssistant = latestTurn.findLast(message => message.role === 'assistant')
 
   const freshRowHoldsLiveRow = (live: ChatMessage): boolean => {
     if (live.role !== 'assistant') {
@@ -580,17 +602,14 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     const liveToolCalls = toolCallIdsOf(live)
 
     if (liveToolCalls.length > 0) {
-      return freshToolCalls.some(
-        ({ role, toolCallIds }) => role === live.role && liveToolCalls.every(id => toolCallIds.has(id))
-      )
+      return freshRows.some(row => rowHoldsLiveToolBubble(row, live, liveToolCalls))
     }
 
     // A live bubble with no tool calls has no call ids to match on. Its
-    // hydrated copy is the newest assistant row on the page, so match the
-    // bubble by text against that row only: a streaming copy of the newest
-    // reply, not a second row. A genuinely new reply the page has not
-    // persisted yet is the reconcilers' to re-attach, and an empty bubble
-    // never matches.
+    // hydrated copy is the newest reply of the page's latest turn, so match
+    // the bubble by text against that row only. A genuinely new reply the
+    // page has not persisted yet is the reconcilers' to re-attach, and an
+    // empty bubble never matches.
     if (!isLiveStreamBubble(live) || !lastFreshAssistant) {
       return false
     }

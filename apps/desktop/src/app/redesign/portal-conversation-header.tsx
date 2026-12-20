@@ -46,7 +46,7 @@ import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { rememberSessionTileStack } from '@/store/session-states'
+import { rememberSessionTileStack } from '@/store/session-states/chat-splits'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
 

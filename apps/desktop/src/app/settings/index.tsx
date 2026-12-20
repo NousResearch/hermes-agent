@@ -350,6 +350,16 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
   return null
 }
 
+function useSettingsNavigation(simplified: boolean, search: string) {
+  const navigate = useNavigate()
+  const page = simplified ? globalSettingsPage(search) : null
+
+  return {
+    showsHome: page === 'home',
+    onBack: page === 'detail' ? () => void navigate(SETTINGS_ROUTE, { replace: true }) : page === 'home' ? null : undefined
+  }
+}
+
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
@@ -360,7 +370,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   const { hash, pathname, search } = useLocation()
   useSettingsTypeToSearch()
 
-  const showsHome = simplified && globalSettingsPage(search) === 'home'
+  const { showsHome, onBack } = useSettingsNavigation(simplified, search)
 
   const openAgentSettings = () => {
     const query = new URLSearchParams({ agentProfile: scopeProfile, panel: 'settings' })
@@ -821,7 +831,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       closeLabel={t.settings.closeSettings}
       edgeBadge={simplified ? undefined : <SettingsSearchPill />}
       hideClose={simplified}
-      onBack={simplified ? (showsHome ? null : () => void navigate(SETTINGS_ROUTE, { replace: true })) : undefined}
+      onBack={onBack}
       onClose={onClose}
     >
       <OverlaySplitLayout>

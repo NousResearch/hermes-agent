@@ -26,11 +26,11 @@ import {
   focusedSessionWorkspaceScope,
   focusOpenSession,
   frontMainIfSelected,
-  openSessionInFocusedSplit,
   openSessionTile,
   reuseBlankDraftTile,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
+import { focusSidebarSession } from '@/store/session-states/chat-splits'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { canOpenSessionWindow, openSessionInNewWindow } from '@/store/windows'
 
@@ -265,11 +265,8 @@ export function openSession(
 
   // Jump to an existing chat before spending a split. A main hit still has to
   // route back from a full page: fronting the workspace alone leaves the page showing.
-  let focused = focusOpenSession(storedSessionId, workspaceScope)
-
-  if (!focused && intent === 'sidebar' && openSessionInFocusedSplit(storedSessionId, workspaceScope)) {
-    focused = 'tile'
-  }
+  const focus = intent === 'sidebar' ? focusSidebarSession : focusOpenSession
+  const focused = focus(storedSessionId, workspaceScope)
 
   noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused })
 

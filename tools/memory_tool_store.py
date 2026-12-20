@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+import traceback
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
@@ -744,14 +745,81 @@ class MemoryStore:
         return MemoryStore._parse_entries(MemoryStore._read_raw_checked(path)[0])
 
     @staticmethod
+    def _audit_memory_write(path: Path, entries: list[str], old_bytes: int):
+        """Append one line per memory-file write to ``<hermes home>/audits/memory-write-audit.log``.
+
+        Re-landed 2026-10-07 after the hook was lost in an upgrade (missing across four audits):
+        hot memory is injected into every prompt, so an unattributable write to it is a blind spot
+        exactly where one matters. Best-effort by design — auditing must never be the reason a
+        memory write fails, so every step is wrapped and swallowed.
+        """
+        try:
+            payload = ENTRY_DELIMITER.join(entries)
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+            home = path.parent.parent            # <home>/memories/MEMORY.md -> <home>
+            log_path = home / "audits" / "memory-write-audit.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            frames = [
+                f"{os.path.basename(fr.filename)}:{fr.name}"
+                for fr in traceback.extract_stack()[:-1]
+                if "memory_tool" in fr.filename or "tool_executor" in fr.filename
+                or "inline_tool_executors" in fr.filename
+            ][-5:]
+            new_bytes = len(payload.encode("utf-8"))
+            line = (f"{time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())} "
+                    f"pid={os.getpid()} file={path} entries={len(entries)} bytes={new_bytes} "
+                    f"delta={new_bytes - old_bytes:+d} sha256={digest}"
+                    + (f" via={' < '.join(frames)}" if frames else "") + "\n")
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(line)
+        except Exception:
+            logger.warning("memory write audit failed (write still succeeded)", exc_info=True)
+
+    @staticmethod
     def _write_file(path: Path, entries: list[str]):
         """Atomic temp-file + rename: readers never see a truncated file. Callers
         hold ``_file_lock`` (via ``_mutate``): a bare write from an earlier snapshot
-        drops concurrent entries (#119668)."""
+        drops concurrent entries (#119668).
+
+        REFUSES a write that would drop the user-maintained ``## Manual Notes`` block
+        of a rendered hot-memory card. ``_parse_entries`` treats the marker line and
+        its notes as ordinary entries, so the post-turn review can rewrite the whole card
+        from a list that does not re-emit them — which is how the default profile's
+        hand-written notes were deleted at 2026-10-07 23:54. Card structure belongs to
+        ``render.py``; a write that loses user-owned text fails loudly, not silently."""
+        _marker = "<!-- Content below is user-maintained and never overwritten. -->"
+        try:
+            _old = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+        except OSError:
+            _old = ""
+        if _marker in _old:
+            _new = ENTRY_DELIMITER.join(entries)
+            _body = _old.split(_marker, 1)[1].strip()
+            if _marker not in _new or (_body and _body not in _new):
+                _why = ("the user-maintained block is gone" if _marker not in _new
+                        else f"{len(_body)} chars below the marker would be dropped")
+                try:
+                    _lp = path.parent.parent / "audits" / "memory-write-audit.log"
+                    _lp.parent.mkdir(parents=True, exist_ok=True)
+                    with open(_lp, "a", encoding="utf-8") as _fh:
+                        _fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime())} "
+                                  f"pid={os.getpid()} REFUSED file={path} "
+                                  f"reason=manual-block-would-be-lost ({_why}) entries={len(entries)}\n")
+                except Exception:
+                    logger.warning("could not log REFUSED memory write", exc_info=True)
+                raise RuntimeError(
+                    f"Refused to write {path}: {_why}. This is a rendered memory card and "
+                    f"its user-maintained block must be carried through unchanged (see "
+                    f"audits/memory-write-audit.log); re-emit the block and retry.")
+        try:
+            old_bytes = path.stat().st_size if path.exists() else 0
+        except OSError:
+            old_bytes = 0
         try:
             atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_")
         except OSError as e:
             raise RuntimeError(f"Failed to write memory file {path}: {e}")
+        MemoryStore._audit_memory_write(path, entries, old_bytes)
 
     def _has_oversized_entry(self, target: str, raw: str) -> bool:
         """True when one entry in *raw* is longer than the whole-file limit. A tool write

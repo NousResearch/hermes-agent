@@ -40,7 +40,11 @@ logger = logging.getLogger(__name__)
 
 # Directories inside a plugin tree that never hold code the provider imports.
 _SKIP_DIRS = frozenset({"__pycache__", ".git", "node_modules", "tests", "evals", ".venv"})
-_SNAPSHOT_IGNORE = shutil.ignore_patterns("__pycache__", ".git", "node_modules", ".venv")
+# The frozen copy skips exactly what the fingerprint skips. A skipped tree is not part of the plugin's
+# identity, so copying it can only cost bytes -- or fail the whole staging step: a plugin shipping a deep
+# `tests/` tree lands past MAX_PATH on Windows (LongPathsEnabled is 0 by default) and the copy raises
+# OSError, leaving the provider unregistered and silently falling back to another one.
+_SNAPSHOT_IGNORE = shutil.ignore_patterns(*sorted(_SKIP_DIRS))
 # The directory is Hermes-private, and these names are reserved in it. A sweep reclaims "owned-" roots (made under
 # the setup lock) once their owner.lock exists and nobody holds it, and finishes "_REAPING_PREFIX" claims; entries
 # under any other name are never touched.
@@ -155,7 +159,12 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target.parent))
     try:
-        shutil.copytree(plugin_dir, private / plugin_dir.name, ignore=_SNAPSHOT_IGNORE)
+        # The copy is spelled extended-length on Windows (a no-op elsewhere): a plugin's files can sit past
+        # MAX_PATH even when every directory on the way does not, and the ordinary spelling would cut the
+        # copy at the limit and lose the whole staging step.
+        from pm.filesystem import long_root
+
+        shutil.copytree(plugin_dir, long_root(private / plugin_dir.name), ignore=_SNAPSHOT_IGNORE)
         os.rename(private / plugin_dir.name, target)
     except OSError:
         if not target.is_dir():  # another scan publishing the same copy first is fine

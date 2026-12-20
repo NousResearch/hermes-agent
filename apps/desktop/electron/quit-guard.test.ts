@@ -5,11 +5,28 @@ import { test } from 'vitest'
 import {
   type ActiveWork,
   backendOwnedByApp,
+  createActiveWorkTracker,
   mergeActiveWork,
   normalizeActiveWork,
   quitPromptFor,
   shouldGuardWindowClose
 } from './quit-guard'
+
+test('a recovering window still warns on last close without keeping the app awake', () => {
+  const tracker = createActiveWorkTracker()
+  tracker.report(1, { count: 1, titles: ['Deploy'] })
+  tracker.rendererGone(1)
+  tracker.report(2, { count: 0 })
+  tracker.destroyed(2)
+  assert.equal(tracker.isWorking(), false)
+  assert.equal(shouldGuardWindowClose(tracker.forQuit(), false, false, false), true)
+  assert.match(quitPromptFor(tracker.forQuit(), false, true)!.detail, /Deploy/)
+  tracker.report(1, { count: 0 })
+  assert.equal(quitPromptFor(tracker.forQuit(), false), null)
+  tracker.report(1, { count: 1 })
+  tracker.destroyed(1)
+  assert.equal(tracker.forQuit().count, 0)
+})
 
 test('normalizeActiveWork drops junk and keeps the count at least the title count', () => {
   assert.deepEqual(normalizeActiveWork(null), { count: 0, titles: [] })

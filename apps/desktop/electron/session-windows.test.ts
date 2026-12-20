@@ -56,6 +56,17 @@ function makeFakeWindow() {
   }
 }
 
+test('only the same gateway, profile, session and interaction mode share a window', () => {
+  const registry = createSessionWindowRegistry()
+  const route = { connectionId: 'nas', profile: 'worker', watch: true }
+  const watch = registry.openOrFocus('s1', makeFakeWindow, route)
+  assert.equal(registry.openOrFocus(' s1 ', makeFakeWindow, { ...route, profile: ' worker ' }), watch)
+  assert.notEqual(registry.openOrFocus('s1', makeFakeWindow, { ...route, watch: false }), watch)
+  assert.notEqual(registry.openOrFocus('s1', makeFakeWindow, { ...route, connectionId: 'local' }), watch)
+  assert.notEqual(registry.openOrFocus('s1', makeFakeWindow, { ...route, profile: 'admin' }), watch)
+  assert.equal(registry.size, 4)
+})
+
 test('buildSessionWindowUrl puts the secondary flag before the hash route (dev server)', () => {
   const url = buildSessionWindowUrl('abc123', { devServer: 'http://localhost:5173' })
 

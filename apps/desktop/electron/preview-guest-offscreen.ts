@@ -46,6 +46,28 @@ export function isPreviewGuestHidden(guest: WebContents): boolean {
   return hiddenGuests.has(guest.id)
 }
 
+export function sendPreviewCommand(
+  owner: { isDestroyed(): boolean; webContents: WebContents } | null,
+  command: GuestCommand | 'close',
+  focused?: WebContents | null
+) {
+  if (!owner || owner.isDestroyed() || owner.webContents.isDestroyed()) {
+    return
+  }
+
+  if (command === 'close') {
+    owner.webContents.send('hermes:close-preview-requested')
+
+    return
+  }
+
+  if (focused && !focused.isDestroyed() && focused.hostWebContents === owner.webContents && commandFocusedGuest(command, focused)) {
+    return
+  }
+
+  owner.webContents.send('hermes:preview-nav', command)
+}
+
 /**
  * Run a browser gesture on the guest page the user is actually in, if any.
  *

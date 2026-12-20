@@ -6,6 +6,55 @@
  * through argv / second-instance still route normally.
  */
 
+interface LinkContents {
+  isDestroyed(): boolean
+  mainFrame: object
+  on(event: string, listener: (...args: any[]) => void): unknown
+}
+
+export function createDeepLinkReadiness() {
+  let primary: LinkContents | null = null
+  let state: 'navigating' | 'waiting' | 'ready' = 'waiting'
+
+  return {
+    bind(contents: LinkContents) {
+      primary = contents
+      state = 'waiting'
+      const invalidate = () => {
+        if (primary === contents) {
+          state = 'navigating'
+        }
+      }
+      contents.on('render-process-gone', invalidate)
+      contents.on('did-start-navigation', details => {
+        if (details.isMainFrame && !details.isSameDocument) {
+          invalidate()
+        }
+      })
+      contents.on('did-navigate', () => {
+        if (primary === contents) {
+          state = 'waiting'
+        }
+      })
+      contents.on('destroyed', () => {
+        if (primary === contents) {
+          primary = null
+          state = 'waiting'
+        }
+      })
+    },
+    accept(sender: LinkContents, frame: object | null) {
+      if (sender !== primary || state === 'navigating' || sender.isDestroyed() || !frame || frame !== sender.mainFrame) {
+        return false
+      }
+      state = 'ready'
+
+      return true
+    },
+    ready: () => state === 'ready'
+  }
+}
+
 export interface ProtocolRegistrar {
   setAsDefaultProtocolClient: (protocol: string, path?: string, args?: string[]) => boolean
 }

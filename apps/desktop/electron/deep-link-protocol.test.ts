@@ -1,8 +1,36 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 
 import { test } from 'vitest'
 
-import { handleLaunchDeepLink, registerDeepLinkProtocol } from './deep-link-protocol'
+import { createDeepLinkReadiness, handleLaunchDeepLink, registerDeepLinkProtocol } from './deep-link-protocol'
+
+test('only the current primary document can accept queued links after a reload or crash', () => {
+  const primary = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false })
+  const peer = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false })
+  const gate = createDeepLinkReadiness()
+  gate.bind(primary)
+  assert.equal(gate.accept(peer, peer.mainFrame), false)
+  assert.equal(gate.accept(primary, {}), false)
+  assert.equal(gate.ready(), false)
+  assert.equal(gate.accept(primary, primary.mainFrame), true)
+  primary.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+  primary.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+  assert.equal(gate.ready(), true)
+  primary.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  assert.equal(gate.ready(), false)
+  assert.equal(gate.accept(primary, primary.mainFrame), false)
+  primary.emit('did-navigate')
+  assert.equal(gate.accept(primary, primary.mainFrame), true)
+  primary.emit('render-process-gone')
+  assert.equal(gate.ready(), false)
+  assert.equal(gate.accept(primary, primary.mainFrame), false)
+  gate.bind(peer)
+  assert.equal(gate.accept(primary, primary.mainFrame), false)
+  assert.equal(gate.accept(peer, peer.mainFrame), true)
+  primary.emit('destroyed')
+  assert.equal(gate.ready(), true)
+})
 
 function run(env: NodeJS.ProcessEnv, defaultApp = true) {
   const calls: unknown[][] = []

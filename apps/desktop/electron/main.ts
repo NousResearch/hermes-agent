@@ -233,7 +233,7 @@ import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { resolveDesktopUserData } from './data-paths'
 import { parseDataUrl } from './data-url'
-import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
+import { createDeepLinkReadiness, extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
@@ -475,7 +475,7 @@ import { installPreviewFileScope } from './preview-file-scope'
 import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './preview-file-watch'
 import { previewGuestInputAction } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
-import { commandFocusedGuest } from './preview-guest-offscreen'
+import { sendPreviewCommand } from './preview-guest-offscreen'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -532,10 +532,8 @@ import {
 import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 import { createQuitFinalization } from './quit-finalization'
 import {
-  type ActiveWork,
   backendOwnedByApp,
-  mergeActiveWork,
-  normalizeActiveWork,
+  createActiveWorkTracker,
   quitPromptFor,
   shouldGuardWindowClose
 } from './quit-guard'
@@ -5897,45 +5895,6 @@ function sendBackendExit(payload) {
   webContents.send('hermes:backend-exit', payload)
 }
 
-function sendClosePreviewRequested() {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return
-  }
-
-  const { webContents } = mainWindow
-
-  if (!webContents || webContents.isDestroyed()) {
-    return
-  }
-
-  webContents.send('hermes:close-preview-requested')
-}
-
-/**
- * Ask the renderer to run a browser-navigation gesture on its focused preview
- * pane. `reload` also has an app-level fallback (reload the window); `back` and
- * `forward` mean nothing outside the browser, so the renderer just ignores them.
- */
-function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload') {
-  // The user is inside the page itself — main is the only party that can see
-  // that, so act here and never round-trip.
-  if (commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
-    return
-  }
-
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return
-  }
-
-  const { webContents } = mainWindow
-
-  if (!webContents || webContents.isDestroyed()) {
-    return
-  }
-
-  webContents.send('hermes:preview-nav', command)
-}
-
 function sendOpenFolderRequested() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return
@@ -6040,7 +5999,7 @@ function sendOpenUpdatesRequested() {
   // The renderer mounts its open-updates listener in the same effect pass that
   // signals deep-link readiness. Before that (e.g. a boot-time dialog answered
   // before the window is up) queue the request; 'hermes:deep-link-ready' flushes it.
-  if (!_rendererReadyForDeepLink || !mainWindow || mainWindow.isDestroyed()) {
+  if (!deepLinkReadiness.ready() || !mainWindow || mainWindow.isDestroyed()) {
     _pendingOpenUpdates = true
 
     return
@@ -6135,7 +6094,7 @@ function buildApplicationMenu() {
             // `before-input-event` handler below intercept ⌘W and route it to the
             // renderer's close-active-tab. Clicking the item still closes the tab
             // (or window) via the same request.
-            click: () => sendClosePreviewRequested(),
+            click: () => sendPreviewCommand(BrowserWindow.getFocusedWindow(), 'close'),
             label: 'Close'
           }
         : { role: 'quit' }
@@ -6156,7 +6115,10 @@ function buildApplicationMenu() {
       // No accelerator: ⌘R is claimed in `installPreviewShortcut`, which works
       // on every platform (this menu exists only on macOS). Declaring it here
       // too would fire the item and the input hook for one keypress.
-      { click: () => sendPreviewNavCommand('reload'), label: 'Reload' },
+      {
+        click: () => sendPreviewCommand(BrowserWindow.getFocusedWindow(), 'reload', electronWebContents.getFocusedWebContents()),
+        label: 'Reload'
+      },
       { role: 'forceReload' },
       {
         label: 'Toggle Developer Tools',
@@ -6303,7 +6265,7 @@ function installPreviewShortcut(window) {
         return
       }
 
-      sendClosePreviewRequested()
+      sendPreviewCommand(window, 'close')
 
       return
     }
@@ -6315,7 +6277,7 @@ function installPreviewShortcut(window) {
     // the unconditional whole-window escape hatch.
     if (action === 'reload') {
       event.preventDefault()
-      sendPreviewNavCommand('reload')
+      sendPreviewCommand(window, 'reload', electronWebContents.getFocusedWebContents())
     }
   })
 }
@@ -11317,7 +11279,7 @@ function installPreviewGuestEscapeHatch() {
 
         case 'close-preview': {
           event.preventDefault()
-          sendClosePreviewRequested()
+          sendPreviewCommand(owner, 'close')
 
           break
         }
@@ -11502,8 +11464,16 @@ function spawnSecondaryWindow({
 }
 
 // Open (or focus) a standalone window for a single chat session.
-function createSessionWindow(sessionId, { connectionId = null, profile = null, watch = false } = {}) {
-  return sessionWindows.openOrFocus(sessionId, () => spawnSecondaryWindow({ connectionId, sessionId, profile, watch }))
+function createSessionWindow(
+  sessionId: string,
+  options: { connectionId: null | string; profile: null | string; watch: boolean }
+) {
+  const scope = {
+    connectionId: options.connectionId?.trim() || null,
+    profile: options.profile?.trim() || primaryProfileKey(),
+    watch: options.watch
+  }
+  return sessionWindows.openOrFocus(sessionId, id => spawnSecondaryWindow({ ...scope, sessionId: id }), scope)
 }
 
 // Popped-out in-app Browser: same webview + address bar as a docked Browser
@@ -12733,6 +12703,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   })
 
   const createdMainWindow = mainWindow
+  deepLinkReadiness.bind(createdMainWindow.webContents)
   minimizeToTray.registerWindow(createdMainWindow, { closeToTray: true })
   registerChatWindow(createdMainWindow)
   const defaultRoute = desktopProfilePreferences.getDefault()
@@ -12914,8 +12885,6 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
 
     if (mainWindow === createdMainWindow) {
       mainWindow = null
-      // the replacement renderer must register before queued links can be delivered.
-      _rendererReadyForDeepLink = false
     }
   })
 
@@ -15557,18 +15526,7 @@ ipcMain.handle('hermes:watchDirectory', (event, dir) => watchDirectory(event.sen
 
 ipcMain.handle('hermes:stopPreviewFileWatch', (_event, id) => stopPreviewFileWatch(String(id || '')))
 
-// Each renderer reports the turns it has in flight; the quit guard reads the
-// merged picture. Keyed by webContents id so a closed window stops counting.
-const activeWorkByWebContents = new Map<number, ActiveWork>()
-
-// Synchronous, webContents-independent cache of the most recent active-work
-// summary we heard from *any* renderer. The per-webContents map above is
-// dropped the moment a webContents is destroyed (a stream can reload its
-// webContents mid-turn), so at quit time it can read empty even though a turn
-// is live. This cached value survives that and is what the quit guard falls
-// back to. It is only ever refreshed by real publishes, so an idle app
-// (count=0) clears it — no false positives after a turn ends.
-let lastActiveWorkSeen: ActiveWork = { count: 0, titles: [] }
+const activeWork = createActiveWorkTracker()
 
 // Every window that hosts a chat surface (primary, session, instance). The
 // last-window close guard below is installed centrally for all of them.
@@ -15591,7 +15549,7 @@ const streamThrottle = createStreamThrottle(undefined, undefined, {
 registerStreamWorkClock(ipcMain, sender => BrowserWindow.fromWebContents(sender))
 
 function isAnyTurnInFlight() {
-  return mergeActiveWork(activeWorkByWebContents.values()).count > 0
+  return activeWork.isWorking()
 }
 
 function updateStreamThrottleFromActiveWork() {
@@ -15607,14 +15565,8 @@ ipcMain.on('hermes:active-work', (event, payload) => {
   const id = event.sender.id
   const owner = BrowserWindow.fromWebContents(event.sender)
 
-  if (!activeWorkByWebContents.has(id)) {
-    const forget = () => {
-      // Whichever fires first detaches the other, so crash/reload cycles on
-      // one webContents don't stack listeners.
-      event.sender.off('destroyed', forget)
-      event.sender.off('render-process-gone', forget)
-      activeWorkByWebContents.delete(id)
-
+  if (activeWork.report(id, payload)) {
+    const stopActivity = () => {
       if (owner) {
         streamThrottle.setVoiceActive(owner, false)
       }
@@ -15622,16 +15574,15 @@ ipcMain.on('hermes:active-work', (event, payload) => {
       updateStreamThrottleFromActiveWork()
     }
 
-    event.sender.once('destroyed', forget)
-    // A dead renderer keeps its webContents, and some exits never reload, so
-    // its last count would pin throttling and the 'while-working' blocker
-    // until quit. A reloaded renderer re-reports its live turns on mount.
-    event.sender.once('render-process-gone', forget)
+    event.sender.once('destroyed', () => {
+      activeWork.destroyed(id)
+      stopActivity()
+    })
+    event.sender.on('render-process-gone', () => {
+      activeWork.rendererGone(id)
+      stopActivity()
+    })
   }
-
-  const work = normalizeActiveWork(payload)
-  activeWorkByWebContents.set(id, work)
-  lastActiveWorkSeen = work
 
   if (owner?.webContents === event.sender && event.senderFrame === event.sender.mainFrame) {
     streamThrottle.setVoiceActive(owner, payload?.voiceActive === true)
@@ -16642,7 +16593,7 @@ const HERMES_PROTOCOL = DEV_SERVER ? 'hermes-dev' : 'hermes'
 /** Schemes accepted when parsing inbound URLs (dev accepts both). */
 const DEEPLINK_SCHEMES = DEV_SERVER ? ['hermes-dev', 'hermes'] : ['hermes']
 let _pendingDeepLink: { kind: string; name: string; params: Record<string, string> } | null = null
-let _rendererReadyForDeepLink = false
+const deepLinkReadiness = createDeepLinkReadiness()
 // Set by sendOpenUpdatesRequested() when the renderer cannot hear it yet.
 let _pendingOpenUpdates = false
 
@@ -16720,13 +16671,13 @@ function handleDeepLink(url) {
         mainWindow.setFullScreen(false)
       }
 
-      sendClosePreviewRequested()
+      sendPreviewCommand(mainWindow, 'close')
     }
 
     return
   }
 
-  if (!_rendererReadyForDeepLink || !mainWindow || mainWindow.isDestroyed()) {
+  if (!deepLinkReadiness.ready() || !mainWindow || mainWindow.isDestroyed()) {
     _pendingDeepLink = payload
 
     return
@@ -16747,8 +16698,10 @@ routeCloudSignInToMainWindow(ipcMain, { activate: activateWindow, createMainWind
 
 // Renderer calls this (via IPC) once it has mounted its deep-link listener, so
 // a link that arrived during boot/install is flushed exactly once.
-ipcMain.handle('hermes:deep-link-ready', () => {
-  _rendererReadyForDeepLink = true
+ipcMain.handle('hermes:deep-link-ready', event => {
+  if (!deepLinkReadiness.accept(event.sender, event.senderFrame)) {
+    return { ok: false }
+  }
 
   if (_pendingOpenUpdates) {
     _pendingOpenUpdates = false
@@ -17101,10 +17054,7 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
     return true
   }
 
-  // The per-webContents map can read empty at quit time even though a turn
-  // is live (a stream can reload its webContents mid-turn, dropping the entry
-  // before the guard runs), so merge in the last summary any renderer sent.
-  const work = mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen])
+  const work = activeWork.forQuit()
 
   const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
 
@@ -17169,7 +17119,7 @@ function registerChatWindow(window: BrowserWindow) {
       return
     }
 
-    const work = mergeActiveWork(activeWorkByWebContents.values())
+    const work = activeWork.forQuit()
 
     if (!shouldGuardWindowClose(work, isQuittingForHandoff, IS_MAC, hasOtherChatWindows(window))) {
       return

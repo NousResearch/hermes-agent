@@ -345,11 +345,14 @@ describe('connectSshGateway', () => {
     vi.useFakeTimers()
     try {
       const ssh = Object.assign(fakeSsh(() => PROBE), { host: 'slow-hello' })
-      ssh.openLines.mockImplementationOnce(() => createChildLineStream(Object.assign(new EventEmitter(), { kill: vi.fn() })))
+      const stdout = new PassThrough()
+      ssh.openLines.mockImplementationOnce(() => createChildLineStream(Object.assign(new EventEmitter(), { stdout, kill: vi.fn() })))
       const tickets = createSshGatewayTickets(ssh, 'hermes', { ...ENDPOINT, transport: 'ssh' } as GatewayEndpoint)
       const failed = expect(tickets.mint('interactive')).rejects.toMatchObject({ kind: 'line-channel-timeout' })
       await vi.advanceTimersByTimeAsync(20_000)
       await failed
+      // The abandoned child can still flush a valid hello during shutdown.
+      stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: ENDPOINT })}\n`)
       const retry = { ...ssh }
       await expect(connectSshGateway(deps(retry, { profile: 'Default' }).deps)).rejects.toThrow(/no hello/)
       expect(ssh.execs).toHaveLength(0)

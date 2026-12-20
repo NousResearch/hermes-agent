@@ -221,6 +221,11 @@ export function createSshLineChannel(options: SshLineChannelOptions): SshLineCha
     helloTimer.unref?.()
 
     stream.onLine(line => {
+      // A child can flush a late hello while close() waits for it to exit.
+      if (current.ended) {
+        return
+      }
+
       let message: any
 
       try {

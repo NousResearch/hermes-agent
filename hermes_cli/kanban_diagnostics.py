@@ -424,12 +424,13 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     err_snippet = _error_snippet(last_err)
     outcome_label = _OUTCOME_LABELS.get(most_recent_outcome or "", "failure")
     if terminal_trip_kind == "content_policy":
-        title = "Provider refused this request (content policy) — blocked after one attempt"
+        title = "Blocked by provider policy — automatic retry stopped, human review required"
         detail = (
-            f"The worker's provider call was rejected for content-policy reasons. Retry with "
-            f"unchanged input would yield the same refusal, so the dispatcher blocked the task "
-            f"instead of spending the {failure_limit}-attempt retry budget. Rephrase or modify "
-            f"the task content, then unblock to retry. Full last error:\n\n{err_snippet}"
+            f"The provider refused this request on content-policy grounds. The dispatcher blocked "
+            f"the task on the first occurrence instead of re-running the same input or spending the "
+            f"{failure_limit}-attempt retry budget; the failure counter was not incremented. A person "
+            f"must review the task before it is unblocked. This is not a credential or configuration "
+            f"fault. Full last error:\n\n{err_snippet}"
         )
     elif terminal_trip_kind == "terminal_provider":
         title = "Provider rejected this profile's credential or model — blocked after one attempt"

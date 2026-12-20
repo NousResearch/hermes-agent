@@ -430,6 +430,122 @@ def test_terminal_provider_exit_blocks_after_one_attempt_in_either_lane(kanban_h
 
 
 
+def _content_policy_death(kanban_home, monkeypatch, lane, *, prior_failures=0):
+    """Claim a card, let its worker exit ``KANBAN_CONTENT_POLICY_EXIT_CODE``; return (conn args)."""
+    import hermes_cli.kanban_db as _kb
+    from hermes_cli import kanban_db_dispatch as _kbd
+
+    monkeypatch.setattr(_kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    conn = kbc.connect()
+    host = _kb._claimer_id().split(":", 1)[0]
+    tid = kb.create_task(conn, title="refused", assignee="a", max_retries=5)
+    claimed = kb.claim_task(conn, tid, claimer=f"{host}:w0")
+    if lane == "review":
+        assert kb.request_review(conn, tid, summary="done", reviewer="r",
+                                 expected_run_id=claimed.current_run_id)
+        assert kb.claim_review_task(conn, tid, claimer=f"{host}:r0") is not None
+    pid = 72000
+    conn.execute("UPDATE tasks SET worker_pid=?, consecutive_failures=? WHERE id=?",
+                 (pid, prior_failures, tid))
+    conn.commit()
+    _kbd._record_worker_exit(pid, _exited_status(_kb.KANBAN_CONTENT_POLICY_EXIT_CODE))
+    return conn, tid
+
+
+@pytest.mark.parametrize("lane", ["ready", "review"])
+@pytest.mark.parametrize("prior_failures", [0, 2])
+def test_content_policy_exit_blocks_once_without_counting_a_failure(kanban_home, monkeypatch, lane, prior_failures):
+    """A confirmed provider-policy refusal (exit 79) blocks the card on the FIRST death, sticky,
+    with accurate nonretryable wording, and leaves ``consecutive_failures`` exactly where it was
+    (an existing count is neither reset nor bumped)."""
+    from hermes_cli import kanban_db_dispatch as _kbd
+
+    conn, tid = _content_policy_death(kanban_home, monkeypatch, lane, prior_failures=prior_failures)
+    with conn:
+        assert tid in kbd.detect_crashed_workers(conn)
+        assert tid in getattr(_kbd.detect_crashed_workers, "_last_auto_blocked", [])
+
+        task = kb.get_task(conn, tid)
+        assert task.status == "blocked"
+        assert task.consecutive_failures == prior_failures
+        err = (task.last_failure_error or "").lower()
+        assert "blocked by provider policy; automatic retry stopped; human review required" in err
+        for forbidden in ("rephrase", "credential", "config", "api key"):
+            assert forbidden not in err
+        gave_up = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='gave_up'", (tid,)).fetchone()["payload"])
+        assert gave_up["content_policy"] is True
+        assert gave_up["sticky"] is True
+        assert gave_up["failures"] == prior_failures
+        assert "terminal_provider" not in gave_up
+
+        kb.recompute_ready(conn)  # sticky: not promoted back to ready
+        assert kb.get_task(conn, tid).status == "blocked"
+
+
+def test_content_policy_refusal_is_not_respawned(kanban_home, monkeypatch, all_assignees_spawnable):
+    """No second automatic worker for the identical input: a following dispatcher tick spawns nothing."""
+    conn, tid = _content_policy_death(kanban_home, monkeypatch, "ready")
+    spawns = []
+    with conn:
+        kbd.detect_crashed_workers(conn)
+        res = kbd.dispatch_once(conn, spawn_fn=lambda t, w, board=None: spawns.append(t.id) or 4242)
+        assert kb.get_task(conn, tid).status == "blocked"
+    assert not spawns
+    assert not res.spawned
+
+
+def test_content_policy_block_is_atomic_with_the_reclaim(kanban_home, monkeypatch):
+    """The card must never be committed as ``ready`` between the reaper and the breaker: a
+    concurrent dispatcher could claim it in that window. The block joins the reclaim txn, so a
+    second connection sees ``running`` until the one commit and ``blocked`` after it."""
+    from hermes_cli import kanban_db_dispatch as _kbd
+
+    conn, tid = _content_policy_death(kanban_home, monkeypatch, "ready")
+    seen = []
+    real = _kbd._record_task_failure
+
+    def probing(c, task_id, *a, **kw):
+        with kbc.connect() as other:  # a second connection = a concurrent dispatcher's view
+            seen.append(("inside", other.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()[0]))
+        return real(c, task_id, *a, **kw)
+
+    def forbid(*a, **kw):
+        raise AssertionError("content-policy refusal must not take the separate breaker txn")
+
+    monkeypatch.setattr(_kbd, "_record_task_failure", probing)
+    real_account = _kbd._account_crashes
+    monkeypatch.setattr(_kbd, "_account_crashes",
+                        lambda c, details: forbid() if any(d[3].content_policy for d in details) else real_account(c, details))
+    with conn:
+        kbd.detect_crashed_workers(conn)
+    with kbc.connect() as other:
+        after = other.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+    assert seen == [("inside", "running")]
+    assert after == "blocked"
+
+
+def test_generic_crash_and_terminal_provider_counters_are_unchanged(kanban_home, monkeypatch):
+    """Only the refusal skips the counter: an ordinary nonzero exit still counts one failure."""
+    import hermes_cli.kanban_db as _kb
+    from hermes_cli import kanban_db_dispatch as _kbd
+
+    monkeypatch.setattr(_kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    with kbc.connect() as conn:
+        host = _kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="generic", assignee="a", max_retries=5)
+        kb.claim_task(conn, tid, claimer=f"{host}:w0")
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (72100, tid))
+        conn.commit()
+        _kbd._record_worker_exit(72100, _exited_status(1))
+        kbd.detect_crashed_workers(conn)
+        task = kb.get_task(conn, tid)
+        assert task.consecutive_failures == 1
+        assert task.status == "ready"
+
+
 def test_respawn_guard_defers_rate_limited_within_cooldown(
     kanban_home, monkeypatch,
 ):

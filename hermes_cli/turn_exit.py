@@ -11,10 +11,9 @@ TRANSIENT_PROVIDER_REASONS = frozenset({
 TERMINAL_PROVIDER_REASONS = frozenset({
     "auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked",
 })
-# Content policy blocks are deterministic for unchanged input.
-# Unlike rate limits (transient) or auth failures (terminal/operator fix),
-# these are semi-terminal: valid for potential retry with modified prompt,
-# but should NOT burn the full failure_limit budget.
+# A provider safety-filter refusal of this input. Not transient (a rerun of the same input
+# is not a recovery) and not a credential/config fault: the dispatcher blocks the card at
+# once for human review, without spending the retry budget or spawning another worker.
 CONTENT_POLICY_REASONS = frozenset({
     "content_policy_blocked",
 })

@@ -1018,9 +1018,9 @@ class _DeadWorker:
     rate_limited: bool = False
     terminal_provider: bool = False
     content_policy: bool = False
-    """``KANBAN_CONTENT_POLICY_EXIT_CODE``: the provider rejected this request.
-    Like terminal_provider, trips the breaker on first occurrence — retrying
-    unchanged input would yield the same refusal. Owner hint: prompt change."""
+    """``KANBAN_CONTENT_POLICY_EXIT_CODE``: the provider refused this request on policy
+    grounds. Blocks the card on first occurrence, atomically with the reclaim, without
+    counting a failure; a human reviews it. No credential/config advice."""
 
     @property
     def run_outcome(self) -> str:
@@ -1107,14 +1107,12 @@ def _classify_dead_worker_exit(
             terminal_provider=True,
         )
     if kind == "content_policy":
-        # Content policy blocks are deterministic for identical input. The same
-        # prompt will yield the same refusal, so retrying unchanged is pointless.
-        # Like terminal_provider, trip the breaker immediately, but the owner hint
-        # is different: modify the prompt, don't change config.
+        # A confirmed provider-policy refusal of this input. Not a crash of the worker and not a
+        # config fault: block it for human review instead of re-spawning on identical input.
         return _DeadWorker(
             kind, code,
-            f"pid {pid} exited on content-policy refusal (exit {code}): the provider rejected "
-            "this specific request — rephrase and retry, no config change needed.",
+            f"pid {pid} exited on a provider content-policy refusal (exit {code}): "
+            "blocked by provider policy; automatic retry stopped; human review required.",
             "crashed",
             {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "content_policy": True},
             content_policy=True,
@@ -1141,6 +1139,9 @@ class _CrashSweep:
     # ``(task_id, pid, claimer, dead_worker)``: accounted after the txn via
     # ``_record_task_failure`` (needs its own write_txn).
     crash_details: list[tuple[str, int, str, _DeadWorker]] = field(default_factory=list)
+    # Tasks already blocked INSIDE the reclaim txn (provider-policy refusals): the card never
+    # passes through ``ready``, so no second dispatcher can claim it before the breaker runs.
+    auto_blocked: list[str] = field(default_factory=list)
     # Worker-exit observer payloads, fired only after every reclaim/accounting
     # txn has committed.
     exited_hook_payloads: list[dict] = field(default_factory=list)
@@ -1218,6 +1219,16 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 )
             if dead.rate_limited:
                 sweep.rate_limited.append(row["id"])
+            elif dead.content_policy:
+                # Block in THIS txn (savepoint): between a separate release and a later breaker
+                # txn the card would be ``ready`` and claimable by a concurrent dispatcher.
+                sweep.crashed.append(row["id"])
+                if _record_task_failure(
+                    conn, row["id"], error=dead.error_text, outcome="crashed", force_trip=True,
+                    release_claim=False, end_run=False, no_counter=True, nested=True,
+                    event_payload_extra={"pid": pid, "claimer": row["claim_lock"], "content_policy": True},
+                ):
+                    sweep.auto_blocked.append(row["id"])
             else:
                 sweep.crashed.append(row["id"])
                 sweep.crash_details.append((row["id"], pid, row["claim_lock"], dead))
@@ -1285,9 +1296,8 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
             )
         elif dead.content_policy:
-            # Content-policy refusals are deterministic for identical input.
-            # Retry would yield the same result, so trip immediately like
-            # terminal_provider, but the owner hint is different (prompt change).
+            # Normally blocked atomically inside ``_reclaim_dead_workers``; kept so a refusal that
+            # reaches the breaker any other way still never spends the retry budget.
             tripped = _record_task_failure(
                 conn, tid,
                 error=error_text,
@@ -1295,6 +1305,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 force_trip=True,
                 release_claim=False,
                 end_run=False,
+                no_counter=True,
                 event_payload_extra={"pid": pid, "claimer": claimer, "content_policy": True},
             )
         else:
@@ -1329,7 +1340,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     """
     sweep = _reclaim_dead_workers(conn, board=board)
     # Outside the main txn: account each crash and maybe trip the breaker.
-    auto_blocked = _account_crashes(conn, sweep.crash_details) if sweep.crash_details else []
+    auto_blocked = [*sweep.auto_blocked, *(_account_crashes(conn, sweep.crash_details) if sweep.crash_details else [])]
     # Side-channel attributes keep the public ``list[str]`` return stable;
     # ``dispatch_once`` reads them to populate ``DispatchResult``. Rate-limited
     # requeues did NOT count a failure and are NOT crashes.
@@ -1378,6 +1389,8 @@ def _record_task_failure(
     end_run: bool = False,
     event_payload_extra: Optional[dict] = None,
     infrastructure: bool = False,
+    no_counter: bool = False,
+    nested: bool = False,
 ) -> bool:
     """Record a non-success outcome and maybe trip the circuit breaker; every
     non-success path funnels through here so ``consecutive_failures`` stays
@@ -1396,11 +1409,15 @@ def _record_task_failure(
     with ``infrastructure: true`` but ``consecutive_failures`` is left alone and
     the breaker never trips; the card stays retryable and
     :func:`check_respawn_guard` spaces the retries.
+
+    ``no_counter=True``: a confirmed provider-policy refusal says nothing about the worker's
+    health, so ``consecutive_failures`` is left exactly as it was (never reset, never bumped).
+    ``nested=True``: the caller already holds the write txn; join it as a savepoint.
     """
     if failure_limit is None:
         failure_limit = DEFAULT_FAILURE_LIMIT
     error = error[:500]
-    with _kb.write_txn(conn):
+    with _kb.write_txn(conn, allow_nested=nested):
         row = conn.execute(
             "SELECT consecutive_failures, status, max_retries, current_run_id "
             "FROM tasks WHERE id = ?", (task_id,),
@@ -1412,7 +1429,7 @@ def _record_task_failure(
             if release_claim
             else ("review" if row["status"] == "review" else "ready")
         )
-        failures = int(row["consecutive_failures"]) + (0 if infrastructure else 1)
+        failures = int(row["consecutive_failures"]) + (0 if (infrastructure or no_counter) else 1)
 
         # Per-task override wins over caller-supplied and default thresholds.
         task_override = _kb._row_get(row, "max_retries")

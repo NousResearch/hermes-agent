@@ -638,35 +638,34 @@ class TestDiscoverFallbackIps:
         self._assert_no_pending_tasks()
 
     @pytest.mark.asyncio
-    async def test_fast_empty_reply_does_not_win_over_later_valid(self, monkeypatch):
-        """An empty answer is not usable: discovery keeps waiting for the
-        other provider's later valid reply."""
-        async def empty():
+    @pytest.mark.parametrize("first_raises", [False, True], ids=["empty", "error"])
+    async def test_fast_unusable_reply_does_not_win_over_later_valid(
+        self, monkeypatch, first_raises
+    ):
+        """An empty or raising provider must not start the aggregation grace."""
+        release_later = asyncio.Event()
+        provider_wait = asyncio.wait
+
+        async def first():
+            if first_raises:
+                raise RuntimeError("provider exploded")
             return []
 
         async def later():
-            await asyncio.sleep(0.05)
+            await release_later.wait()
             return ["149.154.167.221"]
 
-        google, cloudflare = (p["url"] for p in tnet._DOH_PROVIDERS)
-        self._patch_providers(monkeypatch, {google: empty, cloudflare: later}, timeout=2.0)
-
-        ips = await asyncio.wait_for(tnet.discover_fallback_ips(), timeout=1.0)
-        assert ips == ["149.154.167.221", "149.154.166.110", "149.154.167.220"]
-        self._assert_no_pending_tasks()
-
-    @pytest.mark.asyncio
-    async def test_fast_error_does_not_win_over_later_valid(self, monkeypatch):
-        """A raising provider counts as no answer, not as the answer."""
-        async def boom():
-            raise RuntimeError("provider exploded")
-
-        async def later():
-            await asyncio.sleep(0.05)
-            return ["149.154.167.221"]
+        async def wait_for_providers(tasks, *, timeout, return_when):
+            # Release the valid answer only when discovery gives the remaining
+            # provider time to reply after consuming the unusable answer.
+            if len(tasks) == 1 and timeout > 0:
+                release_later.set()
+            return await provider_wait(tasks, timeout=timeout, return_when=return_when)
 
         google, cloudflare = (p["url"] for p in tnet._DOH_PROVIDERS)
-        self._patch_providers(monkeypatch, {google: boom, cloudflare: later}, timeout=2.0)
+        self._patch_providers(monkeypatch, {google: first, cloudflare: later}, timeout=2.0)
+        monkeypatch.setattr(tnet.asyncio, "wait", wait_for_providers)
+        monkeypatch.setattr(tnet, "_DOH_AGGREGATION_GRACE_S", 0.0)
 
         ips = await asyncio.wait_for(tnet.discover_fallback_ips(), timeout=1.0)
         assert ips == ["149.154.167.221", "149.154.166.110", "149.154.167.220"]

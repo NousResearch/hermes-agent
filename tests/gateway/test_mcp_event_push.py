@@ -40,10 +40,11 @@ async def _notify(response, request_id, kind, **params):
     await response.write(f"data: {json.dumps(frame)}\r\n\r\n".encode())
 
 
-def _pump(client, url, admit, checkpoint, *, heartbeat_timeout=4.0):
+def _pump(client, url, admit, checkpoint, *, heartbeat_timeout=4.0, reconcile=None):
     return run_push_subscription(
         client, url, _SUB, protocol_version="2025-11-25", session_id="test-session",
-        cursor=None, admit=admit, checkpoint=checkpoint, heartbeat_timeout=heartbeat_timeout, retry_floor=0.01,
+        cursor=None, admit=admit, checkpoint=checkpoint, reconcile=reconcile,
+        heartbeat_timeout=heartbeat_timeout, retry_floor=0.01,
     )
 
 
@@ -58,7 +59,8 @@ async def test_outbound_push_replays_from_admitted_cursor_and_deduplicates():
         posts.append((rpc, request.headers.copy()))
         response = await _sse(request)
         count = len(posts)
-        await _notify(response, rpc["id"], "active", cursor="start" if count == 1 else rpc["params"]["cursor"])
+        await _notify(response, rpc["id"], "active", cursor="start" if count == 1 else rpc["params"]["cursor"],
+                      truncated=count == 3)
         if count == 1:
             await _notify(response, rpc["id"], "heartbeat", cursor="heartbeat")
             await _notify(response, rpc["id"], "error", error={"code": -32603}, cursor="ignored")
@@ -77,9 +79,12 @@ async def test_outbound_push_replays_from_admitted_cursor_and_deduplicates():
     async def checkpoint(cursor):
         ledger.append(("checkpoint", cursor))
 
+    async def reconcile():
+        ledger.append(("reconcile", None))
+
     async with _server(handler) as url, httpx2.AsyncClient(headers={"Authorization": "Bearer fixture"}) as client:
         with pytest.raises(StreamStopped, match="terminated \\(code -32024\\)"):
-            await asyncio.wait_for(_pump(client, url, admit, checkpoint), timeout=5)
+            await asyncio.wait_for(_pump(client, url, admit, checkpoint, reconcile=reconcile), timeout=5)
 
     assert [post[0]["params"]["cursor"] for post in posts] == [None, "heartbeat", "event"]
     assert len({post[0]["id"] for post in posts}) == len(posts)
@@ -92,7 +97,7 @@ async def test_outbound_push_replays_from_admitted_cursor_and_deduplicates():
         assert headers["MCP-Protocol-Version"] == "2025-11-25"
         assert headers["Accept"] == "application/json, text/event-stream"
     assert ledger == [("checkpoint", "start"), ("checkpoint", "heartbeat"), ("admit", "task-1"),
-                      ("admit", "task-1"), ("checkpoint", "event"), ("checkpoint", None)]
+                      ("admit", "task-1"), ("checkpoint", "event"), ("reconcile", None), ("checkpoint", None)]
 
 
 @pytest.mark.asyncio

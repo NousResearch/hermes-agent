@@ -1,8 +1,8 @@
 """Gateway-side pump for an already authorized draft MCP push subscription.
 
 This prototype is not a startup hook. Its caller owns profile scope, user consent,
-MCP negotiation and the durable admission/checkpoint callbacks. The server cannot
-choose a destination, change the local subscription, or issue gateway commands.
+MCP negotiation and the admission, checkpoint and reconciliation callbacks. The
+server cannot choose a destination, change the local subscription, or issue gateway commands.
 """
 
 import asyncio
@@ -35,6 +35,7 @@ async def run_push_subscription(
     client: "AsyncClient", url: str, subscription: PushSubscription, *,
     protocol_version: str, session_id: str | None, cursor: str | None,
     admit: Callable[[dict], Awaitable[bool]], checkpoint: Callable[[str | None], Awaitable[None]],
+    reconcile: Callable[[], Awaitable[None]] | None = None,
     heartbeat_timeout: float = 65.0, retry_floor: float = 1.0,
 ) -> None:
     """Run until cancelled or stopped. `admit` is true for a durable accept or duplicate.
@@ -42,6 +43,8 @@ async def run_push_subscription(
     A refused admission leaves the checkpoint untouched and retries from that cursor.
     Checkpoint exceptions surface to the owner; they must not be treated as an ACK.
     The owner should key its checkpoint and durable dedup to the profile and subscription.
+    Supply `reconcile` to read canonical state when replay is absent or truncated.
+    It runs on the first active confirmation of each POST, before later frames or a new checkpoint.
     """
     if heartbeat_timeout <= 0 or not 0 < retry_floor <= 60:
         raise ValueError("Invalid MCP push timeouts")
@@ -57,9 +60,13 @@ async def run_push_subscription(
             )) as frames:
                 async for kind, params in frames:
                     if kind == "active":
-                        active = True
-                        if params.get("truncated") is True:
+                        truncated = params.get("truncated") is True
+                        no_replay = "cursor" in params and params["cursor"] is None
+                        if truncated:
                             logger.warning("MCP event push resumed with a gap in replay")
+                        if not active and reconcile is not None and (truncated or no_replay):
+                            await reconcile()
+                        active = True
                     elif not active:
                         raise StreamStopped("Expected active confirmation before MCP event notifications")
                     if kind == "error":

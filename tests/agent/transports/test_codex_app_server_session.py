@@ -574,6 +574,28 @@ class TestRunTurn:
 
 
 
+def test_usage_counts_distinct_responses_and_ignores_replayed_totals():
+    client = FakeClient()
+    session = make_session(client)
+
+    def run(samples):
+        client.queue_notification("turn/started", threadId="t", turn={"id": "tu1"})
+        for total, prompt in samples:
+            client.queue_notification(
+                "thread/tokenUsage/updated", threadId="t", turnId="tu1",
+                tokenUsage={"total": {"totalTokens": total},
+                            "last": {"inputTokens": prompt, "outputTokens": 5, "totalTokens": prompt + 5}},
+            )
+        client.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "completed"})
+        return session.run_turn("hi", turn_timeout=2.0)
+
+    first = run([(1015, 10), (1040, 20), (1040, 20)])
+    assert first.token_usage_last["inputTokens"] == 20
+    assert first.token_usage_turn["totalTokens"] == 40
+    assert run([(1040, 20)]).token_usage_turn == {}
+    assert run([(1040, 20), (15, 10)]).token_usage_turn["totalTokens"] == 15
+
+
 class TestCompactThread:
     def test_compact_thread_sends_rpc_and_waits_for_completion(self):
         client = FakeClient()

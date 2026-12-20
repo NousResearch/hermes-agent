@@ -34,7 +34,7 @@ def test_status_warns_and_uninstall_removes_pre_suffix_launchers(tmp_path, monke
     # Both objects must point INTO this home: a bare-named task/entry targeting another home is a
     # sibling install (the default profile's live gateway) and is deliberately left alone.
     legacy_vbs = startup / "Hermes_Gateway.vbs"
-    legacy_vbs.write_text(gateway_windows._build_startup_launcher(legacy_pair.with_suffix(".cmd")), encoding="utf-8")
+    legacy_vbs.write_text(f'target = "{legacy_pair}"\r\n', encoding="utf-8")
 
     schtasks = shutil.which("schtasks") or "schtasks"
     create = subprocess.run(

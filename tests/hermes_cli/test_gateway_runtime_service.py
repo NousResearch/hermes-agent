@@ -669,11 +669,12 @@ def test_task_discovery_reads_localized_schtasks_output(tmp_path, monkeypatch):
     The installed task must still be verified, not refused as service_identity_unverified."""
     from types import SimpleNamespace
     from hermes_cli import gateway_runtime_service as service, gateway_windows
-    from hermes_cli.gateway_windows import _build_scheduled_task_xml
+    from hermes_cli.gateway_windows import _build_gateway_launcher_spec, _build_scheduled_task_xml
 
     home = tmp_path / "profile"
     home.mkdir()
-    script = _installed_vbs(home, str(home))
+    script = home / "gateway.launcher.json"
+    script.write_text(_build_gateway_launcher_spec(sys.executable, str(home), str(home), ""), encoding="utf-8")
     name = "Hermes_Gateway_" + service.service_suffix(home)
     account, sid = "DESKTOP-1\\\u65b9\u821f", "S-1-5-21-123"
     # whoami first: it is queried with /FO CSV too.

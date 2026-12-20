@@ -1228,3 +1228,18 @@ def test_only_current_turn_progress_reaches_hermes_activity_clock():
     assert result.error is None and not result.interrupted
     assert agent._turn_liveness_activity_generation == generation + 1
     assert agent._last_activity_desc == "codex app-server: item/agentMessage/delta"
+
+
+def test_interrupted_compaction_does_not_record_a_completed_boundary():
+    client = FakeClient()
+    client.queue_notification("turn/started", threadId="t", turn={"id": "tu1"})
+    client.queue_notification(
+        "item/started", threadId="t", turnId="tu1",
+        item={"type": "contextCompaction", "id": "compact-1"},
+    )
+    client.queue_notification(
+        "turn/completed", threadId="t", turn={"id": "tu1", "status": "interrupted"},
+    )
+    result = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert result.turn_id == "turn-fake-001"
+    assert not result.compacted

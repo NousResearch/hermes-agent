@@ -817,7 +817,7 @@ def _apply_accounting_notification(result: TurnResult, note: dict) -> None:
             if isinstance(window, int) and window > 0:
                 result.model_context_window = window
         return
-    item = params.get("item") if method in {"item/started", "item/completed"} else None
+    item = params.get("item") if method == "item/completed" else None
     if method == "thread/compacted" or (isinstance(item, dict) and item.get("type") == "contextCompaction"):
         result.compacted = True
         result.thread_id = params.get("threadId") or result.thread_id

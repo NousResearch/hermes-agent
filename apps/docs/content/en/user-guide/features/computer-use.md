@@ -57,6 +57,8 @@ window image with your first message. If you do not want an opening screenshot,
 use a regular chat instead. Mixed sessions, resumed chats, and one-shot queries
 wait for an explicit tool call. On supported drivers the model gets the
 notebook directly in a dedicated session, without searching for tools first.
+In that mode the model sends each group of inputs as one JavaScript program.
+Regular chats keep both individual actions and the notebook.
 
 On supported installations `computer_use` can run short JavaScript programs.
 The notebook starts with `shot()` and returns an updated screenshot, window

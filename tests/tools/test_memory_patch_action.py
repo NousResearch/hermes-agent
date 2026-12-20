@@ -46,7 +46,7 @@ def test_staged_patch_pins_the_literal_span(packed_store, sibling):
 
 @pytest.mark.parametrize("old_text, content, field", [
     (" ", "x", "old_text"), (42, "x", "old_text"), ("Call", " ", "content"),
-    ("Call", "Call", "no-op"), ("00", "42", "00"), ("Call", "x" * 64, "chars"),
+    ("Call", "Call", "no-op"), ("00", "42", "appears 2 times"), ("Call", "x" * 64, "chars"),
 ])
 def test_invalid_patch_is_not_queued_for_approval(tmp_path, monkeypatch, old_text, content, field):
     from approval import write_approval
@@ -63,6 +63,24 @@ def test_invalid_patch_is_not_queued_for_approval(tmp_path, monkeypatch, old_tex
         skill_provenance.reset_current_write_origin(token)
     assert not write_approval.list_pending(write_approval.MEMORY)
     assert not result["success"] and field in result["error"]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_oversized_patch_preview_refuses_rewrite_without_backup(tmp_path, monkeypatch, batch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    store = MemoryStore(memory_char_limit=32)
+    path = store._path_for("memory")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = "x" * 40
+    path.write_text(original, encoding="utf-8")
+    for new in ("short", "y" * 40):
+        if batch:
+            result = store.resolve_batch_entries("memory", [
+                {"action": "patch", "old_text": original, "content": new}])
+        else:
+            result = store.patch("memory", original, new, preview_only=True)
+        assert not result["success"] and "limit" in result["error"]
+        assert path.read_bytes() == original.encode() and not list(path.parent.glob("*.bak*"))
 
 
 class TestPatchSingleOp:

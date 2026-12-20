@@ -68,8 +68,11 @@ def _store_target(filename: str) -> str:
     return "user" if filename == "USER.md" else "memory"
 
 
-def _drift_error(path: Path, bak_path: str) -> dict[str, Any]:
+def _drift_error(path: Path, bak_path: Optional[str]) -> dict[str, Any]:
     """External drift: the file wouldn't round-trip, so flushing would discard content."""
+    if bak_path is None:
+        return _error(f"Cannot stage this edit: {path.name} contains an entry larger than the "
+                      "store limit. Resolve the oversized entry first. No snapshot was written.", "drift")
     return _error((
         f"Refusing to write {path.name}: it holds an entry larger than the whole store's char limit, "
         f"i.e. free-form text written without § delimiters (the patch tool, a shell append, a manual "
@@ -378,7 +381,7 @@ class MemoryStore:
                    usage=self._usage(target),
                    **({"closest_entries": closest_entries} if closest_entries else {})))
 
-    def _mutate(self, target: str, mutate, *, skip_drift: bool = False) -> dict[str, Any]:
+    def _mutate(self, target: str, mutate, *, skip_drift: bool = False, preview: bool = False) -> dict[str, Any]:
         """Lock, re-read from disk, run ``mutate(entries, limit)`` -> ``(new_entries, message)``
         or an error dict, then persist and return the success response. The reload aborts
         on an existing-but-unreadable file (even append-only ``add`` rewrites the whole
@@ -388,7 +391,8 @@ class MemoryStore:
         third value, a dict merged into the success payload (``_error``'s ``**extra``
         convention) — e.g. the full text a replace overwrote (#117952). ANY dict the closure
         returns is passed through verbatim and nothing is persisted: error dicts, or the
-        success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``)."""
+        success payload of a read-only lookup (``resolve_entry``). A preview supplies the proposed
+        entries and pin fields so drift is checked before returning without a backup or write."""
         from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
@@ -402,19 +406,22 @@ class MemoryStore:
             self._set_entries(target, before)
             FAILURE_CLASS.set("other")  # read below: only this closure's refusal counts
             result = mutate(self._entries_for(target), self._char_limit(target))
+            if oversized:
+                if isinstance(result, dict):
+                    blocked = result.get("success") is False and FAILURE_CLASS.get() == "over_budget"
+                else:
+                    blocked = not set(result[0]) <= set(before)
+                if blocked:
+                    return _drift_error(path, None if preview else self._drift_backup(target, raw))
             if isinstance(result, dict):
-                # Over budget beside an oversized entry: that entry is the obstacle, so report
-                # the drift (with its snapshot) rather than a budget the model cannot meet.
-                if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
-                    return _drift_error(path, self._drift_backup(target, raw))
                 return result
+            if preview:
+                return {"success": True, **result[2]}
             extra_fields = dict(result[2]) if len(result) > 2 else {}
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.
             if oversized:
-                if not set(result[0]) <= set(before):
-                    return _drift_error(path, self._drift_backup(target, raw))
                 limit = self._char_limit(target)
                 if any(len(e) > limit for e in before if e not in result[0]):
                     bak = self._drift_backup(target, raw)
@@ -494,11 +501,10 @@ class MemoryStore:
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
             if preview_only:
-                # A dict returns from _mutate without committing; approval rechecks the pin.
-                return {"success": True, "matched_entry": before}
+                return patched, "", {"matched_entry": before}
             return patched, "Entry patched.", {
                 "patched_entry_before": before, "patched_entry_after": after}
-        return self._mutate(target, _apply, skip_drift=preview_only)
+        return self._mutate(target, _apply, preview=preview_only)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
         """Remove the entry containing old_text substring."""
@@ -670,7 +676,7 @@ class MemoryStore:
                     f"removes or shortening patches of other stale entries to the same batch, then retry."),
                     "over_budget")
             if not commit:
-                return {"success": True, "matched_entries": matched}
+                return working, "", {"matched_entries": matched}
             # op index -> full entry text its replace/remove selected (#117952), 1-based to
             # match the "Operation N" error numbering the model sees for failed ops.
             replaced, removed, patched = {}, {}, {}
@@ -688,7 +694,7 @@ class MemoryStore:
             if removed:
                 replaced_fields["removed_entries"] = removed
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
-        return self._mutate(target, _apply, skip_drift=not commit)
+        return self._mutate(target, _apply, preview=not commit)
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:
         """Frozen load-time snapshot (NOT live state — mid-session writes don't touch

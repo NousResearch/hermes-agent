@@ -152,3 +152,28 @@ def test_borrowed_root_credential_rotation_changes_profile_fingerprint(tmp_path,
 
     _write_store(root, pool={"anthropic": [{**row, "access_token": "sk-ant-oat-root-b"}]})
     assert models._credential_fingerprint("anthropic") != first
+
+
+def test_nous_agent_key_rotation_changes_fingerprint(tmp_path, monkeypatch):
+    """``agent_key`` is the serving credential for Nous (``runtime_api_key`` prefers it over
+    ``access_token``), so rotating it must invalidate even when ``access_token`` is unchanged."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    row = _venice_row(label="NOUS_AGENT_KEY", source="oauth", auth_type="oauth",
+                      access_token="access-a", agent_key="agent-one")
+    _write_store(tmp_path, pool={"nous": [row]})
+    first = models._credential_fingerprint("nous")
+
+    _write_store(tmp_path, pool={"nous": [dict(row, agent_key="agent-two")]})
+    assert models._credential_fingerprint("nous") != first
+
+
+def test_nous_inference_base_url_env_override_changes_fingerprint(tmp_path, monkeypatch):
+    """The runtime layers ``NOUS_INFERENCE_BASE_URL`` over the persisted base URL without
+    persisting it, so setting the override moves the catalog endpoint — and the fingerprint."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("NOUS_INFERENCE_BASE_URL", raising=False)
+    _write_store(tmp_path, providers={"nous": _nous_state()})
+    first = models._credential_fingerprint("nous")
+
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", "https://inference.staging.nousresearch.com/v1")
+    assert models._credential_fingerprint("nous") != first

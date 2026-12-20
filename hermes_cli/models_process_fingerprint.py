@@ -68,7 +68,7 @@ def _principal_identity(secret: Any) -> str:
         from hermes_cli.auth import _decode_jwt_claims
 
         claims = _decode_jwt_claims(text)
-    except Exception:
+    except ImportError:
         claims = None
     if isinstance(claims, dict):
         picked = {k: claims.get(k) for k in _PRINCIPAL_CLAIMS if claims.get(k) not in (None, "", [], {})}
@@ -77,12 +77,23 @@ def _principal_identity(secret: Any) -> str:
     return _secret_digest(text)
 
 
+def _token_identities(tokens: dict[str, Any]) -> list[str]:
+    """Principals for every credential token the row/state carries.
+
+    The runtime serves a Nous ``agent_key`` ahead of ``access_token`` (see
+    ``PooledCredential.runtime_api_key``), so hash *both*: a token that is present but not
+    currently serving must not mask the one that is, or rotating it would leave the catalog stale.
+    """
+    ids = [_principal_identity(tokens.get(field)) for field in ("agent_key", "access_token")]
+    return [ident for ident in ids if ident]
+
+
 def _pool_row_identity(row: dict[str, Any]) -> str:
     parts = [str(row.get(k) or "") for k in _POOL_ROW_IDENTITY_FIELDS]
     # Borrowed (env/agent-CLI) rows are stored sanitized: they carry a ``secret_fingerprint``
     # instead of the secret itself. Owned rows carry the secret.
     parts.append(str(row.get("secret_fingerprint") or ""))
-    parts.append(_principal_identity(row.get("access_token") or row.get("agent_key") or ""))
+    parts.extend(_token_identities(row))
     return "/".join(parts)
 
 
@@ -90,7 +101,7 @@ def _provider_state_identity(state: dict[str, Any]) -> str:
     raw_tokens = state.get("tokens")
     tokens: dict[str, Any] = raw_tokens if isinstance(raw_tokens, dict) else state
     parts = [str(state.get(k) or "") for k in _PROVIDER_IDENTITY_FIELDS]
-    parts.append(_principal_identity(tokens.get("access_token") or tokens.get("agent_key") or ""))
+    parts.extend(_token_identities(tokens))
     return "/".join(parts)
 
 
@@ -111,20 +122,23 @@ def auth_store_identity() -> str:
     """
     try:
         from hermes_cli.auth import _load_auth_store, _load_global_auth_store, read_credential_pool
-    except Exception:
+    except ImportError:
         return "unavailable"
 
+    # A store that cannot be read (EACCES/EIO, or a corrupt file that _load_auth_store
+    # turns into an empty store itself) must not crash the fingerprint: fall back to
+    # "no rows" rather than hashing something else.
     try:
         pool = read_credential_pool()
-    except Exception:
+    except OSError:
         pool = {}
     try:
         profile_states = _load_auth_store().get("providers")
-    except Exception:
+    except OSError:
         profile_states = {}
     try:
         root_states = _load_global_auth_store().get("providers")
-    except Exception:
+    except OSError:
         root_states = {}
 
     # Profile state wins per provider; the root store fills the gaps (same as
@@ -144,6 +158,17 @@ def auth_store_identity() -> str:
         state = states.get(name)
         if isinstance(state, dict):
             bits.append(f"oauth:{name}:{_provider_state_identity(state)}")
+    # The runtime layers the NOUS_INFERENCE_BASE_URL escape hatch over the persisted
+    # inference_base_url without persisting it (auth_nous._nous_inference_env_override), so
+    # setting it changes the endpoint the catalog is fetched from.
+    try:
+        from hermes_cli.auth_nous import _nous_inference_env_override
+
+        nous_override = _nous_inference_env_override() or ""
+    except ImportError:
+        nous_override = ""
+    if nous_override:
+        bits.append(f"nous-inference-env:{nous_override}")
     if not bits:
         return "empty"
     return hashlib.blake2b("|".join(bits).encode("utf-8", errors="replace"), digest_size=8).hexdigest()

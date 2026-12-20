@@ -259,10 +259,10 @@ _GIST_TEMPLATES = {"write_file": "write {file_path} in '{name}'", "remove_file":
 
 
 def skill_gist(action: str, name: str, *, content: str = "", file_path: str = "",
-               old_string: str = "", new_string: str = "") -> str:
+               old_string: str = "", new_string: Optional[str] = None) -> str:
     """One-line heuristic gist (no model call) for a pending skill write: create/edit use
     the frontmatter ``description:``; patch/write_file describe the size of the change."""
-    if (action in {"create", "edit"} or (action == "patch" and not old_string and not new_string)) and content:
+    if (action in {"create", "edit"} or (action == "patch" and not old_string and new_string is None)) and content:
         desc = _frontmatter_description(content)
         size = f"{len(content) // 1024 + 1} KB" if len(content) >= 1024 else f"{len(content)} chars"
         return f"{'create' if action == 'create' else 'rewrite'} '{name}'{f' — {desc}' if desc else ''} ({size})"
@@ -423,7 +423,7 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
         gist = skill_gist(op_action, op_name, content=op.get("content") or "",
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",
-                          new_string=op.get("new_string") or "")
+                          new_string=op.get("new_string"))
         diff = skill_pending_diff({"payload": {**op, "name": op_name}}, staged)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
         _fold_staged(staged, _preview_action(op), op_name, op)

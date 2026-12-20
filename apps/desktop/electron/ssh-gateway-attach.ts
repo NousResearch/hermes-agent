@@ -34,6 +34,42 @@ import { withRemoteTimeout } from './ssh-connection'
 import { createSshLineChannel, type RemoteLineStream, type SshLineChannel } from './ssh-line-channel'
 
 export const GATEWAY_TICKETS_PROTOCOL = 1
+// The ticket channel can reopen on a warm descriptor OR be replaced by a full redial.
+// Both routes must observe the same cooldown, even across replacement SSH masters.
+type RetryWindows = Map<string, { until: number; delay: number; error: Error }>
+const targetRetries: RetryWindows = new Map()
+const anonymousRetries = new WeakMap<SshGatewayExec, RetryWindows>()
+
+function gatewayRetry(ssh: SshGatewayExec, profile: string) {
+  const key = JSON.stringify([ssh.host, ssh.user ?? '', ssh.port ?? 22, profileArgs(profile)])
+  // Without a target, only the transport itself identifies a connection.
+  let retryWindows = targetRetries
+  if (!ssh.host) {
+    retryWindows = anonymousRetries.get(ssh) ?? new Map()
+    anonymousRetries.set(ssh, retryWindows)
+  }
+
+  return {
+    check() {
+      const retry = retryWindows.get(key)
+      if (retry && Date.now() < retry.until) { throw retry.error }
+    },
+    failed(error: Error) {
+      const delay = Math.min(60_000, (retryWindows.get(key)?.delay ?? 2_500) * 2)
+      const until = Date.now() + Math.floor(delay * (0.8 + Math.random() * 0.2))
+      // Keep the displayed error and classification, not the payload or cause.
+      const failure = Object.assign(new Error(error.message), { kind: (error as Error & { kind?: string }).kind })
+      const retry = { until, delay, error: failure }
+      retryWindows.set(key, retry)
+      // Forget an idle/removed connection. A late timer must not clear a newer failure.
+      setTimeout(() => {
+        if (retryWindows.get(key) === retry) { retryWindows.delete(key) }
+      }, 5 * 60_000).unref?.()
+    },
+    ready() { retryWindows.delete(key) }
+  }
+}
+
 /** What Desktop needs from `tickets --serve`: every purpose it mints (REST grants, the profile
  *  create/rename/delete grants and the host-scoped socket ticket), from the one list. */
 export const REQUIRED_TICKET_PURPOSES = GATEWAY_TICKET_PURPOSES
@@ -85,6 +121,9 @@ export interface GatewayTicketsProbe {
 }
 
 export interface SshGatewayExec {
+  host?: string
+  user?: string
+  port?: number
   exec(command: string, options?: { timeoutMs?: number }): Promise<string>
   openLines(command: string): RemoteLineStream
 }
@@ -374,8 +413,14 @@ export function createSshGatewayTickets(
   endpoint: GatewayEndpoint,
   { profile = '', requestTimeoutMs, helloTimeoutMs }: { profile?: string; requestTimeoutMs?: number; helloTimeoutMs?: number } = {}
 ): SshGatewayTickets & { channel: SshLineChannel } {
+  const retry = gatewayRetry(ssh, profile)
   const channel = createSshLineChannel({
-    open: () => ssh.openLines(ticketsServeCommand(hermes, profile)),
+    open: () => {
+      retry.check()
+
+      return ssh.openLines(ticketsServeCommand(hermes, profile))
+    },
+    onTimeout: retry.failed,
     helloTimeoutMs,
     requestTimeoutMs,
     onHello: hello => {
@@ -390,6 +435,8 @@ export function createSshGatewayTickets(
       if (hello.endpoint?.instance_id !== endpoint.instance_id) {
         throw attachError('Gateway ticket channel reached another gateway than attach did.', 'gateway-changed')
       }
+
+      retry.ready()
     }
   })
 
@@ -470,7 +517,8 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
   const log = (message: string) => deps.rememberLog?.(`[ssh-gateway] ${message}`)
   const now = deps.now ?? Date.now
   // An invalid profile is refused before anything runs on the host.
-  profileArgs(deps.profile ?? '')
+  const retry = gatewayRetry(deps.ssh, deps.profile ?? '')
+  retry.check()
   const deadlineAt = deps.deadlineAt ?? now() + SSH_GATEWAY_CONNECT_DEADLINE_MS
 
   const probe =
@@ -496,7 +544,10 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
     throw attachError('Hermes on this host took too long to answer before Desktop could attach. Retry the connection.', 'gateway-attach-retry')
   }
 
-  const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start, timeoutMs: attachTimeoutMs })
+  const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start, timeoutMs: attachTimeoutMs }).catch(error => {
+    if (error?.kind === 'gateway-attach-retry') { retry.failed(error) }
+    throw error
+  })
   deps.assertCurrent?.()
   // The forward targets the address the gateway listens on: an IPv6 loopback (`[::1]`, already
   // bracketed as `ssh -L` takes it) is not reachable through 127.0.0.1.

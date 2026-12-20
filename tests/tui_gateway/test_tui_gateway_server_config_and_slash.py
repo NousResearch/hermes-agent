@@ -1648,7 +1648,7 @@ def test_history_to_messages_drops_tool_result_text_when_redaction_fails(monkeyp
     def fail_redaction(*_args, **_kwargs):
         raise RuntimeError("redaction unavailable")
 
-    setattr(redact_module, "redact_sensitive_text", fail_redaction)
+    redact_module.redact_sensitive_text = fail_redaction
     monkeypatch.setitem(sys.modules, "agent.redact", redact_module)
 
     history = [

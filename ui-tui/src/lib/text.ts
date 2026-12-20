@@ -220,8 +220,13 @@ const verboseToolBlock = (label: string, text: string | undefined, maxChars: num
 // row renderer takes it apart — see splitToolTrailRaw.
 const RAW_SEP = '\u0000'
 
-const attachToolTrailRaw = (visible: string, raw: string) =>
-  raw ? `${visible.slice(0, -2)}${RAW_SEP}${raw}${RAW_SEP} ${visible.slice(-1)}` : visible
+const attachToolTrailRaw = (visible: string, raw: string) => {
+  const cleanVisible = visible.replaceAll(RAW_SEP, '')
+
+  return raw
+    ? `${cleanVisible.slice(0, -2)}${RAW_SEP}${JSON.stringify(raw)}${RAW_SEP} ${cleanVisible.slice(-1)}`
+    : cleanVisible
+}
 
 export const splitToolTrailRaw = (line: string): { raw: string; visible: string } => {
   const start = line.indexOf(RAW_SEP)
@@ -232,7 +237,24 @@ export const splitToolTrailRaw = (line: string): { raw: string; visible: string 
 
   const end = line.lastIndexOf(RAW_SEP)
 
-  return { raw: line.slice(start + 1, end), visible: `${line.slice(0, start)}${line.slice(end + 1)}` }
+  if (end <= start) {
+    return { raw: '', visible: line }
+  }
+
+  const packed = line.slice(start + 1, end)
+  let raw = packed
+
+  try {
+    const decoded: unknown = JSON.parse(packed)
+
+    if (typeof decoded === 'string') {
+      raw = decoded
+    }
+  } catch {
+    // Legacy lines stored the raw block without JSON encoding.
+  }
+
+  return { raw, visible: `${line.slice(0, start)}${line.slice(end + 1)}` }
 }
 
 /** The Args and Result blocks for an already-phrased call. */

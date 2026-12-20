@@ -1,4 +1,3 @@
-import { stripAnsi } from '@hermes/shared/ansi'
 import { describe, expect, it } from 'vitest'
 
 import { t } from '../i18n/runtime.js'
@@ -107,6 +106,17 @@ describe('buildVerboseToolTrailLine', () => {
     // Nothing beyond the preview to retain, so no block rides along.
     expect(line).not.toContain('\u0000')
     expect(splitToolTrailRaw(line).raw).toBe('')
+  })
+
+  it('round-trips a raw block containing NUL bytes without corrupting the packed fields', () => {
+    const rawResult = `before\u0000after::${'x'.repeat(2_000)}`
+    const line = buildVerboseToolTrailLine('terminal', 'npm test', false, 1, undefined, rawResult)
+    const { raw, visible } = splitToolTrailRaw(line)
+
+    expect(raw).toContain('before\u0000after::')
+    expect(splitToolTrailRaw(line).raw).toBe(raw)
+    expect(visible).not.toContain('\u0000')
+    expect(isToolTrailResultLine(line)).toBe(true)
   })
 })
 

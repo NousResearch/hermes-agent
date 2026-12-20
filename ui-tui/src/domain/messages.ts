@@ -4,7 +4,7 @@ import { storedClarifyRows } from '../app/clarifyTranscript.js'
 import { LONG_MSG } from '../config/limits.js'
 import { t } from '../i18n/runtime.js'
 import { labelMediaNotes } from '../lib/imageNotes.js'
-import { buildToolTrailLine, buildVerboseToolTrailLine } from '../lib/text.js'
+import { buildVerboseToolTrailLine } from '../lib/text.js'
 import type { Msg } from '../types.js'
 
 export const introMsg = (info: SessionInfo): Msg => ({ info, kind: 'intro', role: 'system', text: '' })
@@ -67,8 +67,11 @@ const pushToolRow = (out: Msg[], pending: string[], row: TranscriptRow): string[
     // The gateway ships the (redacted, capped) result text and args on the row, so a
     // resumed tool row carries the same expandable block a live row does
     // instead of collapsing to a 72-char note. See ToolTrail's per-row toggle.
-    const resultText = typeof row.text === 'string' && row.text.trim() ? row.text : undefined
-    const argsText = row.args ? JSON.stringify(row.args, null, 2) : undefined
+    // Stored canonical rows carry raw `content` with a derived `text`; never
+    // surface that raw content through the trail.
+    const hasStoredContent = typeof content === 'string'
+    const resultText = !hasStoredContent && typeof row.text === 'string' && row.text.trim() ? row.text : undefined
+    const argsText = !hasStoredContent && row.args ? JSON.stringify(row.args, null, 2) : undefined
 
     return [...pending, buildVerboseToolTrailLine(name ?? 'tool', context ?? '', false, undefined, argsText, resultText)]
   }

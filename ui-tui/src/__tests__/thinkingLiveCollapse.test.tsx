@@ -125,9 +125,9 @@ describe('ToolTrail — a tool row keeps its output until the row is opened', ()
 
     const instance = renderSync(<ToolTrail sections={{ tools: 'expanded' }} t={DEFAULT_THEME} trail={[line]} />, {
       patchConsole: false,
-      stderr: stderr as NodeJS.WriteStream,
-      stdin: stdin as NodeJS.ReadStream,
-      stdout: stdout as NodeJS.WriteStream
+      stderr: stderr as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
     })
 
     return { instance, rendered: () => stripAnsi(output) }
@@ -186,9 +186,9 @@ describe('ToolTrail — a tool row keeps its output until the row is opened', ()
       />,
       {
         patchConsole: false,
-        stderr: stderr as NodeJS.WriteStream,
-        stdin: stdin as NodeJS.ReadStream,
-        stdout: stdout as NodeJS.WriteStream
+        stderr: stderr as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream
       }
     )
 

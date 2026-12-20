@@ -131,6 +131,170 @@ fn collect_json_fixtures(root: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     Ok(fixtures)
 }
 
+fn collect_top_level_json_fixtures(root: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut fixtures = collect_json_fixtures(root)?;
+    fixtures.retain(|path| path.parent() == Some(root));
+    Ok(fixtures)
+}
+
+fn count_fixture_cases(path: &Path) -> Result<usize, Box<dyn Error>> {
+    let value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let Some(object) = value.as_object() else {
+        panic!("{} must contain a JSON object", path.display());
+    };
+    match object.get("cases") {
+        Some(Value::Array(cases)) => Ok(cases.len()),
+        Some(_) => panic!("{} cases must be an array when present", path.display()),
+        None => Ok(0),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct StatusCounts {
+    rows: usize,
+    verified: usize,
+    ported: usize,
+    diverged: usize,
+    todo: usize,
+}
+
+fn parse_usize(digits: &str, label: &str) -> usize {
+    assert!(!digits.is_empty(), "{label} must be a decimal integer");
+    digits
+        .parse::<usize>()
+        .unwrap_or_else(|error| panic!("{label} is not a valid count: {error}"))
+}
+
+fn parse_leading_count(text: &str, label: &str) -> usize {
+    let text = text.trim_start();
+    let end = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
+    parse_usize(&text[..end], label)
+}
+
+fn parse_count_before(text: &str, marker: &str, label: &str) -> usize {
+    let Some((prefix, _)) = text.split_once(marker) else {
+        panic!("{label}: missing {marker:?}");
+    };
+    let prefix =
+        prefix.trim_end_matches(|character: char| character.is_whitespace() || character == '*');
+    let start = prefix
+        .rfind(|character: char| !character.is_ascii_digit())
+        .map_or(0, |index| index + 1);
+    parse_usize(&prefix[start..], label)
+}
+
+fn parse_status_field(field: Option<&str>, expected: &str) -> usize {
+    let Some(field) = field else {
+        panic!("PARITY.md status counts is missing the {expected} field");
+    };
+    let mut tokens = field.split_whitespace();
+    let Some(count) = tokens.next() else {
+        panic!("PARITY.md status counts is missing the {expected} count");
+    };
+    let Some(label) = tokens.next() else {
+        panic!("PARITY.md status counts is missing the {expected} label");
+    };
+    assert_eq!(label, expected, "PARITY.md status counts label mismatch");
+    assert!(
+        tokens.next().is_none(),
+        "PARITY.md status counts has trailing fields for {expected}"
+    );
+    parse_usize(count, &format!("PARITY.md {expected} count"))
+}
+
+fn parse_status_counts_header(parity: &str) -> StatusCounts {
+    let mut matching_lines = parity
+        .lines()
+        .filter(|line| line.contains("**Status counts ("));
+    let Some(line) = matching_lines.next() else {
+        panic!("PARITY.md is missing its status-counts header");
+    };
+    assert!(
+        matching_lines.next().is_none(),
+        "PARITY.md must contain exactly one status-counts header"
+    );
+
+    let Some((_, rest)) = line.split_once("**Status counts (") else {
+        panic!("PARITY.md status-counts header has an invalid prefix");
+    };
+    let Some((rows, rest)) = rest.split_once(" rows):**") else {
+        panic!("PARITY.md status-counts header is missing its row count");
+    };
+    let rows = parse_usize(rows.trim(), "PARITY.md status table row count");
+    let rest = rest.trim().trim_end_matches('.').replace('`', "");
+    let mut fields = rest.split(',');
+
+    let verified = parse_status_field(fields.next(), "verified");
+    let ported = parse_status_field(fields.next(), "ported");
+    let diverged = parse_status_field(fields.next(), "diverged");
+    let todo = parse_status_field(fields.next(), "todo");
+    assert!(
+        fields.next().is_none(),
+        "PARITY.md status counts has unexpected trailing fields"
+    );
+
+    let counts = StatusCounts {
+        rows,
+        verified,
+        ported,
+        diverged,
+        todo,
+    };
+    assert_eq!(
+        counts.rows,
+        counts.verified + counts.ported + counts.diverged + counts.todo,
+        "PARITY.md status-counts header row total must equal its status counts"
+    );
+    counts
+}
+
+fn parse_status_table(parity: &str) -> StatusCounts {
+    const HEADER: &str = "| Upstream feature | Rust location | Status | Test / evidence |";
+    const INVENTORY_HEADING: &str = "## Script-derived upstream inventory";
+
+    let Some((_, body)) = parity.split_once(HEADER) else {
+        panic!("PARITY.md is missing its status table header");
+    };
+    let body = match body.split_once(INVENTORY_HEADING) {
+        Some((table, _)) => table,
+        None => body,
+    };
+
+    let mut counts = StatusCounts::default();
+    for line in body.lines() {
+        let line = line.trim();
+        if !line.starts_with('|') || line.starts_with("|---") {
+            continue;
+        }
+        let Some(row) = line.strip_prefix('|').and_then(|row| row.strip_suffix('|')) else {
+            panic!("PARITY.md status table has a malformed row: {line:?}");
+        };
+        let mut cells = row.split('|').map(str::trim);
+        let _feature = cells.next();
+        let _location = cells.next();
+        let Some(status) = cells.next() else {
+            panic!("PARITY.md status table row is missing its status: {line:?}");
+        };
+        let Some(_evidence) = cells.next() else {
+            panic!("PARITY.md status table row is missing its evidence cell: {line:?}");
+        };
+
+        match status {
+            "verified" => counts.verified += 1,
+            "ported" => counts.ported += 1,
+            "diverged" => counts.diverged += 1,
+            "todo" => counts.todo += 1,
+            other => panic!("PARITY.md status table has an unknown status: {other:?}"),
+        }
+        counts.rows += 1;
+    }
+
+    assert!(counts.rows > 0, "PARITY.md status table has no rows");
+    counts
+}
+
 fn required_str<'a>(object: &'a Map<String, Value>, field: &str, path: &Path) -> &'a str {
     match object.get(field).and_then(Value::as_str) {
         Some(value) => value,
@@ -378,6 +542,88 @@ fn looks_like_tracking_identifier(token: &str) -> bool {
     }
 
     separator_count >= 2 && has_digit
+}
+
+#[test]
+fn parity_counts_match_tree() -> Result<(), Box<dyn Error>> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let parity = fs::read_to_string(root.join("PARITY.md"))?;
+
+    let header_counts = parse_status_counts_header(&parity);
+    let table_counts = parse_status_table(&parity);
+    assert_eq!(
+        header_counts, table_counts,
+        "PARITY.md status-counts header must match its status table rows"
+    );
+    assert_eq!(
+        header_counts.rows,
+        header_counts.verified + header_counts.ported + header_counts.diverged + header_counts.todo,
+        "PARITY.md status-counts header row total must equal its status counts"
+    );
+
+    let fixture_root = root.join("tests").join("parity");
+    let fixtures = collect_top_level_json_fixtures(&fixture_root)?;
+    let mut total_case_count = 0;
+    for path in &fixtures {
+        total_case_count += count_fixture_cases(path)?;
+    }
+    let computed_counts = (fixtures.len(), total_case_count);
+
+    let parity_summary = (
+        parse_count_before(
+            &parity,
+            "** checked-in fixture families",
+            "PARITY.md fixture family count",
+        ),
+        parse_count_before(
+            &parity,
+            " cases**; each count below",
+            "PARITY.md total case count",
+        ),
+    );
+    assert_eq!(
+        parity_summary, computed_counts,
+        "PARITY.md fixture summary must match the JSON fixture tree"
+    );
+
+    let Some((_, parity_footer)) = parity.split_once("golden fixture families number ") else {
+        panic!("PARITY.md is missing its fixture-family footer summary");
+    };
+    let parity_footer_counts = (
+        parse_leading_count(parity_footer, "PARITY.md footer fixture family count"),
+        parse_count_before(
+            parity_footer,
+            " cases; each family",
+            "PARITY.md footer total case count",
+        ),
+    );
+    assert_eq!(
+        parity_footer_counts, computed_counts,
+        "PARITY.md fixture footer must match the JSON fixture tree"
+    );
+
+    let readme_path = fixture_root.join("README.md");
+    if readme_path.is_file() {
+        let readme = fs::read_to_string(readme_path)?;
+        let readme_counts = (
+            parse_count_before(
+                &readme,
+                " checked-in fixture families",
+                "tests/parity/README.md fixture family count",
+            ),
+            parse_count_before(
+                &readme,
+                " cases;",
+                "tests/parity/README.md total case count",
+            ),
+        );
+        assert_eq!(
+            readme_counts, computed_counts,
+            "tests/parity/README.md fixture counts must match the JSON fixture tree"
+        );
+    }
+
+    Ok(())
 }
 
 #[test]

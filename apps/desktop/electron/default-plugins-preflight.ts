@@ -5,7 +5,7 @@
  * (or `<launcher> --run-module hermes_cli.default_plugins ensure --json --timeout <secs>` for
  * PM-managed CLI launchers) using the exact same runtime and environment as `runGatewayEnsure`.
  *
- * Bounded (default 120 s on primary boot; 5 s on pooled local dials so they stay well inside
+ * Bounded (default 10 s on primary boot; 5 s on pooled local dials so they stay well inside
  * renderer dial budgets), awaited before the local backend starts, and strictly fail-open: every
  * non-zero exit (2 = owed, 3 = timeout continuing in background, 4 = skipped by policy), timeout
  * kill, or interpreter crash is logged as one `[default-plugins]` line to desktop.log and startup
@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
-export const DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS = 120
+export const DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS = 10
 // Pooled local dials (`dialPoolBackend`) have no pausable boot timer and are bounded by
 // SOURCE_SWITCH_DIAL_TIMEOUT_MS (135s) / RECONNECT_ATTEMPT_TIMEOUT_MS (20s): 5s + 3s grace + 1s
 // force-kill (9s ceiling) fits cleanly inside both alongside `runGatewayEnsure` (75s), while a
@@ -73,7 +73,7 @@ export interface RunDefaultPluginsPreflightOptions {
   execPath?: string
   log?: (line: string) => void
   signal?: AbortSignal
-  /** Explicit timeout in seconds; defaults to 120. */
+  /** Explicit timeout in seconds; defaults to 10. */
   timeoutSeconds?: number
   /** Extra grace beyond `--timeout` before Desktop sends SIGTERM so Python can emit exit-3 JSON. */
   killGraceMs?: number

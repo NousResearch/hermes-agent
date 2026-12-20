@@ -332,7 +332,7 @@ async def preview_restart(connection, ref, params):
                 # Deliberately NOT closed via AIAgent.close(): it would kill the background
                 # server this task exists to leave running.
                 agent = _side_agent(authority, policy, live, task_id, enabled_toolsets=['terminal', 'file'],
-                                    disabled_toolsets=None, session_db=None, skip_memory=True,
+                                    session_db=None, skip_memory=True,
                                     tool_start_callback=lambda _id, name, _args: progress(f'Running {name}'))
                 holder[0] = agent
                 result = agent.run_conversation(user_message=prompt, task_id=task_id,

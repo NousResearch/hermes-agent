@@ -11,12 +11,26 @@ from __future__ import annotations
 
 import pytest
 
+import gateway.status as gateway_status
+
 from gateway.status import (
     gateway_spawn_intent_subcommand as spawn_intent,
     looks_like_gateway_command_line as matches,
     looks_like_gateway_runtime_command_line as matches_runtime,
 )
 
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cli_launcher_names(monkeypatch):
+    monkeypatch.setattr(
+        gateway_status,
+        "cli_launcher_names",
+        lambda: frozenset({"hermes", "hermes.exe"}),
+    )
+    gateway_status._gateway_command_subcommand.cache_clear()
+    yield
+    gateway_status._gateway_command_subcommand.cache_clear()
 
 ACCEPT = [
     "pythonw.exe -m hermes_cli.main gateway run",

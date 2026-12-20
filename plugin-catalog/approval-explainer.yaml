@@ -2,7 +2,7 @@ name: approval-explainer
 title: Approval Explainer
 repo: https://github.com/Taro-Hayashi/hermes-approval-explainer
 sha: e4baa78d737f6298a103989aeb575d6a0b710550
-description: Explains pending approval requests in the Desktop and Webapp with localized summaries, impact, risk, and reversibility. Uses a local dictionary with optional auxiliary LLM fallback.
+description: Explains pending approval requests in the Desktop and Webapp with localized summaries, impact, risk, and reversibility. Uses a local dictionary first; default-on (disableable) auxiliary LLM fallback sends force-redacted command and rule text to your configured model provider.
 maintainer: Taro-Hayashi
 tier: community
 category: desktop

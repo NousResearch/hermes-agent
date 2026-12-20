@@ -115,14 +115,17 @@ describe('the redesigned sidebar timestamp', () => {
     const { container } = mount([session])
     const time = container.querySelector('time')!
 
-    expect(time.getAttribute('aria-label')).toContain('1:05 PM')
+    const expectedClock = (hourCycle: 'h12' | 'h23') =>
+      new Intl.DateTimeFormat(undefined, { hour: 'numeric', hourCycle, minute: '2-digit' }).format(timestamp)
+
+    expect(time.getAttribute('aria-label')).toContain(expectedClock('h12'))
 
     act(() => {
       $timestampHourCycle.set('h23')
     })
 
-    expect(time.getAttribute('aria-label')).toContain('13:05')
-    expect(time.getAttribute('aria-label')).not.toContain('PM')
+    expect(time.getAttribute('aria-label')).toContain(expectedClock('h23'))
+    expect(time.getAttribute('aria-label')).not.toContain(expectedClock('h12'))
   })
 })
 

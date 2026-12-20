@@ -8,6 +8,7 @@ import {
 } from '@/lib/chat-messages'
 import {
   mergeProgress,
+  overlayProjectionRow,
   sameToolCall,
   withoutCoveredAssistantPrefix,
   withoutPageTruncatedCoveredPrefix
@@ -832,70 +833,6 @@ function normalizeRecoveredTail(tail: ChatMessage[], keepPending: boolean): Chat
   )
 }
 
-/** Merge the journal's last assistant row into the base's live projection row.
- *
- * The journal carries structure (tool calls, reasoning) the backend snapshot
- * lacks; the backend text may be newer than the journal's last throttled
- * write. Keep the journal's parts, but let the longer text win — and keep the
- * BASE row's id so live deltas keep appending to the row the stream handler
- * already targets.
- */
-function hasStructuralParts(message: ChatMessage): boolean {
-  return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
-}
-
-function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMessage, rewrite: boolean): ChatMessage {
-  // A projected error (retained failed turn) must survive the overlay.
-  const error = projection.error ?? journalRow.error
-
-  const merged: ChatMessage = {
-    ...journalRow,
-    ...projection,
-    parts: journalRow.parts,
-    id: projection.id,
-    pending: projection.pending,
-    ...(error ? { error } : {})
-  }
-
-  if (!rewrite && chatMessageText(projection).length <= chatMessageText(journalRow).length) {
-    return merged
-  }
-
-  // Backend text is newer than the journal's last throttled write — swap it
-  // into the journal's first text part, keeping tool calls and reasoning.
-  // When the journal already carries structure, only accept a *strict*
-  // extension of the answer text. A longer flat dump that starts with
-  // thinking chatter must not overwrite / insert as answer text (#76444).
-  const projectionText = chatMessageText(projection)
-  const journalText = chatMessageText(journalRow).trim()
-
-  if (!rewrite && hasStructuralParts(journalRow)) {
-    const next = projectionText.trim()
-
-    if (!journalText || !next.startsWith(journalText)) {
-      return merged
-    }
-  }
-
-  const parts: ChatMessagePart[] = []
-  let textReplaced = false
-
-  for (const part of journalRow.parts) {
-    if (part.type !== 'text') {
-      parts.push(part)
-    } else if (!textReplaced) {
-      parts.push({ ...part, text: projectionText })
-      textReplaced = true
-    }
-  }
-
-  if (!textReplaced) {
-    parts.push({ type: 'text', text: projectionText })
-  }
-
-  return { ...merged, parts }
-}
-
 // Server rows retain their positions. Only unrepresented journal rows are
 // inserted at the turn boundary; a matching row contributes its parts once.
 function mergeRows(base: ChatMessage[], rows: ChatMessage[], at: number): ChatMessage[] {
@@ -1456,6 +1393,17 @@ function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: n
   return [...base.slice(0, start + 1), ...run.reverse(), ...base.slice(anchor)]
 }
 
+// Durable tool rounds can replace the projected row before the next journal
+// write. Equal prose alone is not an occurrence anchor for a stored row.
+function matchesSealedSegment(segment: ChatMessage, saved: ChatMessage[], row: ChatMessage) {
+  if (!sameReplySnapshot(segment, row)) { return false }
+  if (segment.interim && segment.id.startsWith('inflight-assistant-segment-')) { return true }
+  return segment.durableComplete === false && (
+    saved.some(message => message.rowId !== undefined && message.rowId === segment.rowId) ||
+    segment.parts.some(part => row.parts.some(other => sameToolCall(part, other)))
+  )
+}
+
 // A correction can seal the journal's last reply while the renderer is away.
 // Pair intervals from the opener, never by prose alone across a user boundary.
 function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMessage[]) {
@@ -1468,17 +1416,26 @@ function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMes
       saved++
       continue
     }
-    if (!segment.interim || !segment.id.startsWith('inflight-assistant-segment-') || base[i + 1]?.role !== 'user') {
+    if (base[i + 1]?.role !== 'user') {
       break
     }
 
     const from = saved
     while (saved < tail.length && tail[saved].role === 'assistant') { saved++ }
     if (from === saved) { break }
-    const row = { ...tail[from], parts: tail.slice(from, saved).flatMap(message => message.parts) }
-    if (!sameReplySnapshot(segment, row)) { break }
+    const interval = tail.slice(from, saved)
+    const row = { ...tail[from], parts: interval.flatMap(message => message.parts) }
+    if (!matchesSealedSegment(segment, interval, row)) { break }
     if (messages === base) { messages = [...base] }
-    messages[i] = mergeProgress(overlayProjectionRow(segment, row, false), segment)
+    // A sealed interval is already split at its correction. Its owner text is
+    // answer prose even if the last journal write held only tool progress.
+    const overlay = overlayProjectionRow(segment, row, !chatMessageText(row).trim())
+    const merged = mergeProgress(overlay, segment)
+    // Hydration knows the original part order and text provenance. Keep it
+    // when the durable row already has the full prose, adding missing calls.
+    messages[i] = segment.durableComplete === false && chatMessageText(segment) === chatMessageText(merged)
+      ? mergeProgress({ ...merged, parts: segment.parts }, merged)
+      : merged
 
     // The owner has advanced beyond this snapshot. Only its open reply, not
     // the matched interim row, may receive the next delta or completion.

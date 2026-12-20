@@ -1,5 +1,69 @@
-import { normalizeWs as normalizedText } from './parts'
+import { chatMessageText, normalizeWs as normalizedText } from './parts'
 import type { ChatMessage, ChatMessagePart } from './types'
+
+/** Merge the journal's last assistant row into the base's live projection row.
+ *
+ * The journal carries structure (tool calls, reasoning) the backend snapshot
+ * lacks; the backend text may be newer than the journal's last throttled
+ * write. Keep the journal's parts, but let the longer text win — and keep the
+ * BASE row's id so live deltas keep appending to the row the stream handler
+ * already targets.
+ */
+function hasStructuralParts(message: ChatMessage): boolean {
+  return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
+}
+
+export function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMessage, rewrite: boolean): ChatMessage {
+  // A projected error (retained failed turn) must survive the overlay.
+  const error = projection.error ?? journalRow.error
+
+  const merged: ChatMessage = {
+    ...journalRow,
+    ...projection,
+    parts: journalRow.parts,
+    id: projection.id,
+    pending: projection.pending,
+    ...(error ? { error } : {})
+  }
+
+  if (!rewrite && chatMessageText(projection).length <= chatMessageText(journalRow).length) {
+    return merged
+  }
+
+  // Backend text is newer than the journal's last throttled write — swap it
+  // into the journal's first text part, keeping tool calls and reasoning.
+  // When the journal already carries structure, only accept a *strict*
+  // extension of the answer text. A longer flat dump that starts with
+  // thinking chatter must not overwrite / insert as answer text (#76444).
+  const projectionText = chatMessageText(projection)
+  const journalText = chatMessageText(journalRow).trim()
+
+  if (!rewrite && hasStructuralParts(journalRow)) {
+    const next = projectionText.trim()
+
+    if (!journalText || !next.startsWith(journalText)) {
+      return merged
+    }
+  }
+
+  const parts: ChatMessagePart[] = []
+  let textReplaced = false
+
+  for (const part of journalRow.parts) {
+    if (part.type !== 'text') {
+      parts.push(part)
+    } else if (!textReplaced) {
+      parts.push({ ...part, text: projectionText })
+      textReplaced = true
+    }
+  }
+
+  if (!textReplaced) {
+    parts.push({ type: 'text', text: projectionText })
+  }
+
+  return { ...merged, parts }
+}
 
 function sameOccurrencePart(stored: ChatMessagePart, local: ChatMessagePart): boolean {
   if (stored.type === 'tool-call' && local.type === 'tool-call') {

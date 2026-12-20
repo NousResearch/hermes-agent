@@ -64,11 +64,10 @@ def local_silence_verdict(result: dict, kind, expected, *, candidate: bool | Non
             and is_intentional_silence_agent_result(result, result.get('final_response') or ''))
 
 
-def settle_managed_reply(store, result: dict, frame: dict, *, session_id: str) -> str:
+def settle_managed_reply(store, result: dict, automation_kind: str | None, *, session_id: str) -> str:
     """The managed sibling bypasses TurnRunner, but uses the same final marker policy."""
     from gateway.response_filters import strip_trailing_silence_marker
-    kwargs = managed_reply_kwargs(frame)
-    silent = local_silence_verdict(result, kwargs.get('persist_user_display_kind'), None)
+    silent = local_silence_verdict(result, automation_kind, None)
     text = '' if silent else strip_trailing_silence_marker(result.get('final_response') or '')
     settle_local_reply(store, result, silent, session_id=session_id)
     result['final_response'] = text

@@ -74,6 +74,8 @@ class TurnRetryState:
     auth_failover_attempted: bool = False
     # Post-exhaustion auto-recovery cycles spent on this API call (agent.auto_recovery_cycles caps it).
     auto_recovery_cycles_used: int = 0
+    # Seconds this API call already spent waiting for the network (agent.offline_wait_minutes caps it).
+    offline_waited_s: float = 0.0
 
     # Restart signals (read by the outer loop after the attempt)
     restart_with_compressed_messages: bool = False

@@ -282,6 +282,23 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
     )
 
 
+def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():
+    """A Cloud host whose default bot tags as @spark still accepts @default and @hermes."""
+    roster = discussion.validate_roster(
+        [
+            {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+        local_profiles=("default", "research"),
+    )
+
+    spark = roster[0]
+    assert spark.handle == "spark"
+    assert discussion.resolve_mentions(("@spark",), roster) == (spark,)
+    assert discussion.resolve_mentions(("@hermes",), roster) == (spark,)
+    assert discussion.resolve_mentions(("@default",), roster) == (spark,)
+
+
 @pytest.mark.parametrize(
     ("text", "expected_profile"),
     [
@@ -809,3 +826,48 @@ def test_malformed_log_and_task_reconstruction_fail_closed(
             malformed,
             local_profiles=LOCAL_PROFILES,
         )
+
+
+def test_validate_roster_does_not_grant_hermes_alias_when_hermes_profile_exists_via_generator():
+    """A one-shot local_profiles iterator must not exhaust before checking for a real hermes profile."""
+    roster = discussion.validate_roster(
+        [
+            {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {"member_id": "m-hermes", "profile": "hermes", "handle": "hermes"},
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+        local_profiles=(p for p in ("default", "hermes", "research")),
+    )
+    by_id = {m.member_id: m for m in roster}
+    assert by_id["m-default"].aliases == ("default",)
+    assert by_id["m-hermes"].aliases == ("hermes",)
+
+
+def test_peer_default_does_not_claim_local_hermes_or_default_aliases():
+    """In a multi-machine room, only the local default bot gets @hermes/@default aliases."""
+    roster = discussion.validate_roster(
+        [
+            {"member_id": "m-local", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {
+                "member_id": "m-peer",
+                "profile": "default",
+                "handle": "laptop",
+                "display_name": "Laptop",
+                "target": {
+                    "kind": "peer",
+                    "peer_id": "install:1234567890abcdef1234567890abcdef",
+                    "installation_id": "install:1234567890abcdef1234567890abcdef",
+                    "profile": "default",
+                    "capability_digest": "a" * 64,
+                },
+            },
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+        local_profiles=("default", "research"),
+    )
+    by_id = {m.member_id: m for m in roster}
+    assert by_id["m-local"].aliases == ("default", "hermes")
+    assert by_id["m-peer"].aliases == ()
+    assert [m.handle for m in discussion.resolve_mentions(("@hermes summarize the deploy",), roster)] == ["spark"]
+    assert [m.handle for m in discussion.resolve_mentions(("@default summarize",), roster)] == ["spark"]
+    assert [m.handle for m in discussion.resolve_mentions(("@hermes summarize",), roster, default_all=False)] == ["spark"]

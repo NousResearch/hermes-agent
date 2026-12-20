@@ -155,6 +155,22 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 FTS5 表通过三个触发器与 `messages` 表保持同步，分别在 INSERT、UPDATE 和 DELETE 时触发。当前触发器受 `state_meta` 中 `fts_rebuild_high_water` / `fts_rebuild_progress` 标记的约束（使后台 FTS 重建不会重复索引），并覆盖全部三个索引列。确切 SQL 见 `persistence/sqlite/_schema_ddl.py` 中的 `SCHEMA_SQL`。
 
 
+## 修改存储 [#making-storage-changes]
+
+`persistence/` 与 `persistence_assembly.py` 之外的代码只通过存储接口访问 `state.db`。以下三条规则保证这一点：
+
+1. 需要接口未提供的数据时：在接口中新增一个动词并附上契约测试，再在后端中实现它。绝不直接打开数据库文件。
+2. 表和触发器属于后端。每个存储都通过升级步骤获得它们，而不是在任何代码打开文件时创建。
+3. 合并 schema 变更之前，用新代码打开一个上一版本的存储，只读和读写各试一次。
+
+`scripts/ci/check_backend_imports.py` 在 CI 和 `scripts/check` 中强制执行第一条规则。存储层之外的函数出现以下任一情况时检查失败：打开 SQLite 连接且提到 `state.db`（`state-db-connect`）；在一个无法确定指向其他数据库的连接上对 `state.db` 的表执行 SQL（`state-db-sql`：传入的连接计入，在 `kanban.db` 上打开的连接不计入）；在提到 `state.db` 的文件中读取 `sqlite_master`（`state-db-schema-read`）。每条失败信息都会给出文件、行号和规则。测试、`evals/` 下的评测工具和 `scripts/desktop_rig/` 下的测试台工具不在检查范围内，因为它们有意从外部检查存储。
+
+检查从后端的 `CREATE TABLE` 语句读取表名，另加检查脚本中的 `_RUNTIME_TABLES`，用于名称在运行时生成的表。当 `tests/scripts/test_check_backend_imports.py` 报告新建存储创建了扫描遗漏的表时，把该表名加入 `_RUNTIME_TABLES`。
+
+在迁移到存储接口之前暂时保留此类访问的文件列在 `scripts/ci/state_db_access_allowlist.tsv` 中，每行一个 `path<TAB>reason`。列出的文件不再访问 `state.db` 后，检查会失败，直到删除该行。
+
+当检查标记了并不访问 `state.db` 的代码时，在打开连接的地方写明另一个数据库：例如字面路径 `kanban.db`，或以该数据库命名的路径函数，例如 `kanban_db_path()`。`gateway.hosted_rooms.default_db_path()` 不算：它返回由存储层管理的 `shared-state.db`。当代码确实需要读取 `state.db` 而接口没有对应的动词时，新增该动词。允许列表中的条目是例外，新增一行需要存储负责人审核。
+
 ## Schema 版本与迁移
 
 当前 schema 版本：**35**

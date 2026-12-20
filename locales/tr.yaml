@@ -479,6 +479,8 @@ gateway:
     state_yes: "Evet ⚡"
     state_no: "Hayır"
     queued: "**Sıradaki devam:** {count}"
+    network_wait: "**Ağ beklemesi kaydedildi:** {since}; ilk süre sınırı: {deadline}."
+    network_wait_interrupted: "**Sonuçlanmamış tur:** ağ beklemesi kaydedildi: {since}."
     platforms: "**Bağlı platformlar:** {platforms}"
   discard:
     nothing: "Atılacak bir şey yok: bu sohbette yeniden başlatmada kaybolan bir tur yok."
@@ -3587,6 +3589,9 @@ explainer:
     compression_closed: "tur durduruldu çünkü bu oturum bağlam sıkıştırmasıyla döndürüldü ve canlı devamı devralınamadı. Depolamanın kendisi sağlam — yeni oturum kimliğini alması için istemciyi yenileyin (veya yeni bir tur başlatın), sonra mesajınızı yeniden gönderin."
     turn_lease: "tur durduruldu çünkü başka bir Hermes süreci bu oturumu devraldı. Yanıtınız kaydedilmedi — diğer sürecin bitmesini bekleyin, sonra mesajınızı yeniden gönderin."
     session_row_missing: "bu oturum sohbet hâlâ açıkken depolamadan silindi ve Hermes onu yeniden oluşturamadı; bu nedenle bu mesaj kaydedilmedi. Mesajınızı yeniden gönderin; sorun sürerse `hermes {profile_arg}doctor` çalıştırın."
+    tool_round_busy: "oturum depolaması meşguldü. Bazı araçlar çalışmış olabilir. Herhangi bir işlemi tekrarlamadan önce ne olduğunu kontrol edin."
+    tool_round: "Hermes bu turdaki araç çağrılarını kaydedemedi. Bazı araçlar çalışmış olabilir. Herhangi bir işlemi tekrarlamadan önce ne olduğunu kontrol edin."
+    tool_round_check: "Bazı araçlar çalışmış olabilir. Herhangi bir işlemi tekrarlamadan önce ne olduğunu kontrol edin."
     locked: "tur durduruldu çünkü oturum depolaması meşguldü (başka bir Hermes süreci durum veritabanına yazıyordu). Mesajınız zaten kaydedilmiş olmalı — lütfen birazdan yeniden gönderin."
     replaced: "oturum veritabanı dosyası Hermes çalışırken değiştirildi; bu nedenle bu mesaj kaydedilmedi (bir kopyası {home}/sessions/ altında tutuluyor). Hermes'i durdurun (`hermes {profile_arg}gateway stop`), `hermes {profile_arg}doctor` çalıştırın — `hermes {profile_arg}doctor --fix` DEĞİL; o, yanlış dosyayı yerinde onarır — sonra yeniden başlatıp mesajınızı bir kez daha gönderin. İleri düzey kurtarma adımları günlükte."
     deleted_wal: "başka bir Hermes süreci oturum veritabanının önceden yazma günlüğünün (WAL) eski bir kopyasını hâlâ tutuyor; bu yüzden Hermes dosyayı korumak için yazmayı durdurdu ve bu mesaj kaydedilmedi (bir kopyası {home}/sessions/ altında tutuluyor). Hiçbir şey kaybolmadı. Bu profildeki her Hermes sürecinden çıkın (Masaüstü uygulaması, `hermes {profile_arg}gateway stop`, panel, cron), `hermes {profile_arg}doctor` çalıştırın — günlüğü hâlâ tutan süreçleri adıyla gösterir — sonra Hermes'i yeniden başlatıp mesajınızı bir kez daha gönderin. Süreçler çalışırken `doctor --fix` çalıştırmayın ve hiçbir state.db dosyasını silmeyin. Kılavuz: {recovery_docs}"

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $freshDraftKey, clearSessionDraft, mainComposerScope, rotateFreshDraftKey, takeSessionDraft } from '@/store/composer'
 import { readDraftRetry } from '@/store/composer-draft-retry'
+import { clearReplyTarget, type ReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { composerPlainText, RICH_INPUT_SLOT } from '../rich-editor'
@@ -51,6 +52,7 @@ const OTHER = 'accept-clear-other'
 const queueEditRef = { current: null as QueueEditState | null }
 let returnUnconsumed: ReturnType<typeof returnSlashFiles> | undefined
 let lastSubmissionId: string | undefined
+let lastQuote: ReplyTarget | undefined
 let submitDraft: () => void
 let accept: (accepted: boolean) => void
 
@@ -77,6 +79,7 @@ function Harness({ scope }: { scope: string }) {
     onSteerHidden: async () => true,
     onSubmit: (_text, options) => {
       lastSubmissionId = options?.submission_id
+      lastQuote = options?.replyTo
       returnUnconsumed = options?.onAttachmentsUnconsumed
 
       return new Promise<boolean>(resolve => (accept = resolve))
@@ -118,6 +121,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   mainComposerScope.clear()
+  clearReplyTarget(SCOPE)
   clearSessionDraft(SCOPE)
   clearSessionDraft(OTHER)
   window.localStorage.clear()
@@ -231,6 +235,45 @@ it('keeps text typed before the next frame when a slash command returns its draf
   })
 
   expect(composerPlainText(editor).trim()).toBe(`next message\n${text}`)
+})
+
+it('does not merge a rejected send into a new quote-only draft', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  typeAndSave(editor, 'first message')
+  act(() => submitDraft())
+  const sentId = lastSubmissionId
+  const next = { author: 'assistant' as const, messageId: 'next', excerpt: 'A different answer' }
+  setReplyTarget(SCOPE, next)
+  await act(async () => accept(false))
+  expect(composerPlainText(editor).trim()).toBe('')
+  expect(replyTargetFor(SCOPE)).toBe(next)
+  clearReplyTarget(SCOPE)
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => rerender(<Harness scope={SCOPE} />))
+  expect(composerPlainText(editor).trim()).toBe('first message')
+  expect(readDraftRetry(SCOPE)?.id).toBe(sentId)
+})
+
+it('recovers the deferred quote only with the original draft and retry id', async () => {
+  const { getByTestId, rerender } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  const quote = { author: 'assistant' as const, messageId: 'reply', excerpt: 'Original answer' }
+  setReplyTarget(SCOPE, quote)
+  typeAndSave(editor, 'first message')
+  act(() => submitDraft())
+  const sentId = lastSubmissionId
+  typeAndSave(editor, 'new draft')
+  await act(async () => accept(false))
+  expect(replyTargetFor(SCOPE)).toBeUndefined()
+  typeAndSave(editor, '')
+  rerender(<Harness scope={OTHER} />)
+  await act(async () => rerender(<Harness scope={SCOPE} />))
+  expect(replyTargetFor(SCOPE)).toEqual(quote)
+  act(() => submitDraft())
+  expect(lastSubmissionId).toBe(sentId)
+  expect(lastQuote).toEqual(quote)
+  await act(async () => accept(true))
 })
 
 it('preserves an attachment added to the empty editor before a late rejection', async () => {

@@ -92,6 +92,7 @@ import { rememberedOwnerForResume } from '../use-session-actions/remembered-owne
 import { probeStoredSession } from '../use-session-actions/utils'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
+import { sendPetQuestion } from './pet-question'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
 import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
@@ -1738,11 +1739,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           // `/pet ask <question>` — the pet answers about this conversation out
-          // loud, in its speech bubble. It rides the same side-question RPC as
-          // /btw (a snapshot of the live session; the conversation itself is
-          // untouched); noting the task id marks the btw.complete answer for
-          // the bubble echo (gateway-event/status.ts). The Q + A still land in
-          // the transcript as a normal btw record.
+          // loud, in its speech bubble. sendPetQuestion owns the wire (prompt.btw
+          // with the pet persona), the registry note for the bubble echo and the
+          // companion-thread row; the Q + A still land in the transcript as a
+          // normal btw record. The chatbox input rides the same helper.
           if (lower === 'ask') {
             const question = ctx.arg.trim().slice(sub.length).trim()
 
@@ -1758,22 +1758,17 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            try {
-              const result = await requestGateway<{ task_id?: string }>('prompt.btw', {
-                session_id: resolved.sessionId,
-                text: question
-              })
+            const result = await sendPetQuestion(requestGateway, resolved.sessionId, question)
 
-              if (result.task_id) {
-                notePetAsk(result.task_id)
-              }
+            if (!result.ok) {
+              resolved.render(`error: ${result.error}`)
 
-              resolved.render(
-                result.task_id ? `pet ${result.task_id} — the pet is answering…` : 'the pet is answering…'
-              )
-            } catch (err) {
-              resolved.render(`error: ${err instanceof Error ? err.message : String(err)}`)
+              return
             }
+
+            resolved.render(
+              result.taskId ? `pet ${result.taskId} — the pet is answering…` : 'the pet is answering…'
+            )
 
             return
           }

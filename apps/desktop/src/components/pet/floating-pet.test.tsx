@@ -1,13 +1,15 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { setPetInfo } from '@/store/pet'
-import { $petOverlayActive } from '@/store/pet-overlay'
+import { setPetInfo, setPetRoamMode } from '@/store/pet'
+import { $petChatOpen, $petOverlayActive, popInPet, setPetChatOpen } from '@/store/pet-overlay'
+import { resetPetPluginMessages } from '@/store/pet-plugin-messages'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { FloatingPet } from './floating-pet'
 import { PET_FEET_DROP_PX, PET_POSITION_KEY } from './pet-bounds'
+import { DOUBLE_CLICK_WINDOW_MS } from './use-pet-companion'
 
 // The pet's gateway/theme plumbing is unrelated to bounds; the sprite is a canvas
 // jsdom can't paint, so stand it in with a stable test node.
@@ -36,6 +38,7 @@ function mount() {
     </MemoryRouter>
   )
 
+  // eslint-disable-next-line no-restricted-globals -- mount helper: query the render root for the pet element
   return document.querySelector<HTMLElement>('[data-slot="floating-pet"]')!
 }
 
@@ -162,7 +165,178 @@ describe('FloatingPet titlebar rescue', () => {
     })
     expect(pet.style.top).toBe('37px')
 
-    act(() => fireEvent.pointerUp(pet, { clientX: 110, clientY: -50, pointerId: 1 }))
+    act(() => {
+      fireEvent.pointerUp(pet, { clientX: 110, clientY: -50, pointerId: 1 })
+    })
     expect(storedPosition()).toEqual({ x: 100, y: 37 })
+  })
+})
+
+describe('FloatingPet in-window companion & strict Hermes lock', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    $petOverlayActive.set(false)
+    setPetRoamMode('window')
+    setPetChatOpen(false)
+    resetPetPluginMessages()
+    setPetInfo(PET)
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      petOverlay: {
+        close: vi.fn(),
+        control: vi.fn(),
+        onControl: () => () => {},
+        open: vi.fn(async () => ({ bounds: null })),
+        pushState: vi.fn()
+      }
+    }
+  })
+
+  afterEach(() => {
+    cleanup()
+    popInPet()
+    setPetRoamMode('off')
+    setPetChatOpen(false)
+    resetPetPluginMessages()
+    setPetInfo({ enabled: false })
+    $shellChoice.set(null)
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+    localStorage.clear()
+    vi.restoreAllMocks()
+  })
+
+  const clickPet = (pet: HTMLElement, x: number, y: number, extra: Record<string, unknown> = {}) => {
+    act(() => {
+      fireEvent.pointerDown(pet, { button: 0, clientX: x, clientY: y, pointerId: 1, ...extra })
+      fireEvent.pointerUp(pet, { button: 0, clientX: x, clientY: y, pointerId: 1, ...extra })
+    })
+  }
+
+  it('single, double, rapid, and Shift clicks never pop the pet out of Hermes and never auto-open chat', () => {
+    vi.useFakeTimers()
+
+    try {
+      const pet = mount()
+      pet.setPointerCapture = vi.fn()
+      pet.releasePointerCapture = vi.fn()
+
+      // Shift-click must NOT pop the pet out into the desktop overlay.
+      clickPet(pet, 110, 310, { shiftKey: true })
+      expect($petOverlayActive.get()).toBe(false)
+
+      // Single click → surprise (! + Message Icon + ?), stays inside Hermes, chat stays closed.
+      act(() => {
+        vi.advanceTimersByTime(DOUBLE_CLICK_WINDOW_MS + 20)
+      })
+      expect(screen.getByLabelText('Pet surprised expression')).toBeTruthy()
+      expect(screen.getByLabelText('Open pet chat')).toBeTruthy()
+      expect(screen.getByLabelText('Question mark')).toBeTruthy()
+      expect($petChatOpen.get()).toBe(false)
+      expect($petOverlayActive.get()).toBe(false)
+
+      // Advance past rapid-click window then double-click → Message Icon only (no ?), no pop-out, no auto-open.
+      act(() => {
+        vi.advanceTimersByTime(700)
+      })
+      clickPet(pet, 110, 310)
+      clickPet(pet, 110, 310)
+      expect(screen.getByLabelText('Open pet chat')).toBeTruthy()
+      expect(screen.queryByLabelText('Question mark')).toBeNull()
+      expect($petChatOpen.get()).toBe(false)
+      expect($petOverlayActive.get()).toBe(false)
+
+      // 3rd rapid click → dizzy expression + Message Icon + Dizzy, still inside Hermes.
+      clickPet(pet, 110, 310)
+      expect(screen.getByLabelText('Pet dizzy expression')).toBeTruthy()
+      expect(screen.getByLabelText('Dizzy symbol')).toBeTruthy()
+      expect($petChatOpen.get()).toBe(false)
+      expect($petOverlayActive.get()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens the adaptive chatbox directly inside Hermes when the Message Icon is clicked', () => {
+    const pet = mount()
+    pet.setPointerCapture = vi.fn()
+    pet.releasePointerCapture = vi.fn()
+
+    // Double-click reveals the Message Icon immediately without popping out.
+    clickPet(pet, 110, 310)
+    clickPet(pet, 110, 310)
+    expect($petOverlayActive.get()).toBe(false)
+
+    act(() => {
+      fireEvent.click(screen.getByLabelText('Open pet chat'))
+    })
+
+    expect($petChatOpen.get()).toBe(true)
+    expect($petOverlayActive.get()).toBe(false)
+    expect(screen.getByLabelText('Pet companion chat')).toBeTruthy()
+
+    // Closing settles into a resting cue inside Hermes without popping out.
+    act(() => {
+      fireEvent.click(screen.getByLabelText('Close pet chat (the pet rests)'))
+    })
+    expect($petChatOpen.get()).toBe(false)
+    expect($petOverlayActive.get()).toBe(false)
+    expect(screen.getByText(/resting/i)).toBeTruthy()
+  })
+
+  it('moves the pet out ONLY when Settings switches roaming to Desktop, and locks it back in for Hermes window / Off', () => {
+    const pet = mount()
+    vi.spyOn(pet, 'getBoundingClientRect').mockReturnValue({
+      bottom: 364,
+      height: 64,
+      left: 100,
+      right: 164,
+      top: 300,
+      width: 64,
+      x: 100,
+      y: 300,
+      toJSON: () => ({})
+    } as DOMRect)
+
+    expect($petOverlayActive.get()).toBe(false)
+
+    act(() => {
+      setPetRoamMode('desktop')
+    })
+    expect($petOverlayActive.get()).toBe(true)
+
+    act(() => {
+      setPetRoamMode('window')
+    })
+    expect($petOverlayActive.get()).toBe(false)
+  })
+
+  it('cancels click expressions after a drag and clamps dragging strictly inside Hermes', () => {
+    setViewport(1000, 700)
+    localStorage.setItem(PET_POSITION_KEY, JSON.stringify({ x: 100, y: 300 }))
+
+    const pet = mount()
+    pet.setPointerCapture = vi.fn()
+    pet.releasePointerCapture = vi.fn()
+    vi.spyOn(pet, 'getBoundingClientRect').mockReturnValue({
+      bottom: 364,
+      height: 64,
+      left: 100,
+      right: 164,
+      top: 300,
+      width: 64,
+      x: 100,
+      y: 300,
+      toJSON: () => ({})
+    } as DOMRect)
+
+    act(() => {
+      fireEvent.pointerDown(pet, { button: 0, clientX: 110, clientY: 310, pointerId: 1 })
+      fireEvent.pointerMove(pet, { button: 0, clientX: 2500, clientY: 310, pointerId: 1 })
+      fireEvent.pointerUp(pet, { button: 0, clientX: 2500, clientY: 310, pointerId: 1 })
+    })
+
+    expect(inside(pet, 1000, 700)).toBe(true)
+    expect($petChatOpen.get()).toBe(false)
+    expect($petOverlayActive.get()).toBe(false)
+    expect(screen.queryByLabelText('Open pet chat')).toBeNull()
   })
 })

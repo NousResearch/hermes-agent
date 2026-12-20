@@ -2,12 +2,13 @@
 // main.ts; window handles stay injected because main.ts owns their lifecycle.
 import { type BrowserWindow, ipcMain, screen } from 'electron'
 
-import { petOverlayClickThrough, resolvePetOverlayBounds } from './pet-overlay'
+import { describePetDesktop, petOverlayClickThrough, resolvePetOverlayBounds } from './pet-overlay'
 
 export interface PetOverlayIpcDeps {
   getMainWindow: () => BrowserWindow | null
   getPetOverlayWindow: () => BrowserWindow | null
-  openPetOverlay: (bounds: unknown) => void
+  openPetOverlay: (bounds: unknown) => { warm?: boolean } | unknown
+  hidePetOverlay?: () => void
   closePetOverlay: () => void
 }
 
@@ -32,6 +33,7 @@ export function registerPetOverlayIpc({
   getMainWindow,
   getPetOverlayWindow,
   openPetOverlay,
+  hidePetOverlay,
   closePetOverlay
 }: PetOverlayIpcDeps) {
   // `request` is `{ bounds, screen }`. A fresh pop-out passes viewport-space
@@ -66,12 +68,37 @@ export function registerPetOverlayIpc({
     // so the renderer persists the on-screen spot (self-healing).
     screenBounds = placePetOverlay(screenBounds, mainWindow) ?? screenBounds
 
-    openPetOverlay(screenBounds)
+    const opened = openPetOverlay(screenBounds) as { warm?: boolean } | undefined
 
-    return { ok: true, bounds: screenBounds }
+    return { ok: true, bounds: screenBounds, warm: Boolean(opened?.warm) }
+  })
+  // Roam geometry for the popped-out pet: all displays' work areas (desktop
+  // roaming) and the Hermes window rect + minimized/visible flags (window-only
+  // roaming). Read-only, queried once per roam beat — nothing is pushed.
+  ipcMain.handle('hermes:pet-overlay:desktop-info', async () => {
+    const mainWindow = getMainWindow()
+    let host: { bounds: Electron.Rectangle; minimized: boolean; visible: boolean } | null = null
+
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        host = {
+          bounds: mainWindow.getContentBounds(),
+          minimized: mainWindow.isMinimized(),
+          visible: mainWindow.isVisible()
+        }
+      }
+    } catch {
+      host = null
+    }
+
+    return describePetDesktop(screen.getAllDisplays(), host)
   })
   ipcMain.handle('hermes:pet-overlay:close', async () => {
-    closePetOverlay()
+    if (hidePetOverlay) {
+      hidePetOverlay()
+    } else {
+      closePetOverlay()
+    }
 
     return { ok: true }
   })

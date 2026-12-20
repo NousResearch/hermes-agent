@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from 'react'
+import { type RefObject, useEffect, useRef } from 'react'
 
 import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
@@ -61,6 +61,12 @@ interface PetRoamOptions {
   topInset: number
   /** Persist the resting position back to React state when the loop settles. */
   commit: (point: Point) => void
+  /** When false (e.g. chatbox/bubble open), gravity drops still finish cleanly
+   *  onto the ledge below, while autonomous strolls/hops pause in place. */
+  allowWander?: () => boolean
+  /** Optional per-frame position notification so an open chatbox/tail can glide
+   *  with the pet during gravity drops without restarting the roam loop. */
+  onFrame?: (point: Point) => void
 }
 
 /**
@@ -93,8 +99,15 @@ export function usePetRoam({
   loopMs,
   overlayOpen,
   topInset,
-  commit
+  commit,
+  allowWander,
+  onFrame
 }: PetRoamOptions): void {
+  const allowWanderRef = useRef(allowWander)
+  allowWanderRef.current = allowWander
+  const onFrameRef = useRef(onFrame)
+  onFrameRef.current = onFrame
+
   useEffect(() => {
     if (!enabled) {
       $petMotion.set(null)
@@ -148,6 +161,7 @@ export function usePetRoam({
       cur.y = point.y
       el.style.left = `${point.x}px`
       el.style.top = `${point.y}px`
+      onFrameRef.current?.(point)
     }
 
     // One chokepoint for the wander signals: the pose (drives `$petState`) and
@@ -279,6 +293,12 @@ export function usePetRoam({
         return
       }
 
+      if (allowWanderRef.current && !allowWanderRef.current()) {
+        beginPause(now)
+
+        return
+      }
+
       const reachable = ledges.filter(ledge => ledge !== curLedge && overlapsX(curLedge!, ledge))
       const move = chooseMove(reachable.length > 0)
 
@@ -343,6 +363,13 @@ export function usePetRoam({
         }
 
         case 'walk': {
+          if (allowWanderRef.current && !allowWanderRef.current()) {
+            pendingHop = null
+            beginPause(now)
+
+            break
+          }
+
           const remaining = walkTargetX - cur.x
           const stepDist = walkSpeedPxS * dt
 

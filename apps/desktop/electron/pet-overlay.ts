@@ -99,6 +99,68 @@ export function resolvePetOverlayBounds(requested, displays, anchor) {
     return requested
   }
 
+  // When the renderer supplies `petRect` (the pet sprite's local rect inside the
+  // transparent overlay window), clamp ONLY the pet sprite to the target display's
+  // workArea — NOT the invisible transparent bubble margins around it. This removes
+  // invisible walls at screen corners/edges and lets the pet cross monitor seams
+  // freely while still preventing the pet from vanishing off-screen (#85092).
+  const pr = requested.petRect
+  const hasPetRect =
+    pr &&
+    [pr.x, pr.y, pr.width, pr.height].every(Number.isFinite) &&
+    pr.width > 0 &&
+    pr.height > 0
+
+  if (hasPetRect) {
+    const petScreen = {
+      x: x + pr.x,
+      y: y + pr.y,
+      width: pr.width,
+      height: pr.height
+    }
+    // Prefer a display whose workArea overlaps the pet; if the user dragged the
+    // cursor into a taskbar/menu-bar strip (inside `bounds` but just outside
+    // `workArea`), still match that display so the pet slides along the border
+    // right above the taskbar instead of re-centering.
+    const overlappingPet =
+      matchingWorkArea(petScreen, list, 1) ??
+      list.find(d => {
+        const b = d?.bounds
+
+        if (!b || !d?.workArea) {
+          return false
+        }
+
+        return (
+          petScreen.x + petScreen.width > b.x &&
+          petScreen.x < b.x + b.width &&
+          petScreen.y + petScreen.height > b.y &&
+          petScreen.y < b.y + b.height
+        )
+      })?.workArea ??
+      null
+
+    if (overlappingPet) {
+      const clampedPetX = clamp(
+        Math.round(petScreen.x),
+        overlappingPet.x,
+        overlappingPet.x + overlappingPet.width - Math.round(pr.width)
+      )
+      const clampedPetY = clamp(
+        Math.round(petScreen.y),
+        overlappingPet.y,
+        overlappingPet.y + overlappingPet.height - Math.round(pr.height)
+      )
+
+      return {
+        x: Math.round(clampedPetX - pr.x),
+        y: Math.round(clampedPetY - pr.y),
+        width: Math.max(MIN_SIZE, Math.round(width)),
+        height: Math.max(MIN_SIZE, Math.round(height))
+      }
+    }
+  }
+
   const overlapping = matchingWorkArea({ x, y, width, height }, list, 1)
 
   if (overlapping) {
@@ -119,6 +181,35 @@ export function resolvePetOverlayBounds(requested, displays, anchor) {
     width: w,
     height: h
   }
+}
+
+const finiteRect = r =>
+  Boolean(r) && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0
+
+const toRect = r => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) })
+
+/**
+ * What the popped-out pet's roam loop needs to know about the desktop, in
+ * absolute screen DIPs: every connected display's usable work area (taskbar and
+ * menu bar excluded) and the Hermes window's content rect + whether it is
+ * actually on screen. The overlay renderer only sees `window.screen` (its own
+ * monitor), so multi-monitor roaming and window-only roaming both ask main.
+ *
+ * `host` is null when the main window is gone; `minimized`/`visible` let
+ * window-only roaming pause while Hermes is minimized or hidden and resume on
+ * restore. Pure so it is unit-testable without Electron.
+ */
+export function describePetDesktop(displays, host) {
+  const list = (Array.isArray(displays) ? displays : [])
+    .filter(d => finiteRect(d?.workArea))
+    .map(d => ({ id: d.id, workArea: toRect(d.workArea) }))
+
+  const hostInfo =
+    host && finiteRect(host.bounds)
+      ? { bounds: toRect(host.bounds), minimized: Boolean(host.minimized), visible: host.visible !== false }
+      : null
+
+  return { displays: list, host: hostInfo }
 }
 
 // The work area of the display whose bounds contain the anchor's center (the

@@ -3,6 +3,7 @@ import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { notePetAsk, resetPetAsks, takePetAsk } from '@/store/pet-ask'
+import { $petChatBySession, resetPetChat } from '@/store/pet-chat'
 import { $petPluginMessage, resetPetPluginMessages } from '@/store/pet-plugin-messages'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
@@ -28,6 +29,7 @@ describe('btw.complete event', () => {
   beforeEach(() => {
     resetPetAsks()
     resetPetPluginMessages()
+    resetPetChat()
     mountStream()
   })
 
@@ -35,6 +37,7 @@ describe('btw.complete event', () => {
     cleanup()
     resetPetAsks()
     resetPetPluginMessages()
+    resetPetChat()
     vi.restoreAllMocks()
   })
 
@@ -64,12 +67,14 @@ describe('btw.complete event', () => {
   })
 
   // `/pet ask` rides prompt.btw; the noted task id is what makes THIS event
-  // speak through the pet's bubble instead of staying transcript-only.
-  it('echoes a /pet ask answer to the pet bubble and consumes the task id', () => {
+  // speak through the pet's bubble and into the session's companion thread.
+  it('echoes a /pet ask answer to the bubble and the companion thread, consuming the task id', () => {
     notePetAsk('btw_ab12cd')
     emit('btw.complete', { task_id: 'btw_ab12cd', question: 'what did we do?', text: 'We refactored the parser.' })
 
     expect($petPluginMessage.get()?.text).toContain('We refactored the parser.')
+    expect($petChatBySession.get()[SID]?.map(m => m.text)).toEqual(['We refactored the parser.'])
+    expect($petChatBySession.get()[SID]?.[0]?.taskId).toBe('btw_ab12cd')
     expect(takePetAsk('btw_ab12cd')).toBe(false)
   })
 
@@ -77,5 +82,6 @@ describe('btw.complete event', () => {
     emit('btw.complete', { task_id: 'btw_plain', text: 'transcript only' })
 
     expect($petPluginMessage.get()).toBeNull()
+    expect($petChatBySession.get()).toEqual({})
   })
 })

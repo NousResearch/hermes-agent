@@ -1,9 +1,18 @@
 import { useEffect, useRef } from 'react'
 
-import { setPetActivity } from '@/store/pet'
+import { sendPetQuestion } from '@/app/session/hooks/use-prompt-actions/pet-question'
+import { $petInfo, setPetActivity } from '@/store/pet'
 import { setPetScale } from '@/store/pet-gallery'
-import { setPetOverlayOpenAppHandler, setPetOverlayScaleHandler, setPetOverlaySubmitHandler } from '@/store/pet-overlay'
+import {
+  setPetOverlayOpenAppHandler,
+  setPetOverlayPetAskHandler,
+  setPetOverlayScaleHandler,
+  setPetOverlaySubmitHandler
+} from '@/store/pet-overlay'
+import { sayPetMessage } from '@/store/pet-plugin-messages'
+import { currentSessionId } from '@/store/preview-ownership'
 import { $sessions } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $attentionSessionIds, $workingSessionIds } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
@@ -55,6 +64,20 @@ export function usePetBridge({ openStoredSession, requestGateway, submitText }: 
     }
 
     setPetOverlaySubmitHandler(text => void submitTextRef.current(text))
+    // Chatbox question (the companion): ask the FOCUSED session's side through
+    // sendPetQuestion (persona + registry note + thread row); a failed send
+    // surfaces as a transient error bubble — the overlay shows no inline error.
+    setPetOverlayPetAskHandler(text => {
+      const sessionId = currentSessionId($focusedStoredSessionId.get()) ?? ''
+
+      void sendPetQuestion(requestGatewayRef.current, sessionId, text).then(result => {
+        if (!result.ok) {
+          sayPetMessage('pet', $petInfo.get().displayName?.trim() || 'Pet', `couldn't ask: ${result.error}`, {
+            tone: 'error'
+          })
+        }
+      })
+    })
     // Alt+wheel resize from the popped-out pet — persist through this window's
     // gateway (the overlay has none) so it survives restart.
     setPetOverlayScaleHandler(scale => setPetScale(requestGatewayRef.current, scale))
@@ -70,6 +93,7 @@ export function usePetBridge({ openStoredSession, requestGateway, submitText }: 
 
     return () => {
       setPetOverlaySubmitHandler(null)
+      setPetOverlayPetAskHandler(null)
       setPetOverlayOpenAppHandler(null)
       setPetOverlayScaleHandler(null)
     }

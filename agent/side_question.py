@@ -44,6 +44,18 @@ _ONESHOT_INSTRUCTIONS = (
 _ROLE_LABELS = {"user": "USER", "assistant": "ASSISTANT", "tool": "TOOL RESULT"}
 
 
+def _with_persona(prompt: str, persona: str) -> str:
+    """Append a persona block (the pet's soul, ``/pet ask``) to a side-question prompt.
+
+    An empty persona returns the prompt untouched — a plain /btw stays byte-identical.
+    """
+    persona = (persona or "").strip()
+    if not persona:
+        return prompt
+    return (f"{prompt}\n\nPersona for this answer:\n{persona}\n"
+            "Answer in this persona's voice; the rules above still apply.")
+
+
 def trim_snapshot_for_fork(history: Optional[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """Drop trailing messages until the snapshot ends with a completed assistant text.
 
@@ -128,7 +140,7 @@ def _question_message(fork, prompt: str, paths: list[str]) -> Any:
 
 def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[dict[str, Any]]],
                      on_fork: Optional[Callable[[Any], None]] = None,
-                     attachments: Optional[list[str]] = None) -> str:
+                     attachments: Optional[list[str]] = None, persona: str = "") -> str:
     """Answer via a cache-parity fork of ``parent_agent`` on the calling thread.
 
     An empty thread-scoped tool whitelist denies every tool call at dispatch: ``tools[]``
@@ -138,6 +150,8 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
 
     Attachments are evidence, never permission to call tools. Only the admitted files can be
     described by the fixed preprocessing step; the fork cannot choose an image path or URL.
+    ``persona`` (the pet's soul) rides the question message only — the replayed snapshot and
+    ``tools[]`` stay cache-parity bytes.
     """
     from agent.background_review import _digest_history, build_cache_parity_fork, release_cache_parity_fork
     from hermes_cli.plugins import clear_thread_tool_whitelist, set_thread_tool_whitelist
@@ -149,7 +163,7 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
     if on_fork is not None:
         on_fork(fork)
     try:
-        prompt = f"{_FORK_PROMPT}\n\nSide question: {question}"
+        prompt = _with_persona(f"{_FORK_PROMPT}\n\nSide question: {question}", persona)
         set_thread_tool_whitelist(set(), deny_msg_fmt=(
             "Side question (/btw) denied tool call: {tool_name}. "
             "Tools are disabled here — answer directly from the conversation context."))
@@ -168,7 +182,8 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
             on_fork(None)
 
 
-def _answer_via_oneshot(question: str, history: Optional[list[dict[str, Any]]], **run_kwargs: Any) -> str:
+def _answer_via_oneshot(question: str, history: Optional[list[dict[str, Any]]], *,
+                        persona: str = "", **run_kwargs: Any) -> str:
     """Fallback: answer from a rendered transcript digest in one aux call."""
     from agent.oneshot import run_oneshot
 
@@ -176,7 +191,8 @@ def _answer_via_oneshot(question: str, history: Optional[list[dict[str, Any]]], 
         f"Conversation transcript (snapshot):\n-----\n{render_history_for_side_question(history)}\n-----\n\n"
         f"Side question: {question}"
     )
-    return run_oneshot(instructions=_ONESHOT_INSTRUCTIONS, user_input=user_input, task=SIDE_QUESTION_TASK, **run_kwargs)
+    return run_oneshot(instructions=_with_persona(_ONESHOT_INSTRUCTIONS, persona),
+                       user_input=user_input, task=SIDE_QUESTION_TASK, **run_kwargs)
 
 
 def answer_side_question(
@@ -184,20 +200,27 @@ def answer_side_question(
     main_runtime: Optional[dict[str, Any]] = None, max_tokens: int = 2048, temperature: Optional[float] = 0.3,
     timeout: float = 180.0, on_fork: Optional[Callable[[Any], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None, attachments: Optional[list[str]] = None,
+    persona: str = "",
 ) -> str:
     """Fork when ``parent_agent`` is live, else (or on empty answer / failure) the one-shot
     digest. Raises on failure — callers surface the error on their own UI.
 
     ``on_fork`` receives the fork once built (and ``None`` after its teardown) so the caller can
     interrupt it; ``should_stop()`` true after the fork skips the one-shot fallback.
-    ``attachments`` are verified local media paths the caller already admitted."""
+    ``attachments`` are verified local media paths the caller already admitted.
+    ``persona`` (the pet's soul text) colors the answer's voice on both paths; empty keeps
+    the plain /btw prompts byte-identical."""
     question = (question or "").strip()
     if not question:
         raise ValueError("answer_side_question requires a non-empty question")
 
     if parent_agent is not None:
         try:
-            extra: dict[str, Any] = {"attachments": list(attachments)} if attachments else {}
+            extra: dict[str, Any] = {}
+            if persona:
+                extra["persona"] = persona
+            if attachments:
+                extra["attachments"] = list(attachments)
             answer = (_answer_via_fork(parent_agent, question, history, on_fork, **extra) if on_fork is not None
                       else _answer_via_fork(parent_agent, question, history, **extra))
             if answer:
@@ -210,5 +233,5 @@ def answer_side_question(
 
     if attachments:
         raise RuntimeError("The side question could not read the attachments. Retry with a media-capable model.")
-    return _answer_via_oneshot(question, history, main_runtime=main_runtime, max_tokens=max_tokens,
+    return _answer_via_oneshot(question, history, persona=persona, main_runtime=main_runtime, max_tokens=max_tokens,
                                temperature=temperature, timeout=timeout)

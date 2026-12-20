@@ -11,6 +11,7 @@ import { test } from 'vitest'
 
 import {
   clampRectToWorkArea,
+  describePetDesktop,
   petOverlayClickThrough,
   resolvePetOverlayBounds,
   shouldPopInOnOverlayClosed
@@ -198,4 +199,107 @@ test('re-homed size is capped to the target work area', () => {
     width: 1366,
     height: 728
   })
+})
+// ─── live re-home (display unplugged while the pet is popped out) ──────────
+
+test('a pet stranded by an unplugged display is pulled back onto the anchor display', () => {
+  const stranded = { x: 1500, y: 400, width: 300, height: 400 }
+
+  const resolved = resolvePetOverlayBounds(stranded, LAPTOP, ANCHOR_ON_LAPTOP)
+
+  assert.deepEqual(resolved, {
+    x: Math.round((1366 - 300) / 2),
+    y: Math.round((728 - 400) / 2),
+    width: 300,
+    height: 400
+  })
+})
+
+// ─── unobstructed corner/edge dragging & multi-monitor crossing (petRect) ──
+
+test('with petRect, the pet sprite can reach all 4 extreme screen corners without invisible walls', () => {
+  const area = LAPTOP[0].workArea // 1366x728
+  const petRect = { x: 88, y: 223, width: 64, height: 69 } // pet inside 240x300 transparent window
+
+  // Extreme Top-Left corner: pet at (0, 0)
+  const tl = resolvePetOverlayBounds({ x: -88, y: -223, width: 240, height: 300, petRect }, LAPTOP, ANCHOR_ON_LAPTOP)
+  assert.equal(tl.x + petRect.x, 0)
+  assert.equal(tl.y + petRect.y, 0)
+
+  // Extreme Top-Right corner: pet at (1366 - 64, 0)
+  const tr = resolvePetOverlayBounds(
+    { x: area.width - 64 - 88, y: -223, width: 240, height: 300, petRect },
+    LAPTOP,
+    ANCHOR_ON_LAPTOP
+  )
+  assert.equal(tr.x + petRect.x, area.width - 64)
+  assert.equal(tr.y + petRect.y, 0)
+
+  // Extreme Bottom-Left corner: pet at (0, 728 - 69)
+  const bl = resolvePetOverlayBounds(
+    { x: -88, y: area.height - 69 - 223, width: 240, height: 300, petRect },
+    LAPTOP,
+    ANCHOR_ON_LAPTOP
+  )
+  assert.equal(bl.x + petRect.x, 0)
+  assert.equal(bl.y + petRect.y, area.height - 69)
+
+  // Extreme Bottom-Right corner: pet at (1366 - 64, 728 - 69)
+  const br = resolvePetOverlayBounds(
+    { x: area.width - 64 - 88, y: area.height - 69 - 223, width: 240, height: 300, petRect },
+    LAPTOP,
+    ANCHOR_ON_LAPTOP
+  )
+  assert.equal(br.x + petRect.x, area.width - 64)
+  assert.equal(br.y + petRect.y, area.height - 69)
+})
+
+test('with petRect, dragging the pet across a monitor seam switches monitors immediately', () => {
+  const petRect = { x: 88, y: 223, width: 64, height: 69 }
+  // Pet sprite is at x=1380 (past the 1366 seam onto the external monitor), even though
+  // the transparent window's left edge (x=1292) is still on the laptop.
+  const crossed = resolvePetOverlayBounds(
+    { x: 1380 - 88, y: 200, width: 240, height: 300, petRect },
+    LAPTOP_PLUS_EXTERNAL,
+    ANCHOR_ON_LAPTOP
+  )
+  assert.equal(crossed.x + petRect.x, 1380)
+})
+
+// --- desktop info for roaming (all displays + the Hermes window) -------------
+
+const DISPLAY_A = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
+const DISPLAY_B = { id: 2, bounds: { x: -1280, y: 100, width: 1280, height: 720 }, workArea: { x: -1280, y: 100, width: 1280, height: 680 } }
+
+test('describePetDesktop reports every display work area (taskbar excluded), including negative-origin monitors', () => {
+  const info = describePetDesktop([DISPLAY_A, DISPLAY_B], null)
+
+  assert.deepEqual(info.displays, [
+    { id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { id: 2, workArea: { x: -1280, y: 100, width: 1280, height: 680 } }
+  ])
+  assert.equal(info.host, null)
+})
+
+test('describePetDesktop reports the Hermes window rect and its minimized/visible state', () => {
+  const bounds = { x: 120.4, y: 80.6, width: 1000, height: 700 }
+
+  assert.deepEqual(describePetDesktop([DISPLAY_A], { bounds, minimized: false, visible: true }).host, {
+    bounds: { x: 120, y: 81, width: 1000, height: 700 },
+    minimized: false,
+    visible: true
+  })
+  assert.equal(describePetDesktop([DISPLAY_A], { bounds, minimized: true, visible: true }).host?.minimized, true)
+  assert.equal(describePetDesktop([DISPLAY_A], { bounds, minimized: false, visible: false }).host?.visible, false)
+})
+
+test('describePetDesktop drops garbage displays and a garbage host instead of leaking NaN into roaming', () => {
+  const info = describePetDesktop(
+    [DISPLAY_A, { id: 3, workArea: { x: NaN, y: 0, width: 10, height: 10 } }, { id: 4 }, null],
+    { bounds: { x: 0, y: 0, width: 0, height: 0 }, minimized: false, visible: true }
+  )
+
+  assert.equal(info.displays.length, 1)
+  assert.equal(info.host, null)
+  assert.deepEqual(describePetDesktop(undefined, undefined), { displays: [], host: null })
 })

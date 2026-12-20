@@ -17,6 +17,7 @@ import { $goalsBySession, setSessionGoal } from '@/store/goals'
 import { $hudMode } from '@/store/hud'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { resetPetAsks, takePetAsk } from '@/store/pet-ask'
+import { resetPetChat } from '@/store/pet-chat'
 import { $cronRunReadOnlyVerdicts } from '@/store/read-only-transcript'
 import {
   $busy,
@@ -1285,6 +1286,7 @@ describe('usePromptActions /btw', () => {
 describe('usePromptActions /pet ask', () => {
   afterEach(() => {
     resetPetAsks()
+    resetPetChat()
     cleanup()
     vi.restoreAllMocks()
   })
@@ -1316,7 +1318,8 @@ describe('usePromptActions /pet ask', () => {
 
     expect(requestGateway).toHaveBeenCalledWith('prompt.btw', {
       session_id: RUNTIME_SESSION_ID,
-      text: 'what did we just discuss?'
+      text: 'what did we just discuss?',
+      persona: 'pet'
     })
     expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
     expect(takePetAsk('btw_pet01')).toBe(true)

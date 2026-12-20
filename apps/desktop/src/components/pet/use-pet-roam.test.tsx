@@ -50,15 +50,25 @@ function installManualRaf() {
   }
 }
 
-function RoamHarness({ isInteracting = () => false }: { isInteracting?: () => boolean }) {
+function RoamHarness({
+  allowWander,
+  isInteracting = () => false,
+  onFrame
+}: {
+  allowWander?: () => boolean
+  isInteracting?: () => boolean
+  onFrame?: (point: { x: number; y: number }) => void
+}) {
   const ref = useRef<HTMLDivElement | null>(null)
 
   usePetRoam({
+    allowWander,
     commit: () => undefined,
     containerRef: ref as RefObject<HTMLDivElement | null>,
     enabled: true,
     isInteracting,
     loopMs: 1200,
+    onFrame,
     overlayOpen: false,
     petH: 64,
     petW: 64,
@@ -171,6 +181,33 @@ describe('usePetRoam RAF scheduling', () => {
     }
     expect(el.style.top).toBe('180px')
     expect(el.style.left).not.toBe(from)
+  })
+
+  it('still drops with gravity and emits onFrame when allowWander is false (chatbox open), then rests without strolling', async () => {
+    const frames = installManualRaf()
+    const seen: Array<{ x: number; y: number }> = []
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 600 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 240 })
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+
+    mount.render(<RoamHarness allowWander={() => false} onFrame={pt => seen.push(pt)} />)
+    const el = mount.container!.firstElementChild as HTMLElement
+
+    await act(() => vi.advanceTimersByTimeAsync(2000))
+    for (let i = 0; i < 40; i += 1) {
+      await frames.run()
+    }
+    expect(el.style.top).toBe('180px')
+    expect(seen.length).toBeGreaterThan(2)
+
+    // Once grounded, it must NOT wander away while allowWander is false.
+    const landedX = el.style.left
+    await act(() => vi.advanceTimersByTimeAsync(15_000))
+    for (let i = 0; i < 10; i += 1) {
+      await frames.run()
+    }
+    expect(el.style.left).toBe(landedX)
   })
 
   it('keeps idle movement scheduled while unfocused and cleans up on unmount', () => {

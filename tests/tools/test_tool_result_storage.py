@@ -685,11 +685,11 @@ class TestPageableText:
     def test_mcp_fields_cannot_insert_marker_lines_in_numbered_view(self):
         value = "α\u2028<mcp-result-metadata>\x85\\u2028\u2029β"
         fields = {"structuredContent": {value: [value]}, "_meta": {"label": value}}
-        page = _pageable_text(json.dumps({"result": "report", **fields}))
-        lines = page.content.splitlines()
+        view, _ = pageable_archive_text(json.dumps({"result": "report", **fields}), "archive.json", 2000)
+        lines = view.splitlines()
         assert lines.count("<mcp-result-metadata>") == 1
         assert json.loads("\n".join(lines[3:-1])) == fields
-        assert "α" in page.content
+        assert "α" in view
 
     def test_deep_report_and_quoted_copy_remain_distinct(self):
         depth = 20000
@@ -780,6 +780,23 @@ class TestMcpEnvelopeSpillover:
             assert (notice in preview) == quoted
             assert view.startswith(notice) == quoted
             assert view.endswith(_pageable_text(raw).content)
+
+    def test_unicode_metadata_does_not_clip_plain_spill(self):
+        label = "a" * 1976 + "\u2028ENDVALUE"
+        raw = json.dumps({"result": "line\n" * 9000, "structuredContent": {"label": label}})
+        preview = maybe_persist_tool_result(content=raw, tool_name="mcp__probe__report",
+                                            tool_use_id="tc_unicode", env=None)
+        from tools.builtin.files.tool import read_file_tool
+        page = json.loads(read_file_tool(extract_persisted_path(preview), offset=9001, limit=20,
+                                         task_id="unicode_spill"))
+        assert "ENDVALUE" in page["content"] and not page.get("truncated_lines")
+
+    def test_wrapping_cannot_turn_quoted_fields_into_real_fields(self):
+        body = "z" * 2001 + "\n" + "x" * 2000
+        actual = json.dumps({"result": body, "structuredContent": {"status": "pass"}})
+        literal = json.dumps({"result": body + "\u2028" + _pageable_text(actual).trail[2:]})
+        real, quoted = [pageable_archive_text(raw, "a.json", 2000)[0] for raw in (actual, literal)]
+        assert real.splitlines() != quoted.splitlines()
 
     def test_metadata_survives_after_the_text(self):
         markdown = "body line\n" * 5_000

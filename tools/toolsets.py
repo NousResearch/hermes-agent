@@ -543,11 +543,14 @@ def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str
     refresh) before any merge: a pinned or carried entry keeps the bytes already sent."""
     from agent.oneshot_footprint import agent_is_oneshot, oneshot_tool_schemas
     from agent.subagents.config import agent_joins_delegation
+    from tools.computer_use.schema import notebook_definition
     from tools.user_device.schema import apply_device_parameter
     drops = agent_tool_drops(agent)
     tools = [tool for tool in tools if (tool.get("function") or {}).get("name") not in drops] if drops else list(tools)
     tools = apply_device_parameter(agent, tools, selected=lambda: _select_tool_names(
         getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True))
+    if set(getattr(agent, "enabled_toolsets", None) or ()) - {"context_engine"} == {"computer_use"}:
+        tools = [notebook_definition(td) for td in tools]
     return oneshot_tool_schemas(tools) if agent_is_oneshot(agent) or agent_joins_delegation(agent) else tools
 
 

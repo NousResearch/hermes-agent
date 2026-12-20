@@ -18,7 +18,7 @@ Use `computer_use` for the user's visible desktop, including a browser they alre
 
 ## Work in the notebook when `program` is available
 
-For desktop UI tasks, including spreadsheets and drawing, start with `computer_use(action="program", code="shot()")` unless the current window is already observed. Continue with `action="program"` throughout the task. The code only queues ordinary mouse and keyboard actions. If the user forbids code itself, use individual controls instead. It cannot access the DOM, files, or network. Do not use terminal, browser scripts or app internals for a UI-only request.
+For desktop UI tasks, including spreadsheets and drawing, start with `computer_use(action="program", code="shot()")` unless the current window is already observed. Continue with `action="program"` throughout the task. The code only queues ordinary mouse and keyboard actions. If the user prohibits scripts or code, use the ordered UI actions below instead. It cannot access the DOM, files, or network. Do not use terminal, browser scripts or app internals for a UI-only request.
 
 Each cell returns an updated screenshot, window list and target. To switch, use `bind(pid,window_id)` alone and inspect the new image. Foreground input can move focus and the pointer; respect the approval prompt. If the user asks for background-only interaction, use individual background controls. Do not raise a window or escalate if background delivery is unavailable.
 
@@ -26,9 +26,19 @@ Group known inputs against one screen in a single cell (up to 16), for example `
 
 Use the controls returned by `find(/label/i)` when they unambiguously identify the target. `row.center` is in screenshot pixels, unlike native bounds. Re-check after a layout change. Use `press(index)` only as the first input against a fresh observation. For canvas work, plan related points together. Use the app’s drawing tools; do not write to the canvas directly.
 
+## Ordered UI actions without scripts
+
+For UI-only work that forbids scripts, use `capture` then `run_steps` if listed. This sends a list of ordinary controls, not code. Keep one window per group. Use `capture_after=true` to see the result without a separate round trip. For direct interaction with the visible window, request foreground delivery with permission. A background-only request must stay in the background.
+
+```json
+{"action":"run_steps","delivery_mode":"foreground","capture_after":true,"steps":[{"action":"click","coordinate":[80,210]},{"action":"key","keys":"ctrl+a"},{"action":"type","text":"Notes"}]}
+```
+
+Use 1–16 steps. Include only actions you can plan from the current screen. An element index is valid only as the first step. To switch windows, capture the intended window by app or listed PID and window ID before sending input. Read partial progress and verify before continuing. Do not send multiple entries in one `tool_call`.
+
 ## Individual controls
 
-If `program` isn't listed, or you need individual controls, read `references/individual.md` in this skill. These actions default to background, and foreground escalation needs permission. Never retry an uncertain action without observing first.
+When neither grouped action is available, or for a specific control not covered above, see `references/individual.md`. Individual inputs default to background. Never retry an uncertain action without observing first.
 
 ## Safety
 

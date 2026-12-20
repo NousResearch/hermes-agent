@@ -697,6 +697,18 @@ class TestCursorrulesCandidates:
 
 
 class TestStripYamlFrontmatter:
+    def test_keeps_markdown_rules(self):
+        content = "----\nKeep these project instructions.\n----\nMore text"
+        assert _strip_yaml_frontmatter(content) == content
+
+    def test_requires_a_complete_closing_delimiter(self):
+        content = "---\nTitle\n---suffix\nBody"
+        assert _strip_yaml_frontmatter(content) == content
+
+    def test_strips_bom_and_crlf_frontmatter(self):
+        content = "\ufeff---\r\nkey: value\r\n---  \r\n\r\nBody"
+        assert _strip_yaml_frontmatter(content) == "Body"
+
     def test_strips_frontmatter(self):
         content = "---\nkey: value\n---\n\nBody text."
         assert _strip_yaml_frontmatter(content) == "Body text."

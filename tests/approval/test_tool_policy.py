@@ -288,6 +288,11 @@ _BLOCKED = f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
     "  bad@blocked.example \n",                         # nor surrounding whitespace
     '"Bob, Jr" <bad@blocked.example>',                 # nor a separator inside a quoted name
     'ok@a.example, "Bob, Jr" <bad@blocked.example>',
+    "bad@blocked.example (Bob, Jr)",                   # nor a separator inside an RFC 5322 comment
+    '"Bob, Jr" <bad@blocked.example>, <<x',            # nor a malformed co-recipient
+    "ok@a.example, " * 600 + '"Bob, Jr" <bad@blocked.example>',  # nor padding past any parse cap
+    '"' + "A" * 9000 + ', Jr" <bad@blocked.example>',  # nor an oversized display name
+    "(" * 3000 + "bad@blocked.example" + ")" * 3000,   # nor nesting deep enough to recurse a parser
 ])
 def test_denied_recipient_matches_in_any_form_it_is_passed(probe, to):
     from approval.tool_policy import explain_tool_call

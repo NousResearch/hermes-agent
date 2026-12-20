@@ -45,3 +45,36 @@ def test_respond_then_settle_publishes_settled_once(monkeypatch):
     assert controls.respond('s', 1, 'a1', {'choice': 'once'})['status'] == 'resolved'
     observers['a1']('resolved')  # the wait thread settles after respond's snapshot
     assert published == ['approval.request', 'approval.settled']
+
+
+def test_answer_during_card_delivery_withdraws_desktop_card(monkeypatch):
+    """A button tap or /approve that lands while the chat card is still being
+    delivered settles the gate entry before register can observe it; the
+    Desktop card must still be withdrawn."""
+    from approval import gate
+    from gateway import local_viewer_events
+    from gateway.run_turn_runner import TurnRunner
+
+    active = [{'request_id': 'a1'}]
+    monkeypatch.setattr(gate, 'list_gateway_approvals', lambda route: list(active))
+    monkeypatch.setattr(local_viewer_events, 'prompt_timeout_s', lambda runner, kind: None)
+    # At register time the entry is already gone, so observing the settle fails.
+    monkeypatch.setattr(spc, 'observe_gateway_settle', lambda route, prompt_id, callback: False)
+    monkeypatch.setattr(spc, 'list_gateway_approvals', lambda route: list(active))
+    published = []
+    events = SimpleNamespace(
+        lock=threading.RLock(),
+        publish=lambda session_id, payload, event_type=None: published.append(event_type))
+    controls = spc.PendingControls(events)
+    authority = SimpleNamespace(
+        check_approval_generation=lambda session_id, generation: None,
+        register_approval=lambda session_id, generation, route, data, timeout_s=None:
+            controls.register(session_id, route, generation, data, timeout_s=timeout_s),
+        sessions={'s': SimpleNamespace(controls=controls)})
+    runner = TurnRunner.__new__(TurnRunner)
+    runner._approval_owner = (authority, 's', 1)
+    runner._ctx = SimpleNamespace(session_key='route')
+    runner._render_approval_sync = lambda data: active.clear()  # answered during delivery
+    runner._approval_notify_sync({'request_id': 'a1', 'command': 'ls', 'description': 'list'})
+    assert published == ['approval.request', 'approval.settled']
+    assert controls.snapshot('s', 1) == ()

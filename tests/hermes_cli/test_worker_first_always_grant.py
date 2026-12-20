@@ -111,6 +111,18 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 revoked = not perm(key)
                 approval._persist_choice("route-1", "always", [key])
                 print(json.dumps({"before": before, "revoked": revoked, "in_memory": perm(key)}))
+            elif os.environ["GRANT_ACTION"] == "corrupt":
+                from pathlib import Path
+                from approval import gate as approval
+                key, perm = os.environ["GRANT_KEY"], approval._is_permanently_approved
+                cfg_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+                before = perm(key)
+                cfg_path.write_text(": [broken\\n", encoding="utf-8")
+                corrupt_1 = perm(key)
+                corrupt_2 = perm(key)
+                cfg_path.write_text("model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
+                recovered = perm(key)
+                print(json.dumps({"before": before, "corrupt_1": corrupt_1, "corrupt_2": corrupt_2, "recovered": recovered}))
             else:
                 from approval import gate as approval
                 approval._persist_choice("route-1", "always", [os.environ["GRANT_KEY"]])
@@ -184,6 +196,18 @@ def test_always_again_after_a_hand_removal_in_frozen_worker_persists(tmp_path, m
     assert KEY in snapshot["command_allowlist"]
     assert receipt == {"before": True, "revoked": True, "in_memory": True}
     _assert_saved(on_disk, expected)
+
+
+def test_malformed_live_config_preserves_grant_and_recovers_on_fix(tmp_path, monkeypatch):
+    """A malformed live config.yaml keeps the prior standing grant without raising, and once
+    repaired without the key the cached read failure clears and revocation takes effect."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, f"model:\n  default: m\ncommand_allowlist:\n- {KEY}\n- other\n",
+        action="corrupt",
+    )
+    assert KEY in snapshot["command_allowlist"]
+    assert receipt == {"before": True, "corrupt_1": True, "corrupt_2": True, "recovered": False}
+    _assert_saved(on_disk, ["other"])
 
 
 @pytest.mark.parametrize(

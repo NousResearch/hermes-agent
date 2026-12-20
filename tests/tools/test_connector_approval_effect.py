@@ -17,6 +17,7 @@ import pytest
 import approval.context as approval_context
 from approval import gate as approval
 from hermes_cli.plugins import _PreToolCallDirective, _resolve_block_from_details
+from tests.waiting import wait_until
 from tools.connectors import effects
 
 SESSION = "connector-effect-session"
@@ -307,6 +308,8 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
         approval.resolve_gateway_approval(SESSION, "session", request_id=cards[0]["request_id"])
         with seen:
             assert seen.wait_for(lambda: len(results) == 1, timeout=10)
+        # The answered call appends its result just before its thread returns: wait for it to exit.
+        wait_until(lambda: sum(call.is_alive() for call in calls) < 2, what="the answered call to exit")
         assert results == [None] and sum(call.is_alive() for call in calls) == 1
         approval.resolve_gateway_approval(SESSION, "deny", request_id=cards[1]["request_id"])
         for call in calls:

@@ -1378,6 +1378,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sshErrHostKey: string
       sshErrNotInstalled: string
       sshErrPlatform: string
+      sshRetryPaused: (seconds: number) => string
       sshErrTimeout: string
       sshErrUpdateRequired: string
       sshErrInteractiveAuth: string

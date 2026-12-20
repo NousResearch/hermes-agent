@@ -5430,6 +5430,7 @@
     "settings.gateway.sshPortDesc",
     "settings.gateway.sshPortTitle",
     "settings.gateway.sshReachable",
+    "settings.gateway.sshRetryPaused",
     "settings.gateway.sshTestConnection",
     "settings.gateway.sshTitle",
     "settings.gateway.sshTrustHint",

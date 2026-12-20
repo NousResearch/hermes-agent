@@ -52,7 +52,8 @@ def launch_append_prompt(policy):
     """``--append-system-prompt[-file]`` text the creating client sent in its ``client_env``: a launch
     addition, so a bypass session keeps it too, and it always comes last (after the profile overlay and
     the ``-s`` skills), never inside the cached system prefix."""
-    env = policy.client_env() if policy is not None else None
+    client_env = getattr(policy, 'client_env', None)
+    env = client_env() if client_env is not None else None
     return (env or {}).get('HERMES_APPEND_SYSTEM_PROMPT', '').strip() or None
 
 

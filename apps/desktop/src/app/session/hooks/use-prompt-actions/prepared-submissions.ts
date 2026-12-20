@@ -229,15 +229,21 @@ const owned = new Map<string, () => void>()
 
 const webLocks = () => (typeof navigator === 'undefined' ? undefined : navigator.locks)
 
-async function preparedSubmissionLockName(key: string): Promise<string> {
+async function requestSubmissionLock(locks: LockManager, key: string, callback: LockGrantedCallback<Promise<void> | null>) {
   const name = `${STORAGE_KEY}.${key}`
 
-  // The key includes the full prompt. WebKit caps Web Lock names at 1024 UTF-16 units;
-  // hash oversized names, retaining short names so older live tabs still coordinate.
-  if (name.length <= 1024) { return name }
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  // Keep the same lock as older tabs wherever possible. A busy lock returns null,
+  // not a rejection: only retry WebKit's oversized-name refusal (#151619).
+  try {
+    return await locks.request(name, { ifAvailable: true }, callback)
+  } catch (error) {
+    if (name.length <= 1024 || !(error instanceof DOMException) || error.name !== 'NotSupportedError') { throw error }
+  }
 
-  return `${STORAGE_KEY}.sha256:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+
+  return locks.request(`${STORAGE_KEY}.sha256:${hex}`, { ifAvailable: true }, callback)
 }
 
 function holdPreparedSubmission(key: string): Promise<boolean> {
@@ -252,7 +258,7 @@ function holdPreparedSubmission(key: string): Promise<boolean> {
   }
 
   return new Promise<boolean>((acquired, reject) => {
-    void preparedSubmissionLockName(key).then(name => locks.request(name, { ifAvailable: true }, lock => {
+    void requestSubmissionLock(locks, key, lock => {
       if (!lock) {
         acquired(false)
 
@@ -263,7 +269,7 @@ function holdPreparedSubmission(key: string): Promise<boolean> {
         owned.set(key, release)
         acquired(true)
       })
-    })).catch(reject)
+    }).catch(reject)
   })
 }
 

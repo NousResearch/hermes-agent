@@ -23,11 +23,10 @@ afterEach(() => {
 })
 
 // WebKit rejects names longer than 1024 UTF-16 code units (issue #151619).
-function boundedLocks() {
-  const held = new Set<string>()
+function boundedLocks(limit = 1024, held = new Set<string>()) {
 
   const request = vi.fn((name: string, _options: LockOptions, callback: LockGrantedCallback<unknown>) => {
-    if (name.length > 1024) { return Promise.reject(new DOMException('Lock name too long', 'NotSupportedError')) }
+    if (name.length > limit) { return Promise.reject(new DOMException('Lock name too long', 'NotSupportedError')) }
 
     if (held.has(name)) { return Promise.resolve(callback(null)) }
 
@@ -55,12 +54,26 @@ test('large prepared sends keep distinct, bounded locks and cannot be adopted fr
   expect(await second.adoptPreparedSubmission(intent, 'first')).toBeUndefined()
   const different = second.preparedSubmissionKey('stored', destination, text + 'different suffix', [], { submission_id: 'first' })
   const otherSlot = await second.preparedSubmissionSlot(different)
-  expect(request.mock.calls.every(([name]) => name.length <= 1024)).toBe(true)
-  expect(request.mock.calls[0][0]).toBe(request.mock.calls[1][0])
-  expect(request.mock.calls[0][0]).not.toBe(request.mock.calls[2][0])
+  const bounded = request.mock.calls.map(([name]) => name).filter(name => name.length <= 1024)
+  expect(bounded).toHaveLength(3)
+  expect(bounded[0]).toBe(bounded[1])
+  expect(bounded[0]).not.toBe(bounded[2])
 
   await first.removePreparedSubmission(slot, 'first')
   await second.removePreparedSubmission(otherSlot, 'second')
+})
+
+test('a legacy tab holding an oversized raw name keeps ownership on browsers that accept it', async () => {
+  const prepared = await import('./prepared-submissions')
+  const text = 'x'.repeat(1500)
+  const intent = prepared.preparedSubmissionKey('stored', { scopeKey: 'webapp::default' } as SubmissionDestination, text, [], { submission_id: 'old' })
+  const held = new Set([`hermes.desktop.preparedSubmissions.v1.${intent}`])
+  boundedLocks(Infinity, held)
+  await prepared.writePreparedSubmission(intent, { id: 'old', owner: undefined, text, attachments: [], params: {} })
+  expect(await prepared.adoptPreparedSubmission(intent, 'old')).toBeUndefined()
+  held.clear()
+  expect(await prepared.adoptPreparedSubmission(intent, 'old')).toBeDefined()
+  await prepared.removePreparedSubmission(intent, 'old')
 })
 
 test('a refused Web Lock rejects preparation instead of leaving the submit pending', async () => {

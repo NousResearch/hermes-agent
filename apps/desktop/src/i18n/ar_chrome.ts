@@ -657,6 +657,7 @@ export const arChrome = {
     zoneMenuLabel: title => `خيارات المنطقة لـ ${title}`,
     lastTabKeptTitle: 'يبقى آخر تبويب',
     resizePanes: 'تغيير حجم الأجزاء',
+    closePane: 'إغلاق الجزء والاحتفاظ بعلامات التبويب',
     lastTabKeptBody:
       'تحتاج هذه المنطقة إلى تبويب مرئي واحد على الأقل. أظهر تبويبا آخر أولا، أو اطو الشريط الجانبي بأكمله.',
     toggleStripTab: title => `تبديل تبويب ${title}`,

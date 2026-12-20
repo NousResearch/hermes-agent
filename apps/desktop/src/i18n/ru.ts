@@ -3974,6 +3974,7 @@ export const ruOverrides = {
     zoneMenuLabel: title => `Параметры зоны для ${title}`,
     lastTabKeptTitle: 'Последняя вкладка остаётся',
     resizePanes: 'Изменить размер панелей',
+    closePane: 'Закрыть панель и сохранить вкладки',
     lastTabKeptBody:
       'В этой зоне нужна хотя бы одна видимая вкладка. Сначала покажите другую вкладку или сверните всю боковую панель.',
     toggleStripTab: title => `Переключить вкладку ${title}`,

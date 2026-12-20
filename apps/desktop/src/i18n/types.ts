@@ -4261,6 +4261,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     zoneMenuLabel: (title: string) => string
     lastTabKeptTitle: string
     resizePanes: string
+    closePane: string
     lastTabKeptBody: string
     toggleStripTab: (title: string) => string
     minimize: string

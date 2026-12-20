@@ -2,13 +2,14 @@
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { group } from '@/components/pane-shell/tree/model'
-import { $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree, closeTreePane } from '@/components/pane-shell/tree/store'
 import { $pinnedSessionIds } from '@/store/layout'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { $sessionTiles, nextSessionTileForWorkspace, openSessionTile } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { requestComposerInsertRefs } from './composer/focus'
 import { startSessionDrag } from './session-drag'
@@ -104,6 +105,8 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = ''
   $layoutTree.set(null)
+  $activeTreeGroup.set(null)
+  $shellChoice.set(null)
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   $sessions.set([])
@@ -126,6 +129,19 @@ describe('session drop targeting across stacked tabs', () => {
 
     expect(openSessionTile).toHaveBeenCalledWith('dragged', 'right', 'session-tile:visible', undefined)
     expect(requestComposerInsertRefs).not.toHaveBeenCalled()
+  })
+
+  it('targets a newly dropped Portal split instead of the drag source', () => {
+    const row = mountStackedTabs()
+    $shellChoice.set(true)
+    $activeTreeGroup.set('g1')
+    vi.mocked(openSessionTile).mockImplementationOnce(id => {
+      $layoutTree.set(split('row', [$layoutTree.get()!, group([`session-tile:${id}`], { id: 'destination' })]))
+    })
+
+    dragTo(row, 980, 400)
+
+    expect($activeTreeGroup.get()).toBe('destination')
   })
 
   it('commits nothing over a zone that hosts no chat surface', () => {

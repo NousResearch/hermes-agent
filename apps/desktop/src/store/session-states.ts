@@ -91,7 +91,13 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
+import {
+  $focusedStoredSessionId,
+  $focusedTreePaneId,
+  frontMainIfSelected,
+  portalMainCopyIsOpen,
+  TILE_PANE_PREFIX
+} from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
@@ -2091,6 +2097,27 @@ export function sessionTileDelegate(): SessionTileDelegate | null {
   return delegate
 }
 
+/** Keep a closed split stacked across profile switches. The live tree remembers
+ *  the merge, but tiles pruned on a switch are re-adopted from their dock hints. */
+export function rememberSessionTileStack(active: string) {
+  const tree = $layoutTree.get()
+  const group = tree && findGroupOfPane(tree, active)
+  const tiles = $sessionTiles.get()
+
+  if (!group || !tiles.length) {
+    return
+  }
+
+  const anchor = group.panes.includes('workspace') ? 'workspace' : active
+  const stacked = tiles.map<SessionTile>(tile => {
+    const id = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
+
+    return id !== anchor && group.panes.includes(id) ? { ...tile, anchor, before: undefined, dir: 'center' } : tile
+  })
+
+  saveTiles(orderTilesByTree(tree, stacked) ?? stacked)
+}
+
 function syncTileStripOrder() {
   const next = orderTilesByTree($layoutTree.get(), $sessionTiles.get())
 
@@ -2217,8 +2244,8 @@ export function nextSessionTileForWorkspace(): null | string {
 
 /** If a session is already ON SCREEN — an open tile OR the one loaded in main —
  *  front its tab (and focus its zone) and report WHICH. A sidebar click on an
- *  already-open chat JUMPS to its tab instead of reloading it; `null` means the
- *  caller must load it into main. Covers the two dead clicks: an open tile, and
+ *  already-open chat JUMPS to its tab instead of reloading it; `null` leaves the
+ *  destination to the caller. Covers the two dead clicks: an open tile, and
  *  the main session while focus sits on a tile (route unchanged → no reload).
  *  Callers that own the router need the `'main'` vs `'tile'` distinction: a
  *  `'main'` hit only reaches the screen if the workspace pane is actually
@@ -2266,6 +2293,83 @@ export function focusOpenSession(
   }
 
   return null
+}
+
+/** The sidebar owns pointer focus by click time; the remembered chat, not the
+ *  hovered strip, is the destination. A single chat strip still spends main. */
+export function openSessionInFocusedSplit(storedSessionId: string, scope: SessionTileWorkspaceScope): boolean {
+  const pane = $focusedTreePaneId.get()
+
+  if (!$portalShell.get() || scope.workspaceMode !== 'sessions' || !pane?.startsWith(TILE_PANE_PREFIX)) {
+    return false
+  }
+
+  const tree = $layoutTree.get()
+  const main = tree && findGroupOfPane(tree, 'workspace')
+  const tiles = $sessionTiles.get()
+  const previousId = pane.slice(TILE_PANE_PREFIX.length)
+  const previous = tiles.find(tile => tile.storedSessionId === previousId)
+
+  if (!main || !previous || previous.workspaceMode === 'bots' || !isPaneVisible(pane)) {
+    return false
+  }
+
+  if (
+    main.panes.includes(pane) &&
+    !tiles.some(tile => {
+      const id = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
+
+      return !main.panes.includes(id) && isPaneVisible(id)
+    })
+  ) {
+    return false
+  }
+
+  // Adopt before removing the old tab: removing the lone tab first collapses
+  // its split, losing the target, its size and its neighbours.
+  openSessionTile(storedSessionId, 'center', pane, pane, scope)
+  const next = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
+
+  if (!next || focusOpenSession(storedSessionId, scope) !== 'tile') {
+    return false
+  }
+
+  // Never silently close a running/blocked chat or strand an unsent draft.
+  const runtimeId = previous.runtimeId
+  const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
+
+  if (
+    state?.busy ||
+    state?.awaitingResponse ||
+    (runtimeId && sessionNeedsInput(state, runtimeId)) ||
+    $draftSessionIds.get().includes(previousId)
+  ) {
+    return true
+  }
+
+  // Keep the old slot's persisted dock (not its owner or runtime), including
+  // other splits docked against it. Switching chats is not a closed-tab entry.
+  const replacement = `${TILE_PANE_PREFIX}${storedSessionId}`
+  saveTiles(
+    tiles.map(tile => {
+      if (tile === previous) {
+        return { ...next, anchor: previous.anchor, before: previous.before, dir: previous.dir }
+      }
+
+      if (tile.anchor !== pane && tile.before !== pane) {
+        return tile
+      }
+
+      return {
+        ...tile,
+        anchor: tile.anchor === pane ? replacement : tile.anchor,
+        before: tile.before === pane ? replacement : tile.before
+      }
+    })
+  )
+  evictClosedTile(previous)
+
+  return true
 }
 
 /** Front the tab a Bot Mode owner already has open and report its stored id:
@@ -2435,7 +2539,10 @@ export function closeSessionTile(storedSessionId: string) {
   }
 
   saveTiles($sessionTiles.get().filter(t => t.storedSessionId !== storedSessionId))
+  evictClosedTile(tile)
+}
 
+function evictClosedTile(tile: SessionTile | undefined) {
   // A settled session may never publish again, so the publish-time eviction
   // in publishSessionState can't reach it — drop its cached state here. A
   // BUSY one stays: its turn keeps streaming in the background, the sidebar

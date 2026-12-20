@@ -46754,7 +46754,7 @@
       },
       "SharedMetricsDesktopConnectionInventory": {
         "additionalProperties": false,
-        "description": "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id.",
+        "description": "Saved connection counts and optional layout at report time; no label, host, URL or id.",
         "properties": {
           "saved_ssh": {
             "default": 0,
@@ -46822,6 +46822,72 @@
             "default": 0,
             "title": "Access Headers",
             "type": "integer"
+          },
+          "sidebar_style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cards",
+                  "slim",
+                  "rows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sidebar Style"
+          },
+          "portal_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "comfortable",
+                  "compact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Portal Density"
+          },
+          "session_list_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "compact",
+                  "comfortable",
+                  "detailed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session List Density"
+          },
+          "shell": {
+            "anyOf": [
+              {
+                "enum": [
+                  "redesign",
+                  "classic"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shell"
           }
         },
         "title": "SharedMetricsDesktopConnectionInventory",

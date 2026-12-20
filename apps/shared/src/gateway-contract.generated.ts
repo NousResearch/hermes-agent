@@ -862,7 +862,7 @@ export interface SharedMetricsDesktopConnectionsParams {
   used_count?: number
   switches?: SharedMetricsDesktopConnectionSwitch[]
 }
-/** Counts read from the saved-connection registry when the day is reported; no label, host, URL or id. */
+/** Saved connection counts and optional layout at report time; no label, host, URL or id. */
 export interface SharedMetricsDesktopConnectionInventory {
   saved_ssh?: number
   saved_remote?: number
@@ -875,6 +875,10 @@ export interface SharedMetricsDesktopConnectionInventory {
   cloud_synced?: number
   cloud_manual?: number
   access_headers?: number
+  sidebar_style?: 'cards' | 'slim' | 'rows' | null
+  portal_density?: 'comfortable' | 'compact' | null
+  session_list_density?: 'compact' | 'comfortable' | 'detailed' | null
+  shell?: 'redesign' | 'classic' | null
 }
 export interface SharedMetricsDesktopConnectionSwitch {
   kind: 'cloud' | 'local' | 'remote' | 'ssh'

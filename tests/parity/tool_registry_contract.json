@@ -1,7 +1,8 @@
 {
   "family": "tool_registry_contract",
-  "upstream_sha": "6f415df206dd20882f5a15e69e6466a049460d7b",
-  "description": "Canonical tool alias resolution, exact alias detection, and toolset name trim, lowercase, and legacy alias normalization.",
+  "upstream_sha": "37ed0a66f956e69c7d05689d7cdaa23feedd1cee",
+  "upstream_paths": ["tools/toolsets.py"],
+  "description": "Canonical tool alias resolution, exact alias detection, toolset name trim, lowercase, and legacy alias normalization, and upstream toolset member selection.",
   "cases": [
     {
       "name": "alias_patch_to_patch_file",
@@ -127,6 +128,70 @@
       "expected": {
         "canonical": "file system_tools-legacy",
         "is_alias": null
+      }
+    },
+    {
+      "name": "upstream_toolset_cronjob_members",
+      "mode": "upstream_toolset",
+      "input": "cronjob",
+      "expected": {
+        "tools": ["cronjob_manage"]
+      }
+    },
+    {
+      "name": "upstream_toolset_todo_members",
+      "mode": "upstream_toolset",
+      "input": "todo",
+      "expected": {
+        "tools": ["todo_list"]
+      }
+    },
+    {
+      "name": "upstream_toolset_clarify_members",
+      "mode": "upstream_toolset",
+      "input": "clarify",
+      "expected": {
+        "tools": ["clarify"]
+      }
+    },
+    {
+      "name": "upstream_toolset_tts_members",
+      "mode": "upstream_toolset",
+      "input": "tts",
+      "expected": {
+        "tools": ["text_to_speech"]
+      }
+    },
+    {
+      "name": "upstream_toolset_image_gen_members",
+      "mode": "upstream_toolset",
+      "input": "image_gen",
+      "expected": {
+        "tools": ["image_generate"]
+      }
+    },
+    {
+      "name": "upstream_toolset_video_gen_members",
+      "mode": "upstream_toolset",
+      "input": "video_gen",
+      "expected": {
+        "tools": ["video_generate", "xai_video_edit", "xai_video_extend"]
+      }
+    },
+    {
+      "name": "upstream_toolset_session_search_members",
+      "mode": "upstream_toolset",
+      "input": "session_search",
+      "expected": {
+        "tools": ["session_search"]
+      }
+    },
+    {
+      "name": "upstream_toolset_search_members",
+      "mode": "upstream_toolset",
+      "input": "search",
+      "expected": {
+        "tools": ["web_search"]
       }
     }
   ]

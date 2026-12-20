@@ -34,6 +34,267 @@ pub const CANONICAL_TOOL_ALIASES: &[(&str, &str)] = &[
     ("skill_manage", "skills"),
 ];
 
+// Upstream bundles repeat the same resolved member sets, so each set is
+// declared once and shared by every toolset name that carries it.
+const UPSTREAM_CORE_BUNDLE_TOOLS: &[&str] = &[
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+    "clarify",
+    "computer_use",
+    "cronjob_manage",
+    "delegate_task",
+    "execute_code",
+    "image_generate",
+    "kanban_attach",
+    "kanban_attach_url",
+    "kanban_attachments",
+    "kanban_block",
+    "kanban_comment",
+    "kanban_complete",
+    "kanban_create",
+    "kanban_heartbeat",
+    "kanban_link",
+    "kanban_list",
+    "kanban_request_changes",
+    "kanban_request_review",
+    "kanban_show",
+    "kanban_unblock",
+    "manage_connections",
+    "memory",
+    "patch",
+    "process_manage",
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_manage",
+    "skill_view",
+    "skills_list",
+    "terminal",
+    "text_to_speech",
+    "todo_list",
+    "vision_analyze",
+    "web_extract",
+    "web_search",
+    "write_file",
+];
+
+const UPSTREAM_DISCORD_BUNDLE_TOOLS: &[&str] = &[
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+    "clarify",
+    "computer_use",
+    "cronjob_manage",
+    "delegate_task",
+    "discord",
+    "discord_admin",
+    "execute_code",
+    "image_generate",
+    "kanban_attach",
+    "kanban_attach_url",
+    "kanban_attachments",
+    "kanban_block",
+    "kanban_comment",
+    "kanban_complete",
+    "kanban_create",
+    "kanban_heartbeat",
+    "kanban_link",
+    "kanban_list",
+    "kanban_request_changes",
+    "kanban_request_review",
+    "kanban_show",
+    "kanban_unblock",
+    "manage_connections",
+    "memory",
+    "patch",
+    "process_manage",
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_manage",
+    "skill_view",
+    "skills_list",
+    "terminal",
+    "text_to_speech",
+    "todo_list",
+    "vision_analyze",
+    "web_extract",
+    "web_search",
+    "write_file",
+];
+
+const UPSTREAM_CODING_TOOLS: &[&str] = &[
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+    "clarify",
+    "delegate_task",
+    "execute_code",
+    "manage_connections",
+    "memory",
+    "patch",
+    "process_manage",
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_manage",
+    "skill_view",
+    "skills_list",
+    "terminal",
+    "todo_list",
+    "vision_analyze",
+    "web_extract",
+    "web_search",
+    "write_file",
+];
+
+const UPSTREAM_ACP_TOOLS: &[&str] = &[
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+    "delegate_task",
+    "execute_code",
+    "manage_connections",
+    "memory",
+    "patch",
+    "process_manage",
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_manage",
+    "skill_view",
+    "skills_list",
+    "terminal",
+    "todo_list",
+    "vision_analyze",
+    "web_extract",
+    "web_search",
+    "write_file",
+];
+
+const UPSTREAM_API_SERVER_TOOLS: &[&str] = &[
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+    "cronjob_manage",
+    "delegate_task",
+    "execute_code",
+    "image_generate",
+    "manage_connections",
+    "memory",
+    "patch",
+    "process_manage",
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_manage",
+    "skill_view",
+    "skills_list",
+    "terminal",
+    "todo_list",
+    "vision_analyze",
+    "web_extract",
+    "web_search",
+    "write_file",
+];
+
+const UPSTREAM_DEBUGGING_TOOLS: &[&str] = &[
+    "patch",
+    "process_manage",
+    "read_file",
+    "search_files",
+    "terminal",
+    "web_extract",
+    "web_search",
+    "write_file",
+];
+
+const UPSTREAM_SAFE_TOOLS: &[&str] = &[
+    "image_generate",
+    "vision_analyze",
+    "web_extract",
+    "web_search",
+];
+
+const UPSTREAM_WEBHOOK_TOOLS: &[&str] = &["clarify", "vision_analyze", "web_extract", "web_search"];
+
+/// Upstream toolset names mapped to the upstream tool names each enables.
+///
+/// Lists include tools reached through upstream `includes` and are sorted, so
+/// membership checks do not walk nested toolsets. Only upstream toolsets with
+/// at least one member implemented by this workspace are present.
+pub const UPSTREAM_TOOLSETS: &[(&str, &[&str])] = &[
+    ("web", &["web_extract", "web_search"]),
+    ("search", &["web_search"]),
+    ("image_gen", &["image_generate"]),
+    (
+        "video_gen",
+        &["video_generate", "xai_video_edit", "xai_video_extend"],
+    ),
+    ("computer_use", &["computer_use"]),
+    ("terminal", &["process_manage", "terminal"]),
+    ("skills", &["skill_manage", "skill_view", "skills_list"]),
+    (
+        "browser",
+        &[
+            "browser_cdp",
+            "browser_dialog",
+            "browser_exec",
+            "browser_vault",
+        ],
+    ),
+    ("cronjob", &["cronjob_manage"]),
+    (
+        "file",
+        &["patch", "read_file", "search_files", "write_file"],
+    ),
+    ("tts", &["text_to_speech"]),
+    ("todo", &["todo_list"]),
+    ("memory", &["memory"]),
+    ("session_search", &["session_search"]),
+    ("clarify", &["clarify"]),
+    ("code_execution", &["execute_code"]),
+    ("delegation", &["delegate_task"]),
+    ("debugging", UPSTREAM_DEBUGGING_TOOLS),
+    ("safe", UPSTREAM_SAFE_TOOLS),
+    ("coding", UPSTREAM_CODING_TOOLS),
+    ("hermes-acp", UPSTREAM_ACP_TOOLS),
+    ("hermes-api-server", UPSTREAM_API_SERVER_TOOLS),
+    ("hermes-cli", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-cron", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-telegram", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-discord", UPSTREAM_DISCORD_BUNDLE_TOOLS),
+    ("hermes-whatsapp", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-slack", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-signal", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-bluebubbles", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-email", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-mattermost", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-matrix", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-sms", UPSTREAM_CORE_BUNDLE_TOOLS),
+    ("hermes-webhook", UPSTREAM_WEBHOOK_TOOLS),
+    ("hermes-gateway", UPSTREAM_DISCORD_BUNDLE_TOOLS),
+];
+
+/// Return the upstream tool names enabled by upstream toolset `name`.
+///
+/// Lookup ignores surrounding whitespace and ASCII case. `None` means the
+/// name is not an upstream toolset with an implemented member.
+#[must_use]
+pub fn upstream_toolset_members(name: &str) -> Option<&'static [&'static str]> {
+    let normalized = name.trim().to_ascii_lowercase();
+    UPSTREAM_TOOLSETS
+        .iter()
+        .find(|(toolset, _)| *toolset == normalized.as_str())
+        .map(|(_, members)| *members)
+}
+
 /// Return the canonical builtin name for `name`, or `name` itself when it is
 /// not a known upstream alias.
 #[must_use]
@@ -139,17 +400,28 @@ impl ToolRegistry {
     /// Clone the registry while retaining only toolsets enabled by `cfg`.
     ///
     /// A tool is removed when its toolset appears in `disabled`. When `enabled`
-    /// is non-empty, the toolset must also appear there. The `filesystem`
+    /// is non-empty, the toolset must also appear there. A configured name
+    /// matches either the tool's Rust toolset or an upstream toolset whose
+    /// resolved members include the tool's upstream name. The `filesystem`
     /// toolset accepts the legacy `file` and `fs` aliases used by profile
     /// configuration.
     pub fn filtered(&self, cfg: &ToolsetsConfig) -> Self {
         let mut filtered = Self::new();
         for (name, tool) in &self.tools {
-            if toolset_is_enabled(cfg, tool.toolset()) {
+            if toolset_is_enabled(cfg, tool.name(), tool.toolset()) {
                 filtered.tools.insert(name.clone(), Arc::clone(tool));
             }
         }
         filtered
+    }
+
+    /// List configured toolset names that match no registered tool.
+    ///
+    /// Both `enabled` and `disabled` names are considered. Reported names are
+    /// trimmed, lowercased, deduplicated, and sorted ascending.
+    #[must_use]
+    pub fn unmatched_toolset_names(&self, cfg: &ToolsetsConfig) -> Vec<String> {
+        unmatched_toolset_names(self, cfg)
     }
 
     /// Group registered tool names by their canonical lowercase toolset name.
@@ -362,12 +634,13 @@ fn is_sensitive_json_key(key: &str) -> bool {
     })
 }
 
-/// Return `true` when `actual` is enabled and not disabled by `cfg`.
-fn toolset_is_enabled(cfg: &ToolsetsConfig, actual: &str) -> bool {
+/// Return `true` when the tool named `tool_name` in `actual` is enabled and not
+/// disabled by `cfg`.
+fn toolset_is_enabled(cfg: &ToolsetsConfig, tool_name: &str, actual: &str) -> bool {
     if cfg
         .disabled
         .iter()
-        .any(|configured| toolset_matches(configured, actual))
+        .any(|configured| toolset_matches(configured, tool_name, actual))
     {
         return false;
     }
@@ -375,7 +648,7 @@ fn toolset_is_enabled(cfg: &ToolsetsConfig, actual: &str) -> bool {
         || cfg
             .enabled
             .iter()
-            .any(|configured| toolset_matches(configured, actual))
+            .any(|configured| toolset_matches(configured, tool_name, actual))
 }
 
 /// Normalize a configured or tool-declared toolset name to its canonical
@@ -390,11 +663,41 @@ pub fn canonical_toolset_name(raw: &str) -> String {
     }
 }
 
-/// Match a configured toolset name against an actual toolset, including legacy
-/// aliases for the filesystem toolset.
-fn toolset_matches(configured: &str, actual: &str) -> bool {
+/// Match a configured toolset name against a tool's Rust toolset and upstream
+/// name, including legacy aliases for the filesystem toolset.
+fn toolset_matches(configured: &str, tool_name: &str, actual: &str) -> bool {
     let actual_canon = canonical_toolset_name(actual);
-    !actual_canon.is_empty() && canonical_toolset_name(configured) == actual_canon
+    if !actual_canon.is_empty() && canonical_toolset_name(configured) == actual_canon {
+        return true;
+    }
+    upstream_toolset_members(configured).is_some_and(|members| {
+        members
+            .iter()
+            .any(|member| canonical_tool_name(member) == tool_name)
+    })
+}
+
+/// List configured toolset names that match no registered tool.
+///
+/// Both `cfg.enabled` and `cfg.disabled` are inspected. Reported names are
+/// trimmed, lowercased, deduplicated, and sorted ascending.
+#[must_use]
+pub fn unmatched_toolset_names(registry: &ToolRegistry, cfg: &ToolsetsConfig) -> Vec<String> {
+    let mut unmatched = BTreeSet::new();
+    for configured in cfg.enabled.iter().chain(&cfg.disabled) {
+        let normalized = configured.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            continue;
+        }
+        let matched = registry
+            .tools
+            .values()
+            .any(|tool| toolset_matches(configured, tool.name(), tool.toolset()));
+        if !matched {
+            unmatched.insert(normalized);
+        }
+    }
+    unmatched.into_iter().collect()
 }
 
 #[cfg(test)]

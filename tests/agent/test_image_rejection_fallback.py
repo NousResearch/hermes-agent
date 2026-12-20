@@ -27,13 +27,40 @@ def test_corrupt_retry_keeps_decodable_siblings_and_remote_images():
     text = {"type": "text", "text": "What color?"}
     empty = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
     malformed = {"type": "input_image", "image_url": url.replace(",", ",!")}
-    messages = [{"role": "user", "content": [text, good, bad, empty, malformed, remote]}]
+    wrapped = {"type": "input_image", "image_url": url[:35] + "\r\n" + url[35:].rstrip("=")}
+    blanks = [{"type": "image_url", "image_url": {"url": ""}}, {"type": "input_image", "image_url": " "}]
+    messages = [{"role": "user", "content": [text, good, bad, empty, malformed, remote, wrapped, *blanks]}]
     assert _looks_like_corrupt_image_rejection("input_image image_url unsupported image format: unknown")
-    assert _strip_images_from_messages(messages, corrupt_only=True)
-    assert messages[0]["content"] == [text, good, remote]
+    from agent.status_output import StatusOutputMixin
+    from agent.turn_recovery import _strip_request_images_and_retry
+
+    assert _looks_like_corrupt_image_rejection("You uploaded an unsupported image. Please make sure")
+    status = StatusOutputMixin()
+    status.log_prefix = ""
+    status.suppress_status_output = True
+    messages.append({"role": "tool", "tool_call_id": "photo", "content": [bad]})
+    assert _strip_request_images_and_retry(status, messages)
+    assert messages[1]["tool_call_id"] == "photo" and isinstance(messages[1]["content"], str)
+    assert messages[0]["content"] == [text, good, remote, wrapped]
     assert not _strip_images_from_messages(messages, corrupt_only=True)
-    assert _strip_images_from_messages(messages)
+    assert _strip_request_images_and_retry(status, messages)
     assert messages[0]["content"] == [text]
+    assert not _strip_request_images_and_retry(status, messages)
+
+
+def test_animation_inspection_budget_is_not_a_decode_failure():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from tools.vision_tools_image_prep import _validate_raster_image_decodable
+
+    animation = BytesIO()
+    frames = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
+    frames[0].save(animation, format="GIF", save_all=True, append_images=frames[1:])
+    for limits in ({"max_frames": 1}, {"max_pixels": 64}):
+        assert _validate_raster_image_decodable(animation, **limits)
+        assert _validate_raster_image_decodable(animation, allow_inconclusive=True, **limits) is None
 
 
 class TestStripImagesPreservesAlternation:

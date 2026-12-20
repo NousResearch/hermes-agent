@@ -372,6 +372,10 @@ def _undecodable_inline_image(part: dict) -> bool:
 
     url = _extract_part_data_url(part)
     if not url:
+        if part.get("type") in {"image_url", "input_image"}:
+            value = part.get("image_url")
+            ref = value.get("url") if isinstance(value, dict) else value
+            return isinstance(ref, str) and not ref.strip()
         # Empty base64 sources have no extractable URL, unlike a remote reference.
         source = part.get("source")
         return part.get("type") == "image" and isinstance(source, dict) and source.get("type") == "base64"
@@ -379,7 +383,9 @@ def _undecodable_inline_image(part: dict) -> bool:
     if not header.lower().endswith(";base64"):
         return False
     try:
-        raw = base64.b64decode(payload, validate=True)
+        # Accept transport wrapping and omitted padding, but not stray punctuation.
+        payload = "".join(payload.split())
+        raw = base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
     except ValueError:
         return True
     return _validate_raster_image_decodable(BytesIO(raw), allow_inconclusive=True) is not None

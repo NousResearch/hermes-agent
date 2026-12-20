@@ -1618,11 +1618,22 @@ def _classify_400(c: _Ctx) -> Verdict:
     verdict = _first_match(size_text, _400_TAIL_RULES)
     if verdict is not None:
         return verdict
+    return _classify_400_fallback(c, size_text)
+
+
+def _classify_400_fallback(c: _Ctx, size_text: str) -> Verdict:
+    """Fallback for 400s unclaimed by specific rules: relay ``upstream_error``, bare large-session
+    overflow, else ``format_error``."""
+    # OpenAI-compatible relays can surface an upstream rejection as HTTP 400 with
+    # code/type="upstream_error" (#173497); treat as transient server_error rather than format_error.
+    err_type = str(_error_payload(c.body).get("type") or "").strip().lower()
+    if c.code == "upstream_error" or err_type == "upstream_error":
+        return _V_SERVER_ERROR
     # Generic 400 + large session → probable overflow (Anthropic can return a
     # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
     body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
+    response_limit = size_text != c.msg and (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg)
     if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
         return _V_CONTEXT_OVERFLOW
     return _V_FORMAT_ERROR

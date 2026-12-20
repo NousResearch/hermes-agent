@@ -44,6 +44,8 @@ interface Appearance {
 }
 
 interface ScopeDay {
+  /** Local only. The permit follows a rename; a reused profile name gets a new one. */
+  permit?: string
   appearance?: Appearance
   connections: string[]
   kinds: DesktopConnectionKind[]
@@ -156,6 +158,10 @@ function readScopeDay(raw: unknown): ScopeDay | null {
 
   const entry = raw as Partial<ScopeDay>
 
+  if (entry.permit !== undefined && (typeof entry.permit !== 'string' || !stillGranted(entry.permit))) {
+    return null
+  }
+
   const switches = Object.fromEntries(
     Object.entries(entry.switches ?? {}).filter(([key, count]) =>
       isSwitchKey(key) && typeof count === 'number' && count > 0)
@@ -163,6 +169,7 @@ function readScopeDay(raw: unknown): ScopeDay | null {
 
   return {
     appearance: readAppearance(entry.appearance),
+    permit: entry.permit,
     connections: Array.isArray(entry.connections) ? entry.connections.filter(id => typeof id === 'string') : [],
     kinds: Array.isArray(entry.kinds) ? entry.kinds.filter(isKind) : [],
     switches
@@ -204,10 +211,16 @@ function write(record: StoredRecord, now = Date.now()): void {
   writeJson(CONNECTION_METRICS_KEY, Object.keys(days).length > 0 ? { days, sent, v: 1 } : null)
 }
 
-function mutateScopeDay(scope: string, update: (entry: ScopeDay) => void, now = Date.now()): void {
+function mutateScopeDay(scope: string, permit: Permit, update: (entry: ScopeDay) => void, now = Date.now()): void {
   const record = read()
   const day = utcDay(now)
-  const entry = record.days[day]?.[scope] ?? { connections: [], kinds: [], switches: {} }
+  const previous = record.days[day]?.[scope]
+  const token = typeof permit === 'string' ? permit : undefined
+  const entry: ScopeDay = previous && (!previous.permit || previous.permit === token)
+    ? previous
+    : { connections: [], kinds: [], switches: {} }
+
+  entry.permit = token
 
   update(entry)
   record.days[day] = { ...record.days[day], [scope]: entry }
@@ -228,7 +241,7 @@ function commit(scope: string, outcomes: readonly { at: number; key: string }[])
     }
 
     for (const { at, key } of outcomes) {
-      mutateScopeDay(scope, entry => {
+      mutateScopeDay(scope, permit, entry => {
         entry.switches[key] = (entry.switches[key] ?? 0) + 1
       }, at)
     }
@@ -290,7 +303,7 @@ export function noteConnectionInUse(scope: string, connectionId: string | null, 
       return
     }
 
-    mutateScopeDay(scope, entry => {
+    mutateScopeDay(scope, permit, entry => {
       if (!entry.appearance || now >= entry.appearance.at) {
         entry.appearance = { at: now, values }
       }
@@ -377,14 +390,15 @@ export function noteConnectionSwitchFailure(
 
 /** A scope read or turned collection off, or its profile was deleted: drop what it contributed,
  *  and anything waiting for a scope. */
-export function purgeConnectionMetrics(scope: string): Promise<void> {
+export function purgeConnectionMetrics(scope: string, withdrawn?: string): Promise<void> {
+  const current = permitted()
+  const replaced = withdrawn && typeof current === 'string' && current !== withdrawn
+
   lastNoted = null
 
-  if (activeScope === scope || activeScope === null) {
+  if (!replaced && (activeScope === scope || activeScope === null)) {
     releaseConnectionScope('drop')
   }
-
-  held = []
 
   // A day's first destination stays pinned even when it goes off: its backend may have recorded
   // the day already, so the rest of that day expires rather than reach a second backend.
@@ -392,7 +406,11 @@ export function purgeConnectionMetrics(scope: string): Promise<void> {
     const record = read()
 
     for (const scopes of Object.values(record.days)) {
-      delete scopes[scope]
+      // read() already discarded revoked permits under any name. Clear legacy
+      // contributions by scope, but never delete a replacement cohort.
+      if (!withdrawn || !scopes[scope]?.permit || scopes[scope].permit === withdrawn) {
+        delete scopes[scope]
+      }
     }
 
     write(record)
@@ -418,6 +436,14 @@ export function renameConnectionMetricsScope(from: string, to: string): Promise<
       const moved = scopes[from]
 
       if (moved) {
+        // Frame migration retires any prior destination permit. Do not blend it
+        // into the incoming profile, even if both were active on this day.
+        if (moved.permit !== scopes[to]?.permit) {
+          scopes[to] = moved
+          delete scopes[from]
+          continue
+        }
+
         const into = scopes[to] ?? { connections: [], kinds: [], switches: {} }
 
         if (moved.appearance && (!into.appearance || moved.appearance.at > into.appearance.at)) {
@@ -500,6 +526,13 @@ function mergeDay(scopes: Record<string, ScopeDay>, registry: DesktopConnections
   }
 }
 
+// Check every contributor again after releasing the lock, not just the sending scope.
+function readyReport(scopes: Record<string, ScopeDay>, params: SharedMetricsDesktopConnectionsParams) {
+  const contributors = Object.values(scopes)
+
+  return () => contributors.every(entry => !entry.permit || stillGranted(entry.permit)) ? params : undefined
+}
+
 // Older gateways refuse extra inventory fields before the handler runs. Keep their
 // connection counts, but never retry an ambiguous network failure with a different payload.
 async function sendConnectionReport(
@@ -520,7 +553,7 @@ async function sendConnectionReport(
 
     // A scope may have withdrawn while the first request was in flight.
     const { day } = params
-    const retry: { params?: SharedMetricsDesktopConnectionsParams } = {}
+    const retry: { report?: ReturnType<typeof readyReport> } = {}
 
     // Queue behind pending purges and renames. Never hold the write lock over the network.
     await serialize(() => {
@@ -529,15 +562,17 @@ async function sendConnectionReport(
       const registry = $connectionsRegistry.get()
 
       if (registry && scopes && record.sent[day] === through) {
-        retry.params = { day, ...mergeDay(scopes, registry), inventory: connectionInventory(registry) }
+        retry.report = readyReport(scopes, { day, ...mergeDay(scopes, registry), inventory: connectionInventory(registry) })
       }
     })
 
-    if (!retry.params || !stillGranted(permit)) {
+    const legacy = retry.report?.()
+
+    if (!legacy || !stillGranted(permit)) {
       return undefined
     }
 
-    return request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...retry.params })
+    return request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...legacy })
   }
 }
 
@@ -552,7 +587,7 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
   const permit = permitted()
 
   for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
-    const claim: { params?: SharedMetricsDesktopConnectionsParams } = {}
+    const claim: { report?: ReturnType<typeof readyReport> } = {}
 
     // Claim and acknowledge under the write lock; the request runs outside it, so no window's
     // counts, purges or renames wait on the network.
@@ -567,14 +602,16 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
 
       record.sent[day] = through
       write(record, now)
-      claim.params = { day, ...mergeDay(scopes, registry) }
+      claim.report = readyReport(scopes, { day, ...mergeDay(scopes, registry) })
     })
 
-    if (!claim.params || !stillGranted(permit)) {
+    const params = claim.report?.()
+
+    if (!params || !stillGranted(permit)) {
       continue
     }
 
-    const result = await sendConnectionReport(request, claim.params, through, permit)
+    const result = await sendConnectionReport(request, params, through, permit)
 
     if (result?.recorded !== true) {
       return

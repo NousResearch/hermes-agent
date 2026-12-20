@@ -1774,7 +1774,7 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
     const closedOwner = gateOwner
 
     const retirement = DesktopFrameMetrics.purge(key, captured)
-    const [revoked] = await Promise.all([retirement, purgeConnectionMetrics(ownerScope)])
+    const [revoked] = await Promise.all([retirement, purgeConnectionMetrics(ownerScope, captured.consent)])
     const current = DesktopFrameMetrics.capture(key)
     const after = revoked.after ?? captured
 

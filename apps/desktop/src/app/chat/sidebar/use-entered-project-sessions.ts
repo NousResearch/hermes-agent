@@ -6,9 +6,8 @@ import { fetchProjectSessions } from '@/store/projects'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
-  sessionRemovalIntersected,
-  type SessionTombstoneGenerationSnapshot,
-  tombstoneRowIds
+  removedFromProjectSnapshot,
+  type SessionTombstoneGenerationSnapshot
 } from '@/store/session-removal'
 
 import {
@@ -38,9 +37,7 @@ function excludeStaleRows(
   removals: SessionTombstoneGenerationSnapshot,
   removed: ReadonlySet<string>
 ) {
-  return excludeProjectSessions(project, row =>
-    tombstoneRowIds(row).some(id => removed.has(id) || sessionRemovalIntersected(removals, id))
-  )
+  return excludeProjectSessions(project, row => removedFromProjectSnapshot(row, removals, removed))
 }
 
 // The mounted drill-in owns its outcome. A global error flag lets a departed

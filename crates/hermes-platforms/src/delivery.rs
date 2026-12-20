@@ -17,17 +17,20 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, SecretScope};
 #[cfg(unix)]
 use hermes_security::PathPolicy;
-use hermes_security::{OutboundSafetyPolicy, SsrfPolicy, is_sensitive_home_credential_path};
+use hermes_security::{
+    OutboundSafetyPolicy, OutboundUploadScanner, SsrfPolicy, UploadScanOutcome,
+    is_sensitive_home_credential_path,
+};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -1329,41 +1332,70 @@ pub fn read_safe_outbound_media_file(
     policy: &OutboundSafetyPolicy,
     max_bytes: usize,
 ) -> HermesResult<ValidatedOutboundMedia> {
+    read_safe_outbound_media_file_with_secrets(path, policy, &SecretScope::default(), max_bytes)
+}
+
+/// Read, content-scan, and validate a bounded outbound media file.
+///
+/// The payload is read through
+/// [`OutboundUploadScanner::scan_and_read_file`] before
+/// [`validate_media_payload`] runs, so private-key headers and scoped secret
+/// values hidden inside an otherwise valid image, audio, or document payload
+/// are refused instead of being delivered. Path confinement, descriptor-pinned
+/// no-follow opening, `(dev, ino)` identity checks, and the bounded read all
+/// come from the scanner; empty payloads, oversized payloads, and payloads that
+/// fail the executable or markup allowlist keep reporting their existing
+/// validation and security errors.
+pub fn read_safe_outbound_media_file_with_secrets(
+    path: &Path,
+    policy: &OutboundSafetyPolicy,
+    secrets: &SecretScope,
+    max_bytes: usize,
+) -> HermesResult<ValidatedOutboundMedia> {
     if max_bytes == 0 {
         return Err(HermesError::Validation(
             "maximum outbound media size must be greater than zero".to_owned(),
         ));
     }
-    let (canonical_path, file) = open_verified_outbound_regular_file(path, policy)?;
-    let opened_metadata = file.metadata().map_err(HermesError::Io)?;
-    let byte_limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    if opened_metadata.len() > byte_limit {
-        return Err(HermesError::Validation(format!(
-            "outbound media file is {} bytes; the limit is {max_bytes}",
-            opened_metadata.len()
-        )));
-    }
-    let mut bytes = Vec::new();
-    let mut reader = file.take(byte_limit.saturating_add(1));
-    reader.read_to_end(&mut bytes).map_err(HermesError::Io)?;
-    if bytes.is_empty() {
+    let scanner = OutboundUploadScanner::with_max_bytes(policy, Some(secrets), max_bytes)?;
+    let payload = match scanner.scan_and_read_file(path) {
+        Ok(payload) => payload,
+        Err(UploadScanOutcome::FileTooLarge { .. }) => {
+            return Err(HermesError::Validation(format!(
+                "outbound media file is {} bytes; the limit is {max_bytes}",
+                observed_file_size(path)
+            )));
+        }
+        Err(UploadScanOutcome::BlockedPath(denial)) => {
+            return Err(HermesError::Security(denial.to_string()));
+        }
+        Err(UploadScanOutcome::BlockedSecretContent { .. }) => {
+            return Err(HermesError::Security(
+                "outbound media contains credential-shaped content".to_owned(),
+            ));
+        }
+        Err(UploadScanOutcome::Clean { .. }) => {
+            return Err(HermesError::Security(
+                "outbound media could not be verified".to_owned(),
+            ));
+        }
+    };
+    if payload.bytes.is_empty() {
         return Err(HermesError::Validation(
             "outbound media file must not be empty".to_owned(),
         ));
     }
-    if bytes.len() > max_bytes {
-        return Err(HermesError::Validation(format!(
-            "outbound media file is {} bytes; the limit is {max_bytes}",
-            bytes.len()
-        )));
-    }
-    validate_media_payload(&bytes, max_bytes)?;
-    let kind = sniff_media_kind(&bytes);
+    validate_media_payload(&payload.bytes, max_bytes)?;
     Ok(ValidatedOutboundMedia {
-        canonical_path,
-        kind,
-        bytes,
+        canonical_path: payload.canonical_path,
+        kind: sniff_media_kind(&payload.bytes),
+        bytes: payload.bytes,
     })
+}
+
+/// Observed file size used only to keep the oversize error message informative.
+fn observed_file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
 /// Validate and open an outbound regular file with descriptor-pinned identity.
@@ -2840,5 +2872,78 @@ mod tests {
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut opened[0].file, &mut bytes).unwrap();
         assert_eq!(bytes, b"# Report\n");
+    }
+    #[test]
+    fn read_safe_outbound_media_file_with_secrets_rejects_embedded_credentials() {
+        let fixture = OutboundFixture::new();
+        let mut secret_png = PNG_PAYLOAD.to_vec();
+        secret_png.extend_from_slice(b"synth-media-secret-99");
+        let secret_path = fixture.workspace.join("carrier.png");
+        write_outbound_file(&secret_path, &secret_png);
+
+        let mut scope = SecretScope::in_memory();
+        scope
+            .set("SYNTHETIC_MEDIA_SECRET", "synth-media-secret-99")
+            .unwrap();
+
+        // The scoped-secret scan runs before payload validation, so a payload
+        // that is a valid PNG on its own is refused once it carries the value.
+        assert!(matches!(
+            read_safe_outbound_media_file_with_secrets(&secret_path, &fixture.policy, &scope, 1024),
+            Err(HermesError::Security(_))
+        ));
+        assert!(
+            read_safe_outbound_media_file_with_secrets(
+                &secret_path,
+                &fixture.policy,
+                &SecretScope::in_memory(),
+                1024
+            )
+            .is_ok()
+        );
+
+        // A private-key header embedded in a valid PNG is refused.
+        let mut keyed_png = PNG_PAYLOAD.to_vec();
+        keyed_png.extend_from_slice(
+            concat!(
+                "-----BEGIN ",
+                "RSA PRIVATE KEY-----\nsynthetic\n-----END ",
+                "RSA PRIVATE KEY-----\n"
+            )
+            .as_bytes(),
+        );
+        let keyed_path = fixture.workspace.join("keyed.png");
+        write_outbound_file(&keyed_path, &keyed_png);
+        assert!(matches!(
+            read_safe_outbound_media_file_with_secrets(
+                &keyed_path,
+                &fixture.policy,
+                &SecretScope::default(),
+                1024
+            ),
+            Err(HermesError::Security(_))
+        ));
+
+        // Oversized and empty payloads keep their existing validation errors.
+        assert!(matches!(
+            read_safe_outbound_media_file_with_secrets(
+                &secret_path,
+                &fixture.policy,
+                &SecretScope::in_memory(),
+                4
+            ),
+            Err(HermesError::Validation(_))
+        ));
+        let empty_path = fixture.workspace.join("empty.png");
+        write_outbound_file(&empty_path, b"");
+        assert!(matches!(
+            read_safe_outbound_media_file_with_secrets(
+                &empty_path,
+                &fixture.policy,
+                &SecretScope::in_memory(),
+                1024
+            ),
+            Err(HermesError::Validation(_))
+        ));
     }
 }

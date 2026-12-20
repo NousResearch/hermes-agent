@@ -30,6 +30,19 @@ use crate::server::RuntimeState;
 
 /// Maximum JSON request body accepted by dashboard mutation routes.
 const DASHBOARD_BODY_LIMIT_BYTES: usize = 16 * 1024;
+/// Maximum JSON request body accepted by `POST /api/files/upload`.
+///
+/// A base64 payload expands by 4/3, so this limit comfortably carries one
+/// [`DASHBOARD_FILES_MAX_BYTES`]-sized file plus multipart-free JSON overhead.
+const DASHBOARD_FILES_UPLOAD_BODY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum raw file size accepted or returned by the dashboard files API.
+const DASHBOARD_FILES_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum directory entries returned by one `GET /api/files` page.
+const DASHBOARD_FILES_MAX_ENTRIES: usize = 1_000;
+/// Maximum accepted workspace path length, in bytes, for a files API request.
+const DASHBOARD_FILES_MAX_PATH_BYTES: usize = 4_096;
+/// Maximum direct sibling profiles inspected beneath one Hermes root.
+const DASHBOARD_FILES_MAX_PROFILES: usize = 256;
 /// Default number of sessions returned by `GET /api/sessions`.
 const DEFAULT_SESSION_LIMIT: usize = 50;
 /// Maximum number of sessions returned by `GET /api/sessions`.
@@ -113,7 +126,7 @@ pub fn check_managed_write_allowed<S: std::hash::BuildHasher>(
 
 /// Build the authenticated dashboard REST routes around gateway runtime state.
 pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
-    Router::new()
+    let dashboard = Router::new()
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/toolsets", get(list_toolsets))
         .route("/v1/skills", get(list_skills))
@@ -146,8 +159,21 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
         .route("/api/memory/search", get(search_memory))
         .route("/api/memory/{scope}/{key}", delete(delete_memory))
         .route("/api/pairing", get(pairing_status))
-        .route_layer(middleware::from_fn_with_state(state, dashboard_auth))
-        .layer(DefaultBodyLimit::max(DASHBOARD_BODY_LIMIT_BYTES))
+        .merge(files_api::files_routes())
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            dashboard_auth,
+        ))
+        .layer(DefaultBodyLimit::max(DASHBOARD_BODY_LIMIT_BYTES));
+    // The upload route carries its own, larger body limit. It is registered on a
+    // separate router so the global 16 KiB dashboard limit above cannot wrap it.
+    dashboard.merge(
+        files_api::upload_routes()
+            .route_layer(middleware::from_fn_with_state(state, dashboard_auth))
+            .layer(DefaultBodyLimit::max(
+                DASHBOARD_FILES_UPLOAD_BODY_LIMIT_BYTES,
+            )),
+    )
 }
 
 async fn dashboard_auth(
@@ -161,7 +187,8 @@ async fn dashboard_auth(
     if !crate::server::request_origin_allowed(request.headers(), &state) {
         return crate::server::error_response(StatusCode::FORBIDDEN, "Forbidden origin");
     }
-    if matches!(*request.method(), Method::POST | Method::PUT)
+    if (matches!(*request.method(), Method::POST | Method::PUT)
+        || (*request.method() == Method::DELETE && request.uri().path() == "/api/files"))
         && !crate::server::has_json_content_type(request.headers())
     {
         return crate::server::error_response(
@@ -598,7 +625,11 @@ async fn capabilities() -> Response {
                 "/api/memory",
                 "/api/memory/search",
                 "/api/memory/{scope}/{key}",
-                "/api/pairing"
+                "/api/pairing",
+                "/api/files",
+                "/api/files/read",
+                "/api/files/upload",
+                "/api/files/mkdir"
             ],
             "features": {
                 "sessions_fork": true,
@@ -613,6 +644,7 @@ async fn capabilities() -> Response {
                 "jobs_run": true,
                 "config_api": true,
                 "managed_lock_guard": true,
+                "files_api": true,
                 "jobs": true
             }
         })),
@@ -1895,6 +1927,919 @@ fn job_run_failure(error: &HermesError) -> Response {
     }
 }
 
+/// Authenticated dashboard files API.
+///
+/// Every route resolves one authoritative `(workspace_root, hermes_home)` pair
+/// per request, confines every target through [`PathPolicy`], and re-checks it
+/// through [`OutboundSafetyPolicy`] so credential stores, sensitive home
+/// directories, and protected filenames stay unreachable even inside the
+/// workspace. All filesystem work runs on the blocking pool under the shared
+/// storage permits.
+#[cfg(unix)]
+mod files_api {
+    use std::collections::HashSet;
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    use std::path::{Component, Path, PathBuf};
+    use std::sync::Arc;
+
+    use axum::body::Bytes;
+    use axum::extract::{Query, State};
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use base64::Engine;
+    use hermes_core::HermesError;
+    use hermes_security::{
+        OutboundPathDenial, OutboundSafetyPolicy, OutboundUploadScanner, PathPolicy,
+        UploadScanOutcome,
+    };
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+
+    use super::{
+        DASHBOARD_FILES_MAX_BYTES, DASHBOARD_FILES_MAX_ENTRIES, DASHBOARD_FILES_MAX_PATH_BYTES,
+        DASHBOARD_FILES_MAX_PROFILES, check_managed_write_allowed,
+    };
+    use crate::server::{RuntimeState, run_blocking_storage};
+
+    /// Maximum accepted upload media-type length in bytes.
+    const MAX_MEDIA_TYPE_BYTES: usize = 128;
+
+    /// Register every JSON-bodied files route except `POST /api/files/upload`.
+    pub(super) fn files_routes() -> Router<Arc<RuntimeState>> {
+        Router::new()
+            .route("/api/files", get(list_files).delete(delete_entry))
+            .route("/api/files/read", get(read_file))
+            .route("/api/files/mkdir", post(make_directory))
+    }
+
+    /// Register `POST /api/files/upload`, which needs its own body limit.
+    pub(super) fn upload_routes() -> Router<Arc<RuntimeState>> {
+        Router::new().route("/api/files/upload", post(upload_file))
+    }
+
+    /// Neutral, path-redacted failure returned by every files handler.
+    enum FilesFailure {
+        Missing,
+        Invalid(&'static str),
+        Forbidden,
+        Conflict(&'static str),
+        TooLarge,
+        Unavailable,
+        Status(StatusCode, &'static str),
+        Internal,
+    }
+
+    impl FilesFailure {
+        fn into_response(self) -> Response {
+            match self {
+                Self::Missing => crate::server::error_response(
+                    StatusCode::NOT_FOUND,
+                    "File or directory not found",
+                ),
+                Self::Invalid(message) => {
+                    crate::server::error_response(StatusCode::BAD_REQUEST, message)
+                }
+                Self::Forbidden => {
+                    crate::server::error_response(StatusCode::FORBIDDEN, "Forbidden")
+                }
+                Self::Conflict(message) => {
+                    crate::server::error_response(StatusCode::CONFLICT, message)
+                }
+                Self::TooLarge => crate::server::error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "File exceeds the maximum allowed size",
+                ),
+                Self::Unavailable => crate::server::error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "File operations are unavailable",
+                ),
+                Self::Status(status, message) => crate::server::error_response(status, message),
+                Self::Internal => crate::server::error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal error",
+                ),
+            }
+        }
+    }
+
+    /// Authoritative filesystem context for one request.
+    struct FilesContext {
+        policy: PathPolicy,
+        outbound: OutboundSafetyPolicy,
+        root: PathBuf,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    struct FilesQuery {
+        path: Option<String>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct UploadFileRequest {
+        path: String,
+        data_url: String,
+        #[serde(default = "default_overwrite")]
+        overwrite: bool,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct MkdirRequest {
+        path: String,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct DeleteEntryRequest {
+        path: String,
+        #[serde(default)]
+        recursive: bool,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct FilesEntry {
+        name: String,
+        path: String,
+        is_directory: bool,
+        size: u64,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct FilesListing {
+        path: String,
+        parent: Option<String>,
+        entries: Vec<FilesEntry>,
+        truncated: bool,
+    }
+
+    #[derive(Debug, Serialize)]
+    struct FileContent {
+        name: String,
+        path: String,
+        size: u64,
+        mime_type: &'static str,
+        data_url: String,
+    }
+
+    fn default_overwrite() -> bool {
+        true
+    }
+
+    /// `GET /api/files` — list one workspace directory.
+    async fn list_files(
+        State(state): State<Arc<RuntimeState>>,
+        Query(query): Query<FilesQuery>,
+    ) -> Response {
+        match list_files_inner(state.as_ref(), query).await {
+            Ok(listing) => (StatusCode::OK, Json(listing)).into_response(),
+            Err(failure) => failure.into_response(),
+        }
+    }
+
+    async fn list_files_inner(
+        state: &RuntimeState,
+        query: FilesQuery,
+    ) -> Result<FilesListing, FilesFailure> {
+        let context = files_context(state).await?;
+        let relative = request_path(query.path.as_deref())?;
+        let requested = display_path(&relative);
+        let parent = if relative.as_os_str().is_empty() {
+            None
+        } else {
+            Some(display_path(
+                relative.parent().unwrap_or_else(|| Path::new("")),
+            ))
+        };
+        let root = context.root.clone();
+        let target = if relative.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            relative
+        };
+        run_blocking_files(&state.storage_permits, move || {
+            let (dir_fd, resolved) = context.policy.open_dir(&target).map_err(map_open_error)?;
+            let (entries, truncated) =
+                PathPolicy::read_dir_entries_in_dir_bounded(&dir_fd, DASHBOARD_FILES_MAX_ENTRIES)
+                    .map_err(|_| FilesFailure::Internal)?;
+            let mut listing = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let Some(name) = entry.name().to_str() else {
+                    continue;
+                };
+                let child = resolved.join(entry.name());
+                if context.outbound.check_read_path(&child).is_err() {
+                    continue;
+                }
+                let child_relative = child
+                    .strip_prefix(&root)
+                    .map_err(|_| FilesFailure::Internal)?;
+                let size = if entry.is_dir() { 0 } else { entry.byte_len() };
+                listing.push(FilesEntry {
+                    name: name.to_owned(),
+                    path: display_path(child_relative),
+                    is_directory: entry.is_dir(),
+                    size,
+                });
+            }
+            listing.sort_by(|left, right| {
+                right
+                    .is_directory
+                    .cmp(&left.is_directory)
+                    .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+                    .then_with(|| left.name.cmp(&right.name))
+            });
+            Ok(FilesListing {
+                path: requested,
+                parent,
+                entries: listing,
+                truncated,
+            })
+        })
+        .await
+    }
+
+    /// `GET /api/files/read` — read one workspace file as a base64 data URL.
+    async fn read_file(
+        State(state): State<Arc<RuntimeState>>,
+        Query(query): Query<FilesQuery>,
+    ) -> Response {
+        match read_file_inner(state.as_ref(), query).await {
+            Ok(content) => (StatusCode::OK, Json(content)).into_response(),
+            Err(failure) => failure.into_response(),
+        }
+    }
+
+    async fn read_file_inner(
+        state: &RuntimeState,
+        query: FilesQuery,
+    ) -> Result<FileContent, FilesFailure> {
+        let context = files_context(state).await?;
+        let relative = request_path(query.path.as_deref())?;
+        let Some(name) = relative.file_name().and_then(OsStr::to_str) else {
+            return Err(FilesFailure::Invalid("Path must name a file"));
+        };
+        let name = name.to_owned();
+        let displayed = display_path(&relative);
+        let secrets = Arc::clone(&state.redaction_secrets);
+        let profile_secrets = state.agent.profile_secrets();
+        run_blocking_files(&state.storage_permits, move || {
+            let target = context.root.join(&relative);
+            let metadata = std::fs::symlink_metadata(&target).map_err(|error| {
+                if error.kind() == ErrorKind::NotFound {
+                    FilesFailure::Missing
+                } else {
+                    FilesFailure::Internal
+                }
+            })?;
+            if metadata.file_type().is_symlink() {
+                return Err(FilesFailure::Forbidden);
+            }
+            if metadata.is_dir() {
+                return Err(FilesFailure::Invalid("Path is a directory"));
+            }
+            if !metadata.is_file() {
+                return Err(FilesFailure::Invalid("Path is not a regular file"));
+            }
+            // Pin the workspace-confined descriptor first; every byte below is
+            // read from this exact handle, never from a re-resolved pathname.
+            let (file, canonical_path) = context
+                .policy
+                .open_read_resolved(&relative)
+                .map_err(map_open_error)?;
+            if !canonical_path.starts_with(context.policy.root()) {
+                return Err(FilesFailure::Forbidden);
+            }
+            context
+                .outbound
+                .check_read_path(&target)
+                .map_err(|_| FilesFailure::Forbidden)?;
+            context
+                .outbound
+                .check_outbound_upload(&target)
+                .map_err(|_| FilesFailure::Forbidden)?;
+            context
+                .outbound
+                .check_read_path(&canonical_path)
+                .map_err(|_| FilesFailure::Forbidden)?;
+            let scanner = OutboundUploadScanner::with_max_bytes(
+                &context.outbound,
+                Some(secrets.as_ref()),
+                DASHBOARD_FILES_MAX_BYTES,
+            )
+            .map_err(|_| FilesFailure::Internal)?;
+            let payload = match scanner.scan_and_read_pinned_file(&target, &canonical_path, &file) {
+                Ok(payload) => payload,
+                Err(UploadScanOutcome::BlockedPath(denial)) => {
+                    return Err(map_denial(denial));
+                }
+                Err(UploadScanOutcome::BlockedSecretContent { .. }) => {
+                    return Err(FilesFailure::Forbidden);
+                }
+                Err(UploadScanOutcome::FileTooLarge { .. }) => {
+                    return Err(FilesFailure::TooLarge);
+                }
+                // `scan_and_read_pinned_file` reports a clean scan as
+                // `Ok`, so `Clean` reaching the error channel is a broken
+                // scanner contract. Refuse instead of serving unverified
+                // bytes.
+                Err(UploadScanOutcome::Clean { .. }) => return Err(FilesFailure::Internal),
+            };
+            if let Some(profile_scope) = profile_secrets.as_deref() {
+                match scanner.scan_bytes_with_scope(&payload.bytes, Some(profile_scope)) {
+                    Ok(()) => {}
+                    Err("payload_too_large") => return Err(FilesFailure::TooLarge),
+                    Err(_) => return Err(FilesFailure::Forbidden),
+                }
+            }
+            let mime_type = sniff_mime_type(&payload.bytes);
+            let data_url = format!(
+                "data:{mime_type};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&payload.bytes)
+            );
+            Ok(FileContent {
+                name,
+                path: displayed,
+                size: u64::try_from(payload.bytes.len()).unwrap_or(u64::MAX),
+                mime_type,
+                data_url,
+            })
+        })
+        .await
+    }
+
+    /// `POST /api/files/upload` — write one base64 data URL into the workspace.
+    async fn upload_file(State(state): State<Arc<RuntimeState>>, body: Bytes) -> Response {
+        match upload_file_inner(state.as_ref(), &body).await {
+            Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+            Err(failure) => failure.into_response(),
+        }
+    }
+
+    async fn upload_file_inner(state: &RuntimeState, body: &Bytes) -> Result<Value, FilesFailure> {
+        let request: UploadFileRequest = serde_json::from_slice(body)
+            .map_err(|_| FilesFailure::Invalid("Request body must be a JSON object"))?;
+        let context = files_context(state).await?;
+        let relative = request_path(Some(&request.path))?;
+        if relative.file_name().is_none() {
+            return Err(FilesFailure::Invalid("Path must name a file"));
+        }
+        enforce_files_write_guard(state, &context.root).await?;
+        let bytes = decode_data_url(&request.data_url)?;
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let displayed = display_path(&relative);
+        let overwrite = request.overwrite;
+        run_blocking_files(&state.storage_permits, move || {
+            let target = context.root.join(&relative);
+            context
+                .policy
+                .check_write(&relative)
+                .map_err(map_check_error)?;
+            context
+                .outbound
+                .check_write_path(&target)
+                .map_err(|_| FilesFailure::Forbidden)?;
+            if overwrite {
+                context
+                    .policy
+                    .write_atomic(&relative, &bytes, true)
+                    .map_err(map_write_error)?;
+            } else {
+                context
+                    .policy
+                    .write_new_atomic(&relative, &bytes, true)
+                    .map_err(map_write_error)?;
+            }
+            Ok(json!({ "ok": true, "path": displayed, "size": size }))
+        })
+        .await
+    }
+
+    /// `POST /api/files/mkdir` — create one workspace directory.
+    async fn make_directory(State(state): State<Arc<RuntimeState>>, body: Bytes) -> Response {
+        match make_directory_inner(state.as_ref(), &body).await {
+            Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+            Err(failure) => failure.into_response(),
+        }
+    }
+
+    async fn make_directory_inner(
+        state: &RuntimeState,
+        body: &Bytes,
+    ) -> Result<Value, FilesFailure> {
+        let request: MkdirRequest = serde_json::from_slice(body)
+            .map_err(|_| FilesFailure::Invalid("Request body must be a JSON object"))?;
+        let context = files_context(state).await?;
+        let relative = request_path(Some(&request.path))?;
+        if relative.file_name().is_none() {
+            return Err(FilesFailure::Invalid("Path must name a directory"));
+        }
+        enforce_files_write_guard(state, &context.root).await?;
+        let displayed = display_path(&relative);
+        run_blocking_files(&state.storage_permits, move || {
+            let target = context.root.join(&relative);
+            context
+                .policy
+                .check_write(&relative)
+                .map_err(map_check_error)?;
+            context
+                .outbound
+                .check_write_path(&target)
+                .map_err(|_| FilesFailure::Forbidden)?;
+            match std::fs::symlink_metadata(&target) {
+                Ok(metadata) if metadata.is_dir() => {
+                    return Ok(json!({ "ok": true, "path": displayed }));
+                }
+                Ok(_) => {
+                    return Err(FilesFailure::Conflict(
+                        "Path already exists and is not a directory",
+                    ));
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(_) => return Err(FilesFailure::Internal),
+            }
+            let (parent_fd, leaf) = context
+                .policy
+                .ensure_dir_and_open_parent(&relative, true)
+                .map_err(map_write_error)?;
+            let leaf_name = leaf
+                .to_str()
+                .ok_or(FilesFailure::Invalid("Path must name a directory"))?;
+            match PathPolicy::mkdir_private_at(&parent_fd, leaf_name) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    return Err(FilesFailure::Conflict(
+                        "Path already exists and is not a directory",
+                    ));
+                }
+                Err(_) => return Err(FilesFailure::Internal),
+            }
+            Ok(json!({ "ok": true, "path": displayed }))
+        })
+        .await
+    }
+
+    /// `DELETE /api/files` — remove one workspace file or directory.
+    async fn delete_entry(State(state): State<Arc<RuntimeState>>, body: Bytes) -> Response {
+        match delete_entry_inner(state.as_ref(), &body).await {
+            Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+            Err(failure) => failure.into_response(),
+        }
+    }
+
+    async fn delete_entry_inner(state: &RuntimeState, body: &Bytes) -> Result<Value, FilesFailure> {
+        let request: DeleteEntryRequest = serde_json::from_slice(body)
+            .map_err(|_| FilesFailure::Invalid("Request body must be a JSON object"))?;
+        let context = files_context(state).await?;
+        let relative = request_path(Some(&request.path))?;
+        if relative.as_os_str().is_empty() {
+            return Err(FilesFailure::Invalid(
+                "Refusing to remove the workspace root",
+            ));
+        }
+        enforce_files_write_guard(state, &context.root).await?;
+        let recursive = request.recursive;
+        let displayed = display_path(&relative);
+        run_blocking_files(&state.storage_permits, move || {
+            let target = context.root.join(&relative);
+            context
+                .policy
+                .check_write(&relative)
+                .map_err(map_check_error)?;
+            context
+                .outbound
+                .check_write_path(&target)
+                .map_err(|_| FilesFailure::Forbidden)?;
+            let metadata = std::fs::symlink_metadata(&target).map_err(|error| {
+                if error.kind() == ErrorKind::NotFound {
+                    FilesFailure::Missing
+                } else {
+                    FilesFailure::Internal
+                }
+            })?;
+            if metadata.file_type().is_symlink() {
+                return Err(FilesFailure::Forbidden);
+            }
+            let (parent_fd, file_name) = open_parent(&context.policy, &relative)?;
+            if metadata.is_file() {
+                PathPolicy::unlink_regular_in_dir(&parent_fd, file_name)
+                    .map_err(map_io_delete_error)?;
+                return Ok(json!({ "ok": true, "path": displayed }));
+            }
+            if !metadata.is_dir() {
+                return Err(FilesFailure::Invalid(
+                    "Path is not a regular file or directory",
+                ));
+            }
+            if recursive {
+                context
+                    .policy
+                    .remove_dir_recursive(&relative)
+                    .map_err(map_delete_error)?;
+            } else {
+                match PathPolicy::remove_empty_dir_in_dir(&parent_fd, file_name) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(FilesFailure::Missing),
+                    Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {
+                        return Err(FilesFailure::Conflict("Directory is not empty"));
+                    }
+                    Err(_) => return Err(FilesFailure::Internal),
+                }
+            }
+            Ok(json!({ "ok": true, "path": displayed }))
+        })
+        .await
+    }
+
+    /// Open the pinned parent directory of `relative` and return its final name.
+    fn open_parent<'a>(
+        policy: &PathPolicy,
+        relative: &'a Path,
+    ) -> Result<(std::os::fd::OwnedFd, &'a str), FilesFailure> {
+        let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+        let parent = if parent.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            parent.to_path_buf()
+        };
+        let (parent_fd, _) = policy.open_dir(&parent).map_err(map_open_error)?;
+        let file_name = relative
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or(FilesFailure::Invalid("Path must name an entry"))?;
+        Ok((parent_fd, file_name))
+    }
+
+    /// Resolve one authoritative files context, failing closed without a root.
+    async fn files_context(state: &RuntimeState) -> Result<FilesContext, FilesFailure> {
+        let workspace_root = state
+            .workspace_root
+            .clone()
+            .or_else(|| state.agent.workspace_root().map(Path::to_path_buf));
+        let Some(workspace_root) = workspace_root else {
+            return Err(FilesFailure::Unavailable);
+        };
+        let hermes_home = state.hermes_home.clone().or_else(|| {
+            state
+                .agent
+                .hermes_home()
+                .map(|home| home.root().to_path_buf())
+        });
+        run_blocking_files(&state.storage_permits, move || {
+            build_files_context(&workspace_root, hermes_home.as_deref())
+        })
+        .await
+    }
+
+    fn build_files_context(
+        workspace_root: &Path,
+        hermes_home: Option<&Path>,
+    ) -> Result<FilesContext, FilesFailure> {
+        let policy = PathPolicy::new(workspace_root).map_err(|_| FilesFailure::Unavailable)?;
+        let root = policy.root().to_path_buf();
+        let mut homes = vec![root.clone()];
+        if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+            homes.push(PathBuf::from(home));
+        }
+        let mut hermes_roots = Vec::new();
+        push_unique_root(&mut hermes_roots, root.join(".hermes"));
+        if let Some(home) = hermes_home {
+            push_unique_root(&mut hermes_roots, home.to_path_buf());
+            if let Some(base) = parent_hermes_base_root(home) {
+                push_unique_root(&mut hermes_roots, base);
+            }
+        }
+        let discovery_roots = hermes_roots.clone();
+        for discovery_root in discovery_roots {
+            for profile in discover_direct_profiles(&discovery_root)? {
+                push_unique_root(&mut hermes_roots, profile);
+            }
+        }
+        Ok(FilesContext {
+            policy,
+            outbound: OutboundSafetyPolicy::new(homes, hermes_roots),
+            root,
+        })
+    }
+
+    fn push_unique_root(roots: &mut Vec<PathBuf>, candidate: PathBuf) {
+        if !roots.iter().any(|root| root == &candidate) {
+            roots.push(candidate);
+        }
+    }
+
+    /// Return the base Hermes home for a named profile root `<base>/profiles/<name>`.
+    fn parent_hermes_base_root(path: &Path) -> Option<PathBuf> {
+        let profiles_dir = path.parent()?;
+        if profiles_dir.file_name() == Some(OsStr::new("profiles")) {
+            profiles_dir.parent().map(Path::to_path_buf)
+        } else {
+            None
+        }
+    }
+
+    /// Discover direct sibling profiles beneath one Hermes root, failing closed.
+    ///
+    /// A missing `profiles/` directory yields an empty list. An unreadable entry,
+    /// a dangling `profiles` symlink, any other filesystem error, or more than
+    /// [`DASHBOARD_FILES_MAX_PROFILES`] entries refuses the whole request instead
+    /// of silently omitting a profile's credential store.
+    fn discover_direct_profiles(root: &Path) -> Result<Vec<PathBuf>, FilesFailure> {
+        let profiles_dir = root.join("profiles");
+        let entries = match std::fs::read_dir(&profiles_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match std::fs::symlink_metadata(&profiles_dir) {
+                    Err(metadata_error) if metadata_error.kind() == ErrorKind::NotFound => {
+                        return Ok(Vec::new());
+                    }
+                    Ok(_) | Err(_) => return Err(FilesFailure::Unavailable),
+                }
+            }
+            Err(_) => return Err(FilesFailure::Unavailable),
+        };
+        let mut profiles = vec![profiles_dir];
+        let mut count = 0_usize;
+        for entry in entries {
+            let entry = entry.map_err(|_| FilesFailure::Unavailable)?;
+            count = count.saturating_add(1);
+            if count > DASHBOARD_FILES_MAX_PROFILES {
+                return Err(FilesFailure::Unavailable);
+            }
+            profiles.push(entry.path());
+        }
+        Ok(profiles)
+    }
+
+    /// Enforce the managed-installation write lock for one files mutation.
+    async fn enforce_files_write_guard(
+        state: &RuntimeState,
+        workspace_root: &Path,
+    ) -> Result<(), FilesFailure> {
+        let hermes_home = state.hermes_home.clone().or_else(|| {
+            state
+                .agent
+                .hermes_home()
+                .map(|home| home.root().to_path_buf())
+        });
+        let workspace_root = workspace_root.to_path_buf();
+        let checked = run_blocking_storage(&state.storage_permits, move || {
+            let pinned_env_keys = HashSet::new();
+            if let Some(hermes_home) = hermes_home.as_deref() {
+                return Ok(check_managed_write_allowed(
+                    hermes_home,
+                    &pinned_env_keys,
+                    None,
+                ));
+            }
+            Ok(check_managed_sentinel(&workspace_root.join(".managed")))
+        })
+        .await;
+        match checked {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err((status, message))) => Err(FilesFailure::Status(status, message)),
+            Err(_) => Err(FilesFailure::Internal),
+        }
+    }
+
+    /// Refuse writes when the workspace carries its own `.managed` sentinel.
+    fn check_managed_sentinel(sentinel: &Path) -> Result<(), (StatusCode, &'static str)> {
+        match std::fs::symlink_metadata(sentinel) {
+            Ok(_) => Err((
+                StatusCode::CONFLICT,
+                "installation is managed; write refused",
+            )),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(_) => Err((StatusCode::CONFLICT, "unable to verify managed lock state")),
+        }
+    }
+
+    /// Offload one filesystem operation onto the blocking pool under `permits`.
+    async fn run_blocking_files<T, F>(
+        permits: &Arc<tokio::sync::Semaphore>,
+        operation: F,
+    ) -> Result<T, FilesFailure>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, FilesFailure> + Send + 'static,
+    {
+        let permit = Arc::clone(permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| FilesFailure::Internal)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation()
+        })
+        .await
+        .map_err(|_| FilesFailure::Internal)?
+    }
+
+    /// Normalize a request path into a workspace-relative, normalized path.
+    ///
+    /// A leading `/` denotes the workspace root. Only `Normal` components are
+    /// accepted, so `..`, drive prefixes, and embedded control characters are
+    /// rejected before any filesystem access.
+    fn request_path(raw: Option<&str>) -> Result<PathBuf, FilesFailure> {
+        let Some(raw) = raw else {
+            return Ok(PathBuf::new());
+        };
+        if raw.len() > DASHBOARD_FILES_MAX_PATH_BYTES {
+            return Err(FilesFailure::Invalid("Path is too long"));
+        }
+        if raw.chars().any(char::is_control) {
+            return Err(FilesFailure::Invalid(
+                "Path contains unsupported characters",
+            ));
+        }
+        let candidate = Path::new(raw.trim_start_matches('/'));
+        if candidate.as_os_str().is_empty() {
+            return Ok(PathBuf::new());
+        }
+        if candidate
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+        {
+            return Err(FilesFailure::Invalid(
+                "Path must be a normalized workspace path",
+            ));
+        }
+        Ok(candidate.to_path_buf())
+    }
+
+    /// Render a workspace-relative path as a root-anchored JSON path.
+    fn display_path(relative: &Path) -> String {
+        let mut out = String::from("/");
+        for component in relative.components() {
+            let Component::Normal(part) = component else {
+                continue;
+            };
+            if out.len() > 1 {
+                out.push('/');
+            }
+            out.push_str(&part.to_string_lossy());
+        }
+        out
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn map_open_error(error: HermesError) -> FilesFailure {
+        match &error {
+            HermesError::Io(io) if io.kind() == ErrorKind::NotFound => FilesFailure::Missing,
+            HermesError::Io(io) if io.kind() == ErrorKind::NotADirectory => {
+                FilesFailure::Invalid("Path is not a directory")
+            }
+            HermesError::Io(_) => FilesFailure::Invalid("Path cannot be opened as a directory"),
+            HermesError::Security(_) => FilesFailure::Forbidden,
+            _ => FilesFailure::Internal,
+        }
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn map_check_error(error: HermesError) -> FilesFailure {
+        match error {
+            HermesError::Security(_) => FilesFailure::Forbidden,
+            _ => FilesFailure::Internal,
+        }
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn map_write_error(error: HermesError) -> FilesFailure {
+        match &error {
+            HermesError::Io(io) if io.kind() == ErrorKind::AlreadyExists => {
+                FilesFailure::Conflict("File already exists")
+            }
+            HermesError::Security(_) => FilesFailure::Forbidden,
+            _ => FilesFailure::Internal,
+        }
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn map_delete_error(error: HermesError) -> FilesFailure {
+        match &error {
+            HermesError::Io(io) if io.kind() == ErrorKind::NotFound => FilesFailure::Missing,
+            HermesError::Io(io) if io.kind() == ErrorKind::DirectoryNotEmpty => {
+                FilesFailure::Conflict("Directory is not empty")
+            }
+            HermesError::Security(_) => FilesFailure::Forbidden,
+            _ => FilesFailure::Internal,
+        }
+    }
+
+    /// Map a descriptor-relative delete failure reported as a bare OS error.
+    fn map_io_delete_error(error: std::io::Error) -> FilesFailure {
+        map_delete_error(HermesError::Io(error))
+    }
+
+    fn map_denial(denial: OutboundPathDenial) -> FilesFailure {
+        match denial {
+            OutboundPathDenial::NotRegularFile => {
+                FilesFailure::Invalid("Path is not a regular file")
+            }
+            OutboundPathDenial::IoError | OutboundPathDenial::InvalidPath => FilesFailure::Internal,
+            _ => FilesFailure::Forbidden,
+        }
+    }
+
+    /// Decode a strict `data:<mime>;base64,<payload>` URL with a bounded size.
+    fn decode_data_url(data_url: &str) -> Result<Vec<u8>, FilesFailure> {
+        let Some(head) = data_url.get(..5) else {
+            return Err(FilesFailure::Invalid("Upload must be a base64 data URL"));
+        };
+        if !head.eq_ignore_ascii_case("data:") {
+            return Err(FilesFailure::Invalid("Upload must be a base64 data URL"));
+        }
+        let Some((header, payload)) = data_url.get(5..).and_then(|rest| rest.split_once(','))
+        else {
+            return Err(FilesFailure::Invalid("Upload must be a base64 data URL"));
+        };
+        let Some((media_type, marker)) = header.rsplit_once(';') else {
+            return Err(FilesFailure::Invalid("Upload must use base64 encoding"));
+        };
+        if !marker.eq_ignore_ascii_case("base64") {
+            return Err(FilesFailure::Invalid("Upload must use base64 encoding"));
+        }
+        validate_media_type(media_type)?;
+        let encoded = payload.trim();
+        let max_encoded = DASHBOARD_FILES_MAX_BYTES.div_ceil(3).saturating_mul(4);
+        if encoded.len() > max_encoded {
+            return Err(FilesFailure::TooLarge);
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|_| FilesFailure::Invalid("Upload payload is not valid base64"))?;
+        if decoded.len() > DASHBOARD_FILES_MAX_BYTES {
+            return Err(FilesFailure::TooLarge);
+        }
+        Ok(decoded)
+    }
+
+    /// Reject media types that cannot be embedded verbatim in a `data:` URL.
+    fn validate_media_type(media_type: &str) -> Result<(), FilesFailure> {
+        let valid = !media_type.is_empty()
+            && media_type.len() <= MAX_MEDIA_TYPE_BYTES
+            && media_type.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'/' | b'.' | b'+' | b'-' | b'_' | b' ')
+            });
+        if valid {
+            Ok(())
+        } else {
+            Err(FilesFailure::Invalid("Upload media type is not acceptable"))
+        }
+    }
+
+    /// Map the leading magic bytes of one workspace file to a neutral MIME type.
+    fn sniff_mime_type(bytes: &[u8]) -> &'static str {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            "image/gif"
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            "image/webp"
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+            "audio/wav"
+        } else if bytes.starts_with(b"%PDF-") {
+            "application/pdf"
+        } else if bytes.starts_with(b"OggS") {
+            "audio/ogg"
+        } else if bytes.starts_with(b"ID3") || bytes.starts_with(&[0xFF, 0xFB]) {
+            "audio/mpeg"
+        } else if bytes.starts_with(b"fLaC") {
+            "audio/flac"
+        } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+            "audio/mp4"
+        } else if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() {
+            "text/plain"
+        } else {
+            "application/octet-stream"
+        }
+    }
+}
+
+/// Non-Unix builds cannot provide descriptor-relative, no-follow filesystem
+/// operations, so the dashboard files API registers no routes and fails closed.
+#[cfg(not(unix))]
+mod files_api {
+    use std::sync::Arc;
+
+    use axum::Router;
+
+    use crate::server::RuntimeState;
+
+    /// Non-Unix builds expose no JSON-bodied files routes.
+    pub(super) fn files_routes() -> Router<Arc<RuntimeState>> {
+        Router::new()
+    }
+
+    /// Non-Unix builds expose no file upload route.
+    pub(super) fn upload_routes() -> Router<Arc<RuntimeState>> {
+        Router::new()
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -3011,6 +3956,7 @@ mod tests {
         undo_handler: Mutex<Option<UndoHandler>>,
         plan_configured: AtomicBool,
         plan_enabled: AtomicBool,
+        profile_secrets: Option<Arc<SecretScope>>,
     }
 
     impl ConfigurableAgent {
@@ -3025,7 +3971,13 @@ mod tests {
                 undo_handler: Mutex::new(None),
                 plan_configured: AtomicBool::new(false),
                 plan_enabled: AtomicBool::new(false),
+                profile_secrets: None,
             }
+        }
+
+        fn with_profile_secrets(mut self, secrets: Arc<SecretScope>) -> Self {
+            self.profile_secrets = Some(secrets);
+            self
         }
 
         fn with_skills(mut self, skills: Vec<SkillCatalogTuple>) -> Self {
@@ -3083,6 +4035,10 @@ mod tests {
 
         fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
             self.toolsets.clone()
+        }
+
+        fn profile_secrets(&self) -> Option<Arc<SecretScope>> {
+            self.profile_secrets.clone()
         }
 
         fn skills_catalog(&self) -> HermesResult<Vec<SkillCatalogTuple>> {
@@ -4390,5 +5346,712 @@ mod tests {
             );
             srv_sym.abort();
         }
+    }
+    /// Build a workspace tree covering every files API guard.
+    #[cfg(unix)]
+    fn files_api_workspace() -> tempfile::TempDir {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::create_dir_all(root.join("alpha")).unwrap();
+        std::fs::create_dir_all(root.join("Beta")).unwrap();
+        std::fs::write(root.join("hello.txt"), b"hello files").unwrap();
+        std::fs::write(root.join("photo.png"), b"\x89PNG\r\n\x1a\nsynthetic").unwrap();
+        std::fs::create_dir_all(root.join(".ssh")).unwrap();
+        std::fs::write(root.join(".ssh/credentials.txt"), b"synthetic login").unwrap();
+        std::os::unix::fs::symlink(root.join(".ssh/credentials.txt"), root.join("link.txt"))
+            .unwrap();
+        std::fs::write(root.join("secret.txt"), b"dashboard-token").unwrap();
+        std::fs::write(
+            root.join("key.pem"),
+            concat!(
+                "-----BEGIN ",
+                "RSA PRIVATE KEY-----\nsynthetic\n-----END ",
+                "RSA PRIVATE KEY-----\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        workspace
+    }
+
+    #[cfg(unix)]
+    fn data_url(mime: &str, bytes: &[u8]) -> String {
+        use base64::Engine as _;
+
+        format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    #[cfg(unix)]
+    async fn dashboard_files_api_round_trips_and_enforces_path_and_content_guards() {
+        let workspace = files_api_workspace();
+        let root = workspace.path().to_path_buf();
+        let agent: Arc<dyn GatewayAgent> = Arc::new(DashboardAgent);
+        let fixture = spawn_agent_fixture_with_options(
+            agent,
+            Some("dashboard-token"),
+            false,
+            TestRouterOptions {
+                workspace_root: Some(root.clone()),
+                ..TestRouterOptions::default()
+            },
+        )
+        .await;
+        let client = test_client();
+
+        // Unauthenticated reads are refused.
+        let unauthorized = client
+            .get(format!("{}/api/files", fixture.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        // Root listing: directories first, then case-insensitive names.
+        let listing: Value = client
+            .get(format!("{}/api/files", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listing["path"], "/");
+        assert!(listing["parent"].is_null());
+        assert_eq!(listing["truncated"].as_bool(), Some(false));
+        let entries = listing["entries"].as_array().unwrap();
+        assert_eq!(entries[0]["name"], "alpha");
+        assert_eq!(entries[0]["is_directory"].as_bool(), Some(true));
+        assert_eq!(entries[1]["name"], "Beta");
+        assert_eq!(entries[1]["is_directory"].as_bool(), Some(true));
+        let names: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        assert!(names.contains(&"hello.txt"));
+        assert!(names.contains(&"photo.png"));
+        assert!(!names.contains(&".ssh"));
+        assert!(!names.contains(&"link.txt"));
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry["name"] == "hello.txt")
+                .unwrap()["path"],
+            "/hello.txt"
+        );
+
+        // Subdirectory listing reports a non-null parent.
+        let sub: Value = client
+            .get(format!("{}/api/files", fixture.base))
+            .query(&[("path", "/alpha")])
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub["path"], "/alpha");
+        assert_eq!(sub["parent"], "/");
+
+        // Missing directory, non-directory, and invalid path spellings.
+        assert_eq!(
+            client
+                .get(format!("{}/api/files", fixture.base))
+                .query(&[("path", "/missing")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            client
+                .get(format!("{}/api/files", fixture.base))
+                .query(&[("path", "/hello.txt")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            client
+                .get(format!("{}/api/files", fixture.base))
+                .query(&[("path", "/../escape")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Reading a normal file returns a base64 data URL.
+        let content: Value = client
+            .get(format!("{}/api/files/read", fixture.base))
+            .query(&[("path", "/hello.txt")])
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(content["name"], "hello.txt");
+        assert_eq!(content["path"], "/hello.txt");
+        assert_eq!(content["size"].as_u64(), Some(11));
+        assert_eq!(content["mime_type"], "text/plain");
+        assert_eq!(content["data_url"], data_url("text/plain", b"hello files"));
+
+        let image: Value = client
+            .get(format!("{}/api/files/read", fixture.base))
+            .query(&[("path", "/photo.png")])
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(image["mime_type"], "image/png");
+
+        // Symlink to a credential directory, scoped secret, private key, and
+        // credential filename are all refused without leaking paths.
+        for refused in [
+            "/link.txt",
+            "/secret.txt",
+            "/key.pem",
+            "/.ssh/credentials.txt",
+        ] {
+            let response = client
+                .get(format!("{}/api/files/read", fixture.base))
+                .query(&[("path", refused)])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{refused}");
+            let text = response.text().await.unwrap();
+            assert!(!text.contains(&root.display().to_string()), "{text}");
+        }
+
+        // Missing file and directory read.
+        assert_eq!(
+            client
+                .get(format!("{}/api/files/read", fixture.base))
+                .query(&[("path", "/missing.txt")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            client
+                .get(format!("{}/api/files/read", fixture.base))
+                .query(&[("path", "/alpha")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Inbound uploads are not content-scanned, so a bearer-token body is
+        // accepted on a normal path.
+        let uploaded: Value = client
+            .post(format!("{}/api/files/upload", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "path": "/notes.txt",
+                "data_url": data_url("text/plain", b"dashboard-token"),
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(uploaded["ok"].as_bool(), Some(true));
+        assert_eq!(uploaded["path"], "/notes.txt");
+        assert_eq!(
+            std::fs::read(root.join("notes.txt")).unwrap(),
+            b"dashboard-token"
+        );
+        // ... but reading it back refuses the scoped secret.
+        assert_eq!(
+            client
+                .get(format!("{}/api/files/read", fixture.base))
+                .query(&[("path", "/notes.txt")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Credential filenames, raw base64, and oversized payloads are refused.
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/upload", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({
+                    "path": "/deploy.pem",
+                    "data_url": data_url("text/plain", b"synthetic"),
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/upload", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/raw.txt", "data_url": "c3ludGhldGlj" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let oversized = "A".repeat(
+            DASHBOARD_FILES_MAX_BYTES
+                .div_ceil(3)
+                .saturating_mul(4)
+                .saturating_add(4),
+        );
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/upload", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({
+                    "path": "/huge.bin",
+                    "data_url": format!("data:application/octet-stream;base64,{oversized}"),
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        // `overwrite: false` refuses an existing target.
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/upload", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({
+                    "path": "/hello.txt",
+                    "data_url": data_url("text/plain", b"replacement"),
+                    "overwrite": false,
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        // The default `overwrite: true` replaces the target.
+        let replaced: Value = client
+            .post(format!("{}/api/files/upload", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({
+                "path": "/hello.txt",
+                "data_url": data_url("text/plain", b"replaced body"),
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(replaced["size"].as_u64(), Some(13));
+
+        // Directory creation is idempotent, refuses files, and creates parents.
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/mkdir", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/alpha" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/mkdir", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/hello.txt" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/mkdir", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/nested/dir" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(root.join("nested/dir").is_dir());
+
+        // DELETE requires a JSON content type.
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        // The workspace root itself is never removable.
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        // A non-empty directory needs `recursive: true`.
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/nested" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/nested", "recursive": true }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(!root.join("nested").exists());
+        // Regular files and empty directories delete without `recursive`.
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/notes.txt" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/empty" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/empty" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // Entry-cap truncation.
+        std::fs::create_dir_all(root.join("many")).unwrap();
+        for index in 0..(DASHBOARD_FILES_MAX_ENTRIES + 5) {
+            std::fs::write(root.join("many").join(format!("f{index:05}.txt")), b"x").unwrap();
+        }
+        let many: Value = client
+            .get(format!("{}/api/files", fixture.base))
+            .query(&[("path", "/many")])
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(many["truncated"].as_bool(), Some(true));
+        assert_eq!(
+            many["entries"].as_array().unwrap().len(),
+            DASHBOARD_FILES_MAX_ENTRIES
+        );
+
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn dashboard_files_read_refuses_leaf_and_parent_symlink_escapes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.txt"), b"outside bytes").unwrap();
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join("portal")).unwrap();
+        std::fs::write(workspace.path().join("leaf.txt"), b"inside bytes").unwrap();
+        std::fs::remove_file(workspace.path().join("leaf.txt")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("outside.txt"),
+            workspace.path().join("leaf.txt"),
+        )
+        .unwrap();
+
+        let agent: Arc<dyn GatewayAgent> = Arc::new(DashboardAgent);
+        let fixture = spawn_agent_fixture_with_options(
+            agent,
+            Some("dashboard-token"),
+            false,
+            TestRouterOptions {
+                workspace_root: Some(workspace.path().to_path_buf()),
+                ..TestRouterOptions::default()
+            },
+        )
+        .await;
+        let client = test_client();
+        for path in ["/portal/outside.txt", "/leaf.txt"] {
+            let response = client
+                .get(format!("{}/api/files/read", fixture.base))
+                .query(&[("path", path)])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            let text = response.text().await.unwrap();
+            assert!(!text.contains("outside bytes"), "{text}");
+        }
+        assert_eq!(
+            client
+                .get(format!("{}/api/files/read", fixture.base))
+                .query(&[("path", "/outside.txt")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn dashboard_files_read_scans_profile_and_gateway_secret_scopes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("profile.txt"), b"custom-profile-value-9f8e7d").unwrap();
+        std::fs::write(root.join("gateway.txt"), b"dashboard-token").unwrap();
+        std::fs::write(root.join("plain.txt"), b"ordinary workspace text").unwrap();
+
+        let mut profile = SecretScope::in_memory();
+        profile
+            .set("CUSTOM_PROFILE_VALUE", "custom-profile-value-9f8e7d")
+            .unwrap();
+        let agent: Arc<dyn GatewayAgent> = Arc::new(
+            ConfigurableAgent::new("hermes", Vec::new()).with_profile_secrets(Arc::new(profile)),
+        );
+        let fixture = spawn_agent_fixture_with_options(
+            agent,
+            Some("dashboard-token"),
+            false,
+            TestRouterOptions {
+                workspace_root: Some(root.to_path_buf()),
+                ..TestRouterOptions::default()
+            },
+        )
+        .await;
+        let client = test_client();
+
+        for path in ["/profile.txt", "/gateway.txt"] {
+            assert_eq!(
+                client
+                    .get(format!("{}/api/files/read", fixture.base))
+                    .query(&[("path", path)])
+                    .bearer_auth("dashboard-token")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        let plain: Value = client
+            .get(format!("{}/api/files/read", fixture.base))
+            .query(&[("path", "/plain.txt")])
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(plain["mime_type"], "text/plain");
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn dashboard_files_api_fails_closed_on_managed_sentinels() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("hello.txt"), b"hello").unwrap();
+        let agent: Arc<dyn GatewayAgent> = Arc::new(DashboardAgent);
+        let fixture = spawn_agent_fixture_with_options(
+            agent,
+            Some("dashboard-token"),
+            true,
+            TestRouterOptions {
+                workspace_root: Some(workspace.path().to_path_buf()),
+                ..TestRouterOptions::default()
+            },
+        )
+        .await;
+        let client = test_client();
+
+        // With a profile home present, reads still work.
+        assert_eq!(
+            client
+                .get(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        std::fs::write(fixture.home.path().join(".managed"), b"1").unwrap();
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/upload", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({
+                    "path": "/second.txt",
+                    "data_url": data_url("text/plain", b"synthetic"),
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/mkdir", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/locked" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            client
+                .delete(format!("{}/api/files", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/hello.txt" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert!(workspace.path().join("hello.txt").exists());
+        // Reads stay available on a managed installation.
+        assert_eq!(
+            client
+                .get(format!("{}/api/files/read", fixture.base))
+                .query(&[("path", "/hello.txt")])
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // Without a profile home, the workspace-local `.managed` sentinel blocks writes.
+        let bare_workspace = tempfile::tempdir().unwrap();
+        std::fs::write(bare_workspace.path().join(".managed"), b"1").unwrap();
+        let bare = spawn_agent_fixture_with_options(
+            Arc::new(DashboardAgent),
+            Some("dashboard-token"),
+            false,
+            TestRouterOptions {
+                workspace_root: Some(bare_workspace.path().to_path_buf()),
+                ..TestRouterOptions::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            client
+                .post(format!("{}/api/files/mkdir", bare.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "path": "/locked" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        // Without any configured workspace root the files API fails closed.
+        let no_root =
+            spawn_agent_fixture(Arc::new(DashboardAgent), Some("dashboard-token"), false).await;
+        assert_eq!(
+            client
+                .get(format!("{}/api/files", no_root.base))
+                .bearer_auth("dashboard-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        fixture.server.abort();
+        bare.server.abort();
+        no_root.server.abort();
     }
 }

@@ -22,11 +22,13 @@ use tokio::sync::{
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::adapters::{
-    InlineKeyboardButton, InlineKeyboardMarkup, MAX_SANITIZED_ERROR_BYTES, TELEGRAM_PLATFORM,
-    TelegramAdapter, TelegramCallbackQuery, TelegramDraftStreamer, TelegramIncomingMessage,
-    TelegramUpdate, chunk_markdown_message, sanitize_error_text,
+    InlineKeyboardButton, InlineKeyboardMarkup, MAX_SANITIZED_ERROR_BYTES, OutboundMessage,
+    TELEGRAM_PLATFORM, TelegramAdapter, TelegramCallbackQuery, TelegramDraftStreamer,
+    TelegramIncomingMessage, TelegramUpdate, chunk_markdown_message, extract_safe_media_markers,
+    is_http_media_target, sanitize_error_text,
 };
 use crate::guard::{SessionTurnCoordinator, parse_approval_callback_data};
+use crate::media_upload::{OutboundMediaGuard, PreparedOutboundUpload};
 use crate::server::{
     ActiveTurn, GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
     run_controlled_turn_prebooked_with_broker,
@@ -52,6 +54,12 @@ const MAX_CHAT_QUEUE_LEN: usize = 64;
 const TELEGRAM_RICH_CHUNK_CHARS: usize = 3_800;
 /// Maximum accumulated `TextDelta` bytes buffered for one streaming draft.
 const MAX_TELEGRAM_DRAFT_BUFFER_BYTES: usize = 32 * 1024;
+/// Maximum verified `MEDIA:` attachments delivered for one final reply.
+const MAX_REPLY_MEDIA_ATTACHMENTS: usize = 16;
+/// Maximum concurrent blocking media preparations owned by one poller.
+const MAX_CONCURRENT_MEDIA_PREPARATIONS: usize = 4;
+/// Neutral final text used when a reply contains only verified attachments.
+const MEDIA_ONLY_REPLY_TEXT: &str = "Sent as an attachment.";
 /// Notice delivered to the chat when a Telegram agent turn fails.
 const FAILURE_NOTICE: &str = "The Hermes turn failed safely; please retry.";
 const MEDIA_FAILURE_NOTICE: &str =
@@ -277,6 +285,11 @@ pub struct TelegramPollerConfig {
     pub voice_transcribe_timeout: Duration,
     /// Maximum media items processed per message, clamped to one through eight.
     pub max_media_items_per_message: usize,
+    /// Optional guard used to verify local `MEDIA:` reply attachments.
+    ///
+    /// When unset, `MEDIA:` markers are stripped and local attachments are
+    /// refused; the poller never constructs an implicit empty-scope guard.
+    pub outbound_media: Option<Arc<OutboundMediaGuard>>,
 }
 
 impl fmt::Debug for TelegramPollerConfig {
@@ -304,6 +317,10 @@ impl fmt::Debug for TelegramPollerConfig {
                 "max_media_items_per_message",
                 &self.max_media_items_per_message,
             )
+            .field(
+                "outbound_media",
+                &self.outbound_media.as_ref().map(|_| "configured"),
+            )
             .finish()
     }
 }
@@ -326,6 +343,7 @@ impl Default for TelegramPollerConfig {
             voice_transcriber: None,
             voice_transcribe_timeout: DEFAULT_VOICE_TRANSCRIBE_TIMEOUT,
             max_media_items_per_message: DEFAULT_MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE,
+            outbound_media: None,
         }
     }
 }
@@ -415,6 +433,13 @@ impl TelegramPollerConfig {
     #[must_use]
     pub fn with_max_media_items_per_message(mut self, limit: usize) -> Self {
         self.max_media_items_per_message = limit.clamp(1, MAX_TELEGRAM_MEDIA_ITEMS_PER_MESSAGE);
+        self
+    }
+
+    /// Set the outbound guard used for local `MEDIA:` reply attachments.
+    #[must_use]
+    pub fn with_outbound_media_guard(mut self, guard: Arc<OutboundMediaGuard>) -> Self {
+        self.outbound_media = Some(guard);
         self
     }
 
@@ -1372,7 +1397,15 @@ async fn save_locked_offset_async(
         })?
 }
 
-/// Supervised outbound-only Telegram worker.
+/// One final reply whose local attachments are already verified.
+struct PreparedTelegramReply {
+    /// Cleaned reply text with verified remote URLs appended.
+    text: String,
+    /// Verified local attachments ready for multipart upload.
+    uploads: Vec<PreparedOutboundUpload>,
+}
+
+/// Long-polling Telegram worker for one bot token.
 pub struct TelegramPoller {
     adapter: Arc<TelegramAdapter>,
     agent: Arc<dyn GatewayAgent>,
@@ -1390,6 +1423,7 @@ pub struct TelegramPoller {
     reset_task_limit: Arc<Semaphore>,
     action_task_limit: Arc<Semaphore>,
     pair_task_limit: Arc<Semaphore>,
+    media_permits: Arc<Semaphore>,
     config: TelegramPollerConfig,
     health: Arc<TelegramPollerHealth>,
 }
@@ -1445,6 +1479,7 @@ impl TelegramPoller {
             reset_task_limit: Arc::new(Semaphore::new(MAX_RESET_TASKS)),
             action_task_limit: Arc::new(Semaphore::new(MAX_SESSION_ACTION_TASKS)),
             pair_task_limit: Arc::new(Semaphore::new(MAX_PAIR_TASKS)),
+            media_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_MEDIA_PREPARATIONS)),
             config,
             health: Arc::new(TelegramPollerHealth::default()),
         }
@@ -1470,6 +1505,12 @@ impl TelegramPoller {
     /// Override the health tracker, primarily for a custom failure threshold.
     pub fn with_health(mut self, health: Arc<TelegramPollerHealth>) -> Self {
         self.health = health;
+        self
+    }
+
+    /// Attach the authoritative outbound media guard for local attachments.
+    pub fn with_outbound_media_guard(mut self, guard: Arc<OutboundMediaGuard>) -> Self {
+        self.config.outbound_media = Some(guard);
         self
     }
 
@@ -3223,20 +3264,107 @@ impl TelegramPoller {
         lock
     }
 
-    /// Send a final assistant reply as plain text or opt-in rich HTML.
-    async fn send_final_reply(
+    /// Extract markers and verify every local attachment before any upload.
+    ///
+    /// `MEDIA:` markers are stripped, each surviving local marker is verified on
+    /// the blocking pool before any network send, and each remote URL is
+    /// appended to the cleaned reply text.
+    async fn prepare_final_reply(&self, chat_id: &str, text: &str) -> PreparedTelegramReply {
+        let guard = self.config.outbound_media.as_deref();
+        let (mut reply, media) = match guard {
+            Some(guard) => {
+                let message = OutboundMessage::from_reply_text_safe(
+                    TELEGRAM_PLATFORM,
+                    chat_id,
+                    text,
+                    guard.policy(),
+                    None,
+                );
+                (message.text, message.media)
+            }
+            None => (extract_safe_media_markers(text, None).0, Vec::new()),
+        };
+        let Some(guard) = guard else {
+            return PreparedTelegramReply {
+                text: reply,
+                uploads: Vec::new(),
+            };
+        };
+
+        let mut remote = Vec::new();
+        let mut uploads = Vec::new();
+        for target in media.iter().take(MAX_REPLY_MEDIA_ATTACHMENTS) {
+            if is_http_media_target(target) {
+                remote.push(target.to_owned());
+                continue;
+            }
+            match guard
+                .prepare_upload_async(
+                    PathBuf::from(target.as_str()),
+                    Arc::clone(&self.media_permits),
+                )
+                .await
+            {
+                Ok(upload) => uploads.push(upload),
+                Err(error) => tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    "Telegram reply attachment refused"
+                ),
+            }
+        }
+        if !remote.is_empty() {
+            if !reply.trim().is_empty() {
+                reply.push('\n');
+            }
+            reply.push_str(&remote.join("\n"));
+        }
+        PreparedTelegramReply {
+            text: reply,
+            uploads,
+        }
+    }
+
+    /// Deliver already-verified attachments without holding a blocking permit.
+    async fn deliver_prepared_attachments(
         &self,
         chat_id: &str,
-        text: &str,
+        uploads: &[PreparedOutboundUpload],
+        message_thread_id: Option<i64>,
+    ) {
+        for upload in uploads {
+            if let Err(error) = self
+                .adapter
+                .send_verified_upload(chat_id, upload, None, message_thread_id)
+                .await
+            {
+                tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    "Telegram reply attachment upload failed"
+                );
+            }
+        }
+    }
+
+    /// Deliver one prepared reply, sending attachments before the final text.
+    async fn deliver_prepared_reply(
+        &self,
+        chat_id: &str,
+        prepared: PreparedTelegramReply,
         message_thread_id: Option<i64>,
     ) -> HermesResult<()> {
+        self.deliver_prepared_attachments(chat_id, &prepared.uploads, message_thread_id)
+            .await;
+        let reply = prepared.text;
+        if reply.trim().is_empty() {
+            return Ok(());
+        }
         if !self.config.rich_html {
             return self
                 .adapter
-                .send_chunked_in_thread(chat_id, text, message_thread_id)
+                .send_chunked_in_thread(chat_id, &reply, message_thread_id)
                 .await;
         }
-        for chunk in chunk_markdown_message(text, TELEGRAM_RICH_CHUNK_CHARS) {
+        for chunk in chunk_markdown_message(&reply, TELEGRAM_RICH_CHUNK_CHARS) {
             self.adapter
                 .send_rich_message(chat_id, &chunk, message_thread_id, None)
                 .await?;
@@ -3325,10 +3453,25 @@ impl TelegramPoller {
         };
         match result {
             Ok(output) => {
+                let prepared = self.prepare_final_reply(chat_id, &output.content).await;
                 if let Some(mut streamer) = finished_draft {
-                    streamer.finish(&self.adapter, &output.content, None).await
+                    let marker_only = prepared.text.trim().is_empty()
+                        && (output.content.contains("MEDIA:") || !prepared.uploads.is_empty());
+                    let final_text = if marker_only {
+                        MEDIA_ONLY_REPLY_TEXT.to_owned()
+                    } else {
+                        prepared.text.clone()
+                    };
+                    let text_result = streamer.finish(&self.adapter, &final_text, None).await;
+                    self.deliver_prepared_attachments(
+                        chat_id,
+                        &prepared.uploads,
+                        message_thread_id,
+                    )
+                    .await;
+                    text_result
                 } else {
-                    self.send_final_reply(chat_id, &output.content, message_thread_id)
+                    self.deliver_prepared_reply(chat_id, prepared, message_thread_id)
                         .await
                 }
             }
@@ -3729,12 +3872,16 @@ async fn join_in_flight(
 /// present, `TextDelta` fragments accumulate into a byte-bounded buffer and
 /// drive at most one in-flight [`TelegramDraftStreamer`] preview task off the
 /// event loop so slow draft edits or HTTP 429 backoff never head-of-line block
-/// approval prompts or overflow the bounded event channel. `ReasoningDelta`
-/// and every other variant are ignored so chain-of-thought never leaks into
-/// chats, and a sealed reply segment restarts the buffer so a follow-up
-/// segment previews fresh. Transient draft errors are logged and skipped so
-/// the turn stays alive. Any single in-flight draft task is awaited and its
-/// streamer is returned for finalization once the event channel closes.
+/// approval prompts or overflow the bounded event channel. Each preview is
+/// first passed through [`sanitize_streaming_draft_preview`], so `MEDIA:`
+/// markers and their targets never reach Telegram, and a preview is only sent
+/// once it differs from the last one sent for the current reply segment.
+/// `ReasoningDelta` and every other variant are ignored so chain-of-thought
+/// never leaks into chats, and a sealed reply segment restarts the buffer so
+/// a follow-up segment previews fresh. Transient draft errors are logged and
+/// skipped so the turn stays alive. Any single in-flight draft task is
+/// awaited and its streamer is returned for finalization once the event
+/// channel closes.
 async fn forward_telegram_events(
     adapter: Arc<TelegramAdapter>,
     broker: Arc<GatewayApprovalBroker>,
@@ -3747,6 +3894,7 @@ async fn forward_telegram_events(
     let mut in_flight: Option<AbortOnDrop<TelegramDraftStreamer>> = None;
     let mut draft_buffer = String::new();
     let mut dirty = false;
+    let mut last_sent_preview = String::new();
     let mut draft_enabled = draft.is_some();
 
     loop {
@@ -3813,20 +3961,28 @@ async fn forward_telegram_events(
                         if draft_buffer.len() > before {
                             dirty = true;
                             if let Some(streamer) = draft.take() {
-                                dirty = false;
-                                in_flight = Some(spawn_draft_update(
-                                    &adapter,
-                                    &chat_id,
-                                    &session_id,
-                                    streamer,
-                                    draft_buffer.clone(),
-                                ));
+                                let preview =
+                                    sanitize_streaming_draft_preview(&draft_buffer);
+                                if !preview.trim().is_empty() && preview != last_sent_preview {
+                                    dirty = false;
+                                    last_sent_preview.clone_from(&preview);
+                                    in_flight = Some(spawn_draft_update(
+                                        &adapter,
+                                        &chat_id,
+                                        &session_id,
+                                        streamer,
+                                        preview,
+                                    ));
+                                } else {
+                                    draft = Some(streamer);
+                                }
                             }
                         }
                     }
                     AgentEvent::ReplySegmentSealed { .. } if draft_enabled => {
                         draft_buffer.clear();
                         dirty = false;
+                        last_sent_preview.clear();
                     }
                     // Reasoning deltas and every other variant never reach Telegram.
                     _ => {}
@@ -3837,13 +3993,19 @@ async fn forward_telegram_events(
                 if let Some(streamer) = completed {
                     if dirty {
                         dirty = false;
-                        in_flight = Some(spawn_draft_update(
-                            &adapter,
-                            &chat_id,
-                            &session_id,
-                            streamer,
-                            draft_buffer.clone(),
-                        ));
+                        let preview = sanitize_streaming_draft_preview(&draft_buffer);
+                        if !preview.trim().is_empty() && preview != last_sent_preview {
+                            last_sent_preview.clone_from(&preview);
+                            in_flight = Some(spawn_draft_update(
+                                &adapter,
+                                &chat_id,
+                                &session_id,
+                                streamer,
+                                preview,
+                            ));
+                        } else {
+                            draft = Some(streamer);
+                        }
                     } else {
                         draft = Some(streamer);
                     }
@@ -3876,6 +4038,170 @@ fn append_bounded_utf8(buffer: &mut String, delta: &str, max_bytes: usize) {
         end -= 1;
     }
     buffer.push_str(&delta[..end]);
+}
+
+/// Case-insensitive `MEDIA:` marker prefix recognized in draft previews.
+const MEDIA_MARKER_PREFIX: &str = "MEDIA:";
+
+/// Render a streaming draft preview that never leaks `MEDIA:` markers or
+/// their targets.
+///
+/// Complete markers and marker lines (case-insensitive `MEDIA:` at a token
+/// boundary, matching the reply-text marker grammar) are stripped exactly like
+/// reply extraction. A marker whose target is not yet whitespace-terminated is
+/// stripped to the end of the buffer, and a trailing token that could still
+/// grow into `MEDIA:` (a strict case-insensitive prefix such as `MED`) is held
+/// back until later deltas resolve it, so partial local paths never reach
+/// Telegram. Whitespace is collapsed only where markers were removed.
+fn sanitize_streaming_draft_preview(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        let (content, has_newline) = match line.strip_suffix('\n') {
+            Some(content) => (content, true),
+            None => (line, false),
+        };
+        if starts_with_media_marker(content.trim_start_matches([' ', '\t'])) {
+            // Marker lines consume the whole line, like reply extraction.
+            continue;
+        }
+        let mut sanitized = sanitize_draft_line(content, has_newline);
+        if !has_newline {
+            sanitized = hold_back_partial_media_marker(content, sanitized);
+        }
+        out.push_str(&sanitized);
+        if has_newline {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Strip complete and end-of-buffer-active `MEDIA:` markers from one line.
+///
+/// Complete markers (target terminated by whitespace or by the line's
+/// newline) are removed with their surrounding blanks, bridging the
+/// neighboring words with a single space like reply extraction. A marker
+/// whose target reaches the end of an unterminated line is active: the rest
+/// of the line is stripped so a partial path never leaks.
+#[allow(clippy::cognitive_complexity)]
+fn sanitize_draft_line(line: &str, line_terminated: bool) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut copy_from = 0usize;
+    let mut scan = 0usize;
+    while let Some(marker) = find_media_marker_start(line, scan) {
+        out.push_str(&line[copy_from..marker]);
+        let mut target_start = marker + MEDIA_MARKER_PREFIX.len();
+        while let Some(ch) = line[target_start..].chars().next() {
+            if ch == ' ' || ch == '\t' {
+                target_start += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let mut target_end = target_start;
+        for (offset, ch) in line[target_start..].char_indices() {
+            if ch.is_whitespace() {
+                break;
+            }
+            target_end = target_start + offset + ch.len_utf8();
+        }
+        if target_end < line.len() || line_terminated {
+            trim_trailing_draft_blanks(&mut out);
+            let mut tail_start = target_end;
+            while let Some(ch) = line[tail_start..].chars().next() {
+                if ch == ' ' || ch == '\t' {
+                    tail_start += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if !out.is_empty() && tail_start < line.len() {
+                out.push(' ');
+            }
+            copy_from = tail_start;
+            scan = tail_start;
+        } else {
+            trim_trailing_draft_blanks(&mut out);
+            return out;
+        }
+    }
+    out.push_str(&line[copy_from..]);
+    out
+}
+
+/// Remove trailing blanks left behind where a marker was stripped.
+fn trim_trailing_draft_blanks(out: &mut String) {
+    while out.ends_with([' ', '\t']) {
+        out.pop();
+    }
+}
+
+/// Find the next case-insensitive `MEDIA:` marker at a token boundary.
+///
+/// A boundary is the start of the line or any preceding whitespace. Marker
+/// prefixes embedded inside another token are skipped whole, like reply
+/// extraction.
+fn find_media_marker_start(line: &str, from: usize) -> Option<usize> {
+    let mut index = from;
+    while index < line.len() {
+        if starts_with_media_marker(&line[index..]) {
+            let at_boundary = index == 0
+                || line[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace);
+            if at_boundary {
+                return Some(index);
+            }
+            index += MEDIA_MARKER_PREFIX.len();
+        } else {
+            index += line[index..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    None
+}
+
+/// Hold back a trailing token of the final unterminated line that may still
+/// grow into a `MEDIA:` marker.
+fn hold_back_partial_media_marker(raw: &str, sanitized: String) -> String {
+    let Some(token) = trailing_draft_token(raw) else {
+        return sanitized;
+    };
+    if !is_partial_media_marker(token) {
+        return sanitized;
+    }
+    match sanitized.strip_suffix(token) {
+        Some(rest) => rest.trim_end().to_owned(),
+        None => sanitized,
+    }
+}
+
+/// Trailing whitespace-delimited token of a final unterminated line, when the
+/// line does not end on whitespace.
+fn trailing_draft_token(fragment: &str) -> Option<&str> {
+    if fragment.is_empty() || fragment.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let start = fragment
+        .char_indices()
+        .rev()
+        .find_map(|(index, ch)| ch.is_whitespace().then_some(index + ch.len_utf8()))
+        .unwrap_or(0);
+    Some(&fragment[start..])
+}
+
+/// Whether `text` begins with a case-insensitive `MEDIA:` marker prefix.
+fn starts_with_media_marker(text: &str) -> bool {
+    text.len() >= MEDIA_MARKER_PREFIX.len()
+        && text.is_char_boundary(MEDIA_MARKER_PREFIX.len())
+        && text[..MEDIA_MARKER_PREFIX.len()].eq_ignore_ascii_case(MEDIA_MARKER_PREFIX)
+}
+
+/// Whether `token` is a strict case-insensitive prefix of `MEDIA:` that a
+/// later delta could complete into a marker.
+fn is_partial_media_marker(token: &str) -> bool {
+    token.len() < MEDIA_MARKER_PREFIX.len()
+        && MEDIA_MARKER_PREFIX[..token.len()].eq_ignore_ascii_case(token)
 }
 
 fn has_valid_message_ids(message: &TelegramIncomingMessage, sender_id: i64) -> bool {
@@ -4161,8 +4487,18 @@ mod tests {
     async fn bot_request(
         State(api): State<MockApi>,
         Path((_token, method)): Path<(String, String)>,
-        Json(payload): Json<Value>,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Bytes,
     ) -> Response {
+        let content_type = headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        let payload: Value = if content_type.starts_with("application/json") {
+            serde_json::from_slice(&body).unwrap_or(Value::Null)
+        } else {
+            json!({ "multipart": true, "body_len": body.len() })
+        };
         api.calls
             .lock()
             .unwrap()
@@ -4369,6 +4705,13 @@ mod tests {
                 config,
             ))
         }
+
+        fn install_outbound_guard(&mut self, guard: Arc<OutboundMediaGuard>) {
+            Arc::get_mut(&mut self.poller)
+                .unwrap()
+                .config
+                .outbound_media = Some(guard);
+        }
     }
 
     impl Drop for Fixture {
@@ -4538,6 +4881,69 @@ mod tests {
                         delta: "partial".to_owned(),
                     })
                     .await;
+            }
+            Ok(crate::server::TurnOutput {
+                content: "final reply".to_owned(),
+                usage: hermes_core::TokenUsage::default(),
+            })
+        }
+    }
+
+    /// Emits one streamed draft fragment, then finishes with a fixed reply.
+    struct ScriptedReplyAgent {
+        reply: String,
+    }
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for ScriptedReplyAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            events: Option<crate::server::EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::TurnOutput> {
+            if let Some(events) = events {
+                let _ = events
+                    .send(AgentEvent::TextDelta {
+                        delta: "partial".to_owned(),
+                    })
+                    .await;
+            }
+            Ok(crate::server::TurnOutput {
+                content: self.reply.clone(),
+                usage: hermes_core::TokenUsage::default(),
+            })
+        }
+    }
+
+    /// Emits marker-bearing draft fragments that must never reach a preview.
+    struct MarkerStreamingAgent;
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for MarkerStreamingAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            events: Option<crate::server::EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::TurnOutput> {
+            if let Some(events) = events {
+                for delta in [
+                    "MEDIA:/path/file.png\n",
+                    "hello ",
+                    "MED",
+                    "IA:",
+                    "/path/secret.png",
+                    " world",
+                ] {
+                    let _ = events
+                        .send(AgentEvent::TextDelta {
+                            delta: delta.to_owned(),
+                        })
+                        .await;
+                }
             }
             Ok(crate::server::TurnOutput {
                 content: "final reply".to_owned(),
@@ -7777,6 +8183,92 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_streaming_draft_preview_strips_markers_and_holds_back_prefixes() {
+        let cases = [
+            // Plain prose passes through untouched.
+            ("plain prose", "hello world", "hello world"),
+            ("prose with blank runs", "hello  world  ", "hello  world  "),
+            // Complete markers never reach a preview.
+            ("local marker line", "MEDIA:/tmp/file.png", ""),
+            (
+                "local marker line with newline",
+                "MEDIA:/tmp/file.png\n",
+                "",
+            ),
+            (
+                "marker line between prose",
+                "before\nMEDIA:/tmp/report.png\nafter",
+                "before\nafter",
+            ),
+            (
+                "remote marker inline",
+                "see MEDIA:https://example.com/a.png now",
+                "see now",
+            ),
+            ("remote marker line", "MEDIA:https://example.com/a.png", ""),
+            ("quoted marker target", "MEDIA:\"/tmp/secret.png\"", ""),
+            (
+                "marker line with trailing punctuation",
+                "MEDIA:/tmp/file.png.",
+                "",
+            ),
+            // Active markers strip to the end of the buffer so partial
+            // paths never leak while the target is still streaming.
+            ("active marker holds path back", "MEDIA:/tmp/sec", ""),
+            ("active marker after prose", "hello MEDIA:/tmp/sec", "hello"),
+            (
+                "marker target grows across deltas",
+                "MEDIA:/tmp/secret.png done",
+                "",
+            ),
+            (
+                "complete inline marker",
+                "text MEDIA:/tmp/secret.png done",
+                "text done",
+            ),
+            // Case-insensitive markers are stripped too.
+            ("lowercase marker", "media:/tmp/secret.png", ""),
+            ("mixed-case marker line", "Media:/tmp/secret.png", ""),
+            (
+                "mixed-case inline marker",
+                "Mixed MEDIA:/tmp/chart.png tail",
+                "Mixed tail",
+            ),
+            // Trailing strict prefixes of `MEDIA:` are held back until a
+            // later delta resolves them.
+            ("single letter held back", "hello M", "hello"),
+            ("partial marker held back", "hello MED", "hello"),
+            ("full word held back", "hello MEDIA", "hello"),
+            ("bare partial marker", "MED", ""),
+            ("bare word", "media", ""),
+            // Ordinary prose starting with "media" resolves once whitespace
+            // arrives without ever leaking `MEDIA:`.
+            ("media word is prose", "media library", "media library"),
+            (
+                "media word after prose",
+                "the media library",
+                "the media library",
+            ),
+            // Markers embedded inside another token are prose, matching the
+            // reply-text marker grammar.
+            (
+                "embedded marker is prose",
+                "xMEDIA:/tmp/x.png",
+                "xMEDIA:/tmp/x.png",
+            ),
+            // Whitespace collapses only where markers were removed.
+            (
+                "multiple markers",
+                "a MEDIA:/x.png b MEDIA:/y.png c",
+                "a b c",
+            ),
+        ];
+        for (name, raw, expected) in cases {
+            assert_eq!(sanitize_streaming_draft_preview(raw), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn streaming_drafts_config_defaults_off_and_builder_round_trips() {
         let config = TelegramPollerConfig::default();
         assert!(!config.streaming_drafts);
@@ -7951,6 +8443,128 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn streaming_drafts_finalize_media_remote_marker_and_text_replies() {
+        let media = tempdir().unwrap();
+        let photo = media.path().join("photo.png");
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(b"synthetic streaming image");
+        std::fs::write(&photo, png).unwrap();
+        let guard = Arc::new(OutboundMediaGuard::new(
+            hermes_security::OutboundSafetyPolicy::new(
+                [media.path().to_path_buf()],
+                [media.path().join(".hermes")],
+            ),
+            Arc::new(hermes_core::SecretScope::in_memory()),
+            None,
+        ));
+
+        let cases = [
+            (
+                "local",
+                format!("Here is the file.\nMEDIA:{}", photo.display()),
+                1_usize,
+                "Here is the file.",
+            ),
+            (
+                "remote",
+                "Remote: MEDIA:HTTPS://cdn.example.invalid/image.png".to_owned(),
+                0,
+                "HTTPS://cdn.example.invalid/image.png",
+            ),
+            (
+                "marker",
+                format!("MEDIA:{}", photo.display()),
+                1,
+                MEDIA_ONLY_REPLY_TEXT,
+            ),
+            ("text", "Plain reply".to_owned(), 0, "Plain reply"),
+        ];
+
+        for (prompt, reply, expected_uploads, expected_final) in cases {
+            let mut fixture =
+                Fixture::with_agent("42", "", Arc::new(ScriptedReplyAgent { reply })).await;
+            Arc::get_mut(&mut fixture.poller)
+                .unwrap()
+                .config
+                .streaming_drafts = true;
+            fixture.install_outbound_guard(Arc::clone(&guard));
+            fixture
+                .poller
+                .process_update(&update(1, 42, 42, prompt))
+                .await
+                .unwrap();
+            let calls = fixture.api.calls.lock().unwrap().clone();
+            let uploads = calls
+                .iter()
+                .filter(|(method, _)| method == "sendPhoto")
+                .count();
+            assert_eq!(uploads, expected_uploads, "{prompt}: {calls:?}");
+            let final_text = calls
+                .iter()
+                .filter(|(method, _)| method == "editMessageText")
+                .filter_map(|(_, payload)| payload["text"].as_str())
+                .next_back();
+            assert!(
+                final_text.is_some_and(|text| text.contains(expected_final)),
+                "{prompt}: {calls:?}"
+            );
+            assert!(
+                calls
+                    .iter()
+                    .all(|(_, payload)| !payload.to_string().contains("MEDIA:")),
+                "{prompt}: {calls:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_draft_previews_never_leak_media_markers_or_paths() {
+        let mut fixture = Fixture::with_agent("42", "", Arc::new(MarkerStreamingAgent)).await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .streaming_drafts = true;
+        fixture
+            .poller
+            .process_update(&update(1, 42, 42, "send the charts"))
+            .await
+            .unwrap();
+
+        let calls = fixture.api.calls.lock().unwrap().clone();
+        assert!(!calls.is_empty(), "no Telegram traffic: {calls:?}");
+        for (method, payload) in &calls {
+            if method == "sendMessage" || method == "editMessageText" {
+                let rendered = payload.to_string();
+                assert!(
+                    !rendered.contains("MEDIA:"),
+                    "{method} leaked a marker: {rendered}"
+                );
+                assert!(
+                    !rendered.contains("/path/"),
+                    "{method} leaked a path: {rendered}"
+                );
+            }
+        }
+        // The sanitized preview still progressed past the stripped markers.
+        assert!(
+            calls.iter().any(|(method, payload)| {
+                method == "sendMessage"
+                    && payload["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("hello"))
+            }),
+            "no sanitized preview reached Telegram: {calls:?}"
+        );
+        let final_edit = calls
+            .iter()
+            .filter(|(method, _)| method == "editMessageText")
+            .filter_map(|(_, payload)| payload["text"].as_str())
+            .next_back();
+        assert_eq!(final_edit, Some("final reply"), "{calls:?}");
     }
 
     #[derive(Clone, Default)]

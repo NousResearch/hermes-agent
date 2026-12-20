@@ -68,8 +68,9 @@ pub use delivery::{
     MAX_LONG_REPLY_BYTES, MediaKind, SafeProfileExportFile, ValidatedOutboundMedia,
     chunk_platform_text, extract_safe_media_markers_with_policy,
     filter_safe_media_markers_with_policy, open_safe_profile_export_files, plan_long_reply,
-    read_safe_outbound_media_file, sanitize_attachment_stem, sniff_media_kind,
-    validate_media_payload, write_long_reply_attachment,
+    read_safe_outbound_media_file, read_safe_outbound_media_file_with_secrets,
+    sanitize_attachment_stem, sniff_media_kind, validate_media_payload,
+    write_long_reply_attachment,
 };
 pub use matrix::{MatrixAdapter, MatrixConfig};
 pub use mattermost::{MattermostAdapter, MattermostConfig};
@@ -109,6 +110,9 @@ pub(crate) fn validate_identity_field(
 }
 
 /// Validate platform identity and non-empty addressing for an outbound message.
+///
+/// Media-unaware platforms reject any nonempty `msg.media` before the adapter
+/// performs network I/O, so attachments are never silently dropped.
 pub(crate) fn validate_outbound(
     msg: &OutboundMessage,
     expected_platform: &str,
@@ -121,8 +125,13 @@ pub(crate) fn validate_outbound(
     }
     if msg.channel_id.trim().is_empty() {
         return Err(HermesError::Validation(
-            "outbound channel id must not be empty".to_owned(),
+            "outbound message channel id must not be empty".to_owned(),
         ));
+    }
+    if !msg.media.is_empty() {
+        return Err(HermesError::Validation(format!(
+            "{expected_platform} does not support outbound media attachments"
+        )));
     }
     if msg.text.is_empty() {
         return Err(HermesError::Validation(
@@ -578,5 +587,29 @@ mod tests {
         assert!(!err.contains("tok_plat_88"), "{err}");
         assert!(!err.contains("user:"), "{err}");
         assert!(!err.contains("frag"), "{err}");
+    }
+
+    #[test]
+    fn validate_outbound_rejects_media_on_every_media_unaware_platform() {
+        for platform in ["whatsapp", "msgraph", "mattermost", "ntfy", "matrix"] {
+            let mut text_and_media = OutboundMessage::new(platform, "channel-1", "summary text");
+            text_and_media
+                .media
+                .push("https://example.com/chart.png".to_owned());
+            let mut media_only = OutboundMessage::new(platform, "channel-1", "");
+            media_only.media.push("/tmp/secret-chart.png".to_owned());
+            for message in [text_and_media, media_only] {
+                let error = validate_outbound(&message, platform).unwrap_err();
+                let rendered = error.to_string();
+                assert!(
+                    matches!(error, HermesError::Validation(_)),
+                    "{platform}: {rendered}"
+                );
+                assert!(
+                    rendered.contains("does not support outbound media attachments"),
+                    "{platform}: {rendered}"
+                );
+            }
+        }
     }
 }

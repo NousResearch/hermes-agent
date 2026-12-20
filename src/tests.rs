@@ -1459,7 +1459,7 @@ mod driver_tests {
     use clap::Parser;
     use hermes_agent::{AIAgent, AgentConfig, ApprovalHandler, ApprovalRequest};
     use hermes_core::{
-        AgentEvent, ApprovalChoice, HermesConfig, HermesHome, SecretScope, SessionId,
+        AgentEvent, ApprovalChoice, HermesConfig, HermesError, HermesHome, SecretScope, SessionId,
     };
     use hermes_providers::types::{LlmProvider, MockProvider};
     use hermes_security::RiskLevel;
@@ -1751,6 +1751,33 @@ mod driver_tests {
         assert!(unrestricted.allowed_chats.is_empty());
         let restricted = commands::build_telegram_poller_config("42", "-100,7", true).unwrap();
         assert_eq!(restricted.allowed_chats.len(), 2);
+    }
+
+    #[test]
+    fn production_telegram_guard_refuses_profile_secrets_inside_media() {
+        let directory = tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+
+        let mut scope = SecretScope::in_memory();
+        scope
+            .set("PROFILE_CUSTOM_VALUE", "custom-profile-value-9f8e7d")
+            .unwrap();
+        let guard = commands::build_gateway_telegram_outbound_media_guard(
+            &workspace,
+            Some(&home),
+            Arc::new(scope),
+        )
+        .unwrap();
+
+        let mut carrier = b"\x89PNG\r\n\x1a\n".to_vec();
+        carrier.extend_from_slice(b"custom-profile-value-9f8e7d");
+        let path = workspace.join("carrier.png");
+        std::fs::write(&path, carrier).unwrap();
+        let error = guard.prepare_upload(&path).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error}");
     }
 
     #[test]

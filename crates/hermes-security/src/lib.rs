@@ -44,6 +44,8 @@ pub use pairing::{
     DEFAULT_LOCKOUT_BASE_SECS, DEFAULT_LOCKOUT_MAX_SECS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS,
     MAX_TRACKED_SENDERS, PairingGate,
 };
+#[cfg(unix)]
+pub use path::PinnedDirEntry;
 pub use path::{PathPolicy, WriteOutcome};
 pub use redact::Redactor;
 pub use ssrf::SsrfPolicy;

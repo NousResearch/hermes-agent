@@ -712,6 +712,16 @@ impl AIAgent {
         &self.config
     }
 
+    /// Clone the profile-scoped secret store used for redaction.
+    ///
+    /// Gateway surfaces combine this scope with their own platform credential
+    /// scope so a file carrying an arbitrary profile secret is refused even
+    /// when the value has no credential-shaped spelling.
+    #[must_use]
+    pub fn secrets(&self) -> Arc<SecretScope> {
+        Arc::clone(&self.secrets)
+    }
+
     /// Use an auxiliary provider and model for LLM-assisted context summaries.
     ///
     /// A blank model disables the auxiliary provider. Provider failures fall back to

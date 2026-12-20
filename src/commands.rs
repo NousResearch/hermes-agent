@@ -22,9 +22,10 @@ use hermes_cron::{CronExpr, CronScheduler, JobExecutor, MissedRunPolicy, parse_s
 use hermes_gateway::telegram_media::DEFAULT_TELEGRAM_MEDIA_CACHE_BYTES;
 use hermes_gateway::{
     A2ARuntimeConfig, DEFAULT_MAX_SLACK_SEEN_ENVELOPES, GatewayApprovalBroker, GatewayState,
-    HermesMediaVoiceTranscriber, SessionTurnCoordinator, SlackActionHandler,
+    HermesMediaVoiceTranscriber, OutboundMediaGuard, SessionTurnCoordinator, SlackActionHandler,
     SlackApprovalActionHandler, SlackClickerAllowlist, SlackSocketDispatcher, SlackSocketRunner,
     TelegramAdapter, TelegramMediaCache, TelegramPoller, TelegramPollerConfig, TurnControls,
+    outbound_media_guard_for,
 };
 use hermes_media::OpenAiSttProvider;
 use hermes_platforms::{SafeProfileExportFile, open_safe_profile_export_files};
@@ -3124,6 +3125,20 @@ pub(crate) fn build_gateway_telegram_voice_transcriber(
     Ok(Some(Arc::new(HermesMediaVoiceTranscriber::new(provider))))
 }
 
+/// Build the production Telegram outbound media guard.
+///
+/// The profile's `Arc<SecretScope>` is mandatory so arbitrary `.env` values are
+/// re-checked inside every attachment; the same scope also carries the gateway
+/// bearer/webhook values loaded from the profile environment. There is no
+/// implicit empty production scope.
+pub(crate) fn build_gateway_telegram_outbound_media_guard(
+    workspace_root: &Path,
+    hermes_home: Option<&HermesHome>,
+    secrets: Arc<SecretScope>,
+) -> HermesResult<Arc<OutboundMediaGuard>> {
+    outbound_media_guard_for(workspace_root, hermes_home, secrets, None).map(Arc::new)
+}
+
 /// Construct the outbound-only Telegram poller when a bot token is configured.
 async fn build_gateway_telegram_poller(
     environment: &Environment,
@@ -3150,21 +3165,29 @@ async fn build_gateway_telegram_poller(
         || std::env::var_os("TELEGRAM_ALLOWED_CHATS_FILE").is_some();
     let allowed_chats =
         allowed_chats_value.map_or_else(String::new, |value| value.as_str().to_owned());
-    let poller_config = apply_telegram_poller_env_settings(
+    let mut poller_config = apply_telegram_poller_env_settings(
         build_telegram_poller_config(&allowed_users, &allowed_chats, chat_restriction_configured)?,
         environment.secrets.as_ref(),
     )?
     .with_offset_path(environment.home.root().join("telegram_offset"))
     .with_media_cache(build_gateway_telegram_media_cache(environment)?);
-    let poller_config =
-        match build_gateway_telegram_voice_transcriber(environment.secrets.as_ref())? {
-            Some(transcriber) => poller_config.with_voice_transcriber(transcriber),
-            None => poller_config,
-        };
-    let adapter = Arc::new(TelegramAdapter::new(
-        token.as_str(),
-        build_pairing_gate_from_secret(pairing_secret)?,
-    )?);
+    poller_config = match build_gateway_telegram_voice_transcriber(environment.secrets.as_ref())? {
+        Some(transcriber) => poller_config.with_voice_transcriber(transcriber),
+        None => poller_config,
+    };
+    let outbound_media_guard = build_gateway_telegram_outbound_media_guard(
+        &runtime.agent.agent_config().workspace_root,
+        Some(&environment.home),
+        Arc::clone(&environment.secrets),
+    )?;
+    poller_config = poller_config.with_outbound_media_guard(Arc::clone(&outbound_media_guard));
+    let adapter = Arc::new(
+        TelegramAdapter::new(
+            token.as_str(),
+            build_pairing_gate_from_secret(pairing_secret)?,
+        )?
+        .with_outbound_media_guard_shared(outbound_media_guard),
+    );
     let poller = Arc::new(
         TelegramPoller::new(
             adapter,

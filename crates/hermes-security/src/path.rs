@@ -78,6 +78,7 @@ pub struct WriteOutcome {
 pub struct PinnedDirEntry {
     name: OsString,
     is_regular_file: bool,
+    is_dir: bool,
     byte_len: u64,
     modified: SystemTime,
 }
@@ -91,9 +92,21 @@ impl PinnedDirEntry {
     }
 
     /// Report whether no-follow metadata identifies a regular file.
+    ///
+    /// Symbolic links always report `false`, even when their target is a
+    /// regular file.
     #[must_use]
     pub fn is_regular_file(&self) -> bool {
         self.is_regular_file
+    }
+
+    /// Report whether no-follow metadata identifies a directory.
+    ///
+    /// Symbolic links always report `false`, even when their target is a
+    /// directory.
+    #[must_use]
+    pub fn is_dir(&self) -> bool {
+        self.is_dir
     }
 
     /// Return the entry size captured by the no-follow metadata lookup.
@@ -551,6 +564,30 @@ impl PathPolicy {
     /// be inspected through the pinned descriptor.
     #[cfg(unix)]
     pub fn read_dir_entries_in_dir(dir_fd: &OwnedFd) -> std::io::Result<Vec<PinnedDirEntry>> {
+        Self::read_dir_entries_in_dir_bounded(dir_fd, usize::MAX)
+            .map(|(entries, _truncated)| entries)
+    }
+
+    /// Read at most `max_entries` pinned directory entries and report truncation.
+    ///
+    /// Scanning stops as soon as one entry beyond `max_entries` is observed, so a
+    /// directory with an unbounded number of children can never force unbounded
+    /// work. The second tuple element is `true` exactly when the directory holds
+    /// more than `max_entries` entries.
+    ///
+    /// Every entry is inspected with `fstatat(..., AT_SYMLINK_NOFOLLOW)` through
+    /// the pinned descriptor, so symbolic links report `is_regular_file = false`
+    /// and `is_dir = false` and are never traversed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory cannot be scanned or an entry cannot
+    /// be inspected through the pinned descriptor.
+    #[cfg(unix)]
+    pub fn read_dir_entries_in_dir_bounded(
+        dir_fd: &OwnedFd,
+        max_entries: usize,
+    ) -> std::io::Result<(Vec<PinnedDirEntry>, bool)> {
         let scan_fd = openat(
             dir_fd,
             ".",
@@ -560,11 +597,16 @@ impl PathPolicy {
         .map_err(std::io::Error::from)?;
         let mut reader = Dir::read_from(scan_fd.as_fd()).map_err(std::io::Error::from)?;
         let mut entries = Vec::new();
+        let mut truncated = false;
         while let Some(entry) = reader.read() {
             let entry = entry.map_err(std::io::Error::from)?;
             let name_bytes = entry.file_name().to_bytes();
             if name_bytes == b"." || name_bytes == b".." {
                 continue;
+            }
+            if entries.len() >= max_entries {
+                truncated = true;
+                break;
             }
             let name = OsStr::from_bytes(name_bytes);
             let stat =
@@ -582,15 +624,16 @@ impl PathPolicy {
             let modified = UNIX_EPOCH
                 .checked_add(Duration::new(seconds, nanoseconds))
                 .unwrap_or(UNIX_EPOCH);
+            let file_type = RustixFileType::from_raw_mode(stat.st_mode);
             entries.push(PinnedDirEntry {
                 name: name.to_os_string(),
-                is_regular_file: RustixFileType::from_raw_mode(stat.st_mode)
-                    == RustixFileType::RegularFile,
+                is_regular_file: file_type == RustixFileType::RegularFile,
+                is_dir: file_type == RustixFileType::Directory,
                 byte_len,
                 modified,
             });
         }
-        Ok(entries)
+        Ok((entries, truncated))
     }
 
     /// Unlink a regular file directly beneath a pinned directory.
@@ -619,6 +662,41 @@ impl PathPolicy {
         match unlinkat(dir_fd, file_name, AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::NOENT) => Ok(false),
+            Err(error) => Err(std::io::Error::from(error)),
+        }
+    }
+
+    /// Remove one empty directory directly beneath a pinned directory.
+    ///
+    /// The entry is inspected with `SYMLINK_NOFOLLOW` and then removed with
+    /// `unlinkat(..., AT_REMOVEDIR)` relative to `dir_fd`, so a symbolic link is
+    /// never traversed and a concurrently-created symlink is refused by the
+    /// kernel. Returns `false` when the entry is already absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `dir_name` is invalid, the entry is not a directory,
+    /// the directory is not empty, or the descriptor-relative removal fails.
+    #[cfg(unix)]
+    pub fn remove_empty_dir_in_dir(dir_fd: &OwnedFd, dir_name: &str) -> std::io::Result<bool> {
+        validate_at_file_name(dir_name, "directory name")?;
+        let stat = match statat(dir_fd, dir_name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(std::io::Error::from(error)),
+        };
+        if RustixFileType::from_raw_mode(stat.st_mode) != RustixFileType::Directory {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "pinned directory entry is not a directory",
+            ));
+        }
+        match unlinkat(dir_fd, dir_name, AtFlags::REMOVEDIR) {
+            Ok(()) => Ok(true),
+            Err(Errno::NOTEMPTY) => Err(std::io::Error::new(
+                std::io::ErrorKind::DirectoryNotEmpty,
+                "pinned directory is not empty",
+            )),
             Err(error) => Err(std::io::Error::from(error)),
         }
     }

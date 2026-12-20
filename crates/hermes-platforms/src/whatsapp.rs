@@ -928,6 +928,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_rejects_media_before_any_http_request() {
+        let server = MockServer::spawn(StatusCode::OK).await;
+        let adapter = loopback_adapter(&server);
+
+        let mut text_and_media = OutboundMessage::new("whatsapp", "15551234567", "summary text");
+        text_and_media
+            .media
+            .push("https://example.com/chart.png".to_owned());
+        let mut media_only = OutboundMessage::new("whatsapp", "15551234567", "");
+        media_only.media.push("/tmp/secret-chart.png".to_owned());
+
+        for message in [text_and_media, media_only] {
+            let error = adapter.send(message).await.unwrap_err();
+            let rendered = error.to_string();
+            assert!(matches!(error, HermesError::Validation(_)), "{rendered}");
+            assert!(
+                rendered.contains("does not support outbound media attachments"),
+                "{rendered}"
+            );
+        }
+        assert!(server.captured().is_empty());
+    }
+
+    #[tokio::test]
     async fn send_posts_chunked_text_to_cloud_api() {
         let server = MockServer::spawn(StatusCode::OK).await;
         let adapter = loopback_adapter(&server);

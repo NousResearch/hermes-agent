@@ -26,8 +26,8 @@ use hermes_agent::{
     AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
 };
 use hermes_core::{
-    AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SecretScope,
-    SessionId, SessionMetadata, TokenUsage,
+    AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesHome, HermesResult, Message,
+    SecretScope, SessionId, SessionMetadata, TokenUsage,
 };
 use hermes_cron::CronScheduler;
 use hermes_security::{PairingGate, Redactor};
@@ -666,11 +666,15 @@ pub(crate) struct RuntimeState {
     whatsapp_app_secret: Option<Zeroizing<String>>,
     whatsapp_verify_token: Option<Zeroizing<String>>,
     msgraph_client_state: Option<Zeroizing<String>>,
-    redaction_secrets: Arc<SecretScope>,
+    pub(crate) redaction_secrets: Arc<SecretScope>,
     pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
     telegram_health: Option<Arc<TelegramPollerHealth>>,
     web_dist_dir: Option<PathBuf>,
     pub(crate) hermes_home: Option<PathBuf>,
+    /// Explicit workspace root override used by the dashboard files API.
+    ///
+    /// When absent, the files API falls back to [`GatewayAgent::workspace_root`].
+    pub(crate) workspace_root: Option<PathBuf>,
     pub(crate) config: GatewayConfig,
     pub(crate) controls: Arc<TurnControls>,
     pub(crate) turn_permits: Arc<tokio::sync::Semaphore>,
@@ -885,10 +889,48 @@ pub(crate) trait GatewayAgent: Send + Sync {
             "checkpoint rollback is not supported by this backend".to_owned(),
         ))
     }
+
+    /// Return the authoritative workspace root this backend executes tools in.
+    ///
+    /// The dashboard files API confines every read and write under this root.
+    /// Backends that cannot name one keep the default `None`, which makes the
+    /// files API fail closed.
+    fn workspace_root(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    /// Return the authoritative profile-scoped [`HermesHome`] for this backend.
+    ///
+    /// The dashboard files API and the outbound media guard derive credential
+    /// exclusions from this home and its sibling profiles.
+    fn hermes_home(&self) -> Option<&HermesHome> {
+        None
+    }
+
+    /// Return the profile-scoped [`SecretScope`] this backend redacts with.
+    ///
+    /// Gateways scan outbound file reads against both this scope and their own
+    /// platform credential scope. Backends that do not own a profile store keep
+    /// the default `None`, so the gateway scope remains authoritative.
+    fn profile_secrets(&self) -> Option<Arc<SecretScope>> {
+        None
+    }
 }
 
 #[async_trait]
 impl GatewayAgent for AIAgent {
+    fn workspace_root(&self) -> Option<&std::path::Path> {
+        Some(self.agent_config().workspace_root.as_path())
+    }
+
+    fn hermes_home(&self) -> Option<&HermesHome> {
+        Some(&self.agent_config().home)
+    }
+
+    fn profile_secrets(&self) -> Option<Arc<SecretScope>> {
+        Some(self.secrets())
+    }
+
     fn fork_session(
         &self,
         _store: &StateStore,
@@ -1769,6 +1811,7 @@ fn runtime_from_gateway(
         telegram_health: state.telegram_health.clone(),
         web_dist_dir: state.web_dist_dir.clone(),
         hermes_home,
+        workspace_root: None,
         config: state.config.clone(),
         controls: Arc::clone(&state.controls),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),
@@ -5645,6 +5688,7 @@ pub(crate) struct TestRouterOptions {
     pub(crate) telegram_health: Option<Arc<TelegramPollerHealth>>,
     pub(crate) web_dist_dir: Option<PathBuf>,
     pub(crate) hermes_home: Option<PathBuf>,
+    pub(crate) workspace_root: Option<PathBuf>,
     pub(crate) store: Option<Arc<StateStore>>,
     pub(crate) config: GatewayConfig,
     pub(crate) ws_auth_timeout: Duration,
@@ -5675,6 +5719,7 @@ impl Default for TestRouterOptions {
             telegram_health: None,
             web_dist_dir: None,
             hermes_home: None,
+            workspace_root: None,
             store: None,
             config: GatewayConfig::default(),
             ws_auth_timeout: WS_AUTH_TIMEOUT,
@@ -5783,6 +5828,7 @@ fn build_runtime_for_test_with_options(
         telegram_health: options.telegram_health,
         web_dist_dir: options.web_dist_dir,
         hermes_home: options.hermes_home,
+        workspace_root: options.workspace_root,
         config: options.config,
         controls: controls.clone(),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(
@@ -5842,6 +5888,7 @@ pub(crate) async fn serve_for_test(
         telegram_health: None,
         web_dist_dir: None,
         hermes_home: None,
+        workspace_root: None,
         config: GatewayConfig::default(),
         controls: Arc::new(TurnControls::default()),
         turn_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS_GLOBAL)),

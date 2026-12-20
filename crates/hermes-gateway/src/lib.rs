@@ -12,6 +12,7 @@ pub mod adapters;
 pub mod dashboard_api;
 pub mod detached;
 pub mod guard;
+pub mod media_upload;
 pub mod protocol;
 pub(crate) mod responses_api;
 pub mod server;
@@ -30,6 +31,13 @@ pub use acp::*;
 pub use adapters::*;
 pub use dashboard_api::check_managed_write_allowed;
 pub use guard::*;
+pub use media_upload::{
+    DEFAULT_MEDIA_PREPARATION_PERMITS, DEFAULT_OUTBOUND_MEDIA_MAX_BYTES, MultipartBody,
+    MultipartField, OutboundMediaGuard, PreparedOutboundUpload, TelegramMediaKind,
+    classify_telegram_media, classify_telegram_media_with_filename, encode_telegram_multipart,
+    encode_telegram_multipart_with_boundary, outbound_media_guard_for,
+    prepare_telegram_outbound_upload, truncate_telegram_caption,
+};
 pub use protocol::*;
 pub use server::*;
 pub use slack_socket::{

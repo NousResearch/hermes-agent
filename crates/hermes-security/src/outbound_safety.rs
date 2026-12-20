@@ -975,19 +975,34 @@ impl<'a> OutboundUploadScanner<'a> {
     /// detection, contiguous scoped-secret matching (valid for binary input),
     /// and finally a text redaction pass.
     pub fn scan_bytes(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.scan_bytes_with_scope(bytes, self.secrets)
+    }
+
+    /// Scan an in-memory payload against an explicit secret scope.
+    ///
+    /// Callers that must enforce more than one independent [`SecretScope`] (for
+    /// example a profile store plus gateway credentials) run this once per
+    /// scope over the exact same bytes. The size, private-key-header, and
+    /// redactor checks are identical to [`Self::scan_bytes`]; only the scoped
+    /// secret store changes.
+    pub fn scan_bytes_with_scope(
+        &self,
+        bytes: &[u8],
+        scope: Option<&SecretScope>,
+    ) -> Result<(), &'static str> {
         if bytes.len() > self.max_bytes {
             return Err("payload_too_large");
         }
         if contains_private_key_header(bytes) {
             return Err("private_key_material");
         }
-        if let Some(scope) = self.secrets
+        if let Some(scope) = scope
             && scope.contains_secret_bytes(bytes)
         {
             return Err("scoped_secret_match");
         }
         let text = String::from_utf8_lossy(bytes);
-        if Redactor::redact_text(&text, self.secrets) != text.as_ref() {
+        if Redactor::redact_text(&text, scope) != text.as_ref() {
             return Err("redactor_secret_match");
         }
         Ok(())
@@ -1014,11 +1029,50 @@ impl<'a> OutboundUploadScanner<'a> {
 
         #[cfg(unix)]
         {
-            self.scan_and_read_file_unix(canonical_path)
+            self.scan_and_read_file_unix(&canonical_path)
         }
         #[cfg(not(unix))]
         {
             let _ = canonical_path;
+            Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError))
+        }
+    }
+
+    /// Validate and scan an already-opened descriptor without resolving a pathname.
+    ///
+    /// `display_path` is the caller-visible path that must satisfy the outbound
+    /// read and upload policies; `canonical_path` is the pre-resolved path under
+    /// the caller's confinement root; `file` is the exact descriptor the caller
+    /// opened for that path. The descriptor's identity is inspected before and
+    /// after the bounded read and the returned bytes are the bytes that were
+    /// scanned, so a concurrent rename or symlink swap cannot substitute a
+    /// different file between validation and use.
+    pub fn scan_and_read_pinned_file(
+        &self,
+        display_path: &Path,
+        canonical_path: &Path,
+        file: &std::fs::File,
+    ) -> Result<VerifiedUploadPayload, UploadScanOutcome> {
+        if let Err(denial) = self.policy.check_read_path(display_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+        if let Err(denial) = self.policy.check_outbound_upload(display_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+        if let Err(denial) = self.policy.check_read_path(canonical_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+        if let Err(denial) = self.policy.check_outbound_upload(canonical_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+
+        #[cfg(unix)]
+        {
+            self.read_pinned_file(canonical_path, file)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (canonical_path, file);
             Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError))
         }
     }
@@ -1040,23 +1094,23 @@ impl<'a> OutboundUploadScanner<'a> {
     #[cfg(unix)]
     fn scan_and_read_file_unix(
         &self,
-        canonical_path: PathBuf,
+        canonical_path: &Path,
     ) -> Result<VerifiedUploadPayload, UploadScanOutcome> {
         use std::os::unix::fs::MetadataExt;
 
         use rustix::fs::{CWD, Mode, OFlags, openat};
 
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let Ok(descriptor) = openat(CWD, &canonical_path, flags, Mode::empty()) else {
+        let Ok(descriptor) = openat(CWD, canonical_path, flags, Mode::empty()) else {
             return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
         };
         let file = std::fs::File::from(descriptor);
 
-        if let Err(denial) = self.policy.check_read_path(&canonical_path) {
+        if let Err(denial) = self.policy.check_read_path(canonical_path) {
             return Err(UploadScanOutcome::BlockedPath(denial));
         }
 
-        let Ok(path_before) = std::fs::symlink_metadata(&canonical_path) else {
+        let Ok(path_before) = std::fs::symlink_metadata(canonical_path) else {
             return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
         };
         let Ok(before) = file.metadata() else {
@@ -1067,10 +1121,46 @@ impl<'a> OutboundUploadScanner<'a> {
                 OutboundPathDenial::NotRegularFile,
             ));
         }
-        let before_identity = scanned_file_identity(&before);
         if (before.dev(), before.ino()) != (path_before.dev(), path_before.ino()) {
             return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
         }
+
+        let payload = self.read_pinned_file(canonical_path, &file)?;
+
+        let Ok(path_after) = std::fs::symlink_metadata(canonical_path) else {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        };
+        if (path_after.dev(), path_after.ino()) != (payload.identity.dev, payload.identity.ino) {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        }
+
+        if let Err(denial) = self.policy.check_read_path(canonical_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+        if let Err(denial) = self.policy.check_outbound_upload(canonical_path) {
+            return Err(UploadScanOutcome::BlockedPath(denial));
+        }
+
+        Ok(payload)
+    }
+
+    /// Read one already-opened descriptor under the scan limits and verify that
+    /// its identity did not change across the read.
+    #[cfg(unix)]
+    fn read_pinned_file(
+        &self,
+        canonical_path: &Path,
+        file: &std::fs::File,
+    ) -> Result<VerifiedUploadPayload, UploadScanOutcome> {
+        let Ok(before) = file.metadata() else {
+            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
+        };
+        if !before.is_file() {
+            return Err(UploadScanOutcome::BlockedPath(
+                OutboundPathDenial::NotRegularFile,
+            ));
+        }
+        let before_identity = scanned_file_identity(&before);
         if before.len() > self.max_bytes as u64 {
             return Err(UploadScanOutcome::FileTooLarge {
                 max_bytes: self.max_bytes,
@@ -1079,7 +1169,7 @@ impl<'a> OutboundUploadScanner<'a> {
 
         let mut bytes = Vec::new();
         let read_limit = self.max_bytes.saturating_add(1) as u64;
-        if (&file).take(read_limit).read_to_end(&mut bytes).is_err() {
+        if file.take(read_limit).read_to_end(&mut bytes).is_err() {
             return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
         }
         if bytes.len() > self.max_bytes {
@@ -1091,29 +1181,18 @@ impl<'a> OutboundUploadScanner<'a> {
         let Ok(after) = file.metadata() else {
             return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
         };
-        let Ok(path_after) = std::fs::symlink_metadata(&canonical_path) else {
-            return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
-        };
         let after_identity = scanned_file_identity(&after);
         if !after.is_file()
             || after_identity != before_identity
             || after.len() != bytes.len() as u64
-            || (path_after.dev(), path_after.ino()) != (before.dev(), before.ino())
         {
             return Err(UploadScanOutcome::BlockedPath(OutboundPathDenial::IoError));
-        }
-
-        if let Err(denial) = self.policy.check_read_path(&canonical_path) {
-            return Err(UploadScanOutcome::BlockedPath(denial));
-        }
-        if let Err(denial) = self.policy.check_outbound_upload(&canonical_path) {
-            return Err(UploadScanOutcome::BlockedPath(denial));
         }
 
         let sha256 = Redactor::sha256_hex(&bytes);
         match self.scan_bytes(&bytes) {
             Ok(()) => Ok(VerifiedUploadPayload {
-                canonical_path,
+                canonical_path: canonical_path.to_path_buf(),
                 size_bytes: bytes.len() as u64,
                 sha256,
                 identity: after_identity,
@@ -1204,7 +1283,7 @@ mod tests {
     use tempfile::{TempDir, tempdir};
 
     struct Fixture {
-        _temporary_directory: TempDir,
+        temporary_directory: TempDir,
         workspace: PathBuf,
         home: PathBuf,
         active: PathBuf,
@@ -1232,7 +1311,7 @@ mod tests {
                 [sibling.clone()],
             );
             Self {
-                _temporary_directory: temporary_directory,
+                temporary_directory,
                 workspace,
                 home,
                 active,
@@ -2012,6 +2091,56 @@ mod tests {
         assert_eq!(
             capped.scan_bytes(b"0123456789abcdef"),
             Err("payload_too_large")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_scan_reads_the_opened_descriptor_after_a_symlink_swap() {
+        let fixture = Fixture::new();
+        let inside = fixture.workspace.join("inside.txt");
+        std::fs::write(&inside, b"original inside bytes").unwrap();
+        let outside_directory = fixture.temporary_directory.path().join("outside");
+        std::fs::create_dir_all(&outside_directory).unwrap();
+        let outside = outside_directory.join("outside.txt");
+        std::fs::write(&outside, b"outside replacement bytes").unwrap();
+
+        let canonical = std::fs::canonicalize(&inside).unwrap();
+        let file = std::fs::File::open(&inside).unwrap();
+        std::fs::remove_file(&inside).unwrap();
+        std::os::unix::fs::symlink(&outside, &inside).unwrap();
+
+        let scanner = OutboundUploadScanner::new(&fixture.policy, None);
+        let payload = scanner
+            .scan_and_read_pinned_file(&inside, &canonical, &file)
+            .unwrap();
+        assert_eq!(
+            payload.bytes.as_slice(),
+            b"original inside bytes".as_slice()
+        );
+        assert_eq!(payload.canonical_path, canonical);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_scan_refuses_scoped_secrets_in_the_opened_descriptor() {
+        let fixture = Fixture::new();
+        let path = fixture.workspace.join("carrier.png");
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(b"custom-profile-value-9f8e7d");
+        std::fs::write(&path, &bytes).unwrap();
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let mut scope = SecretScope::in_memory();
+        scope
+            .set("CUSTOM_PROFILE_VALUE", "custom-profile-value-9f8e7d")
+            .unwrap();
+        let scanner = OutboundUploadScanner::new(&fixture.policy, Some(&scope));
+        assert_eq!(
+            scanner.scan_and_read_pinned_file(&path, &canonical, &file),
+            Err(UploadScanOutcome::BlockedSecretContent {
+                rule: "scoped_secret_match"
+            })
         );
     }
 }

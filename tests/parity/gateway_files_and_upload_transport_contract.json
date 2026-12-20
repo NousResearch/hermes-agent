@@ -1,0 +1,322 @@
+{
+  "upstream_sha": "98bed1c3bc8191beb32c3b0373f823d86ed593e3",
+  "family": "gateway_files_and_upload_transport_contract",
+  "description": "Deterministic Telegram outbound media classification and multipart framing. Each classify case feeds fixed bytes to the media classifier; each multipart case materializes one fixed file inside an ephemeral workspace, verifies it through the outbound upload scanner, and frames it with an injected constant boundary. Expected multipart bodies are rebuilt from the ordered part strings below, where the {{file}} token is replaced by the case's decoded bytes. No case depends on wall-clock time, randomness, the network, or ambient environment variables.",
+  "cases": [
+    {
+      "name": "png_is_photo",
+      "kind": "classify",
+      "input_hex": "89504e470d0a1a0a73796e746865746963",
+      "expected": {
+        "rejected": false,
+        "media_kind": "photo",
+        "mime_type": "image/png"
+      }
+    },
+    {
+      "name": "jpeg_is_photo",
+      "kind": "classify",
+      "input_hex": "ffd8ffe000104a464946",
+      "expected": {
+        "rejected": false,
+        "media_kind": "photo",
+        "mime_type": "image/jpeg"
+      }
+    },
+    {
+      "name": "gif_is_photo",
+      "kind": "classify",
+      "input_hex": "4749463839610102",
+      "expected": {
+        "rejected": false,
+        "media_kind": "photo",
+        "mime_type": "image/gif"
+      }
+    },
+    {
+      "name": "webp_is_photo",
+      "kind": "classify",
+      "input_hex": "52494646240000005745425056503820",
+      "expected": {
+        "rejected": false,
+        "media_kind": "photo",
+        "mime_type": "image/webp"
+      }
+    },
+    {
+      "name": "ogg_opus_is_voice",
+      "kind": "classify",
+      "input_hex": "4f6767530002000000000000000001000000000000000000000001134f707573486561640101000080bb0000000000",
+      "expected": {
+        "rejected": false,
+        "media_kind": "voice",
+        "mime_type": "audio/ogg"
+      }
+    },
+    {
+      "name": "ogg_vorbis_is_audio",
+      "kind": "classify",
+      "input_hex": "4f67675300020000000000000000010000000000000000000000011e01766f726269730000000000000000000000000000000000000000000000",
+      "expected": {
+        "rejected": false,
+        "media_kind": "audio",
+        "mime_type": "audio/ogg"
+      }
+    },
+    {
+      "name": "mp3_is_audio",
+      "kind": "classify",
+      "input_hex": "494433040000000000",
+      "expected": {
+        "rejected": false,
+        "media_kind": "audio",
+        "mime_type": "audio/mpeg"
+      }
+    },
+    {
+      "name": "wav_is_audio",
+      "kind": "classify",
+      "input_hex": "5249464624000000574156450000",
+      "expected": {
+        "rejected": false,
+        "media_kind": "audio",
+        "mime_type": "audio/wav"
+      }
+    },
+    {
+      "name": "flac_is_audio",
+      "kind": "classify",
+      "input_hex": "664c614300000022",
+      "expected": {
+        "rejected": false,
+        "media_kind": "audio",
+        "mime_type": "audio/flac"
+      }
+    },
+    {
+      "name": "m4a_is_audio",
+      "kind": "classify",
+      "input_hex": "00000020667479704d3441200000000000000000",
+      "expected": {
+        "rejected": false,
+        "media_kind": "audio",
+        "mime_type": "audio/mp4"
+      }
+    },
+    {
+      "name": "pdf_is_document",
+      "kind": "classify",
+      "input_hex": "255044462d312e370a73796e7468657469630a",
+      "expected": {
+        "rejected": false,
+        "media_kind": "document",
+        "mime_type": "application/pdf"
+      }
+    },
+    {
+      "name": "plain_text_is_document",
+      "kind": "classify",
+      "input_hex": "73796e74686574696320706c61696e2074657874",
+      "expected": {
+        "rejected": false,
+        "media_kind": "document",
+        "mime_type": "text/plain"
+      }
+    },
+    {
+      "name": "zip_is_document",
+      "kind": "classify",
+      "input_hex": "504b030414000000",
+      "expected": {
+        "rejected": false,
+        "media_kind": "document",
+        "mime_type": "application/zip"
+      }
+    },
+    {
+      "name": "opaque_bytes_are_rejected",
+      "kind": "classify",
+      "input_hex": "00010203",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "elf_is_rejected",
+      "kind": "classify",
+      "input_hex": "7f454c4602010100",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "pe_is_rejected",
+      "kind": "classify",
+      "input_hex": "4d5a9000",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "shebang_is_rejected",
+      "kind": "classify",
+      "input_hex": "23212f62696e2f73680a",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "html_is_rejected",
+      "kind": "classify",
+      "input_hex": "3c68746d6c3e3c626f64793e783c2f626f64793e3c2f68746d6c3e",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "svg_is_rejected",
+      "kind": "classify",
+      "input_hex": "3c7376673e3c2f7376673e",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "xml_is_rejected",
+      "kind": "classify",
+      "input_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "png_script_polyglot_is_rejected",
+      "kind": "classify",
+      "input_hex": "89504e470d0a1a0a3c7363726970743e616c6572742831293c2f7363726970743e",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "multipart_photo_with_caption",
+      "kind": "multipart",
+      "input_hex": "89504e470d0a1a0a73796e746865746963",
+      "file_name": "pixel.png",
+      "file_field": "photo",
+      "boundary": "----hermesFixtureBoundary0001",
+      "fields": [
+        {
+          "name": "chat_id",
+          "value": "42"
+        },
+        {
+          "name": "caption",
+          "value": "synthetic caption"
+        }
+      ],
+      "expected": {
+        "rejected": false,
+        "media_kind": "photo",
+        "mime_type": "image/png",
+        "content_type": "multipart/form-data; boundary=----hermesFixtureBoundary0001",
+        "parts": [
+          "--{{boundary}}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n42\r\n",
+          "--{{boundary}}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nsynthetic caption\r\n",
+          "--{{boundary}}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"pixel.png\"\r\nContent-Type: image/png\r\n\r\n{{file}}\r\n",
+          "--{{boundary}}--\r\n"
+        ]
+      }
+    },
+    {
+      "name": "multipart_voice_in_thread",
+      "kind": "multipart",
+      "input_hex": "4f6767530002000000000000000001000000000000000000000001134f707573486561640101000080bb0000000000",
+      "file_name": "note.ogg",
+      "file_field": "voice",
+      "boundary": "----hermesFixtureBoundary0002",
+      "fields": [
+        {
+          "name": "chat_id",
+          "value": "-100200"
+        },
+        {
+          "name": "message_thread_id",
+          "value": "77"
+        }
+      ],
+      "expected": {
+        "rejected": false,
+        "media_kind": "voice",
+        "mime_type": "audio/ogg",
+        "content_type": "multipart/form-data; boundary=----hermesFixtureBoundary0002",
+        "parts": [
+          "--{{boundary}}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n-100200\r\n",
+          "--{{boundary}}\r\nContent-Disposition: form-data; name=\"message_thread_id\"\r\n\r\n77\r\n",
+          "--{{boundary}}\r\nContent-Disposition: form-data; name=\"voice\"; filename=\"note.ogg\"\r\nContent-Type: audio/ogg\r\n\r\n{{file}}\r\n",
+          "--{{boundary}}--\r\n"
+        ]
+      }
+    },
+    {
+      "name": "multipart_boundary_collision_is_rejected",
+      "kind": "multipart",
+      "input_hex": "89504e470d0a1a0a2d2d2d2d6865726d657346697874757265426f756e6461727930303033",
+      "file_name": "collision.png",
+      "file_field": "photo",
+      "boundary": "----hermesFixtureBoundary0003",
+      "fields": [
+        {
+          "name": "chat_id",
+          "value": "42"
+        }
+      ],
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "bom_whitespace_shebang_is_rejected",
+      "kind": "classify",
+      "input_hex": "efbbbf20090d0a23212f62696e2f73680a6563686f206163746976650a",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "doctype_event_markup_is_rejected",
+      "kind": "classify",
+      "input_hex": "3c21444f43545950452068746d6c3e3c696d67207372633d78206f6e6572726f723d616c6572742831293e",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "active_html_filename_is_rejected",
+      "kind": "classify",
+      "input_hex": "73796e74686574696320706c61696e2074657874",
+      "file_name": "report.html",
+      "expected": {
+        "rejected": true
+      }
+    },
+    {
+      "name": "ogg_vorbis_comment_opushead_is_audio",
+      "kind": "classify",
+      "input_hex": "4f67675300020000000000000000010000000000000000000000011e01766f7262697300000000000000000000000000000000000000000000004f6767530000000000000000000001000000010000000000000001084f70757348656164",
+      "expected": {
+        "rejected": false,
+        "media_kind": "audio",
+        "mime_type": "audio/ogg"
+      }
+    },
+    {
+      "name": "mixed_case_https_media_target_is_remote",
+      "kind": "media_target",
+      "input_hex": "48545450533a2f2f63646e2e6578616d706c652e696e76616c69642f696d6167652e706e67",
+      "expected": {
+        "rejected": false,
+        "remote_target": true
+      }
+    }
+  ]
+}

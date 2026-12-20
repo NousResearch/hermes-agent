@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::{
     OutboundSafetyPolicy, PairingGate, Redactor, SsrfPolicy, is_sensitive_home_credential_path,
 };
@@ -34,6 +34,10 @@ use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
+use crate::media_upload::{
+    MultipartBody, MultipartField, OutboundMediaGuard, PreparedOutboundUpload,
+    encode_telegram_multipart, prepare_telegram_outbound_upload, truncate_telegram_caption,
+};
 use crate::stream::PrefixStableStreamer;
 use crate::telegram_media::{
     MAX_TELEGRAM_MEDIA_BYTES, MAX_TELEGRAM_MEDIA_ID_LEN, TelegramFileDownloadUrl,
@@ -46,6 +50,9 @@ const MAX_CONCURRENT_DNS_LOOKUPS: usize = 16;
 
 /// Hard upper bound (including slot wait) on a single blocking DNS lookup.
 const DNS_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bounded timeout for one Telegram multipart upload request.
+const MULTIPART_UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Global semaphore bounding OS threads parked inside blocking `getaddrinfo` calls.
 static DNS_LOOKUP_SEMAPHORE: LazyLock<Arc<Semaphore>> =
@@ -197,7 +204,7 @@ impl OutboundMessage {
             if media.len() >= MAX_OUTBOUND_MEDIA_ATTACHMENTS {
                 break;
             }
-            if is_http_media_url(&candidate) {
+            if is_http_media_target(&candidate) {
                 media.push(candidate);
                 continue;
             }
@@ -221,6 +228,12 @@ impl OutboundMessage {
             media,
         }
     }
+}
+
+/// Verified local uploads plus remote URLs from one outbound message.
+struct PreparedOutboundMedia {
+    uploads: Vec<PreparedOutboundUpload>,
+    remote: Vec<String>,
 }
 
 /// Asynchronous transport implemented by every chat platform.
@@ -655,6 +668,12 @@ pub struct TelegramAdapter {
 
     /// Whether the explicitly configured base URL may target loopback/private IP.
     allow_private: bool,
+
+    /// Optional outbound guard for local `OutboundMessage.media` attachments.
+    media_guard: Option<Arc<OutboundMediaGuard>>,
+
+    /// Bounded permits for blocking media verification before upload.
+    media_permits: Arc<Semaphore>,
 }
 
 impl TelegramAdapter {
@@ -750,7 +769,33 @@ impl TelegramAdapter {
             api_base,
             auth: SenderAuth::new(pairing)?,
             allow_private,
+            media_guard: None,
+            media_permits: Arc::new(Semaphore::new(
+                crate::media_upload::DEFAULT_MEDIA_PREPARATION_PERMITS,
+            )),
         })
+    }
+
+    /// Attach the outbound guard required for local media attachments.
+    ///
+    /// Without a guard, [`PlatformAdapter::send`] refuses any message whose
+    /// `media` list contains a local path, so a missing policy can never
+    /// degrade into an unchecked file upload.
+    #[must_use]
+    pub fn with_outbound_media_guard(
+        mut self,
+        policy: OutboundSafetyPolicy,
+        secrets: Arc<SecretScope>,
+    ) -> Self {
+        self.media_guard = Some(Arc::new(OutboundMediaGuard::new(policy, secrets, None)));
+        self
+    }
+
+    /// Attach an already-built guard shared with another gateway surface.
+    #[must_use]
+    pub fn with_outbound_media_guard_shared(mut self, guard: Arc<OutboundMediaGuard>) -> Self {
+        self.media_guard = Some(guard);
+        self
     }
 
     /// Validated Telegram Bot API base URL.
@@ -943,6 +988,169 @@ impl TelegramAdapter {
 
     pub(crate) fn scrub_sensitive_text(&self, text: &str) -> String {
         scrub_telegram_text(text, self.bot_token.as_str())
+    }
+
+    /// Upload one already-verified attachment through the matching Bot API method.
+    ///
+    /// The media kind selects `sendPhoto`, `sendAudio`, `sendVoice`, or
+    /// `sendDocument`; the multipart body is framed in-process with a fresh
+    /// CSPRNG boundary. The caption is truncated to Telegram's 1024-character
+    /// limit on a char boundary, and every error string has the bot token
+    /// scrubbed before it is returned.
+    pub async fn send_verified_upload(
+        &self,
+        chat_id: &str,
+        upload: &PreparedOutboundUpload,
+        caption: Option<&str>,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        ensure_chat_id(chat_id)?;
+        let method = upload.kind().telegram_method();
+        let thread_text = message_thread_id.map(|thread| thread.to_string());
+        let caption_text = caption
+            .map(truncate_telegram_caption)
+            .filter(|caption| !caption.trim().is_empty());
+        let mut fields = vec![MultipartField::new("chat_id", chat_id)];
+        if let Some(thread) = thread_text.as_deref() {
+            fields.push(MultipartField::new("message_thread_id", thread));
+        }
+        if let Some(caption) = caption_text.as_deref() {
+            fields.push(MultipartField::new("caption", caption));
+        }
+        let body = encode_telegram_multipart(&fields, upload.kind().telegram_field(), upload)?;
+        let target = format!("{}/bot{}/{method}", self.api_base, self.bot_token.as_str());
+        let _: serde_json::Value = telegram_api_post_multipart(
+            &target,
+            self.allow_private,
+            &body,
+            method,
+            self.bot_token.as_str(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Verify one local file and upload it through the matching Bot API method.
+    ///
+    /// Verification, hashing, and scanning run on the blocking pool under the
+    /// adapter's bounded media permits before any request is built, so a
+    /// refused path, credential-shaped content, or oversized payload produces
+    /// no network traffic.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_media_file(
+        &self,
+        chat_id: &str,
+        path: &Path,
+        policy: &OutboundSafetyPolicy,
+        secrets: &SecretScope,
+        max_bytes: usize,
+        caption: Option<&str>,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        let permit = Arc::clone(&self.media_permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| {
+                HermesError::Security("outbound media preparation permits are closed".to_owned())
+            })?;
+        let path = path.to_path_buf();
+        let policy = policy.clone();
+        let secrets = secrets.clone();
+        let upload = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            prepare_telegram_outbound_upload(&path, &policy, &secrets, max_bytes)
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Security(format!("outbound media preparation task failed: {error}"))
+        })??;
+        self.send_verified_upload(chat_id, &upload, caption, message_thread_id)
+            .await
+    }
+
+    /// Verify every local `media` entry before the first network send.
+    async fn prepare_outbound_media(
+        &self,
+        msg: &OutboundMessage,
+    ) -> HermesResult<PreparedOutboundMedia> {
+        let mut remote = Vec::new();
+        let mut uploads = Vec::new();
+        for target in msg
+            .media
+            .iter()
+            .take(MAX_OUTBOUND_MEDIA_ATTACHMENTS)
+            .map(String::as_str)
+        {
+            if is_http_media_target(target) {
+                remote.push(target.to_owned());
+                continue;
+            }
+            let Some(guard) = self.media_guard.as_ref() else {
+                return Err(HermesError::Security(
+                    "local outbound media requires an outbound media guard".to_owned(),
+                ));
+            };
+            uploads.push(
+                guard
+                    .prepare_upload_async(PathBuf::from(target), Arc::clone(&self.media_permits))
+                    .await?,
+            );
+        }
+        Ok(PreparedOutboundMedia { uploads, remote })
+    }
+
+    /// Deliver already-prepared attachments and remote URLs.
+    ///
+    /// No blocking media permit is held while any upload is in flight.
+    async fn deliver_outbound_media(
+        &self,
+        channel_id: &str,
+        prepared: PreparedOutboundMedia,
+    ) -> HermesResult<()> {
+        for upload in &prepared.uploads {
+            self.send_verified_upload(channel_id, upload, None, None)
+                .await?;
+        }
+        if !prepared.remote.is_empty() {
+            self.send_message_plain(channel_id, &prepared.remote.join("\n"), None)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Validate every `media` entry before any part of the message is sent.
+    ///
+    /// Remote URLs must pass [`SsrfPolicy::validate_url`] with private-address
+    /// targeting disabled. Local paths must pass [`OutboundSafetyPolicy`] read
+    /// and upload checks, which require the builder-installed guard.
+    fn validate_outbound_media(&self, msg: &OutboundMessage) -> HermesResult<()> {
+        for target in msg
+            .media
+            .iter()
+            .take(MAX_OUTBOUND_MEDIA_ATTACHMENTS)
+            .map(String::as_str)
+        {
+            if is_http_media_target(target) {
+                SsrfPolicy::validate_url(target, false).map_err(|denial| {
+                    HermesError::Security(format!("outbound media URL refused: {denial}"))
+                })?;
+                continue;
+            }
+            let Some(guard) = self.media_guard.as_ref() else {
+                return Err(HermesError::Security(
+                    "local outbound media requires an outbound media guard".to_owned(),
+                ));
+            };
+            let policy = guard.policy();
+            let path = Path::new(target);
+            policy.check_read_path(path).map_err(|denial| {
+                HermesError::Security(format!("outbound media refused: {denial}"))
+            })?;
+            policy.check_outbound_upload(path).map_err(|denial| {
+                HermesError::Security(format!("outbound media refused: {denial}"))
+            })?;
+        }
+        Ok(())
     }
 
     /// Send a Telegram chat action such as the `typing` indicator.
@@ -1612,8 +1820,18 @@ impl PlatformAdapter for TelegramAdapter {
 
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         ensure_outbound(&msg, TELEGRAM_PLATFORM, TELEGRAM_MESSAGE_MAX_CHARS)?;
-        self.send_message_plain(&msg.channel_id, &msg.text, None)
-            .await
+        if msg.media.is_empty() {
+            return self
+                .send_message_plain(&msg.channel_id, &msg.text, None)
+                .await;
+        }
+        self.validate_outbound_media(&msg)?;
+        let prepared = self.prepare_outbound_media(&msg).await?;
+        if !msg.text.trim().is_empty() {
+            self.send_message_plain(&msg.channel_id, &msg.text, None)
+                .await?;
+        }
+        self.deliver_outbound_media(&msg.channel_id, prepared).await
     }
 }
 
@@ -2770,7 +2988,7 @@ fn is_blocked_media_marker(marker: &str, home: Option<&Path>) -> bool {
     if marker != marker.trim() || marker.chars().any(|ch| ch == '\0' || ch.is_control()) {
         return true;
     }
-    if is_http_media_url(marker) {
+    if is_http_media_target(marker) {
         return SsrfPolicy::validate_url(marker, false).is_err();
     }
     if has_disallowed_uri_scheme(marker) {
@@ -2779,10 +2997,12 @@ fn is_blocked_media_marker(marker: &str, home: Option<&Path>) -> bool {
     is_sensitive_home_credential_path(Path::new(marker), home)
 }
 
-fn is_http_media_url(marker: &str) -> bool {
-    marker.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    })
+/// Whether one media target is an HTTP or HTTPS URL, ignoring scheme case.
+#[must_use]
+pub fn is_http_media_target(target: &str) -> bool {
+    let bytes = target.as_bytes();
+    (bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://"))
+        || (bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://"))
 }
 
 /// Expand a leading `~/` media target against `home`, failing closed when no
@@ -2896,6 +3116,7 @@ impl PlatformAdapter for DiscordAdapter {
 
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         ensure_outbound(&msg, DISCORD_PLATFORM, 2_000)?;
+        ensure_no_media_for_media_unaware_adapter(&msg, DISCORD_PLATFORM)?;
         normalize_endpoint(&self.webhook_url, false)?;
 
         let payload = DiscordWebhookMessage { content: &msg.text };
@@ -2993,6 +3214,7 @@ impl PlatformAdapter for SlackAdapter {
 
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         ensure_outbound(&msg, SLACK_PLATFORM, 3_000)?;
+        ensure_no_media_for_media_unaware_adapter(&msg, SLACK_PLATFORM)?;
         normalize_endpoint(&self.webhook_url, false)?;
 
         let payload = SlackWebhookMessage { text: &msg.text };
@@ -3124,6 +3346,7 @@ impl PlatformAdapter for WebhookAdapter {
 
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         ensure_outbound(&msg, WEBHOOK_PLATFORM, usize::MAX)?;
+        ensure_no_media_for_media_unaware_adapter(&msg, WEBHOOK_PLATFORM)?;
         normalize_endpoint(&self.endpoint, self.allow_private)?;
         post_validated_json(&self.endpoint, self.allow_private, &msg, "webhook delivery").await
     }
@@ -3320,7 +3543,7 @@ fn ensure_outbound(
             "outbound channel id must not be empty".to_owned(),
         ));
     }
-    if msg.text.is_empty() {
+    if msg.text.is_empty() && msg.media.is_empty() {
         return Err(HermesError::Validation(
             "outbound message text must not be empty".to_owned(),
         ));
@@ -3329,6 +3552,23 @@ fn ensure_outbound(
     if chars > max_chars {
         return Err(HermesError::Validation(format!(
             "outbound message has {chars} characters; platform '{expected_platform}' allows {max_chars}"
+        )));
+    }
+    Ok(())
+}
+
+/// Reject outbound media for adapters that cannot deliver attachments.
+///
+/// Any nonempty `msg.media` fails closed with a validation error before the
+/// adapter validates its endpoint or performs network I/O, so attachments are
+/// never silently dropped from text-plus-media replies.
+fn ensure_no_media_for_media_unaware_adapter(
+    msg: &OutboundMessage,
+    platform: &str,
+) -> HermesResult<()> {
+    if !msg.media.is_empty() {
+        return Err(HermesError::Validation(format!(
+            "{platform} does not support outbound media attachments"
         )));
     }
     Ok(())
@@ -3689,6 +3929,118 @@ where
     }
 }
 
+/// POST one pre-framed multipart body and scrub the bot token from every error.
+async fn telegram_api_post_multipart(
+    target: &str,
+    allow_private: bool,
+    body: &MultipartBody,
+    operation: &str,
+    bot_token: &str,
+) -> HermesResult<serde_json::Value> {
+    let result =
+        telegram_api_post_multipart_inner(target, allow_private, body, operation, bot_token).await;
+    result.map_err(|error| redact_telegram_error(error, bot_token))
+}
+
+async fn telegram_api_post_multipart_inner(
+    target: &str,
+    allow_private: bool,
+    body: &MultipartBody,
+    operation: &str,
+    bot_token: &str,
+) -> HermesResult<serde_json::Value> {
+    let mut attempt = 0u8;
+    loop {
+        let (url, addrs) =
+            resolve_and_validate_url_bounded(target, allow_private, "Telegram").await?;
+        let client = telegram_http_client(url.domain(), &addrs, MULTIPART_UPLOAD_TIMEOUT)?;
+        let response = client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, body.content_type.as_str())
+            .body(body.body.clone())
+            .send()
+            .await
+            .map_err(|error| {
+                HermesError::Provider(format!(
+                    "Telegram {operation} transport failure: {}",
+                    error.without_url()
+                ))
+            })?;
+        let retry_after_header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let status = response.status();
+        let response_body = read_telegram_body(response, operation).await?;
+        if !status.is_success() {
+            let error_envelope: Option<TelegramApiEnvelope<serde_json::Value>> =
+                serde_json::from_slice(&response_body).ok();
+            let retry_after = retry_after_header.or_else(|| {
+                error_envelope
+                    .as_ref()
+                    .and_then(|envelope| envelope.parameters.as_ref())
+                    .and_then(|parameters| parameters.retry_after)
+            });
+            let rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || error_envelope
+                    .as_ref()
+                    .and_then(|envelope| envelope.error_code)
+                    == Some(429);
+            if rate_limited && attempt < MAX_TELEGRAM_429_RETRIES {
+                attempt = attempt.saturating_add(1);
+                let delay = retry_after
+                    .map_or(DEFAULT_TELEGRAM_429_DELAY, Duration::from_secs)
+                    .min(MAX_TELEGRAM_429_DELAY);
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            let preview = String::from_utf8_lossy(&response_body);
+            let scrubbed = scrub_telegram_text(&preview, bot_token);
+            let preview = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
+            return Err(HermesError::Provider(format!(
+                "Telegram {operation} returned HTTP {status}: {preview}"
+            )));
+        }
+        let envelope: TelegramApiEnvelope<serde_json::Value> =
+            serde_json::from_slice(&response_body).map_err(|error| {
+                HermesError::Protocol(format!(
+                    "Telegram {operation} returned malformed JSON: {error}"
+                ))
+            })?;
+        if !envelope.ok {
+            let retry_after = envelope
+                .parameters
+                .as_ref()
+                .and_then(|parameters| parameters.retry_after);
+            if envelope.error_code == Some(429) && attempt < MAX_TELEGRAM_429_RETRIES {
+                attempt = attempt.saturating_add(1);
+                let delay = retry_after
+                    .map_or(DEFAULT_TELEGRAM_429_DELAY, Duration::from_secs)
+                    .min(MAX_TELEGRAM_429_DELAY);
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            let raw_description = envelope
+                .description
+                .unwrap_or_else(|| "Bot API rejected the request".to_owned());
+            let scrubbed = scrub_telegram_text(&raw_description, bot_token);
+            let description = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
+            return Err(HermesError::Provider(format!(
+                "Telegram {operation} failed (code {}): {description}",
+                envelope
+                    .error_code
+                    .map_or_else(|| "unknown".to_owned(), |code| code.to_string()),
+            )));
+        }
+        return envelope.result.ok_or_else(|| {
+            HermesError::Protocol(format!(
+                "Telegram {operation} succeeded without a result payload"
+            ))
+        });
+    }
+}
+
 fn telegram_http_client(
     domain: Option<&str>,
     addrs: &[SocketAddr],
@@ -3923,6 +4275,79 @@ mod tests {
             WebhookAdapter::with_private_access("http://127.0.0.1:8080/hook", "pairing-key", true,)
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn media_unaware_adapters_reject_media_before_any_http_call() {
+        use super::{
+            DiscordAdapter, OutboundMessage, PlatformAdapter, SlackAdapter, WebhookAdapter,
+        };
+
+        // A loopback capture server proves the generic webhook adapter rejects
+        // before any HTTP request leaves the process.
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/hook",
+            post(move |Json(payload): Json<Value>| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let mut calls = seen.lock().unwrap();
+                    calls.push(payload);
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let webhook =
+            WebhookAdapter::with_private_access(format!("http://{addr}/hook"), "pairing-key", true)
+                .unwrap();
+        let discord = DiscordAdapter::new(
+            "https://discord.example.invalid/api/webhooks/1234567890/token",
+            "pairing-key",
+        )
+        .unwrap();
+        let slack = SlackAdapter::new(
+            "https://hooks.slack.example.invalid/services/T000/B000/token",
+            "pairing-key",
+        )
+        .unwrap();
+
+        for (platform, adapter) in [
+            ("discord", &discord as &dyn PlatformAdapter),
+            ("slack", &slack as &dyn PlatformAdapter),
+            ("webhook", &webhook as &dyn PlatformAdapter),
+        ] {
+            let mut text_and_media = OutboundMessage::new(platform, "chat-1", "summary text");
+            text_and_media
+                .media
+                .push("https://example.com/chart.png".to_owned());
+            let mut media_only = OutboundMessage::new(platform, "chat-1", "");
+            media_only.media.push("/tmp/secret-chart.png".to_owned());
+            for message in [text_and_media, media_only] {
+                let error = adapter.send(message).await.unwrap_err();
+                let rendered = error.to_string();
+                assert!(
+                    matches!(error, HermesError::Validation(_)),
+                    "{platform}: {rendered}"
+                );
+                assert!(
+                    rendered.contains("does not support outbound media attachments"),
+                    "{platform}: {rendered}"
+                );
+            }
+        }
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "webhook adapter issued an HTTP request before rejecting media"
+        );
+
+        server.abort();
     }
 
     #[test]
@@ -5412,6 +5837,297 @@ mod tests {
             .to_string();
         assert!(!failed.contains(MEDIA_TEST_TOKEN), "{failed}");
         assert!(failed.contains("502"), "{failed}");
+
+        server.abort();
+    }
+
+    /// One captured multipart request: `(path, content type, body)`.
+    type CapturedMultipartCall = (String, String, Vec<u8>);
+
+    #[derive(Clone, Default)]
+    struct MultipartCapture {
+        calls: Arc<Mutex<Vec<CapturedMultipartCall>>>,
+    }
+
+    async fn multipart_failure(Path((token, _method)): Path<(String, String)>) -> Response {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error_code": 400,
+                "description": format!("Bad Request: rejected upload for {token}"),
+            })),
+        )
+            .into_response()
+    }
+
+    #[tokio::test]
+    async fn telegram_multipart_upload_errors_scrub_the_bot_token() {
+        use hermes_core::SecretScope;
+        use hermes_security::OutboundSafetyPolicy;
+
+        use super::{TelegramAdapter, prepare_telegram_outbound_upload};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("photo.png"), synthetic_upload_png()).unwrap();
+        let policy = OutboundSafetyPolicy::new([root.to_path_buf()], [root.join(".hermes")]);
+        let secrets = SecretScope::in_memory();
+
+        let app = Router::new().route("/bot{token}/{method}", post(multipart_failure));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let adapter = TelegramAdapter::with_loopback_api_base(
+            "123456:media_Test-9",
+            format!("http://{addr}"),
+            "pairing-key",
+        )
+        .unwrap();
+        let upload =
+            prepare_telegram_outbound_upload(&root.join("photo.png"), &policy, &secrets, 4096)
+                .unwrap();
+        let error = adapter
+            .send_verified_upload("42", &upload, None, None)
+            .await
+            .unwrap_err();
+        let text = format!("{error}");
+        assert!(!text.contains("123456:media_Test-9"), "{text}");
+        assert!(text.contains("sendPhoto"), "{text}");
+        server.abort();
+    }
+
+    async fn multipart_capture(
+        State(state): State<MultipartCapture>,
+        Path((token, method)): Path<(String, String)>,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> Response {
+        let content_type = headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        state.calls.lock().unwrap().push((
+            format!("{token}/{method}"),
+            content_type,
+            body.to_vec(),
+        ));
+        Json(json!({ "ok": true, "result": {} })).into_response()
+    }
+
+    fn synthetic_upload_png() -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(b"synthetic-attachment-body");
+        bytes
+    }
+
+    fn synthetic_opus_ogg() -> Vec<u8> {
+        let mut packet = b"OpusHead".to_vec();
+        packet.extend_from_slice(&[1, 1, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]);
+        let mut page = b"OggS".to_vec();
+        page.push(0);
+        page.push(0x02);
+        page.extend_from_slice(&[0_u8; 8]);
+        page.extend_from_slice(&1_u32.to_le_bytes());
+        page.extend_from_slice(&0_u32.to_le_bytes());
+        page.extend_from_slice(&[0_u8; 4]);
+        page.push(1);
+        page.push(u8::try_from(packet.len()).unwrap());
+        page.extend_from_slice(&packet);
+        page
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn telegram_multipart_upload_transport_selects_methods_and_refuses_unsafe_media() {
+        use hermes_core::SecretScope;
+        use hermes_security::OutboundSafetyPolicy;
+
+        use super::{
+            OutboundMessage, PlatformAdapter, TelegramAdapter, prepare_telegram_outbound_upload,
+        };
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("photo.png"), synthetic_upload_png()).unwrap();
+        let mut track = b"ID3".to_vec();
+        track.extend_from_slice(b"synthetic-audio-frame");
+        std::fs::write(root.join("track.mp3"), track).unwrap();
+        std::fs::write(root.join("voice.ogg"), synthetic_opus_ogg()).unwrap();
+        std::fs::write(root.join("report.pdf"), b"%PDF-1.7\nsynthetic\n").unwrap();
+        let mut carrier = synthetic_upload_png();
+        carrier.extend_from_slice(b"synth-media-value-42");
+        std::fs::write(root.join("carrier.png"), carrier).unwrap();
+
+        let policy = OutboundSafetyPolicy::new([root.to_path_buf()], [root.join(".hermes")]);
+        let mut scope = SecretScope::in_memory();
+        scope
+            .set("SYNTHETIC_UPLOAD_VALUE", "synth-media-value-42")
+            .unwrap();
+        let secrets = Arc::new(scope);
+
+        let capture = MultipartCapture::default();
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(multipart_capture))
+            .with_state(capture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let adapter = TelegramAdapter::with_loopback_api_base(
+            "123456:media_Test-1",
+            format!("http://{addr}"),
+            "pairing-key",
+        )
+        .unwrap()
+        .with_outbound_media_guard(policy.clone(), Arc::clone(&secrets));
+
+        for (file, method, field) in [
+            ("photo.png", "sendPhoto", "photo"),
+            ("track.mp3", "sendAudio", "audio"),
+            ("voice.ogg", "sendVoice", "voice"),
+            ("report.pdf", "sendDocument", "document"),
+        ] {
+            let upload = prepare_telegram_outbound_upload(
+                &root.join(file),
+                &policy,
+                secrets.as_ref(),
+                16_384,
+            )
+            .unwrap();
+            adapter
+                .send_verified_upload("42", &upload, Some("synthetic caption"), Some(77))
+                .await
+                .unwrap();
+            let calls = capture.calls.lock().unwrap();
+            let (path, content_type, body) = calls.last().unwrap();
+            assert_eq!(path, &format!("123456:media_Test-1/{method}"));
+            assert!(
+                content_type.starts_with("multipart/form-data; boundary=----hermesFormBoundary"),
+                "{content_type}"
+            );
+            let text = String::from_utf8_lossy(body);
+            assert!(text.contains(&format!("name=\"{field}\"")));
+            assert!(text.contains(&format!("filename=\"{file}\"")));
+            assert!(text.contains("name=\"chat_id\""));
+            assert!(text.contains("name=\"message_thread_id\""));
+            assert!(text.contains("name=\"caption\""));
+            assert!(!text.contains("123456:media_Test-1"));
+        }
+        assert_eq!(capture.calls.lock().unwrap().len(), 4);
+
+        // Secret-bearing and oversized media are refused before any request.
+        assert!(
+            prepare_telegram_outbound_upload(
+                &root.join("carrier.png"),
+                &policy,
+                secrets.as_ref(),
+                16_384
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_telegram_outbound_upload(&root.join("photo.png"), &policy, secrets.as_ref(), 8)
+                .is_err()
+        );
+        assert_eq!(capture.calls.lock().unwrap().len(), 4);
+
+        // `PlatformAdapter::send` uploads each guarded local media entry.
+        let mut message = OutboundMessage::new("telegram", "42", "synthetic reply");
+        message
+            .media
+            .push(root.join("photo.png").to_str().unwrap().to_owned());
+        adapter.send(message).await.unwrap();
+        let calls = capture.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 6);
+        assert!(calls[4].0.ends_with("/sendMessage"));
+        assert!(calls[5].0.ends_with("/sendPhoto"));
+
+        // Without a guard, local media fails closed before any upload.
+        let unguarded = TelegramAdapter::with_loopback_api_base(
+            "123456:media_Test-1",
+            format!("http://{addr}"),
+            "pairing-key",
+        )
+        .unwrap();
+        let mut refused = OutboundMessage::new("telegram", "42", "synthetic reply");
+        refused
+            .media
+            .push(root.join("photo.png").to_str().unwrap().to_owned());
+        assert!(unguarded.send(refused).await.is_err());
+        assert_eq!(capture.calls.lock().unwrap().len(), 6);
+
+        // A refused remote URL fails closed without an upload.
+        let mut remote = OutboundMessage::new("telegram", "42", "synthetic reply");
+        remote.media.push("http://127.0.0.1/private".to_owned());
+        assert!(adapter.send(remote).await.is_err());
+        assert_eq!(capture.calls.lock().unwrap().len(), 6);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn telegram_media_only_messages_reach_the_upload_path() {
+        use hermes_core::SecretScope;
+        use hermes_security::OutboundSafetyPolicy;
+
+        use super::{OutboundMessage, PlatformAdapter, TelegramAdapter};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::write(root.join("photo.png"), synthetic_upload_png()).unwrap();
+        let policy = OutboundSafetyPolicy::new([root.to_path_buf()], [root.join(".hermes")]);
+        let secrets = Arc::new(SecretScope::in_memory());
+
+        let capture = MultipartCapture::default();
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(multipart_capture))
+            .with_state(capture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let adapter = TelegramAdapter::with_loopback_api_base(
+            "123456:media_Test-2",
+            format!("http://{addr}"),
+            "pairing-key",
+        )
+        .unwrap()
+        .with_outbound_media_guard(policy.clone(), Arc::clone(&secrets));
+
+        let local_reply = format!("MEDIA:{}", root.join("photo.png").display());
+        let local =
+            OutboundMessage::from_reply_text_safe("telegram", "42", &local_reply, &policy, None);
+        assert_eq!(local.text, "");
+        assert_eq!(local.media.len(), 1);
+        adapter.send(local).await.unwrap();
+        let calls = capture.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.len(),
+            1,
+            "media-only local reply sent text: {calls:?}"
+        );
+        assert!(calls[0].0.ends_with("/sendPhoto"));
+
+        let remote = OutboundMessage::from_reply_text_safe(
+            "telegram",
+            "42",
+            "MEDIA:https://example.invalid/photo.png",
+            &policy,
+            None,
+        );
+        assert_eq!(remote.text, "");
+        adapter.send(remote).await.unwrap();
+        let calls = capture.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2, "remote media-only reply: {calls:?}");
+        assert!(calls[1].0.ends_with("/sendMessage"));
+        assert!(String::from_utf8_lossy(&calls[1].2).contains("https://example.invalid/photo.png"));
 
         server.abort();
     }

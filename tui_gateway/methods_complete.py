@@ -226,12 +226,20 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
         if prefix_tag and (prefix_tag == "folder") != is_dir:  # explicit `@folder:`/`@file:` skip the other kind
             continue
         full = pth.join(search_dir, entry)
-        rel = pth.relpath(full, root).replace(os.sep, "/")
+        try:
+            rel = pth.relpath(full, root).replace(os.sep, "/")
+        except ValueError:
+            # Windows: ``ntpath.relpath`` raises for a reserved device name (a stray file called
+            # ``nul`` resolves to ``\\.\nul``, "on another mount"). Skip the entry, keep the listing.
+            continue
         suffix = "/" if is_dir else ""
         if is_context:
             text = f"@{prefix_tag or ('folder' if is_dir else 'file')}:{rel}{suffix}"
         elif word.startswith("~"):
-            text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
+            try:
+                text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
+            except ValueError:
+                continue
         else:
             text = ("./" if word.startswith("./") else "") + rel + suffix
         items.append(_item(text, "dir" if is_dir else "", entry + suffix))

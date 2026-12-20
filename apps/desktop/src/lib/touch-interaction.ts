@@ -28,6 +28,16 @@ export function isBrowserOwnedTouch(event: Event): boolean {
   return Boolean(isBrowserHostedDesktop() && element?.closest(BROWSER_OWNED_TOUCH_TARGET) && isTouchInteraction(event))
 }
 
+/** A touch or pen press inside an element that owns its context gestures (`data-context-menu-skip`: the
+ * reaction bubble, a remote screen, whose hold is a right-click on the remote desktop): the hold is that
+ * element's, so a pane's fallback menu must not open on it. Any host, native Desktop's touchscreen too. */
+export function isContextGestureOwnerHold(event: Event): boolean {
+  const element = event.target instanceof Element ? event.target : null
+  const pointerType = (event as Event & { pointerType?: string }).pointerType
+
+  return (pointerType === 'touch' || pointerType === 'pen') && Boolean(element?.closest('[data-context-menu-skip]'))
+}
+
 /** Context-menu/double-click events are not PointerEvents in every browser.
  * Prefer actual input evidence, then WebKit's coarse-pointer capability.
  * Touch handling is the browser-hosted Desktop's: native Desktop treats every

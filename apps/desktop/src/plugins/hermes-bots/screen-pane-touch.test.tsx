@@ -58,7 +58,9 @@ vi.mock('./i18n', () => ({
       keyboard: 'Keyboard',
       keyboardHint: 'Type on the screen',
       touchpad: 'Touchpad',
-      touchpadHint: 'Touchpad mode'
+      touchpadHint: 'Touchpad mode',
+      fullscreen: 'Full screen',
+      exitFullscreen: 'Exit full screen'
     }
   })
 }))
@@ -121,6 +123,16 @@ function setTouchPoints(n: number) {
   Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: n })
 }
 
+/** A phone or tablet: touch is the primary pointer. */
+function touchFirst() {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    addEventListener() {},
+    matches: query === '(pointer: coarse)',
+    media: query,
+    removeEventListener() {}
+  }))
+}
+
 beforeEach(() => {
   $screenState.set({})
   rfbs.length = 0
@@ -181,6 +193,7 @@ it('types with the phone keyboard into the screen while holding it', async () =>
 })
 
 it('turns touchpad mode on and off, and remembers it on this device', async () => {
+  localStorage.setItem('hermes.botScreen.touchMode', 'direct')
   const view = await held()
   const toggle = view.container.querySelector<HTMLButtonElement>('[data-slot="bot-screen-touchpad"]')!
   const stage = rfbs[0].target
@@ -197,7 +210,7 @@ it('turns touchpad mode on and off, and remembers it on this device', async () =
   expect(toggle.getAttribute('aria-pressed')).toBe('true')
   expect(rfbs[0].focusOnClick).toBe(false)
   expect(rfbs[0].showDotCursor).toBe(true)
-  expect(localStorage.getItem('hermes.botScreen.touchpad')).toBe('1')
+  expect(localStorage.getItem('hermes.botScreen.touchMode')).toBe('touchpad')
 
   fireEvent.touchStart(rfbs[0].canvas, { changedTouches: [{ clientX: 5, clientY: 5, identifier: 1 }] })
   fireEvent.touchEnd(rfbs[0].canvas, { changedTouches: [{ clientX: 5, clientY: 5, identifier: 1 }] })
@@ -207,16 +220,125 @@ it('turns touchpad mode on and off, and remembers it on this device', async () =
   await waitFor(() => expect(stage.style.touchAction).toBe(''))
   expect(rfbs[0].focusOnClick).toBe(true)
   expect(rfbs[0].showDotCursor).toBe(false)
-  expect(localStorage.getItem('hermes.botScreen.touchpad')).toBe('0')
+  expect(localStorage.getItem('hermes.botScreen.touchMode')).toBe('direct')
   view.unmount()
 })
 
 it('starts in touchpad mode when it was left on', async () => {
-  localStorage.setItem('hermes.botScreen.touchpad', '1')
+  localStorage.setItem('hermes.botScreen.touchMode', 'touchpad')
   const view = await held()
 
   await waitFor(() => expect(rfbs[0].target.style.touchAction).toBe('none'))
   expect(view.container.querySelector('[data-slot="bot-screen-touchpad"]')!.getAttribute('aria-pressed')).toBe('true')
+  view.unmount()
+})
+
+it('starts in touchpad mode on a phone or tablet, unless direct touch was chosen there', async () => {
+  touchFirst()
+  const view = await held()
+
+  await waitFor(() => expect(rfbs[0].target.style.touchAction).toBe('none'))
+  expect(view.container.querySelector('[data-slot="bot-screen-touchpad"]')!.getAttribute('aria-pressed')).toBe('true')
+  view.unmount()
+
+  rfbs.length = 0
+  localStorage.setItem('hermes.botScreen.touchMode', 'direct')
+  const direct = await held()
+
+  expect(direct.container.querySelector('[data-slot="bot-screen-touchpad"]')!.getAttribute('aria-pressed')).toBe(
+    'false'
+  )
+  expect(rfbs[0].target.style.touchAction).toBe('')
+  direct.unmount()
+})
+
+it('starts in direct touch on a touch laptop, whose main pointer is its trackpad', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
+  const view = await held()
+
+  expect(view.container.querySelector('[data-slot="bot-screen-touchpad"]')!.getAttribute('aria-pressed')).toBe('false')
+  view.unmount()
+})
+
+it('keeps right-clicks and touch holds on the screen for the remote desktop', async () => {
+  const view = await held()
+
+  // The pane's tab-area menu and the app menu stand back inside a context-gesture owner.
+  expect(rfbs[0].target.closest('[data-context-menu-skip]')).toBe(rfbs[0].target)
+  view.unmount()
+})
+
+it('goes full screen with the phone controls and a way out', async () => {
+  // The page's own document object (renderer code never names the global).
+  const doc = globalThis.document
+  const requested: unknown[] = []
+  const proto = HTMLElement.prototype as HTMLElement & { requestFullscreen?: unknown }
+  const original = proto.requestFullscreen
+  let fullscreenElement: Element | null = null
+  Object.defineProperty(doc, 'fullscreenElement', { configurable: true, get: () => fullscreenElement })
+  proto.requestFullscreen = function (this: HTMLElement, options?: unknown) {
+    requested.push(options)
+    fullscreenElement = this
+
+    return Promise.resolve().then(() => void doc.dispatchEvent(new Event('fullscreenchange')))
+  }
+  const exitFullscreen = vi.fn(async () => {
+    fullscreenElement = null
+    doc.dispatchEvent(new Event('fullscreenchange'))
+  })
+  Object.defineProperty(doc, 'exitFullscreen', { configurable: true, value: exitFullscreen })
+
+  try {
+    const view = await held()
+    const pane = view.container.querySelector<HTMLElement>('[data-slot="bot-screen-pane"]')!
+
+    fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(true))
+
+    expect(requested).toEqual([{ navigationUI: 'hide' }])
+    expect(view.container.querySelector<HTMLElement>('[data-slot="bot-screen-header"]')!.hidden).toBe(true)
+    const bar = view.container.querySelector('[data-slot="bot-screen-fullscreen-bar"]')!
+    expect(bar.querySelector('[data-slot="bot-screen-keyboard"]')).not.toBeNull()
+    expect(bar.querySelector('[data-slot="bot-screen-touchpad"]')).not.toBeNull()
+    expect(bar.querySelector('[data-slot="bot-screen-fullscreen-hand-back"]')).not.toBeNull()
+
+    // The keyboard still opens from the bar.
+    fireEvent.click(bar.querySelector('[data-slot="bot-screen-keyboard"]')!)
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-slot="bot-screen-keyboard-input"]')!
+    expect(input.ownerDocument.activeElement).toBe(input)
+
+    // The exit button leaves both the pane's full screen and the browser's.
+    fireEvent.click(bar.querySelector('[data-slot="bot-screen-exit-fullscreen"]')!)
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(false))
+    expect(exitFullscreen).toHaveBeenCalledOnce()
+    expect(view.container.querySelector<HTMLElement>('[data-slot="bot-screen-header"]')!.hidden).toBe(false)
+
+    // Leaving the browser's full screen (Escape, the back gesture) leaves the pane's too.
+    fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+    await waitFor(() => expect(fullscreenElement).toBe(pane))
+    fullscreenElement = null
+    doc.dispatchEvent(new Event('fullscreenchange'))
+    await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(false))
+    view.unmount()
+  } finally {
+    proto.requestFullscreen = original
+    Reflect.deleteProperty(doc, 'fullscreenElement')
+    Reflect.deleteProperty(doc, 'exitFullscreen')
+  }
+})
+
+it('covers the window where the browser cannot go full screen', async () => {
+  const view = await held()
+  const pane = view.container.querySelector<HTMLElement>('[data-slot="bot-screen-pane"]')!
+
+  fireEvent.click(view.container.querySelector('[data-slot="bot-screen-fullscreen"]')!)
+  await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(true))
+  expect(pane.className).toContain('fixed')
+  expect(view.container.querySelector('[data-slot="bot-screen-exit-fullscreen"]')).not.toBeNull()
+
+  fireEvent.click(view.container.querySelector('[data-slot="bot-screen-exit-fullscreen"]')!)
+  await waitFor(() => expect(pane.hasAttribute('data-fullscreen')).toBe(false))
+  expect(pane.hasAttribute('popover')).toBe(false)
   view.unmount()
 })
 
@@ -227,7 +349,7 @@ it('offers neither while only watching', async () => {
     ticket: 'test-ticket',
     viewer_id: 'this-viewer'
   })
-  localStorage.setItem('hermes.botScreen.touchpad', '1')
+  localStorage.setItem('hermes.botScreen.touchMode', 'touchpad')
 
   const view = render(<BotScreenPane bot={bot} />)
   await waitFor(() => expect(rfbs).toHaveLength(1))

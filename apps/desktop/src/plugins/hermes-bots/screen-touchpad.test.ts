@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { bindTouchpad, TouchpadGestures } from './screen-touchpad'
+import { bindTouchpad, LONG_PRESS_MS, TouchpadGestures } from './screen-touchpad'
 
 const p = (id: number, x: number, y: number) => ({ id, x, y })
 
@@ -76,6 +76,37 @@ describe('TouchpadGestures', () => {
     g.start([p(1, 0, 0)], 0)
 
     expect(g.end([p(1, 0, 0)], 900)).toEqual([])
+  })
+
+  it('right-clicks once for a finger held still, and its lift clicks nothing more', () => {
+    const g = new TouchpadGestures()
+    g.start([p(1, 0, 0)], 0)
+    g.move([p(1, 3, 0)], 200) // a tremble inside the tap slop is still a hold
+
+    expect(g.hold(LONG_PRESS_MS - 1)).toEqual([])
+    expect(g.hold(LONG_PRESS_MS)).toEqual([{ button: 2, kind: 'click' }])
+    expect(g.hold(LONG_PRESS_MS + 100)).toEqual([])
+    expect(g.end([p(1, 3, 0)], 900)).toEqual([])
+    // The hold arms no tap-and-drag: the next touch is a fresh one.
+    g.start([p(1, 3, 0)], 950)
+    expect(g.end([p(1, 3, 0)], 1000)).toEqual([{ button: 0, kind: 'click' }])
+  })
+
+  it('holds no right-click for a finger that moved, two fingers or a tap-and-drag', () => {
+    const moved = new TouchpadGestures()
+    moved.start([p(1, 0, 0)], 0)
+    moved.move([p(1, 30, 0)], 100)
+    expect(moved.hold(LONG_PRESS_MS)).toEqual([])
+
+    const two = new TouchpadGestures()
+    two.start([p(1, 0, 0), p(2, 40, 0)], 0)
+    expect(two.hold(LONG_PRESS_MS)).toEqual([])
+
+    const drag = new TouchpadGestures()
+    drag.start([p(1, 0, 0)], 0)
+    drag.end([p(1, 0, 0)], 80)
+    drag.start([p(1, 0, 0)], 200)
+    expect(drag.hold(200 + LONG_PRESS_MS)).toEqual([])
   })
 
   it('lets go of the button when a drag is cancelled', () => {
@@ -148,6 +179,46 @@ describe('bindTouchpad', () => {
       { buttons: 1, type: 'mousedown', via: 'canvas', x: 210, y: 132 },
       { buttons: 0, type: 'mouseup', via: 'canvas', x: 210, y: 132 }
     ])
+  })
+
+  it('right-clicks where the pointer is when a finger stays down, with a short buzz', () => {
+    vi.useFakeTimers()
+    const vibrate = vi.fn()
+    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: vibrate })
+
+    try {
+      const { canvas, seen } = stage()
+      touch(canvas, 'touchstart', [[1, 50, 50]], 1000)
+      vi.advanceTimersByTime(LONG_PRESS_MS - 1)
+      expect(seen.slice(1)).toEqual([])
+
+      vi.advanceTimersByTime(1)
+      touch(canvas, 'touchend', [[1, 50, 50]], 1800)
+
+      expect(seen.slice(1)).toEqual([
+        { buttons: 2, type: 'mousedown', via: 'canvas', x: 210, y: 132 },
+        { buttons: 0, type: 'mouseup', via: 'canvas', x: 210, y: 132 }
+      ])
+      expect(vibrate).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+      Reflect.deleteProperty(navigator, 'vibrate')
+    }
+  })
+
+  it('never turns a quick tap or a lifted finger into a right-click', () => {
+    vi.useFakeTimers()
+
+    try {
+      const { canvas, seen } = stage()
+      touch(canvas, 'touchstart', [[1, 50, 50]], 1000)
+      touch(canvas, 'touchend', [[1, 50, 50]], 1100)
+      vi.advanceTimersByTime(2 * LONG_PRESS_MS)
+
+      expect(seen.slice(1).map(e => `${e.type}:${e.buttons}`)).toEqual(['mousedown:1', 'mouseup:0'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("releases the button through window while noVNC's mouse capture is on", () => {

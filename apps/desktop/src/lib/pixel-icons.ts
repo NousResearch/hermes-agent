@@ -380,6 +380,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   run: 'play',
   'run-all': 'play',
   save: 'save',
+  'screen-full': 'expand', // the Screen's full screen; leaving it is screen-normal's collapse
   'screen-normal': 'collapse',
   search: 'search',
   selection: 'section',

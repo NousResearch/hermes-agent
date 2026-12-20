@@ -1,9 +1,9 @@
 /**
  * Touchpad mode for a bot screen on a touch device: the screen behaves like a laptop touchpad instead of a
  * touch screen. One finger moves the pointer by its relative motion (a faster swipe travels further), a tap
- * clicks, a two-finger tap right-clicks, two fingers drag to scroll, and a tap followed by a drag holds the
- * button down (drag, select). Without it noVNC's direct touch mode clicks wherever the finger lands, which
- * on a phone-sized view of a desktop rarely hits what was meant.
+ * clicks, a two-finger tap or a still one-finger hold right-clicks, two fingers drag to scroll, and a tap
+ * followed by a drag holds the button down (drag, select). Without it noVNC's direct touch mode clicks
+ * wherever the finger lands, which on a phone-sized view of a desktop rarely hits what was meant.
  *
  * Touches are taken in the capture phase on the canvas's container and stopped there, so noVNC's own
  * gesture handler never sees them. noVNC then gets ordinary mouse and wheel events on its canvas, which also
@@ -28,6 +28,8 @@ export const TAP_SLOP = 8
 export const TAP_MS = 300
 /** A touch starting this soon after a tap is a tap-and-drag. */
 export const DRAG_ARM_MS = 350
+/** A single finger held still this long right-clicks (Android's own long-press is about as long). */
+export const LONG_PRESS_MS = 500
 /** Wheel px per CSS px of two-finger travel (noVNC sends one wheel step per 50). */
 export const SCROLL_GAIN = 1.6
 
@@ -46,6 +48,7 @@ export class TouchpadGestures {
   private lastTapAt = Number.NEGATIVE_INFINITY
   private dragArmed = false
   private dragging = false
+  private held = false
   private pending = { dx: 0, dy: 0 }
 
   start(points: TouchPoint[], now: number): TouchpadAction[] {
@@ -54,6 +57,7 @@ export class TouchpadGestures {
       this.lastMoveAt = now
       this.travel = 0
       this.fingers = 0
+      this.held = false
       this.pending = { dx: 0, dy: 0 }
       this.dragArmed = now - this.lastTapAt <= DRAG_ARM_MS
     }
@@ -65,6 +69,20 @@ export class TouchpadGestures {
     this.fingers = Math.max(this.fingers, this.touches.size)
 
     return []
+  }
+
+  /** The binder's timer, LONG_PRESS_MS after a touch began: a lone finger that has not moved right-clicks.
+   *  The finger may then still move the pointer; lifting it clicks nothing more. */
+  hold(now: number): TouchpadAction[] {
+    const still = this.travel <= TAP_SLOP && now - this.startedAt >= LONG_PRESS_MS
+
+    if (this.touches.size !== 1 || this.fingers !== 1 || this.held || this.dragging || this.dragArmed || !still) {
+      return []
+    }
+
+    this.held = true
+
+    return [{ button: 2, kind: 'click' }]
   }
 
   move(points: TouchPoint[], now: number): TouchpadAction[] {
@@ -134,6 +152,8 @@ export class TouchpadGestures {
     if (this.dragging) {
       actions = [{ kind: 'release' }]
       this.lastTapAt = Number.NEGATIVE_INFINITY
+    } else if (this.held) {
+      this.lastTapAt = Number.NEGATIVE_INFINITY
     } else if (tap && this.fingers >= 2) {
       actions = [{ kind: 'click', button: 2 }]
       this.lastTapAt = Number.NEGATIVE_INFINITY
@@ -146,6 +166,7 @@ export class TouchpadGestures {
 
     this.dragging = false
     this.dragArmed = false
+    this.held = false
 
     return actions
   }
@@ -155,6 +176,7 @@ export class TouchpadGestures {
     this.touches.clear()
     this.dragging = false
     this.dragArmed = false
+    this.held = false
     this.lastTapAt = Number.NEGATIVE_INFINITY
 
     return actions
@@ -248,6 +270,13 @@ export function bindTouchpad(container: HTMLElement, getCanvas: () => HTMLCanvas
     }
   }
 
+  let holdTimer: ReturnType<typeof setTimeout> | undefined
+
+  const cancelHold = () => {
+    clearTimeout(holdTimer)
+    holdTimer = undefined
+  }
+
   const handle = (event: TouchEvent) => {
     event.preventDefault()
     event.stopPropagation()
@@ -256,11 +285,25 @@ export function bindTouchpad(container: HTMLElement, getCanvas: () => HTMLCanvas
 
     if (event.type === 'touchstart') {
       apply(gestures.start(points, now))
+      cancelHold()
+      // A finger still down and unmoved LONG_PRESS_MS later right-clicks; a move, a second finger or a lift
+      // before then makes hold() a no-op. Timed on the event clock, like every other gesture decision.
+      holdTimer = setTimeout(() => {
+        holdTimer = undefined
+        const actions = gestures.hold(now + LONG_PRESS_MS)
+
+        if (actions.length) {
+          container.ownerDocument.defaultView?.navigator.vibrate?.(12)
+          apply(actions)
+        }
+      }, LONG_PRESS_MS)
     } else if (event.type === 'touchmove') {
       apply(gestures.move(points, now))
     } else if (event.type === 'touchend') {
+      cancelHold() // a lift ends any hold: one finger lifted, or one of two (which never holds)
       apply(gestures.end(points, now))
     } else {
+      cancelHold()
       apply(gestures.cancel())
     }
   }
@@ -276,6 +319,8 @@ export function bindTouchpad(container: HTMLElement, getCanvas: () => HTMLCanvas
   mouse('mousemove')
 
   return () => {
+    cancelHold()
+
     for (const type of types) {
       container.removeEventListener(type, handle, options)
     }

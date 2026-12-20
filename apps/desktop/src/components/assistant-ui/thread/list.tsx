@@ -39,6 +39,7 @@ import {
   saveThreadScrollPosition,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  threadScrollEndTolerance,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
   threadScrollStorageKey,
@@ -1431,7 +1432,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         const appliedTop = applyTarget(el, next)
         liveScrollStateRef.current = threadScrollStateFromMetrics(
           { ...next, scrollTop: appliedTop ?? el.scrollTop },
-          hold.active ? 1 : undefined,
+          hold.active ? threadScrollEndTolerance() : undefined,
           target
         )
       }
@@ -1460,7 +1461,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // Input wins even at a clamped top, where no scroll event fires.
       stopScroll()
       loadSettledRef.current = true
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? threadScrollEndTolerance() : undefined)
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 

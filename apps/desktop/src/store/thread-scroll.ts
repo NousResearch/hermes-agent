@@ -182,6 +182,16 @@ export const THREAD_SCROLL_BOTTOM: ThreadScrollState = { kind: 'bottom' }
 // reader who stopped just shy of the edge.
 export const THREAD_SCROLL_STICKY_THRESHOLD_PX = 8
 
+// scrollHeight and clientHeight are independently rounded CSS pixels, but
+// Chromium clamps scrollTop to a device pixel. At fractional zoom the last
+// reachable position can still look more than 1 CSS px short of the end.
+// Read the current scale: zoom and monitor changes need not remount a chat.
+export function threadScrollEndTolerance(): number {
+  const scale = window.devicePixelRatio || 1
+
+  return Number.isInteger(scale) ? 1 : 1 + 1 / scale
+}
+
 export type ThreadScrollMetrics = {
   clientHeight: number
   scrollHeight: number

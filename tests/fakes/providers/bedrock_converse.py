@@ -11,10 +11,12 @@ What the fake enforces, the way Bedrock does:
   fake secret and must match (a tampered body or wrong key is a 403, like AWS).
 * Request shape: the JSON body plus the ``modelId`` from the URI is validated against the botocore
   service model's ``Converse`` / ``ConverseStream`` input shape (``ParamValidator``: types, required
-  members, tagged unions). Violations are a 400 ``ValidationException``.
+  members, tagged unions; plus the string patterns, maximum lengths and enums it does not check).
+  Violations are a 400 ``ValidationException``.
 * Conversation semantics the service model cannot express but Converse rejects (messages the real
-  endpoint answers with a ValidationException): first message must be ``user``; roles alternate;
-  text blocks are non-blank; every ``toolResult`` answers a ``toolUse`` of the immediately
+  endpoint answers with a ValidationException): first and last message must be ``user``; roles
+  alternate; text blocks, tool results' included, are non-blank; every ``toolResult`` answers a
+  ``toolUse`` of the immediately
   preceding assistant turn and every such ``toolUse`` is answered; a replayed ``reasoningText`` must
   carry exactly the signature this fake issued for that text (unsigned or altered thinking is
   rejected, as signed-thinking models do).
@@ -34,6 +36,7 @@ import struct
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Union
 from urllib.parse import unquote
@@ -202,12 +205,41 @@ def _wire_to_params(shape: Any, value: Any) -> Any:
     return value
 
 
+@cache
+def _pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.DOTALL)
+
+
+def _constraint_errors(shape: Any, value: Any, path: str) -> list[str]:
+    """String ``pattern`` / ``max`` / ``enum`` violations, worded the way Bedrock reports them. The service
+    matches a pattern against the WHOLE value: ``brain</arg_value>`` as a replayed ``toolUse.name`` is a 400
+    (#90008) although ``brain`` alone matches ``[a-zA-Z0-9_-]+``. ``ParamValidator`` checks none of these."""
+    kind = shape.type_name
+    if kind == "structure" and isinstance(value, dict) and not shape.metadata.get("document"):
+        return [error for key, item in value.items() if key in shape.members
+                for error in _constraint_errors(shape.members[key], item, f"{path}.{key}" if path else key)]
+    if kind == "list" and isinstance(value, list):
+        return [error for i, item in enumerate(value, 1) for error in _constraint_errors(shape.member, item, f"{path}.{i}.member")]
+    if kind != "string" or not isinstance(value, str):
+        return []
+    meta, errors = shape.metadata, []
+    if "pattern" in meta and not _pattern(meta["pattern"]).fullmatch(value):
+        errors.append(f"Member must satisfy regular expression pattern: {meta['pattern']}")
+    if "max" in meta and len(value) > meta["max"]:
+        errors.append(f"Member must have length less than or equal to {meta['max']}")
+    if shape.enum and value not in shape.enum:
+        errors.append(f"Member must satisfy enum value set: [{', '.join(shape.enum)}]")
+    return [f"Value '{value}' at '{path}' failed to satisfy constraint: {error}" for error in errors]
+
+
 def validate_shape(op: str, model_id: str, body: dict[str, Any]) -> None:
     shape = _SERVICE.operation_model(op).input_shape
     params = _wire_to_params(shape, {**body, "modelId": model_id})
     report = ParamValidator().validate(params, shape)
     if report.has_errors():
         raise Rejection("ValidationException", report.generate_report())
+    if errors := _constraint_errors(shape, params, ""):
+        raise Rejection("ValidationException", f"{len(errors)} validation error(s) detected: {'; '.join(errors)}")
 
 
 def _tool_ids(content: list[dict[str, Any]], kind: str) -> list[str]:
@@ -229,12 +261,20 @@ def validate_conversation(body: dict[str, Any], signatures: dict[str, str], reas
             if "text" in block and not block["text"].strip():
                 raise Rejection("ValidationException", f"The text field in the ContentBlock object at "
                                 f"messages.{i}.content.{j} is blank. Add text to the text field, and try again.")
+            for k, part in enumerate((block.get("toolResult") or {}).get("content") or []):
+                if "text" in part and not part["text"].strip():  # #55092: an empty tool output
+                    raise Rejection("ValidationException", f"The text field in the ToolResultContentBlock object at "
+                                    f"messages.{i}.content.{j}.toolResult.content.{k} is blank. Add text to the text "
+                                    "field, and try again.")
             _check_reasoning(block.get("reasoningContent"), signatures, f"messages.{i}.content.{j}")
         expected = _tool_ids(messages[i - 1]["content"], "toolUse") if i and msg["role"] == "user" else []
         got = _tool_ids(msg["content"], "toolResult")
         if sorted(expected) != sorted(got):
             raise Rejection("ValidationException", f"Expected toolResult blocks at messages.{i}.content "
                             f"for the following Ids: {', '.join(expected) or '(none)'}; got {', '.join(got) or '(none)'}")
+    if messages[-1]["role"] != "user":  # current Claude models on Bedrock (#105780)
+        raise Rejection("ValidationException", "This model does not support assistant message prefill. "
+                        "The conversation must end with a user message.")
     _check_final_assistant_thinking(messages, reasoned_tools)
 
 

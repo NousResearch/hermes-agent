@@ -232,6 +232,24 @@ def test_settle_boundary_closes_the_turn_on_the_transcript(backend, scope_a):
     assert (tail.role, tail.content, tail.display_kind, tail.display_metadata) == ("assistant", "The gateway restarted.", "failed_turn", {"error": "restart"})
 
 
+@pytest.mark.parametrize("before_claim", [False, True])
+def test_resolve_unknown_closes_only_the_claims_own_tool_tail(backend, scope_a, before_claim):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    record = _admit(store, epoch, "r1")
+    result = NewMessage(role="tool", tool_call_id="call_1", content="done")
+    if before_claim:
+        store.messages.append(SESSION, result)
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    if not before_claim:
+        store.messages.append(SESSION, result)
+    rotated = store.runtime.begin_epoch(instance_id="next")
+    store.admissions.recover(epoch=rotated)
+    store.admissions.resolve_unknown(epoch=rotated, admission_id=record.admission_id, generation=claimed.generation)
+    tail = store.messages.read_transcript(SESSION)[-1]
+    assert (tail.role, tail.display_kind) == (("tool", None) if before_claim else ("assistant", "failed_turn"))
+
+
 def test_resolve_unknown_commits_a_captured_result_of_this_owner_only(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

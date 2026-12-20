@@ -78,10 +78,15 @@ export function registerNativeNotifications({
       return false
     }
 
-    // Peer renderers share one OS notification for the same event.
-    const key = `${payload?.kind ?? ''}:${payload?.sessionId ?? payload?.tag ?? ''}`
+    // Peer renderers share one OS notification for the same event, or for every
+    // event that names the same coalesce key (one full disk, N failing chats).
+    const key = payload?.coalesceKey || `${payload?.kind ?? ''}:${payload?.sessionId ?? payload?.tag ?? ''}`
+    const dedupeTtlMs =
+      typeof payload?.coalesceTtlMs === 'number' && payload.coalesceTtlMs > 0
+        ? payload.coalesceTtlMs
+        : dedupeIntervalMs
 
-    if (isDuplicateNotification(key)) {
+    if (isDuplicateNotification(key, Date.now(), dedupeTtlMs)) {
       return deliveries.get(key) ?? false
     }
 
@@ -172,7 +177,7 @@ export function registerNativeNotifications({
       if (deliveries.get(key) === delivery) {
         deliveries.delete(key)
       }
-    }, dedupeIntervalMs).unref()
+    }, dedupeTtlMs).unref()
 
     return delivery
   })

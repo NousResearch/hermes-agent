@@ -1155,7 +1155,9 @@ use a third-party tool.
 systemd-inhibit --what=idle:sleep --who=hermes --why="gateways running" \
   sleep infinity &
 
-# Allow user services to keep running after logout (recommended)
+# Allow user services to keep running after logout (recommended).
+# `hermes gateway install` tries non-root `loginctl enable-linger` automatically first;
+# run with `sudo` only if your system denies non-root lingering:
 sudo loginctl enable-linger "$USER"
 ```
 

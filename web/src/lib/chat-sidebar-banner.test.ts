@@ -4,6 +4,7 @@ import {
   SIDECAR_DISCONNECTED_MESSAGE,
   SIDECAR_GATEWAY_LOST_MESSAGE,
   SIDECAR_GATEWAY_UNAVAILABLE_MESSAGE,
+  SIDECAR_NO_REPLY_MESSAGE,
   credentialWarning,
   isSidecarRelayMessage,
   sidecarErrorMessage,
@@ -39,6 +40,12 @@ describe('sidecarErrorMessage', () => {
       expect(sidecarErrorMessage(raw)).toBe(SIDECAR_DISCONNECTED_MESSAGE)
     }
     expect(sidecarErrorMessage("Profile 'nope' not found")).toBe("Profile 'nope' not found")
+  })
+
+  it('says the side panel is not getting answers, never the method, when a request gets no reply', () => {
+    for (const raw of ['request timed out after 120s: session.create', 'request timed out after 120s: session.resume']) {
+      expect(sidecarErrorMessage(raw)).toBe(SIDECAR_NO_REPLY_MESSAGE)
+    }
   })
 
   it('maps relay 4513 / 4514 close codes and errors to transient gateway reconnecting copy', () => {

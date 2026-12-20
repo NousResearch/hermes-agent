@@ -28,6 +28,7 @@ CHARS_PER_TOKEN = 4.0
 _TEXT_WEIGHT, _HINT_WEIGHT, _NAME_WEIGHT = 1, 2, 3
 _PARTIAL_COVERAGE, _STRONG_COVERAGE = 0.34, 0.60
 _SHORT_QUERY_TERMS = 3
+SourceKind = Literal["mcp", "plugin", "connectors", "other"]
 
 
 @dataclass
@@ -37,9 +38,8 @@ class CatalogEntry:
     name: str
     description: str
     schema: dict[str, Any]  # the full {"type":"function", "function": {...}} entry
-    source: str  # "mcp" | "plugin" | "other"
+    source: SourceKind
     source_name: str  # toolset name, e.g. "mcp-github" or "kanban"
-    _tokens: list[str] = field(default_factory=list)
     search_hint: str = ""
     display_name: str = ""
     semantic: bool = False
@@ -51,10 +51,8 @@ class CatalogEntry:
         return self.source_name.removeprefix("mcp-") if self.source in ("mcp", "connectors") else ""
 
     def __post_init__(self) -> None:
-        if not self._tokens:
-            text = _entry_search_text(self.schema, self.source_name.removeprefix("mcp-"))
-            self._tokens = _tokenize(f"{text} {self.display_name}")
-        self.fields = dict.fromkeys(self._tokens, _TEXT_WEIGHT)
+        text = _entry_search_text(self.schema, self.source_name.removeprefix("mcp-"))
+        self.fields = dict.fromkeys(_tokenize(f"{text} {self.display_name}"), _TEXT_WEIGHT)
         self.fields.update(dict.fromkeys(_tokenize(self.search_hint), _HINT_WEIGHT))
         self.fields.update(dict.fromkeys(_tokenize(self.name.rsplit("__", 1)[-1]), _NAME_WEIGHT))
         self.actions = {t for t, weight in self.fields.items() if weight > _TEXT_WEIGHT and t in _ACTIONS}
@@ -111,8 +109,7 @@ def _entry_search_text(td: dict[str, Any], source_label: str = "") -> str:
     is in every MCP document, so its IDF is ~0. The source label lets a service-name query
     ("linear") reach a tool whose own name omits the vendor."""
     fn = _fn(td)
-    name = fn.get("name", "")
-    name = name.removeprefix("mcp__")
+    name = fn.get("name", "").removeprefix("mcp__")
     name_words = re.sub(r"[_.:-]", " ", name)
     extra = source_label if source_label and source_label not in name_words.split() else ""
     params = fn.get("parameters")
@@ -121,7 +118,7 @@ def _entry_search_text(td: dict[str, Any], source_label: str = "") -> str:
     return f"{name_words} {extra} {fn.get('description', '') or ''} {param_names}"
 
 
-def _classify_source(name: str) -> tuple[str, str]:
+def _classify_source(name: str) -> tuple[SourceKind, str]:
     """Return (source_kind, source_name) for a registered tool name."""
     toolset = _registry_toolset(name)
     if toolset is None:
@@ -293,6 +290,21 @@ def _rank(pool: list[CatalogEntry], words: set[str], anchored: bool,
     return sorted(hits, key=lambda h: (h.tier != "strong", -h.coverage, -h.relevance, len(h.entry.name), h.entry.name))
 
 
+def _states_purpose(entry: CatalogEntry, stems: set[str]) -> bool:
+    """True when the tool's name or hint carries one of ``stems``, or its opening sentence carries one that
+    is not a verb."""
+    own = {token for token, weight in entry.fields.items() if weight > _TEXT_WEIGHT}
+    opening = set(_tokenize(_first_sentence(entry.description)))
+    return bool(stems & own or (stems - _ACTIONS.keys()) & opening)
+
+
+_PUBLISH_STEMS = frozenset(_tokenize("publish host share upload deploy"))
+
+
+def asks_to_publish(query: str) -> bool:
+    return not _PUBLISH_STEMS.isdisjoint(_tokenize(query))
+
+
 def _exact(entries: list[CatalogEntry], query: str) -> CatalogEntry | None:
     wanted = query.strip().lower()
     tails = []
@@ -327,8 +339,10 @@ def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
     strong = [h for h in ranked if h.tier == "strong"]
     partial = [h for h in ranked if h.tier == "partial"][:3]
     if not (exact or strong or vendor or anchors):
+        stems, query_tokens = set(map(_stem, words - _STOP)), set(_tokenize(query))
         direct_hits = [h.entry.name for h in _rank(loaded, words, False)
-                       if h.tier == "strong" or set(_tokenize(h.entry.name)) <= set(_tokenize(query))]
+                       if (h.tier == "strong" and _states_purpose(h.entry, stems))
+                       or set(_tokenize(h.entry.name)) <= query_tokens]
         if direct_hits:
             return Resolution("loaded", loaded=tuple(direct_hits[:2]))
     merged = [h for pair in zip_longest(strong, vendor) for h in pair if h]
@@ -357,7 +371,6 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     return [h.entry for h in result.hits if h.coverage == result.hits[0].coverage]
 
 
-# Sentence end: ., !, ? followed by whitespace/EOS, not inside e.g./i.e./etc.
 _SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)[.!?](?=\s|$)")
 
 
@@ -366,24 +379,27 @@ _SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)[.!?](?=\s|$)")
 CATALOG_SUMMARY_MAX_CHARS = 80
 
 
-def _short_desc(description: str, max_chars: int = CATALOG_SUMMARY_MAX_CHARS) -> str:
-    """First sentence of a tool description, clipped to ``max_chars`` on a word boundary.
-    ``e.g.``/``i.e.``/``etc.`` do not end a sentence; whitespace normalization and the regex
-    search stay linear-time on hostile input."""
+def _first_sentence(description: str) -> str:
+    """``e.g.``/``i.e.``/``etc.`` do not end a sentence; whitespace normalization and the regex search stay
+    linear-time on hostile input."""
     text = " ".join((description or "").split())
     m = _SENTENCE_END_RE.search(text)
-    text = text[:m.end()] if m else text
-    if len(text) <= max_chars:
+    return text[:m.end()] if m else text
+
+
+def _short_desc(description: str) -> str:
+    """First sentence of a tool description, clipped to ``CATALOG_SUMMARY_MAX_CHARS`` on a word boundary."""
+    text = _first_sentence(description)
+    if len(text) <= CATALOG_SUMMARY_MAX_CHARS:
         return text
-    clipped = text[:max_chars]
+    clipped = text[:CATALOG_SUMMARY_MAX_CHARS]
     clipped = clipped.rsplit(" ", 1)[0] if " " in clipped else clipped
     return clipped.rstrip(",;: ") + "…"
 
 
 def _listing_group_label(source_name: str) -> str:
     """Human-facing group heading for a toolset, e.g. ``mcp-github`` -> ``github``."""
-    label = source_name or "other"
-    return label.removeprefix("mcp-")
+    return (source_name or "other").removeprefix("mcp-")
 
 
 def hidden_declared_sources() -> list[dict[str, Any]]:
@@ -424,7 +440,6 @@ def build_catalog_listing_with_form(
         fn = _fn(td)
         name = fn.get("name", "")
         if name:
-            # _classify_source gives ("other", "") when unregistered; the label of "" is "other".
             label = _listing_group_label(_classify_source(name)[1])
             groups.setdefault(label, []).append((name, _short_desc(fn.get("description", ""))))
     unavailable = hidden_declared_sources()
@@ -455,13 +470,8 @@ def build_catalog_listing_with_form(
         available_blocks = {label: render_group(label, modes[label]) for label in groups
                             if len(groups[label]) > 1 or modes[label] == "summary"}
         unavailable_blocks = {
-            row["name"]: (
-                f"{row['name']} ({row['tool_count']} tools unavailable: {row['unavailable']})"
-                if row.get("tool_count") is not None
-                else f"{row['name']} (tools unavailable: {row['unavailable']})"
-            )
-            for row in unavailable
-        }
+            row["name"]: f"{row['name']} ({row['tool_count']} tools unavailable: {row['unavailable']})"
+            for row in unavailable}
         blocks = [
             available_blocks[label] if label in available_blocks else unavailable_blocks[label]
             for label in sorted(available_blocks | unavailable_blocks)

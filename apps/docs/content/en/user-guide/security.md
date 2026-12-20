@@ -295,6 +295,32 @@ A push to any other branch still runs, so cron jobs and woken turns keep pushing
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
 
+### What a connected-app action will do
+
+When a plugin rule asks you to approve a call to a connected app (for example sending mail through
+Gmail), the Desktop approval card shows what the call will do, read from the call's own arguments
+rather than from the agent's description:
+
+- **Sends to** / **Draft for** / **Deletes in**: every recipient or channel the call names. A draft
+  says that nothing is sent.
+- **Acts as**: the signed-in account the app last reported for a call on it. Until a call on that app
+  has run since Hermes started, the card says the account is not known yet.
+- **Not read by Hermes**: attachments the card did not open, by name, and any recipient it could not
+  read. A call naming no recipient the card can read says "recipients not read by Hermes".
+- Whether the action can be undone, or that Hermes can't tell.
+
+Gmail, Outlook and Slack send, draft and delete actions get this summary; other apps keep the plain
+card. **Allow this session** and **Always allow** cover the same action, recipients and account only:
+a call to someone new, or as a different account, asks again. A call the card cannot fully name (a
+reply or a stored draft, whose recipients come from the thread; an account not known yet) is approved
+one call at a time, and two such calls running at once each ask for their own answer. Connecting,
+reconnecting, renaming or removing an account clears the account the cards name until the next call
+reports it. A plugin that changes who a call reaches after you approved it (its recipients, or the
+thread, draft, message or account it acts on) is refused.
+
+The account is the one the app reported for the last call, so a change made outside Hermes (on the
+app's own site) shows on the card only after the next call on that app reports it.
+
 ### `execute_code` Scripts [#execute-code-scripts]
 
 A script run by [`execute_code`](./features/code-execution.md) can call `subprocess`, `os` or `shutil` directly, and those calls never pass through the patterns above. Messaging, API and other gateway sessions therefore ask once for the whole script before it starts; a denied or unanswered script never runs. `cron_mode`, `single_query_mode` and `unattended_mode` decide the script at once, as they decide a command; YOLO and `mode: off` skip the prompt.

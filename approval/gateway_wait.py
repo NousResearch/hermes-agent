@@ -167,7 +167,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None) -> dict:
+                            identity: str | None = None, coalesce: bool = True) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -179,7 +179,11 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     displayed ``command`` — and pattern-key set) are coalesced: parallel tool calls would
     otherwise fire N identical prompts the user must /approve N times while the agent sits wedged. Followers adopt
     the leader's ``session``/``always``/``deny``/timeout; a ``once`` covers only
-    the leader, so the followers fall through to ONE fresh prompt they coalesce on."""
+    the leader, so the followers fall through to ONE fresh prompt they coalesce on.
+
+    ``coalesce=False`` keeps this request its own prompt: a once-only action (a connector send the
+    card could not fully name) is consent for this one call, so neither a parallel call nor any
+    answer to another prompt may decide it."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
@@ -200,6 +204,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if identity is not None:
         # Two commands that render alike after redaction must not share one session/always answer.
         entry.identity = _identity_digest(identity)
+    if not coalesce:
+        # Unique per request: no follower can join it, and it joins no leader.
+        entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
     entry.owner = owner
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.

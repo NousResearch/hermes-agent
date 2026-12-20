@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
@@ -324,9 +325,11 @@ def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
-                  validate_deferred_after_revival: bool = False) -> Any:
+                  validate_deferred_after_revival: bool = False, approved: Optional[ApprovalSnapshot] = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
-    with the approval observability context bound for the duration."""
+    with the approval observability context bound for the duration. ``approved`` is the connector
+    effect a human approved for this call, frozen before middleware: the call middleware passes on
+    must still be that one."""
     dispatch_kwargs: dict[str, Any] = {
         "task_id": ids.task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id}
     if function_name == "execute_code":
@@ -345,6 +348,10 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     def _dispatch(next_args: dict[str, Any]) -> Any:
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
+            # Execution middleware runs after the approval card was read; compare with the frozen copy,
+            # not function_args, which a middleware may have edited in place.
+            if approved is not None and (refusal := approved.changed_by(next_args)):
+                return tool_error(refusal)
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
@@ -483,7 +490,9 @@ def handle_function_call(
         if function_name in _AGENT_LOOP_TOOLS:
             return tool_error(f"{function_name} must be handled by the agent loop")
 
-        function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
+        with approvals_checked() as approved_effects:
+            function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook,
+                                                          ids, trace)
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
@@ -507,7 +516,9 @@ def handle_function_call(
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
                                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-                               validate_deferred_after_revival=_validate_deferred_after_revival.get())
+                               validate_deferred_after_revival=_validate_deferred_after_revival.get(),
+                               approved=(ApprovalSnapshot.capture(function_name, function_args, approved_effects[-1])
+                                         if approved_effects else None))
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)

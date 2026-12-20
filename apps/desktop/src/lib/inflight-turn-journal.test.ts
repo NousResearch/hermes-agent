@@ -1046,12 +1046,19 @@ describe('mid-turn redirect corrections', () => {
     const tail = [prompt, first, user('steer', 'Change'), second]
     const options = { keepPending: true, sameActiveTurn: true }
 
-    for (const saved of [tail.slice(0, 2), tail]) {
-      const result = mergeInFlightMessages(base, saved, options)
-      expect.soft(result.messages.map(chatMessageText)).toEqual(base.map(chatMessageText))
-      expect.soft(result.messages[1]).toMatchObject({ ...base[1], parts: first.parts })
-      expect.soft(result.streamId).toBe(live.id)
-      expect.soft(mergeInFlightMessages(result.messages, saved, options)).toEqual(result)
+    const durable = { ...first, id: 'history-2', rowId: 2, interim: false, durableComplete: false,
+      parts: [first.parts[1], first.parts[0]] }
+    const stored = base.with(1, durable)
+      .with(2, { ...base[2], id: 'history-5', rowId: 5 })
+    const toolOnly = tail.with(1, { ...first, parts: first.parts.slice(0, 1) })
+    for (const owner of [base, stored]) {
+      for (const saved of [tail.slice(0, 2), tail, toolOnly.slice(0, 2), toolOnly]) {
+        const result = mergeInFlightMessages(owner, saved, options)
+        expect.soft(result.messages.map(chatMessageText)).toEqual(base.map(chatMessageText))
+        expect.soft(result.messages[1]).toMatchObject(owner === stored ? durable : { ...owner[1], parts: first.parts })
+        expect.soft(result.streamId).toBe(live.id)
+        expect.soft(mergeInFlightMessages(result.messages, saved, options)).toEqual(result)
+      }
     }
   })
 

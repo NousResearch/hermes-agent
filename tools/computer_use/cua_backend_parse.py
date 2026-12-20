@@ -117,7 +117,11 @@ def _parse_elements_from_structured(raw_elements: list[dict[str, Any]]) -> list[
         elements.append(UIElement(
             index=idx, role=role if isinstance(role, str) else "", label=label if isinstance(label, str) else "",
             bounds=bounds,
-            attributes={"screenshot_frame": local} if isinstance(local, dict) else {},
+            attributes={
+                **({"screenshot_frame": local} if isinstance(local, dict) else {}),
+                **{key: raw[key] for key in ("parent_index", "depth")
+                   if type(raw.get(key)) is int and raw[key] >= 0},
+            },
             # Opaque `s{snapshot_hex}:{index}` token — the driver owns parse + LRU semantics.
             element_token=token if isinstance(token, str) and token else None,
         ))

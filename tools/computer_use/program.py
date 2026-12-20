@@ -48,8 +48,9 @@ def _json(value: object, limit: int, name: str) -> str:
         raise ValueError(f"{name} must be valid JSON") from exc
 
 
-def _request(code: str, elements: list[dict], state: dict, windows: list[dict], target: dict | None) -> bytes:
-    if not isinstance(code, str) or not code.strip() or len(code.encode()) > 32 * 1024:
+def _request(code: str | None, elements: list[dict], state: dict, windows: list[dict], target: dict | None,
+             *, resume: bool = False) -> bytes:
+    if not resume and (not isinstance(code, str) or not code.strip() or len(code.encode()) > 32 * 1024):
         raise ValueError("expected non-empty JavaScript up to 32 KiB")
     if not isinstance(state, dict):
         raise ValueError("state must be a JSON object")
@@ -60,22 +61,22 @@ def _request(code: str, elements: list[dict], state: dict, windows: list[dict], 
         raise ValueError("expected a list of windows")
     if target is not None and not isinstance(target, dict):
         raise ValueError("expected a window target or null")
-    fields = ("index", "role", "label", "bounds", "center", "description", "value")
+    fields = ("index", "role", "label", "bounds", "center", "description", "value", "parent_index", "depth")
     rows = [{k: row[k] for k in fields if k in row} for row in elements]
-    payload = dict(code=code, elements=rows, state=state, windows=windows, target=target)
+    payload = dict(code=code, elements=rows, state=state, windows=windows, target=target, resume=resume)
     return _json(payload, 1 << 20, "request").encode() + b"\n"
 
 
-def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None]:
+def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None, bool]:
     try:
         result = json.loads(raw)
     except RecursionError as exc:
         raise ValueError("program result nested too deeply") from exc
     if isinstance(result, str):
         raise ValueError(result)
-    if not isinstance(result, list) or len(result) != 4:
+    if not isinstance(result, list) or len(result) != 5 or type(result[4]) is not bool:
         raise ValueError("invalid program result")
-    steps, state, output, verify = result
+    steps, state, output, verify, pending = result
     if not isinstance(steps, list) or len(steps) > 16 or not all(isinstance(x, dict) for x in steps):
         raise ValueError("expected at most 16 input objects")
     if not isinstance(state, dict) or not isinstance(output, list):
@@ -86,7 +87,7 @@ def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None]
         raise ValueError("expected a verification pattern and flags")
     _json(state, _STATE_BYTES, "state")
     _json(result, _RESULT_BYTES, "program result")
-    return steps, state, output, (verify[0], verify[1]) if verify else None
+    return steps, state, output, (verify[0], verify[1]) if verify else None, pending
 
 
 def _start() -> subprocess.Popen:
@@ -134,10 +135,12 @@ class Runtime:
         self._child: subprocess.Popen | None = None
         self._lock = threading.RLock()
         self.verify_pattern: tuple[str, str] | None = None
+        self.pending = False
 
     def close(self) -> None:
         with self._lock:
             self.verify_pattern = None
+            self.pending = False
             if self._child is not None:
                 child, self._child = self._child, None
                 try:
@@ -150,13 +153,25 @@ class Runtime:
     def evaluate(
         self, code: str, elements: list[dict], state: dict, *, windows: list[dict], target: dict | None,
     ) -> tuple[list[dict], dict, list]:
+        return self._advance(code, elements, state, windows, target, resume=False)
+
+    def resume(
+        self, elements: list[dict], state: dict, *, windows: list[dict], target: dict | None,
+    ) -> tuple[list[dict], dict, list]:
+        """Send fresh data, never source, to the suspended generator."""
+        return self._advance(None, elements, state, windows, target, resume=True)
+
+    def _advance(self, code, elements, state, windows, target, *, resume):
         with self._lock:
             self.verify_pattern = None
-            request = _request(code, elements, state, windows, target)
             try:
+                if resume != self.pending:
+                    raise ValueError("unexpected JavaScript continuation")
+                request = _request(code, elements, state, windows, target, resume=resume)
                 if self._child is None:
                     self._child = _start()
-                steps, state, output, self.verify_pattern = _decode(_exchange(self._child, request))
+                raw = _exchange(self._child, request)
+                steps, state, output, self.verify_pattern, self.pending = _decode(raw)
                 return steps, state, output
             except (OSError, ValueError) as exc:
                 self.close()
@@ -171,6 +186,9 @@ def evaluate(code: str, elements: list[dict], state: dict) -> tuple[list[dict], 
     """One-shot compatibility API: only the supplied JSON state survives."""
     runtime = Runtime()
     try:
-        return runtime.evaluate(code, elements, state, windows=[], target=None)
+        result = runtime.evaluate(code, elements, state, windows=[], target=None)
+        if runtime.pending:
+            raise ValueError("live programs require a desktop session")
+        return result
     finally:
         runtime.close()

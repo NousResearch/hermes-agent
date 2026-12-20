@@ -113,6 +113,31 @@ def test_notebook_keeps_closures_but_reloads_host_snapshot(notebook):
     assert notebook.evaluate("emit(typeof count)", [], {}, windows=[], target=None) == ([], {}, ["undefined"])
 
 
+@pytest.mark.parametrize("label", ["North", "South", "Unknown"])
+def test_live_generator_resumes_once_with_new_rows_and_no_prefix_replay(notebook, label):
+    code = """
+        live(function*(){
+            const before = tree;
+            state.visits = (state.visits || 0) + 1;
+            press(1);
+            const rows = yield refresh();
+            emit(before, tree, rows === ax, ax === elements);
+            const hit = find(/North|South/);
+            if (hit.length === 1) press(hit[0].index);
+        });
+    """
+    rows = [{"index": 1, "role": "button", "label": "Reveal"}]
+    steps, state, _ = notebook.evaluate(code, rows, {}, windows=[], target=None)
+    assert notebook.pending and steps == [{"action": "click", "element": 1}]
+    fresh = [{"index": 7, "role": "button", "label": label}]
+    steps, state, output = notebook.resume(fresh, state, windows=[], target=None)
+    assert not notebook.pending and state == {"visits": 1}
+    assert output == ["- [1] button Reveal", f"- [7] button {label}", True, True]
+    assert steps == ([] if label == "Unknown" else [{"action": "click", "element": 7}])
+    with pytest.raises(ValueError, match="continuation"):
+        notebook.resume(fresh, state, windows=[], target=None)
+
+
 def test_notebook_queues_window_and_pointer_actions(notebook):
     steps, _, _ = notebook.evaluate(
         """
@@ -175,3 +200,36 @@ def test_iterator_prototypes_cannot_intercept_later_notebook_calls(notebook):
         };
     """, [], {}, windows=[], target=None)
     assert notebook.evaluate("emit([...ax])", [], {}, windows=[], target=None) == ([], {}, [[]])
+
+
+def test_lost_post_input_frame_disarms_target_not_committed_js():
+    from tools.computer_use import tool
+    from tools.computer_use.cua_backend import CuaDriverBackend
+
+    backend = CuaDriverBackend()
+    book = backend.notebook
+    parent = {"pid": 2, "window_id": 4, "app": "Editor", "title": "Records"}
+    try:
+        book.runtime.evaluate("var w = bindApp()", [], {}, windows=[parent], target=parent)
+        backend._set_active_target({"pid": 2, "window_id": 5})
+        book.target = backend._last_target
+        tool._observation_failure(backend, {"ok": True, "completed": 1}, "closed")
+        assert book.target is backend._last_target is None
+        steps, _, _ = book.runtime.evaluate("w.press('Edit')", [], {}, windows=[parent], target=parent)
+        assert [step["window"] for step in steps] == [parent]
+    finally:
+        book.close()
+
+
+def test_dialog_return_requires_original_parent_and_missing_child():
+    from tools.computer_use.notebook import Dialog
+
+    parent = {"pid": 2, "window_id": 4, "app": "Editor", "title": "Records"}
+    child = {"pid": 2, "window_id": 5}
+    dialog = Dialog(child, parent)
+    assert dialog.dismissed(child, [parent])
+    assert not dialog.dismissed(child, [parent, child])
+    assert not dialog.dismissed(child, [])
+    for change in ({"pid": 8}, {"window_id": 6}, {"title": "Other"}):
+        assert not dialog.dismissed(child, [{**parent, **change}])
+    assert not dialog.dismissed({**child, "window_id": 7}, [parent])

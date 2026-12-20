@@ -166,6 +166,21 @@ def _wire_field(api_kwargs: dict, key: str) -> Any:
     return api_kwargs.get(key) if key in api_kwargs else (extra.get(key) if isinstance(extra, dict) else None)
 
 
+def stable_prefix_tokens(api_kwargs: dict[str, Any]) -> int:
+    """Rough token size of the part of the prompt every request of the session shares: the system prompt
+    and the tools (Anthropic Messages sends ``system`` apart; on Chat Completions the system message leads
+    ``messages``)."""
+    from agent.model_metadata import estimate_tokens_rough
+
+    stable: list[Any] = [api_kwargs.get("tools") or []]
+    if "system" in api_kwargs:
+        stable.append(api_kwargs.get("system") or [])
+    messages = api_kwargs.get("messages") or []
+    if messages and isinstance(messages[0], dict) and messages[0].get("role") in ("system", "developer"):
+        stable.append(messages[0])
+    return estimate_tokens_rough(json.dumps(stable, default=str))
+
+
 def attempt_facts(api_kwargs: Any) -> Optional[dict[str, Any]]:
     """What one request payload asks of the cache, stamped with its send time."""
     if not isinstance(api_kwargs, dict):

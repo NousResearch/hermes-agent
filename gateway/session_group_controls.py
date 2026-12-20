@@ -3,6 +3,8 @@ import asyncio
 import logging
 import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 import uuid
 import weakref
@@ -129,6 +131,46 @@ def _store(authority):
     return store
 
 
+_READ_ONLY_GROUP_METHODS = frozenset({
+    'groups.capabilities', 'groups.list', 'groups.list_all', 'groups.state', 'groups.log',
+    'groups.attachment.download',
+})
+# groups_list_all_singleflight: on a 92-profile fleet, a reconnect burst fires groups.list_all from
+# every socket simultaneously. Without single-flight + TTL + per-profile DB-stamp caching, those
+# concurrent scans monopolise all 12 asyncio.to_thread workers for minutes (even after clients
+# disconnect), starving session.resume, session.control.read, and model/effort config.set.
+_GROUPS_LIST_ALL_LOCK = threading.Lock()
+_GROUPS_LIST_ALL_TTL_S = 5.0
+_GROUPS_LIST_ALL_GEN = 0
+_GROUPS_LIST_ALL_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]], list[str]]] = {}
+_PROFILE_ROOMS_STAMP_CACHE: dict[tuple[str, str, bool], tuple[tuple[Any, ...], list[dict[str, Any]]]] = {}
+_PROFILES_LIST_LOCK = threading.Lock()
+_PROFILES_LIST_TTL_S = 3.0
+_PROFILES_LIST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+
+
+def _invalidate_groups_list_all_cache() -> None:
+    global _GROUPS_LIST_ALL_GEN
+    _GROUPS_LIST_ALL_GEN += 1
+    _GROUPS_LIST_ALL_CACHE.clear()
+    _PROFILE_ROOMS_STAMP_CACHE.clear()
+
+
+def _profile_db_stamp(home_path: str | Path) -> tuple[Any, ...] | None:
+    db_path = Path(home_path) / 'state.db'
+    parts: list[Any] = []
+    for candidate in (db_path, db_path.with_name(f'{db_path.name}-wal')):
+        try:
+            st = os.stat(candidate)
+        except FileNotFoundError:
+            parts.append(None)
+        except OSError:
+            return None
+        else:
+            parts.append((st.st_ino, st.st_size, st.st_mtime_ns))
+    return tuple(parts)
+
+
 def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[str, Any]]:
     from gateway import hosted_rooms as rooms
     from gateway.owner_identity import same_owner
@@ -165,30 +207,64 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
         profiles = [(bot.name, bot.authority) for bot in local_bots(runner)
                     if not bot.problem and not bot.retiring]
 
-    newest: dict[str, dict[str, Any]] = {}
-    unread: list[str] = []
-    for profile, sibling in profiles:
-        store = getattr(sibling, 'persistence', None)
-        if store is None:
-            continue
-        try:
-            result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
-        except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
-            logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
-            unread.append(profile)
-            continue
-        for room in result:
-            room_id = room['room_id']
-            previous = newest.get(room_id)
-            if previous is None or room['updated_at'] > previous['updated_at']:
-                newest[room_id] = {**room, 'profile': profile}
-    ordered = sorted(newest.values(), key=lambda room: (-room['updated_at'], room['room_id']))
+    cache_key = (str(actor.subject), bool(include_disbanded), tuple(name for name, _ in profiles))
+    use_cache = len(profiles) > 8
+
+    def _scan(gen: int) -> tuple[list[dict[str, Any]], list[str]]:
+        newest: dict[str, dict[str, Any]] = {}
+        unread: list[str] = []
+        for profile, sibling in profiles:
+            store = getattr(sibling, 'persistence', None)
+            if store is None:
+                continue
+            stamp = _profile_db_stamp(getattr(sibling, 'profile_id', '')) if use_cache else None
+            row_key = (str(getattr(sibling, 'profile_id', profile)), str(actor.subject), bool(include_disbanded))
+            cached_rows = _PROFILE_ROOMS_STAMP_CACHE.get(row_key) if stamp is not None else None
+            if cached_rows is not None and cached_rows[0] == stamp:
+                result = cached_rows[1]
+            else:
+                try:
+                    result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
+                except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
+                    logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
+                    unread.append(profile)
+                    continue
+                if stamp is not None and gen == _GROUPS_LIST_ALL_GEN:
+                    _PROFILE_ROOMS_STAMP_CACHE[row_key] = (stamp, result)
+            for room in result:
+                room_id = room['room_id']
+                previous = newest.get(room_id)
+                if previous is None or room['updated_at'] > previous['updated_at']:
+                    newest[room_id] = {**room, 'profile': profile}
+        return sorted(newest.values(), key=lambda room: (-room['updated_at'], room['room_id'])), unread
+
+    if use_cache:
+        with _GROUPS_LIST_ALL_LOCK:
+            cached = _GROUPS_LIST_ALL_CACHE.get(cache_key)
+            if cached is not None and (time.monotonic() - cached[0]) < _GROUPS_LIST_ALL_TTL_S:
+                ordered, unread = cached[1], cached[2]
+            else:
+                gen = _GROUPS_LIST_ALL_GEN
+                ordered, unread = _scan(gen)
+                if gen == _GROUPS_LIST_ALL_GEN:
+                    _GROUPS_LIST_ALL_CACHE[cache_key] = (time.monotonic(), ordered, unread)
+    else:
+        ordered, unread = _scan(_GROUPS_LIST_ALL_GEN)
     end = offset + limit
     return {'rooms': ordered[offset:end], 'next_offset': end if end < len(ordered) else None,
-            'unread_profiles': unread}
+            'unread_profiles': list(unread)}
 
 
 def _group(authority, actor, method, params, *, host_scope=False):
+    if method in _READ_ONLY_GROUP_METHODS:
+        return _group_impl(authority, actor, method, params, host_scope=host_scope)
+    try:
+        return _group_impl(authority, actor, method, params, host_scope=host_scope)
+    finally:
+        _invalidate_groups_list_all_cache()
+
+
+def _group_impl(authority, actor, method, params, *, host_scope=False):
     from gateway import hosted_rooms as rooms
     from gateway.hosted_room_context import groups_state_result, set_room_context
     if method == 'groups.disband':
@@ -505,11 +581,26 @@ def _sibling_sessions(authority, reader):
 def _profiles(authority, actor, home, params, siblings=()):
     """The Bots roster: this profile's row, then every profile it can name. ``siblings`` is
     ``_roster_siblings``' snapshot; a sibling with a reader carries the same session fields."""
-    from hermes_cli.profiles import _profile_info
-    import hermes_yaml as yaml
     include_sessions = params.get('include_sessions', True)
     if type(include_sessions) is not bool:
         raise AuthorityRefusal('invalid_params')
+    use_cache = len(siblings) > 8
+    cache_key = (str(home), str(actor.subject), include_sessions,
+                 tuple(str(bot.home) for bot, _ in siblings))
+    if use_cache:
+        with _PROFILES_LIST_LOCK:
+            cached = _PROFILES_LIST_CACHE.get(cache_key)
+            if cached is not None and (time.monotonic() - cached[0]) < _PROFILES_LIST_TTL_S:
+                return dict(cached[1])
+            result = _profiles_uncached(authority, actor, home, include_sessions, siblings)
+            _PROFILES_LIST_CACHE[cache_key] = (time.monotonic(), result)
+            return dict(result)
+    return _profiles_uncached(authority, actor, home, include_sessions, siblings)
+
+
+def _profiles_uncached(authority, actor, home, include_sessions, siblings=()):
+    from hermes_cli.profiles import _profile_info
+    import hermes_yaml as yaml
     from gateway.session_authorities import served_profile_name
     name = served_profile_name(home)
     profile = _profile_info(name, home, is_default=name == 'default')

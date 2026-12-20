@@ -153,3 +153,66 @@ def test_retiring_profile_rooms_are_not_listed(group_host):
     _room(sibling, 'second')
     sibling.retiring = True
     assert _list_all(primary)['result'] == {'rooms': [], 'next_offset': None, 'unread_profiles': []}
+
+
+def test_list_all_caches_and_single_flights_large_fleet(tmp_path, monkeypatch):
+    import threading
+    import time
+    from gateway import session_group_controls as controls
+
+    home = tmp_path / 'fleet'
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setenv('HOME', str(tmp_path))
+    controls._invalidate_groups_list_all_cache()
+    runner = SimpleNamespace(session_authorities=SessionAuthorities(home))
+    authorities = []
+    for idx in range(10):
+        name = 'default' if idx == 0 else f'bot-{idx}'
+        path = home if idx == 0 else home / 'profiles' / name
+        path.mkdir(parents=True)
+        auth = SimpleNamespace(profile_id=str(path), instance_id=name, events={}, sessions={},
+                               runner=runner, persistence=storage_handle(path))
+        runner.session_authorities.add(auth.profile_id, auth, name=None if idx == 0 else name)
+        authorities.append(auth)
+
+    primary, last = authorities[0], authorities[-1]
+    _room(primary, 'r0', updated_at=100.0)
+    _room(last, 'r9', updated_at=200.0)
+
+    calls = 0
+    calls_lock = threading.Lock()
+    real_rows = controls._profile_room_rows
+
+    def counting_rows(sibling, store, subject, include_disbanded):
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        time.sleep(0.01)
+        return real_rows(sibling, store, subject, include_disbanded)
+
+    monkeypatch.setattr(controls, '_profile_room_rows', counting_rows)
+
+    results = []
+    barrier = threading.Barrier(4)
+
+    def worker():
+        barrier.wait()
+        results.append(_list_all(primary)['result'])
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert all([(r['room_id'], r['profile']) for r in res['rooms']] == [('r9', 'bot-9'), ('r0', 'default')]
+               for res in results)
+    assert calls == 10
+
+    assert len(_list_all(primary)['result']['rooms']) == 2
+    assert calls == 10
+
+    _room(last, 'r10', updated_at=300.0)
+    controls._invalidate_groups_list_all_cache()
+    assert [r['room_id'] for r in _list_all(primary)['result']['rooms']] == ['r10', 'r9', 'r0']
+    assert calls == 20

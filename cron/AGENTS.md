@@ -1,7 +1,7 @@
 # cron/ (+ kanban) — scheduled jobs and the multi-agent work queue
 
-Applies on top of the root `AGENTS.md`. Long-form: `website/docs/developer-guide/cron-internals.md`;
-user docs `website/docs/user-guide/features/cron.md`, `kanban.md`.
+Applies on top of the root `AGENTS.md`. Long-form: `apps/docs/content/en/developer-guide/cron-internals.md`;
+user docs `apps/docs/content/en/user-guide/features/cron.md`, `kanban.md`.
 
 ## Cron
 
@@ -10,9 +10,12 @@ schedule via the `cronjob` tool; users via `hermes cron list|add|edit|pause|resu
 `/cron`. Schedules: duration (`"30m"`, `"2h"`, `"1d"`), "every" phrase (`"every 2h"`, `"every monday
 9am"`), 5-field cron (`"0 9 * * *"`), ISO one-shot (`"2026-06-01T09:00:00Z"`). Per-job fields:
 `skills`, `model`/`provider` overrides, `script` (pre-run data-collection script whose stdout is
-injected into the prompt; `no_agent=True` makes the script the whole job), `context_from` (chain job
+injected into the prompt; `no_agent=True` makes the script the whole job; always a FILE under
+`HERMES_HOME/scripts/`, never a command line — `script='echo hi'` is refused at creation), `context_from` (chain job
 A's last output into job B's prompt), `workdir` (run with that directory's `AGENTS.md`/`CLAUDE.md`
-loaded), multi-platform delivery.
+loaded), `timezone` (pin the cron expression's wall clock to an IANA zone; absent = the profile's
+zone), `grace_minutes` (override the catch-up window; `0` = never catch up, cron only),
+multi-platform delivery.
 
 Hardening invariants — each guards a real failure; don't weaken without answering for it:
 - **Inactivity watchdog** on cron agent sessions (`_cron_inactivity_seconds()`): default 600s idle,
@@ -20,7 +23,18 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   session is hard-interrupted so it cannot monopolise the scheduler, while a long-but-active job
   is never cut off. Attached scripts (pre-run or `no_agent`) are bounded separately by the script
   timeout (`_DEFAULT_SCRIPT_TIMEOUT`, 3600s).
-- Catch-up window = half the period, clamped to 120s–2h; 120s grace for missed one-shots.
+- Catch-up window = half the period, clamped to 120s–2h, or the job's `grace_minutes` when set
+  (`0` = never catch up — a real value, never "unset": `0 == False`); 120s grace for missed
+  one-shots.
+- **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves
+  *job pin → profile zone*, and every `next_run_at` write site must pass the pin (`cron/jobs.py`
+  call sites, `quota_hold.plan_hold`, `unreachable_retry.will_retry`, `extra_fire.settle`); one missed site is a burst
+  re-run or a skipped slot. `_evaluate_due_job` normalizes the stored instant into the JOB's zone
+  and **skips `_repair_timezone_shifted_cron`** for pinned jobs — that repair is for jobs that
+  follow the profile zone, and on a pinned job its wall-clock predicate reads a due occurrence as
+  future and re-anchors past it (job silently never fires). Knobs live in `cron/jobs_time.py`;
+  `timezone`/`grace_minutes` must stay in `job_definition.JOB_DEFINITION_FIELDS` or a profile
+  distribution strips them.
 - Every recurring occurrence is accounted for: `tick()` advances `next_run_at` BEFORE dispatch
   (at-most-once across a mid-run crash) and stamps `pending_slot` in the same save; a scan that
   finds the stamp with a dead owner restores the instant ONCE (`cron/occurrences.py`), the
@@ -28,6 +42,12 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   skips past-grace misses with a logged reason. Never drop a slot silently (#107485).
 - Per-home tick lock `<home>/cron/.tick.lock` prevents duplicate ticks across processes for
   that profile's store; never a `~/.hermes/...` literal.
+- **Headless ticks refuse, never spawn.** `hermes cron tick` (system crontab / external scheduler)
+  calls `tick(headless=True)`; `cron/scheduler_gateway_gate.py` skips agent jobs when discovery
+  says no gateway owns the home (`last_fire_error` stamped, one warning per tick, due instant
+  untouched) instead of letting `run_canonical_job → connect_gateway → ensure_gateway_runtime`
+  spawn an unmanaged daemon. Same policy as approvals (headless/cron = refuse). The in-process
+  ticker and `hermes cron run` are not headless.
 - **The ticker binds each served profile's scope for the whole tick, including pre-loop code.**
   `scheduler_provider.py::_start_multiplex` is ONE ticker iterating `profiles_to_serve()`
   sequentially under `_profile_cron_scope(home)` (home + secret scope + terminal scope) — never N
@@ -70,14 +90,24 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   fail-closed instead of that profile's live adapters. The gate compares the liveness PID against
   `os.getpid()` — this process holds the launch `gateway.pid` AND publishes every served profile
   in `served_profiles`, so a bare liveness answer would stand cron down host-wide.
+- **A secondary profile borrows the routed primary per platform.** The tick, `gateway/cron_fire.py`,
+  and manual `cronjob` runs (`tools/cronjob_tools.py`, all via `profile_delivery_adapters`), plus
+  the restart-safe drain, build the map through `scheduler_preflight.cron_delivery_adapters` (and
+  `shared_route_serves` enforces the same per-platform ownership check): a platform the profile owns
+  a bot on (live or dropped, `_profile_bot_platforms`) is served by its own adapter alone, every
+  other platform rides the primary only for targets a route maps here — the same boundary as
+  `_is_shared_bot_satellite(profile, platform)`. Deciding from "owns any bot" left a profile with
+  e.g. its own Home Assistant adapter unable to post cron output to its routed chat.
 - **The restart-safe external worker boots itself.** `_launch_external_cron_worker` pins the
   checkout — and, on a PM install, the committed generation's `site-packages` — on the child's
   `PYTHONPATH` and marks it `_HERMES_CRON_WORKER_BOOT`; the child's package entry
   (`cron/__init__.py` → `cron/worker_bootstrap.py`, ahead of the `cron.jobs` import — `-m
   cron.scheduler` runs the package first) then runs PM's `activate_dependencies`, which
   leases the committed generation for the worker's lifetime, runs its `.pth` files and
-  activates it before the first third-party import. A failed activation is fatal: the worker
-  exits before its ownership ack (a reported dispatch failure) rather than run on an unleased
+  activates it before the first third-party import. A generation built for another Python is
+  instead dropped from the path: a venv worker keeps its own packages, PM's store Python
+  refuses. A failed activation is fatal: the worker exits before its ownership ack (a reported
+  dispatch failure) rather than run on an unleased
   generation the collector may delete. The gateway never re-runs the boot — `hermes_bootstrap`
   already did at its own launch (#122222). The worker's `__main__` imports `hermes_bootstrap`
   (`finish_worker_boot`) and runs `run_agent`'s interrupted-pull recovery before it reads the

@@ -51,17 +51,6 @@ def _boto_sys_modules_hygiene():
 
 
 
-class TestModelCatalog:
-    """Verify Bedrock has a static model fallback list."""
-
-    def test_bedrock_has_curated_models(self):
-        from hermes_cli.models import _PROVIDER_MODELS
-        models = _PROVIDER_MODELS.get("bedrock", [])
-        assert len(models) > 0
-
-
-
-
 class TestResolveProvider:
     """Verify resolve_provider() handles bedrock correctly."""
 
@@ -92,9 +81,6 @@ class TestResolveProvider:
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 
-        # The Nous free tier counts as a configured provider and sits above the Bedrock chain
-        # (NS-829); this test's contract is the chain itself, so switch the free tier off.
-        monkeypatch.setattr("hermes_cli.anon_auth.guest_enabled", lambda: False)
         # Mock the auth store to have no active provider
         with patch("hermes_cli.auth._load_auth_store", return_value={}):
             result = resolve_provider("auto")

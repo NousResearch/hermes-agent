@@ -17,8 +17,10 @@ import {
   $delegatingSessionIds,
   $sessionDotStateById,
   $unreadSessionCount,
+  dominantLiveDotState,
   hasLiveTurn,
   showsRunningArc,
+  summarizeLiveDotStates,
   unreadSessionCount
 } from './session-dot-state'
 import { clearAllSessionStates, publishSessionState } from './session-states'
@@ -35,8 +37,11 @@ describe('showsRunningArc', () => {
     expect(showsRunningArc('needs-input')).toBe(false)
   })
 
+  it('keeps the arc while subagents or background processes outlive the turn', () => {
+    expect(showsRunningArc('background')).toBe(true)
+    expect(showsRunningArc('delegating')).toBe(true)
+  })
   it('leaves a session that is not running unmarked', () => {
-    expect(showsRunningArc('background')).toBe(false)
     expect(showsRunningArc('idle')).toBe(false)
     expect(showsRunningArc('unread')).toBe(false)
   })
@@ -48,13 +53,12 @@ describe('hasLiveTurn', () => {
   })
 
   it('covers everything the arc covers', () => {
-    for (const state of ['background', 'idle', 'needs-input', 'stalled', 'unread', 'working'] as const) {
+    for (const state of ['background', 'delegating', 'idle', 'needs-input', 'stalled', 'unread', 'working'] as const) {
       expect(hasLiveTurn(state) || !showsRunningArc(state)).toBe(true)
     }
   })
 
-  it('excludes work that outlived the turn', () => {
-    expect(hasLiveTurn('background')).toBe(false)
+  it('excludes a finished session', () => {
     expect(hasLiveTurn('unread')).toBe(false)
   })
 })
@@ -80,11 +84,20 @@ describe('$delegatingSessionIds', () => {
     $sessions.set([])
   })
 
-  it('claims the stored id while a subagent is running after the parent turn ended', () => {
+  it('claims the stored id as distinct delegating state while a subagent is running after the parent turn ended (HADESK-249)', () => {
     publishSessionState('runtime-1', { ...createClientSessionState('stored-1'), busy: false })
     $subagentsBySession.set({ 'runtime-1': [subagent('running')] })
 
     expect($delegatingSessionIds.get()).toContain('stored-1')
+    expect($sessionDotStateById.get()['stored-1']).toBe('delegating')
+    expect(hasLiveTurn('delegating')).toBe(true)
+  })
+
+  it('yields delegating to working when the parent turn resumes', () => {
+    publishSessionState('runtime-1', { ...createClientSessionState('stored-1'), busy: true })
+    $subagentsBySession.set({ 'runtime-1': [subagent('running')] })
+
+    expect($sessionDotStateById.get()['stored-1']).toBe('working')
   })
 
   it('drops the session once every subagent reaches a terminal status', () => {
@@ -93,8 +106,8 @@ describe('$delegatingSessionIds', () => {
     $subagentsBySession.set({ 'runtime-1': [subagent('completed')] })
 
     expect($delegatingSessionIds.get()).not.toContain('stored-1')
+    expect($sessionDotStateById.get()['stored-1']).not.toBe('delegating')
   })
-
   it('falls back to the runtime id for a not-yet-persisted conversation', () => {
     $subagentsBySession.set({ 'runtime-fresh': [subagent('queued')] })
 
@@ -238,5 +251,54 @@ describe('$unreadSessionCount (titlebar badge)', () => {
 
     expect($unreadSessionCount.get()).toBe(0)
     expect($sessionDotStateById.get()['cron-1']).not.toBe('unread')
+  })
+})
+
+describe('dominantLiveDotState', () => {
+  it('picks the highest-priority live state and ignores settled or unread rows', () => {
+    const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+
+    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'unread', c: 'draft' })).toBeNull()
+    expect(dominantLiveDotState(sessions, { a: 'unread', b: 'background', c: 'idle' })).toBe('background')
+    expect(dominantLiveDotState(sessions, { a: 'background', b: 'stalled', c: 'idle' })).toBe('stalled')
+    expect(dominantLiveDotState(sessions, { a: 'stalled', b: 'working', c: 'background' })).toBe('working')
+    expect(dominantLiveDotState(sessions, { a: 'working', b: 'needs-input', c: 'stalled' })).toBe('needs-input')
+  })
+
+  it('surfaces subagent work above a background process and below a live turn (HADESK-249)', () => {
+    const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+
+    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'delegating', c: 'unread' })).toBe('delegating')
+    expect(dominantLiveDotState(sessions, { a: 'background', b: 'delegating', c: 'idle' })).toBe('delegating')
+    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'unread', c: 'draft' })).toBeNull()
+  })
+})
+
+describe('summarizeLiveDotStates', () => {
+  it('tallies needs-input, working, and running chats and resolves the dominant glyph state', () => {
+    const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }, { id: 'f' }]
+
+    expect(
+      summarizeLiveDotStates(sessions, {
+        a: 'needs-input',
+        b: 'working',
+        c: 'stalled',
+        d: 'delegating',
+        e: 'background',
+        f: 'unread'
+      })
+    ).toEqual({
+      dominant: 'needs-input',
+      needsInput: 1,
+      running: 2,
+      working: 2
+    })
+
+    expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'unread' })).toEqual({
+      dominant: null,
+      needsInput: 0,
+      running: 0,
+      working: 0
+    })
   })
 })

@@ -1,0 +1,18 @@
+name: iris-chat-channel
+title: Iris Chat
+repo: https://github.com/irislib/iris-chat-channels
+sha: 8554f98eddc6a13b638456a5c9e641e51a499a4f
+subdir: hermes
+description: "Chat with Hermes through Iris Chat: Signal-like messaging using Nostr Double Ratchet end-to-end encryption, without phone numbers or signup. Iris also supports nearby messaging over local networks and Bluetooth. The native channel supports one approved contact, text replies, seen receipts and typing. It forwards supported Hermes command approval requests and accepts a quoted reply from the paired contact. Get the personal app from https://irischat.org/ Disclosure — setup reuses an existing Iris CLI or, with confirmation on a supported host, downloads the pinned CLI from the official Iris GitHub release and verifies its SHA-256. The channel runs the CLI and its background service as needed, with the gateway's environment. Iris stores a separate local identity and message history and connects to configured message servers and transports. Command approval requests are sent to the paired contact, who can allow once or deny by replying. When you paste an htree:// file link, the agent is told to fetch it with the htree CLI through its normal tools if installed. Plaintext requests pass through Hermes and its selected model. The agent retains its usual tool permissions. No telemetry or personal key import."
+maintainer: mmalmi
+tier: community
+category: platform
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/irislib/iris-chat-channels#hermes
+version: "0.2.4"
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

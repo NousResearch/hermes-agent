@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
 from tools.tool_backend_helpers import managed_nous_tools_enabled
@@ -125,8 +125,7 @@ def _replace_dead_guest_token(dead_state: dict, code: str = "anon_credential_dea
     if code == ANON_ACCOUNT_LOCKED:
         return None
     try:
-        # The identity this replaces served connectors and managed tools: the connectors gate applies.
-        if ensure_portal_identity(explicit=True, for_connectors=True) is None:
+        if ensure_portal_identity(explicit=True) is None:
             return None
         return _clean(resolve_nous_access_token(refresh_skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS))
     except Exception as exc:
@@ -148,6 +147,15 @@ def build_vendor_gateway_url(vendor: str) -> str:
         return explicit_vendor_url
     shared_domain = os.getenv("TOOL_GATEWAY_DOMAIN", "").strip().strip("/") or _DEFAULT_TOOL_GATEWAY_DOMAIN
     return f"{get_tool_gateway_scheme()}://{vendor}-gateway.{shared_domain}"
+
+
+def build_vendor_passthrough_url(vendor: str) -> str:
+    """The vendor's route on the tool gateway host itself (``tool-gateway.<domain>/api/passthrough/<vendor>``),
+    for vendors the portal serves as a path rather than a ``<vendor>-gateway`` host. The same
+    ``<VENDOR>_GATEWAY_URL`` override wins."""
+    if explicit_vendor_url := os.getenv(f"{vendor.upper().replace('-', '_')}_GATEWAY_URL", "").strip().rstrip("/"):
+        return explicit_vendor_url
+    return f"{build_vendor_gateway_url('tool')}/api/passthrough/{vendor}"
 
 
 def _vendor_gateway(vendor: str, gateway_builder, token_reader) -> Optional[ManagedToolGatewayConfig]:
@@ -182,3 +190,38 @@ def is_managed_tool_gateway_ready(
     :func:`peek_nous_access_token` (no OAuth refresh); callers about to make a real request use
     :func:`resolve_managed_tool_gateway` instead."""
     return resolve_managed_tool_gateway(vendor, gateway_builder=gateway_builder, token_reader=token_reader or peek_nous_access_token) is not None
+
+
+@dataclass(frozen=True)
+class NousRouteReadiness:
+    """Whether this profile's Nous login can use one managed route, read passively (never refreshes
+    the login, never fetches): the one check every managed voice route shares (speech-to-text,
+    GPT-Live), so the same login reads the same for each wherever the routes' coverage is the same
+    (an expired login is judged against the route's own coverage too). A call resolves the login
+    for real."""
+    vendor: str
+    # The account as this machine knows it (``local_nous_portal_account_info``); None = unknown.
+    account: Optional[Any]
+    # The route's URL with the peeked token; None without a token (or a URL).
+    gateway: Optional[ManagedToolGatewayConfig]
+    # An expired login the next real request refreshes: startable, not verified yet.
+    refresh: bool
+
+    @property
+    def entitled(self) -> bool:
+        return self.refresh or bool(self.account and self.account.logged_in
+                                    and self.account.tool_gateway_entitled_for(self.vendor))
+
+    @property
+    def ready(self) -> bool:
+        return self.gateway is not None and self.entitled
+
+
+def nous_route_readiness(vendor: str, gateway_builder: Optional[Callable[[str], str]] = None) -> NousRouteReadiness:
+    """:class:`NousRouteReadiness` for ``vendor``'s route. Raises ``ValueError`` for a bad
+    ``TOOL_GATEWAY_SCHEME``."""
+    from hermes_cli import nous_account  # health: allow PLC0415 -- the account module pulls in auth
+
+    account = nous_account.local_nous_portal_account_info()
+    refresh = account is None and nous_account.nous_login_refreshable(vendor)
+    return NousRouteReadiness(vendor, account, _vendor_gateway(vendor, gateway_builder, peek_nous_access_token), refresh)

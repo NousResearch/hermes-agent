@@ -1,7 +1,10 @@
+// @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { renderHook } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
@@ -153,10 +156,31 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
 
     // First interrupt (stale id) → session.resume (stored id) → retry interrupt (fresh id).
     expect(calls.map(c => c.method)).toEqual(['session.interrupt', 'session.resume', 'session.interrupt'])
-    expect(calls[0]?.params).toEqual({ session_id: RUNTIME_SESSION_ID })
+    expect(calls[0]?.params).toEqual({ session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     expect(calls[1]?.params).toMatchObject({ session_id: STORED_SESSION_ID, source: 'desktop', omit_messages: true })
-    expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID })
+    expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, [USER_STOP]: true })
     expect($sessionTiles.get()[0]?.runtimeId).toBe(RECOVERED_SESSION_ID)
+  })
+
+  it.each(['interrupt', 'steer'] as const)('rejects tile %s RPC failure without converting it to a queue signal', async mode => {
+    requestGatewayMock.mockRejectedValue(new Error('correction unsupported'))
+    const { result } = renderTileActions()
+    await act(async () => {
+      await expect(result.current.steerPrompt('keep correction', mode)).rejects.toThrow('correction unsupported')
+    })
+    expect(requestGatewayMock).toHaveBeenCalledExactlyOnceWith(mode === 'steer' ? 'session.steer' : 'session.redirect', { session_id: RUNTIME_SESSION_ID, text: 'keep correction' })
+  })
+
+  // #141644: a correction the owner refused before any agent saw it hands the words back (false)
+  // so the composer re-queues them, instead of throwing a "prompt failed" that drops them.
+  it('hands back a tile correction the owner refused undelivered', async () => {
+    requestGatewayMock.mockRejectedValue(
+      new JsonRpcGatewayError('execution_not_ready', { code: 4001, data: { reason: 'execution_not_ready' } })
+    )
+    const { result } = renderTileActions()
+    const ok = await act(async () => result.current.steerPrompt('keep correction'))
+    expect(ok).toBe(false)
+    expect(requestGatewayMock).toHaveBeenCalledTimes(1)
   })
 
   it('resumes the stored session and retries once when session.redirect (steer) reports "session not found"', async () => {
@@ -193,6 +217,21 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
     expect($sessionTiles.get()[0]?.runtimeId).toBe(RECOVERED_SESSION_ID)
   })
 
+  it('sends hidden widget text to the tile as a prompt even when it resembles a command', async () => {
+    requestGatewayMock.mockResolvedValue({ status: 'started' })
+    const { result } = renderTileActions()
+
+    await act(async () => {
+      await result.current.submitText('/status', { displayKind: 'hidden' })
+    })
+
+    expect(requestGatewayMock).toHaveBeenCalledWith(
+      'prompt.submit',
+      expect.objectContaining({ session_id: RUNTIME_SESSION_ID, display_kind: 'hidden', text: '/status' }),
+      expect.anything()
+    )
+  })
+
   it('rebinds prompt.submit recovery to the tile without changing the foreground session', async () => {
     const calls: { method: string; params?: Record<string, unknown> }[] = []
     let submitAttempts = 0
@@ -207,7 +246,7 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
           throw new Error('session not found')
         }
 
-        return {}
+        return { admission_id: params?.submission_id, status: 'started' }
       }
 
       if (method === 'session.resume') {

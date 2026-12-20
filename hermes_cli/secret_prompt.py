@@ -86,6 +86,47 @@ def _masked_secret_prompt_windows(prompt: str, *, mask: str) -> str:
     return _collect_masked_input(read_char, _write, prompt, mask=mask)
 
 
+def _posix_key_reader(read: Callable[[], str]) -> Callable[[], str]:
+    """Collapse each terminal key sequence read one char at a time into a single ESC.
+
+    A raw POSIX terminal sends arrow, Home/End, Delete and function keys as ESC ``[`` params
+    final-byte (CSI) or ESC ``O`` byte (SS3); the collector only drops the ESC, so the tail
+    (``[A``) would be typed, masked, into the secret. Windows' ``getwch`` already folds them.
+    """
+    pending: list[str] = []
+
+    def take() -> str:
+        return pending.pop() if pending else read()
+
+    def end_on_non_sequence(ch: str) -> bool:
+        # Ctrl-C, Enter, EOF or text after a truncated sequence ends it and is still read as itself.
+        if " " <= ch <= "~":
+            return False
+        pending.append(ch)
+        return True
+
+    def read_key() -> str:
+        if (ch := take()) != "\x1b":
+            return ch
+        follow = take()
+        if follow == "[":
+            # Parameter/intermediate bytes (0x20-0x3F) run until a final byte in @..~;
+            # the Linux console sends F1-F5 as ESC [ [ A..E, so a second "[" opens the same key.
+            tail = take()
+            if tail == "[":
+                tail = take()
+            while not end_on_non_sequence(tail) and not "@" <= tail <= "~":
+                tail = take()
+        elif follow == "O":
+            end_on_non_sequence(take())
+        else:
+            # A lone Escape press: whatever was typed next (another ESC included) is still input.
+            pending.append(follow)
+        return "\x1b"
+
+    return read_key
+
+
 def _masked_secret_prompt_posix(prompt: str, *, mask: str) -> str:
     import termios
     import tty
@@ -93,6 +134,6 @@ def _masked_secret_prompt_posix(prompt: str, *, mask: str) -> str:
     old_attrs = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        return _collect_masked_input(lambda: sys.stdin.read(1), _write, prompt, mask=mask)
+        return _collect_masked_input(_posix_key_reader(lambda: sys.stdin.read(1)), _write, prompt, mask=mask)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)

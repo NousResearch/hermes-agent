@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import SLASH_EXEC from '../../../shared/src/slash-exec-verdicts.json'
+
 import {
+  canonicalDesktopSlashCommand,
   type CommandCatalogMeta,
   type CommandsCatalogLike,
+  desktopRetiredSlashNotice,
   desktopSkinSlashCompletions,
   type DesktopSlashArgumentMode,
   desktopSlashCommandArgumentMode,
@@ -67,7 +71,7 @@ const REGISTRY_CATALOG = registryCatalog(
     '/loop': 'mixed',
     '/lcm': 'text'
   },
-  { '/tasks': '/agents', '/background': '/bg', '/q': '/queue', '/proactive': '/loop' }
+  { '/tasks': '/agents', '/background': '/bg', '/q': '/queue' }
 )
 
 describe('desktop slash command curation', () => {
@@ -173,8 +177,8 @@ describe('desktop slash command curation', () => {
   })
 
   it('routes only stateless session commands through dedicated gateway RPCs', () => {
+    // /save is an action now: it renders on the owner (session.export) and writes through Electron (T11).
     const expected = {
-      '/save': 'session.save',
       '/status': 'session.status'
     } as const
 
@@ -198,17 +202,8 @@ describe('desktop slash command curation', () => {
     // prompt.background RPC since #97635 (the slash worker's completion
     // print lands after the capture window closes, so the result never
     // reached the originating conversation).
-    const execNames = [
-      '/debug',
-      '/goal',
-      '/personality',
-      '/queue',
-      '/retry',
-      '/rollback',
-      '/tools',
-      '/undo',
-      '/version'
-    ]
+    // /undo /retry /steer /queue are local actions now: the shared gateway refuses them as exec.
+    const execNames = ['/debug', '/goal', '/personality', '/version']
 
     for (const name of execNames) {
       expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'exec' })
@@ -223,6 +218,35 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashCommandArgumentMode('/personality')).toBe('options')
     expect(desktopSlashCommandArgumentMode('/handoff')).toBe('options')
     expect(desktopSlashCommandArgumentMode('/version')).toBeNull()
+  })
+
+  it('treats _ and - as the same character in command names', () => {
+    expect(canonicalDesktopSlashCommand('/memory_graph')).toBe(canonicalDesktopSlashCommand('/memory-graph'))
+    expect(resolveDesktopCommand('/memory_graph')).toEqual(resolveDesktopCommand('/memory-graph'))
+
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      canon: { ...REGISTRY_CATALOG.canon, '/my_tool': '/my_tool' },
+      commands: { ...REGISTRY_CATALOG.commands, '/my_tool': { argument_mode: 'text', desktop: null } }
+    })
+
+    expect(canonicalDesktopSlashCommand('/my-tool')).toBe('/my_tool')
+    expect(desktopSlashCommandArgumentMode('/my-tool')).toBe('text')
+  })
+
+  it('never offers a retired name, nor routes it as a skill', () => {
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      retired: { '/platform': '`/platform` is now `/platforms`.', '/set-home': '`/set-home` is now `/sethome`.' }
+    })
+
+    expect(desktopRetiredSlashNotice('/set_home now')).toBe('`/set-home` is now `/sethome`.')
+    expect(desktopRetiredSlashNotice('/Platform')).toBe('`/platform` is now `/platforms`.')
+    expect(desktopRetiredSlashNotice('/platforms')).toBeNull()
+    expect(isDesktopSlashSuggestion('/platform')).toBe(false)
+    expect(isDesktopSlashSuggestionWithOptions('/platform', { exactAlias: '/platform' })).toBe(false)
+    expect(isDesktopSlashExtensionCommand('/platform')).toBe(false)
+    expect(slashCompletionGroup('/set-home')).toBe('Commands')
   })
 
   it('allows aliases to execute without cluttering the popover', () => {
@@ -249,7 +273,7 @@ describe('desktop slash command curation', () => {
     expect(isDesktopSlashSuggestionWithOptions('/fork', { exactAlias: '/reset' })).toBe(false)
     // Aliases whose canonical has no desktop surface stay hidden even on an
     // exact match (isDesktopSlashCommand gate).
-    expect(isDesktopSlashSuggestionWithOptions('/reload_mcp', { exactAlias: '/reload_mcp' })).toBe(false)
+    expect(isDesktopSlashSuggestionWithOptions('/sb', { exactAlias: '/sb' })).toBe(false)
   })
 
   it('filters built-in catalog noise but keeps skill / quick-command extensions', () => {
@@ -336,14 +360,10 @@ describe('desktop slash command curation', () => {
     expect(isModelPickerCommand('/skills')).toBe(false)
   })
 
-  it('gives /resume (and its aliases) a first-class session picker surface', () => {
+  it('gives /resume a first-class session picker surface', () => {
     expect(isPickerCommand('/resume', 'session')).toBe(true)
-    expect(isPickerCommand('/sessions', 'session')).toBe(true)
-    expect(isPickerCommand('/switch', 'session')).toBe(true)
-    // Unlike /model, /resume shows in the popover; its aliases stay hidden.
+    // Unlike /model, /resume shows in the popover.
     expect(isDesktopSlashSuggestion('/resume')).toBe(true)
-    expect(isDesktopSlashSuggestion('/sessions')).toBe(false)
-    expect(isDesktopSlashCommand('/switch')).toBe(true)
     // The session picker is distinct from the model picker.
     expect(isModelPickerCommand('/resume')).toBe(false)
   })
@@ -357,6 +377,51 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashUnavailableMessage('/clear')).toBeNull()
     // Skill / quick commands aren't in the registry.
     expect(resolveDesktopCommand('/gif-search')).toBeNull()
+  })
+
+  // The desktop has no surface for these: $EDITOR compose, status-bar toggles, the CLI's tool
+  // manager, the plan card (Settings shows it) and messaging-only chat commands. Offering them led
+  // to a slash.exec refusal; they stay out of the popover and say where they live instead.
+  it('offers no command it cannot run, and names messaging-only ones as such', () => {
+    rememberDesktopCommandsCatalog(undefined)
+
+    const refusedBefore = [
+      '/prompt',
+      '/statusbar',
+      '/verbose',
+      '/tools',
+      '/login',
+      '/discard',
+      '/mute',
+      '/topic',
+      '/start'
+    ]
+
+    const offered = refusedBefore.filter(command => isDesktopSlashSuggestion(command))
+
+    expect(offered).toEqual([])
+    // /pause runs on the owner's slash.exec, so the desktop offers it.
+    expect(isDesktopSlashSuggestion('/pause')).toBe(true)
+    expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
+    expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
+    expect(desktopSlashUnavailableMessage('/login')).toBe('/login is managed from the desktop sidebar.')
+    // User-activated extensions are never hidden.
+    expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
+  })
+
+  // Every registry command the popover offers takes a route that runs: a local action, picker or
+  // RPC, or slash.exec on a command the owner runs (scripts/dump_slash_exec_verdicts.py).
+  it('runs every registry command it offers', () => {
+    rememberDesktopCommandsCatalog(undefined)
+
+    const refused = Object.entries(SLASH_EXEC)
+      .filter(([command]) => isDesktopSlashSuggestion(command))
+      .filter(
+        ([command, ownerRuns]) => (resolveDesktopCommand(command)?.surface.kind ?? 'exec') === 'exec' && !ownerRuns
+      )
+      .map(([command]) => command)
+
+    expect(refused).toEqual([])
   })
 })
 
@@ -404,12 +469,12 @@ describe('rankSkillCommands', () => {
   })
 
   it('ranks an alias by the canonical command it resolves to', () => {
-    const ranked = rankSkillCommands([{ text: '/sessions' }, { text: '/research' }], {
+    const ranked = rankSkillCommands([{ text: '/reset' }, { text: '/research' }], {
       '/research': { usage: 5, origin: 'local' },
-      '/resume': { usage: 900, origin: 'local' }
+      '/new': { usage: 900, origin: 'local' }
     })
 
-    expect(ranked.map(row => row.text)).toEqual(['/sessions', '/research'])
+    expect(ranked.map(row => row.text)).toEqual(['/reset', '/research'])
   })
 })
 
@@ -430,6 +495,15 @@ describe('registry-derived block-list (contract with hermes_cli/commands.py)', (
       }
 
       expect(isDesktopSlashSuggestion(name)).toBe(false)
+    }
+  })
+
+  it('runs a typed /approve or /deny on the owner like every surface (the approval card stays approval.respond)', () => {
+    for (const name of ['/approve', '/deny']) {
+      expect(desktopSlashRegistry[name as keyof typeof desktopSlashRegistry]).toBeNull()
+      expect(isDesktopSlashCommand(name, 'all')).toBe(true)
+      expect(resolveDesktopCommand(name)?.surface.kind).toBe('exec')
+      expect(desktopSlashUnavailableMessage(name)).toBeNull()
     }
   })
 

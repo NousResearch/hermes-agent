@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { deleteSession, type SessionInfo } from '@/hermes'
+import { deleteSession, getSession, type SessionInfo } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearQueuedPrompts, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
@@ -43,7 +43,8 @@ import { useSessionActions } from './index'
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  deleteSession: vi.fn()
+  deleteSession: vi.fn(),
+  getSession: vi.fn().mockRejectedValue(new Error('404 session not found'))
 }))
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -682,6 +683,36 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
       })
 
       expect(readPinIntents()['classic-root']).toEqual(journalEdit('default', 2))
+    })
+
+    it('scopes a bare-id delete to its resolved profile rather than the ambient profile', async () => {
+      const resolvedId = 'classic-resolved-work'
+      const workOwnedId = 'classic-resolved-work-owned'
+      setConnection(localConnection)
+      vi.mocked(getSession).mockResolvedValueOnce({
+        ...row({ connectionId: 'local', profile: 'work' }),
+        connection_id: undefined,
+        id: resolvedId
+      })
+      updatePinIntent(resolvedId, journalEdit('default', 1))
+      const view = mountDeletion(ownerA)
+      await act(() => view.result.current.removeSession(resolvedId))
+
+      expect(deleteSession).toHaveBeenCalledWith(resolvedId, 'work')
+      expect(readPinIntents()[resolvedId]).toEqual(journalEdit('default', 1))
+
+      // And when the pending edit does belong to the resolved profile, deleting clears it.
+      vi.mocked(getSession).mockResolvedValueOnce({
+        ...row({ connectionId: 'local', profile: 'work' }),
+        connection_id: undefined,
+        id: workOwnedId
+      })
+      updatePinIntent(workOwnedId, journalEdit('work', 1))
+      await act(() => view.result.current.removeSession(workOwnedId))
+
+      expect(readPinIntents()[workOwnedId]).toBeUndefined()
+      updatePinIntent(resolvedId, null)
+      updatePinIntent(workOwnedId, null)
     })
   })
 })

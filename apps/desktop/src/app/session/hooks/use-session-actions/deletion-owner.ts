@@ -397,7 +397,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     pinEdits = capturePinEdits({
       ...removed,
       id: removed?.id ?? storedSessionId,
-      profile: removed?.profile?.trim() || getApiRequestProfile() || undefined
+      profile:
+        removed?.profile?.trim() || (removed?.connection_id ? 'default' : profile?.trim() || getApiRequestProfile() || undefined)
     } as SessionInfo)
     // Pins are keyed on the durable lineage-root id; the stored id may be the
     // live tip after compression. Drop both so the pin can't linger.

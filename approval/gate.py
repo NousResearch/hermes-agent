@@ -494,22 +494,30 @@ def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = 
     at restart. Only the on-disk delta is applied: approvals this process made but could not save
     survive. The config read is cached on the file signature; *on_disk* is a list the caller
     already read. Callers hold ``_lock``."""
-    try:
-        if on_disk is None:
-            on_disk = _read_permanent_allowlist()
-    except Exception as e:
-        # Every approval check lands here while the file stays broken: log each distinct failure once.
-        if _permanent_read_failure.get(key) != repr(e):
-            _permanent_read_failure[key] = repr(e)
-            logger.warning("Failed to load permanent allowlist: %s", e, exc_info=True)
+    if on_disk is None:
+        on_disk = _read_permanent_allowlist_logged(key)
+    if on_disk is None:
         return
-    _permanent_read_failure.pop(key, None)
     baseline = _permanent_baseline_by_home.get(key, set())
     if on_disk == baseline:
         return
     approved.difference_update(baseline - on_disk)
     approved.update(on_disk - baseline)
     _permanent_baseline_by_home[key] = on_disk
+
+
+def _read_permanent_allowlist_logged(key: str) -> Optional[set]:
+    """:func:`_read_permanent_allowlist`, or None when it raised (each distinct failure logged once)."""
+    try:
+        on_disk = _read_permanent_allowlist()
+    except Exception as e:
+        # Every approval check lands here while the file stays broken: log each distinct failure once.
+        if _permanent_read_failure.get(key) != repr(e):
+            _permanent_read_failure[key] = repr(e)
+            logger.warning("Failed to load permanent allowlist: %s", e, exc_info=True)
+        return None
+    _permanent_read_failure.pop(key, None)
+    return on_disk
 
 
 def _session_grant_key(session_key: str) -> str | tuple[str, str]:
@@ -567,8 +575,20 @@ def approve_permanent(pattern_key: str):
 
 
 def permanently_covers(pattern_keys: list[str]) -> bool:
-    """True when the active profile's permanent allowlist already approves every key."""
-    return all(_is_permanently_approved(key) for key in pattern_keys)
+    """True when the active profile's permanent allowlist already approves every key.
+
+    The config read runs under ``_allowlist_write_lock`` alone, as a save's does: ``_lock`` is taken
+    only for the in-memory sync and lookup, so a stalled read never blocks ``has_pending_request``
+    (an expired-rule save's first step), and no concurrent save lands between the read and the sync."""
+    if _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys:
+        return False
+    with _allowlist_write_lock:
+        on_disk = _read_permanent_allowlist_logged(_baseline_key())
+        with _lock:
+            approved, key = _governing_set()
+            if on_disk is not None:
+                _sync_permanent_from_disk(approved, key, on_disk)
+            return all(any(alias in approved for alias in _approval_key_aliases(k)) for k in pattern_keys)
 
 
 def save_permanent_grants(pattern_keys: list[str]) -> bool:
@@ -1371,9 +1391,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers grants
     # at most this chat's session, so no Always rule lets every later member's identical command through.
     allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
-    layer = ("smart_denied" if smart_denied else "one_run" if one_shot
-             else "smart_escalated" if smart or approval_context._get_approval_mode() == "smart" else "manual")
-    why_text = prompt_reason(layer, pending=description, **(why() if why else {}))
+    # Only a prompt smart review actually escalated says so. A plugin or file-write approval in Smart mode
+    # never ran the review and is not in Manual mode either: no policy line rather than a false one.
+    layer = ("smart_denied" if smart_denied else "one_run" if one_shot else "smart_escalated" if smart
+             else None if approval_context._get_approval_mode() == "smart" else "manual")
+    why_text = prompt_reason(layer, pending=description, **(why() if why else {})) if layer else None
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""

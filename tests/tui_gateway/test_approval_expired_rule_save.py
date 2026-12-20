@@ -425,6 +425,39 @@ def test_second_save_is_not_blocked_by_a_stalled_write(gateway_session, monkeypa
     assert results["a"]["status"] == "saved"
 
 
+def test_stalled_allowlist_read_does_not_block_a_second_save(gateway_session, monkeypatch):
+    """A first save stuck reading ``command_allowlist`` (its already-covered check) holds no
+    approval-state lock: the second save's pending-request lookup and bounded wait still run, and it
+    returns ``not_saved`` within its budget."""
+    monkeypatch.setattr(expired_rules, "_expired", OrderedDict())
+    monkeypatch.setattr(expired_rules, "_SAVE_WAIT_S", 0.2)
+    _record(SESSION_KEY, "stalled-read")
+    real_read, in_read, release = gate._read_permanent_allowlist, threading.Event(), threading.Event()
+
+    def read():
+        if threading.current_thread().name == "first":
+            in_read.set()
+            release.wait(10)
+        return real_read()
+    monkeypatch.setattr(gate, "_read_permanent_allowlist", read)
+    results = {}
+    first = threading.Thread(name="first",
+                             target=lambda: results.update(a=expired_rules.save_rule(SESSION_KEY, "stalled-read")))
+    second = threading.Thread(target=lambda: results.update(b=expired_rules.save_rule(SESSION_KEY, "stalled-read")))
+    first.start()
+    try:
+        assert in_read.wait(5)
+        second.start()
+        second.join(3)
+        assert not second.is_alive()
+        assert results["b"] == {"status": "not_saved"}
+    finally:
+        release.set()
+        first.join(5)
+        second.join(5)
+    assert results["a"]["status"] == "saved"
+
+
 def test_live_always_and_expired_save_keep_both_rules(gateway_session, monkeypatch):
     from hermes_cli import config
     monkeypatch.setattr(expired_rules, "_expired", OrderedDict())

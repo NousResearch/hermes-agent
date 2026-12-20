@@ -77,12 +77,16 @@ def test_prompt_does_not_quote_saved_arguments_or_detector_descriptions(tmp_path
     ]) == "git status"
 
 
-def test_plugin_prompt_never_claims_smart_is_manual(monkeypatch):
+def test_plugin_prompt_in_smart_mode_claims_no_policy_that_did_not_ask(monkeypatch):
+    """Smart review never runs on a plugin approval: its prompt must not say smart review escalated
+    it, nor that approvals are Manual."""
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
+    monkeypatch.setattr(approval_module, "_smart_gate", lambda *_a, **_k: pytest.fail("smart review ran"))
     seen = []
     result = approval_module.request_tool_approval("example", "Check first", approval_callback=(
-        lambda *args, **kwargs: seen.append(kwargs["why"]) or "deny"))
-    assert not result["approved"] and seen and "Manual" not in seen[0]
+        lambda *args, **kwargs: seen.append(kwargs.get("why") or "") or "deny"))
+    assert not result["approved"] and len(seen) == 1
+    assert "smart review" not in seen[0].lower() and "Manual" not in seen[0]
 
 
 def test_prompt_names_the_policy_and_the_part_a_saved_choice_already_covers():

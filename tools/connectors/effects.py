@@ -228,6 +228,11 @@ def _email(connector: str, tool: str, arguments: Mapping[str, Any]) -> Optional[
     unreviewed_draft = action == DRAFT and reversible is None
     recipients, read = _collect(arguments, _RECIPIENT_KEYS)
     unreadable = _attachment_names(arguments) + (() if read else ("some recipients",))
+    if indirect:
+        # The thread or draft holds recipients the call does not name: the card must not show the
+        # named ones (a CC, say) as the whole destination.
+        drafted = "DRAFT" in words or any(arguments.get(key) is not None for key in ("draft_id", "draftId"))
+        unreadable += ("draft recipients" if drafted else "thread recipients",)
     return Effect(action=action, recipients=recipients, reversible=reversible, unreadable=unreadable,
                   complete=read and not (indirect or unreviewed_draft))
 

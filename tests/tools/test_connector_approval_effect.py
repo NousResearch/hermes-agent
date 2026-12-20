@@ -316,7 +316,12 @@ def test_a_reply_naming_only_its_cc_is_one_call_whatever_the_thread():
     for thread in ("t1", "t2"):
         reply = effects.effect_summary("connectors__gmail__GMAIL_REPLY_TO_THREAD",
                                        {"thread_id": thread, "cc": ["ben@example.com"]})
-        assert reply.recipients == ("ben@example.com",) and not reply.reusable
+        assert reply is not None and reply.recipients == ("ben@example.com",) and not reply.reusable
+        # The thread's own recipients are unread, so the card cannot read as "Sends to ben" alone.
+        assert "thread recipients" in reply.unreadable
+        assert "thread recipients" in reply.to_wire()["unreadable"]
+    draft = effects.effect_summary("connectors__gmail__GMAIL_SEND_DRAFT", {"draft_id": "d1"})
+    assert draft is not None and draft.recipients == () and draft.to_wire()["unreadable"] == ["draft recipients"]
     assert effects.effect_summary(_SEND, _ANA).reusable
 
 

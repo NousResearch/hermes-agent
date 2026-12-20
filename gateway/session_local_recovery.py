@@ -257,6 +257,7 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     """Publish on the owner loop. Startup supplies a locked, read-only route proof."""
     from gateway.session_authority import LiveSession
     from gateway.session_local import LocalSessionAdapter
+    from gateway.session_policy_refresh import pending_refresh, publish_committed_policy
     receipt, source, route, entry, policy = prepared
     chat_id, target, store = source.chat_id, entry.session_id, authority.runner.session_store
     adapter = local_adapter(authority)
@@ -289,6 +290,11 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
         adapter.register_source(source)
     elif not adapter.authorize_source(live.source) or live.source.to_dict() != source.to_dict():
         raise AuthorityRefusal('storage_unavailable', field='source', detail='local source differs from receipt')
+    # A writer must finish dropping the old terminal before either projection is repaired.
+    # Startup's off-loop preparation may itself be stale relative to a live edit.
+    elif adapter.policies.get(chat_id) != policy and (
+            route_proof is not None or live.mutation_lock.locked() or pending_refresh(authority, sid)):
+        raise LocalPolicyPending(sid)
     elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
         pass  # every claim of a live session lands here: no write, so no wait on the store lock
     else:
@@ -304,13 +310,7 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
                 current.session_id = target
                 _publish_local_route_locked(store, current)
     ref = SessionRef(authority.profile_id, sid)
-    if live is not None and adapter.policies.get(chat_id) != policy:
-        # Only a validated live route can get here. A refresh or workspace move must finish
-        # dropping the old terminal before the new policy becomes executable. Startup's
-        # off-loop preparation may itself be stale; never project it back over a live edit.
-        from gateway.session_policy_refresh import pending_refresh, publish_committed_policy
-        if route_proof is not None or live.mutation_lock.locked() or pending_refresh(authority, sid):
-            raise LocalPolicyPending(sid)
+    if adapter.policies.get(chat_id) != policy:
         publish_committed_policy(authority, ref)
     return ref
 

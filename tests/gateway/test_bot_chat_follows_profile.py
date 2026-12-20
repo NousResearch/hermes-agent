@@ -42,7 +42,7 @@ async def test_titled_lookup_repairs_a_missed_policy_publication(home, monkeypat
     from dataclasses import replace
     from gateway import session_local
     from gateway.session_contract import SessionRef
-    from gateway.session_local_recovery import prepare_local_session, publish_local_session
+    from gateway.session_local_recovery import LocalPolicyPending, prepare_local_session, publish_local_session
     from gateway.session_policy import policy_for_source
     from gateway.session_policy_refresh import commit_refresh
     from persistence.core.errors import AuthorityRefusal
@@ -69,6 +69,13 @@ async def test_titled_lookup_repairs_a_missed_policy_publication(home, monkeypat
         for other in (replace(source, profile='other'), replace(source, user_id='other')):
             with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
                 publish_local_session(authority, sid, (receipt, other, route, entry, policy))
+        # Even a missing route must not be republished ahead of a workspace move.
+        async with live.mutation_lock:
+            with monkeypatch.context() as missing:
+                missing.delitem(store._entries, route)
+                with pytest.raises(LocalPolicyPending):
+                    publish_local_session(authority, sid, (receipt, source, route, entry, policy))
+                assert route not in store._entries
         assert policy_for_source(runner, live.source).max_turns == 30
         evicted = []
         runner._evict_cached_agent = evicted.append

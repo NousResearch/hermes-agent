@@ -13,7 +13,7 @@ import sys
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
-from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
+from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement
 from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
@@ -123,6 +123,12 @@ def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WIND
 
 class _CaptureMixin:
     """capture()/list_windows()/list_apps()/focus_app() and their window-discovery helpers."""
+
+    def _local_mac(self) -> bool:
+        if sys.platform != "darwin":
+            return False
+        from tools.computer_use import cua_backend as _cb  # health: allow PLC0415 -- cua_backend imports this mixin before defining sandbox_mcp_invocation
+        return type(self._session) is _cb._CuaDriverSession and _cb.sandbox_mcp_invocation() is None
 
     if TYPE_CHECKING:
         _session: Any
@@ -284,7 +290,9 @@ class _CaptureMixin:
                 or not all(self._session.supports_input_property("get_window_state", key)
                            for key in ("query", "include_screenshot"))):
             return self.capture(mode="ax", app=app, pid=pid, window_id=window_id)
-        result = self.read_ax(pid=pid, window_id=window_id, query=label)
+        # macOS 0.76.3 cannot certify filtered results. Request the full window once
+        # so the parser can check the returned count against the unfiltered total.
+        result = self.read_ax(pid=pid, window_id=window_id, query=None if self._local_mac() else label)
         if result.capture is None:
             raise ValueError("No fresh AX projection")
         return result.capture
@@ -399,7 +407,8 @@ class _CaptureMixin:
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,
-                             ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0))
+                             ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0),
+                             note=MAC_EMPTY_CAPTURE_HINT if not (png_b64 or elements) and self._local_mac() else "")
 
     def _capture_full_screen(self, mode: str) -> CaptureResult:
         """Composited PrtScn-style grab via `get_desktop_state` (the shell window would only show wallpaper + icons).

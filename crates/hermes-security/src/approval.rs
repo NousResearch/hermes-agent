@@ -23,16 +23,354 @@
 
 pub use hermes_core::ApprovalMode;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
-use hermes_core::{ApprovalConfig, HermesConfig, HermesResult};
+use hermes_core::{ApprovalConfig, HermesConfig, HermesResult, SecretScope};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::redact::Redactor;
 use crate::{SecurityViolation, is_dangerous_env_key, validate_env_entry};
+
+/// Locale outcome identifier for preapproved-only approval summaries.
+pub const PREAPPROVED_OUTCOME: &str = "preapproved";
+
+const PREAPPROVED_SKIPPED_MAX: usize = 50;
+const PREAPPROVED_TARGET_MAX_CHARS: usize = 200;
+const PREAPPROVED_KIND_MAX_CHARS: usize = 40;
+const PREAPPROVED_WIRE_MAX_BYTES: usize = 4096;
+
+/// Conversation-local identifier used to isolate preapproved-only state.
+pub type SessionKey = String;
+
+/// One redacted action refused while preapproved-only mode was active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedAction {
+    /// Stable action category supplied by the approval gate.
+    pub kind: String,
+    /// Redacted, single-line display target, bounded to 200 characters.
+    pub target: String,
+}
+
+/// Bounded list of skipped actions and the count of every action skipped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedReport {
+    /// Latest skipped actions, oldest to newest, capped at 50 entries.
+    pub items: Vec<SkippedAction>,
+    /// Total skipped actions, including entries no longer retained in `items`.
+    pub total: u64,
+}
+
+/// Result of attempting to enable preapproved-only mode for a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreapprovedEnableOutcome {
+    /// Whether this call changed the session from inactive to active.
+    pub changed: bool,
+    /// Whether activation was refused because a live bypass was present.
+    pub refused: bool,
+}
+
+#[derive(Debug, Default)]
+struct PreapprovedState {
+    active: BTreeSet<SessionKey>,
+    skipped: BTreeMap<SessionKey, VecDeque<SkippedAction>>,
+    totals: BTreeMap<SessionKey, u64>,
+}
+
+impl PreapprovedState {
+    fn record_items<I>(&mut self, session_key: &str, items: I, count: u64)
+    where
+        I: IntoIterator<Item = SkippedAction>,
+    {
+        let kept = self.skipped.entry(session_key.to_owned()).or_default();
+        kept.extend(items);
+        while kept.len() > PREAPPROVED_SKIPPED_MAX {
+            let _ = kept.pop_front();
+        }
+        let total = self.totals.entry(session_key.to_owned()).or_insert(0);
+        *total = total.saturating_add(count);
+    }
+
+    fn report(&self, session_key: &str) -> Option<SkippedReport> {
+        self.active.contains(session_key).then(|| SkippedReport {
+            items: self
+                .skipped
+                .get(session_key)
+                .map_or_default(|items| items.iter().cloned().collect()),
+            total: self.totals.get(session_key).copied().unwrap_or(0),
+        })
+    }
+
+    fn remove(&mut self, session_key: &str) -> Option<SkippedReport> {
+        let was_active = self.active.remove(session_key);
+        let report = SkippedReport {
+            items: self
+                .skipped
+                .remove(session_key)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            total: self.totals.remove(session_key).unwrap_or(0),
+        };
+        was_active.then_some(report)
+    }
+}
+
+/// Session-scoped, non-persisted overlay for preapproved-only approval behavior.
+///
+/// Existing allow decisions remain usable, but approval gates must refuse new
+/// approval prompts while the session is active. A later bypass cannot lift this
+/// overlay; changing the persisted [`ApprovalMode`] is neither required nor done here.
+#[derive(Debug, Default)]
+pub struct PreapprovedRegistry {
+    state: Mutex<PreapprovedState>,
+}
+
+/// Overlay-named alias for [`PreapprovedRegistry`].
+pub type PreapprovedOverlay = PreapprovedRegistry;
+
+impl PreapprovedRegistry {
+    /// Create an empty registry with no active sessions.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, PreapprovedState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Enable the overlay unless a bypass is currently live.
+    ///
+    /// Repeating an enable preserves the existing report and returns `changed: false`.
+    /// Blank session keys and live bypasses never activate the overlay.
+    pub fn enable(&self, session_key: &str, bypass_live: bool) -> PreapprovedEnableOutcome {
+        if bypass_live {
+            return PreapprovedEnableOutcome {
+                changed: false,
+                refused: true,
+            };
+        }
+        if session_key.trim().is_empty() {
+            return PreapprovedEnableOutcome {
+                changed: false,
+                refused: false,
+            };
+        }
+        let mut state = self.lock_state();
+        let changed = state.active.insert(session_key.to_owned());
+        if changed {
+            state.skipped.entry(session_key.to_owned()).or_default();
+            state.totals.entry(session_key.to_owned()).or_insert(0);
+        }
+        PreapprovedEnableOutcome {
+            changed,
+            refused: false,
+        }
+    }
+
+    /// Disable the overlay and return its report, removing all state for the session.
+    pub fn disable(&self, session_key: &str) -> Option<SkippedReport> {
+        self.lock_state().remove(session_key)
+    }
+
+    /// Whether preapproved-only mode is active for this non-blank session key.
+    #[must_use]
+    pub fn is_active(&self, session_key: &str) -> bool {
+        !session_key.trim().is_empty() && self.lock_state().active.contains(session_key)
+    }
+
+    /// Apply bypass precedence: an active overlay always suppresses a later bypass.
+    #[must_use]
+    pub fn bypass_honoured(&self, session_key: &str, mode_is_bypass: bool) -> bool {
+        !session_key.trim().is_empty() && mode_is_bypass && !self.is_active(session_key)
+    }
+
+    /// Redact and record one skipped action, returning the model-facing refusal.
+    ///
+    /// Returns `None` when the session is inactive. Redaction runs before and after
+    /// whitespace collapsing and before character truncation, so a credential exposed
+    /// by normalization cannot remain in either the report or the refusal.
+    pub fn record_skipped(
+        &self,
+        session_key: &str,
+        kind: &str,
+        target: &str,
+        secrets: Option<&SecretScope>,
+    ) -> Option<String> {
+        if !self.is_active(session_key) {
+            return None;
+        }
+        let kind = preapproved_safe_kind(kind, secrets);
+        let shown = preapproved_safe_target(target, secrets);
+        let mut state = self.lock_state();
+        if !state.active.contains(session_key) {
+            return None;
+        }
+        state.record_items(
+            session_key,
+            [SkippedAction {
+                kind: kind.clone(),
+                target: shown.clone(),
+            }],
+            1,
+        );
+        drop(state);
+        Some(Self::format_refusal(&kind, &shown))
+    }
+
+    /// Clone the active session's bounded report, or return `None` when inactive.
+    #[must_use]
+    pub fn skipped_report(&self, session_key: &str) -> Option<SkippedReport> {
+        self.lock_state().report(session_key)
+    }
+
+    /// Format the exact model-facing refusal for a normalized kind and redacted target.
+    #[must_use]
+    fn format_refusal(kind: &str, redacted_target: &str) -> String {
+        format!(
+            "BLOCKED: this chat runs only preapproved actions, so this {kind} ({redacted_target}) was \
+             skipped without asking. The user has NOT approved it. Do NOT retry it or reach the same outcome \
+             another way; continue with what is allowed and list this as skipped in your reply."
+        )
+    }
+
+    /// Format the human-readable skipped-action report used by the approvals command.
+    #[must_use]
+    pub fn format_human_report(report: &SkippedReport) -> String {
+        if report.total == 0 {
+            return "Skipped while preapproved-only: none.".to_owned();
+        }
+        let mut lines = vec![format!(
+            "Skipped while preapproved-only ({}):",
+            report.total
+        )];
+        lines.extend(
+            report
+                .items
+                .iter()
+                .map(|item| format!("  - {}: {}", item.kind, item.target)),
+        );
+        let kept = u64::try_from(report.items.len()).unwrap_or(u64::MAX);
+        let hidden = report.total.saturating_sub(kept);
+        if hidden > 0 {
+            lines.push(format!(
+                "  ... and {hidden} earlier item(s) not kept; only the latest {} are listed.",
+                report.items.len()
+            ));
+        }
+        lines.join("\n")
+    }
+
+    /// Carry activation and both report components to a rotated session identifier.
+    pub fn transfer(&self, from: &str, to: &str) {
+        if from.trim().is_empty() || to.trim().is_empty() || from == to {
+            return;
+        }
+        let mut state = self.lock_state();
+        if !state.active.contains(from) {
+            return;
+        }
+        state.active.remove(from);
+        state.active.insert(to.to_owned());
+        let items = state.skipped.remove(from).unwrap_or_default();
+        let total = state.totals.remove(from).unwrap_or(0);
+        state.record_items(to, items, total);
+    }
+
+    /// Remove activation and all skipped-report state for a session.
+    pub fn clear(&self, session_key: &str) {
+        let _ = self.lock_state().remove(session_key);
+    }
+
+    /// Serialize a bounded worker report, dropping oldest exported items to fit.
+    ///
+    /// The source report is not mutated and `total` continues to count every item.
+    #[must_use]
+    pub fn to_wire_json(&self, session_key: &str) -> Option<String> {
+        let report = self.skipped_report(session_key)?;
+        let mut items = report.items.as_slice();
+        let mut encoded = encode_preapproved_wire(report.total, items)?;
+        while encoded.len() > PREAPPROVED_WIRE_MAX_BYTES && !items.is_empty() {
+            items = &items[1..];
+            encoded = encode_preapproved_wire(report.total, items)?;
+        }
+        Some(encoded)
+    }
+
+    /// Absorb a bounded worker report, re-redacting every accepted kind and target.
+    ///
+    /// Oversized, malformed, and mistyped payloads are ignored. Invalid entries are
+    /// skipped independently, matching the upstream bounded-worker handoff behavior.
+    pub fn absorb_wire_json(&self, session_key: &str, wire: &str, secrets: Option<&SecretScope>) {
+        if session_key.trim().is_empty()
+            || wire.len() > PREAPPROVED_WIRE_MAX_BYTES
+            || !self.is_active(session_key)
+        {
+            return;
+        }
+        let Ok(data) = serde_json::from_str::<serde_json::Value>(wire) else {
+            return;
+        };
+        let Some(object) = data.as_object() else {
+            return;
+        };
+        let (Some(total), Some(raw_items)) = (
+            object.get("total").and_then(serde_json::Value::as_u64),
+            object.get("items").and_then(serde_json::Value::as_array),
+        ) else {
+            return;
+        };
+        let first = raw_items.len().saturating_sub(PREAPPROVED_SKIPPED_MAX);
+        let items: Vec<_> = raw_items[first..]
+            .iter()
+            .filter_map(serde_json::Value::as_object)
+            .filter_map(|item| {
+                let kind = item.get("kind")?.as_str()?;
+                let target = item.get("target")?.as_str()?;
+                Some(SkippedAction {
+                    kind: preapproved_safe_kind(kind, secrets),
+                    target: preapproved_safe_target(target, secrets),
+                })
+            })
+            .collect();
+        let kept = u64::try_from(items.len()).unwrap_or(u64::MAX);
+        let mut state = self.lock_state();
+        if state.active.contains(session_key) {
+            state.record_items(session_key, items, total.max(kept));
+        }
+    }
+}
+
+fn preapproved_safe_kind(kind: &str, secrets: Option<&SecretScope>) -> String {
+    preapproved_safe_text(kind, secrets, PREAPPROVED_KIND_MAX_CHARS)
+}
+
+fn preapproved_safe_target(target: &str, secrets: Option<&SecretScope>) -> String {
+    preapproved_safe_text(target, secrets, PREAPPROVED_TARGET_MAX_CHARS)
+}
+
+fn preapproved_safe_text(raw: &str, secrets: Option<&SecretScope>, max_chars: usize) -> String {
+    let redacted = Redactor::redact_text(raw, secrets);
+    let collapsed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reredacted = Redactor::redact_text(&collapsed, secrets);
+    reredacted.chars().take(max_chars).collect()
+}
+
+#[derive(Serialize)]
+struct PreapprovedWire<'a> {
+    total: u64,
+    items: &'a [SkippedAction],
+}
+
+fn encode_preapproved_wire(total: u64, items: &[SkippedAction]) -> Option<String> {
+    serde_json::to_string(&PreapprovedWire { total, items }).ok()
+}
 
 static SUDO_WORD_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\bsudo\b").ok());
 
@@ -5853,6 +6191,402 @@ mod tests {
             yolo.evaluate_command("forbidden"),
             ApprovalDecision::Deny { .. }
         ));
+    }
+
+    fn preapproved_report(registry: &PreapprovedRegistry, session_key: &str) -> SkippedReport {
+        registry
+            .skipped_report(session_key)
+            .unwrap_or_else(|| panic!("active session {session_key} must have a report"))
+    }
+
+    fn preapproved_record(
+        registry: &PreapprovedRegistry,
+        session_key: &str,
+        kind: &str,
+        target: &str,
+    ) -> String {
+        registry
+            .record_skipped(session_key, kind, target, None)
+            .unwrap_or_else(|| panic!("active session {session_key} must record a skipped action"))
+    }
+
+    #[test]
+    fn preapproved_enable_refuses_bypass_and_reenable_preserves_report() {
+        let registry = PreapprovedRegistry::new();
+        assert_eq!(PREAPPROVED_OUTCOME, "preapproved");
+
+        let refused = registry.enable("chat", true);
+        assert!(refused.refused);
+        assert!(!refused.changed);
+        assert!(!registry.is_active("chat"));
+
+        let enabled = registry.enable("chat", false);
+        assert!(enabled.changed);
+        assert!(!enabled.refused);
+        let refusal = preapproved_record(&registry, "chat", "terminal", "deploy --prod");
+        assert_eq!(
+            refusal,
+            "BLOCKED: this chat runs only preapproved actions, so this terminal (deploy --prod) was skipped without asking. The user has NOT approved it. Do NOT retry it or reach the same outcome another way; continue with what is allowed and list this as skipped in your reply."
+        );
+        let before = preapproved_report(&registry, "chat");
+
+        let repeated = registry.enable("chat", false);
+        assert!(!repeated.changed);
+        assert!(!repeated.refused);
+        assert_eq!(preapproved_report(&registry, "chat"), before);
+        assert_eq!(
+            PreapprovedRegistry::format_human_report(&SkippedReport::default()),
+            "Skipped while preapproved-only: none."
+        );
+
+        for blank in ["", " ", "\n\t"] {
+            let empty = registry.enable(blank, false);
+            assert!(!empty.changed);
+            assert!(!empty.refused);
+            assert!(!registry.is_active(blank));
+        }
+    }
+
+    #[test]
+    fn preapproved_bypass_is_not_honoured_while_active() {
+        let registry = PreapprovedRegistry::new();
+        assert!(!registry.bypass_honoured("", true));
+        assert!(!registry.bypass_honoured(" \t\n", true));
+        assert!(registry.bypass_honoured("chat", true));
+        assert!(!registry.bypass_honoured("chat", false));
+
+        assert!(registry.enable("chat", false).changed);
+        assert!(!registry.bypass_honoured("chat", true));
+        assert!(!registry.bypass_honoured("chat", false));
+
+        let _ = registry.disable("chat");
+        assert!(registry.bypass_honoured("chat", true));
+    }
+
+    #[test]
+    fn preapproved_reredacts_after_whitespace_collapse() {
+        let registry = PreapprovedRegistry::new();
+        let secret = "alpha beta gamma";
+        assert_eq!(secret.chars().count(), 16);
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("WHITESPACE_PROFILE_VALUE", secret)
+            .unwrap_or_else(|error| panic!("test secret must be accepted: {error}"));
+
+        for (session_key, raw) in [
+            ("spaces", "alpha  beta\tgamma"),
+            ("newline", "alpha\nbeta\tgamma"),
+        ] {
+            assert_eq!(raw.split_whitespace().collect::<Vec<_>>().join(" "), secret);
+            assert!(registry.enable(session_key, false).changed);
+            let refusal = registry
+                .record_skipped(session_key, "mcp", raw, Some(&secrets))
+                .unwrap_or_else(|| panic!("active session must record a whitespace-secret action"));
+            let wire = serde_json::to_string(&serde_json::json!({
+                "total": 1,
+                "items": [{"kind": "mcp", "target": raw}]
+            }))
+            .unwrap_or_else(|error| panic!("whitespace-secret wire JSON must encode: {error}"));
+            registry.absorb_wire_json(session_key, &wire, Some(&secrets));
+
+            let report = preapproved_report(&registry, session_key);
+            assert_eq!(report.total, 2);
+            assert_eq!(report.items.len(), 2);
+            for item in &report.items {
+                assert_eq!(item.target, "[REDACTED]");
+                assert!(!item.target.contains(secret));
+            }
+            let human = PreapprovedRegistry::format_human_report(&report);
+            for displayed in [&refusal, &human] {
+                assert!(displayed.contains("[REDACTED]"));
+                assert!(!displayed.contains(secret));
+            }
+        }
+    }
+
+    #[test]
+    fn preapproved_redacts_scoped_and_credential_shaped_kinds() {
+        let registry = PreapprovedRegistry::new();
+        let scoped = "mycustomval99221";
+        let credential = ["sk-", "abcdefghij", "1234567890XYZ"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("CUSTOM_PROFILE_VALUE", scoped)
+            .unwrap_or_else(|error| panic!("test secret must be accepted: {error}"));
+
+        for (session_key, kind) in [("custom", scoped), ("shaped", credential.as_str())] {
+            assert!(registry.enable(session_key, false).changed);
+            let refusal = registry
+                .record_skipped(session_key, kind, "safe", Some(&secrets))
+                .unwrap_or_else(|| panic!("active session must record a secret-kind action"));
+            let wire = serde_json::to_string(&serde_json::json!({
+                "total": 1,
+                "items": [{"kind": kind, "target": "safe"}]
+            }))
+            .unwrap_or_else(|error| panic!("secret-kind wire JSON must encode: {error}"));
+            registry.absorb_wire_json(session_key, &wire, Some(&secrets));
+
+            let report = preapproved_report(&registry, session_key);
+            assert_eq!(report.total, 2);
+            assert_eq!(report.items.len(), 2);
+            for item in &report.items {
+                assert_eq!(item.kind, "[REDACTED]");
+                assert!(!item.kind.contains(kind));
+            }
+            let human = PreapprovedRegistry::format_human_report(&report);
+            for displayed in [&refusal, &human] {
+                assert!(displayed.contains("[REDACTED]"));
+                assert!(!displayed.contains(kind));
+            }
+        }
+    }
+
+    #[test]
+    fn preapproved_redacts_before_target_truncation_and_collapses_whitespace() {
+        let registry = PreapprovedRegistry::new();
+        assert!(registry.enable("chat", false).changed);
+        let secret = ["sk-", "abcdefghij", "1234567890XYZ"].concat();
+        let padding = "x".repeat(190);
+        let target = format!("{padding}{secret} trailing");
+        let refusal = preapproved_record(&registry, "chat", "terminal", &target);
+        let report = preapproved_report(&registry, "chat");
+        let human = PreapprovedRegistry::format_human_report(&report);
+        let expected_target = format!("{padding}[REDACTED]");
+
+        assert_eq!(report.items[0].target, expected_target);
+        assert_eq!(report.items[0].target.chars().count(), 200);
+        for displayed in [&refusal, &human] {
+            assert!(displayed.contains(&expected_target));
+            assert!(!displayed.contains(secret.as_str()));
+            assert!(!displayed.contains("sk-abcdef"));
+            assert!(!displayed.contains("trailing"));
+        }
+
+        let whitespace_refusal =
+            preapproved_record(&registry, "chat", "mcp", "  first\nsecond\tthird  ");
+        let report = preapproved_report(&registry, "chat");
+        assert_eq!(report.items[1].target, "first second third");
+        assert!(whitespace_refusal.contains("(first second third)"));
+
+        let kind = format!("  terminal\n{}", "k".repeat(60));
+        let expected_kind = format!("terminal {}", "k".repeat(31));
+        let kind_refusal = preapproved_record(&registry, "chat", &kind, "safe");
+        let report = preapproved_report(&registry, "chat");
+        assert_eq!(report.items[2].kind, expected_kind);
+        assert!(kind_refusal.contains(&format!("this {expected_kind} (safe)")));
+        assert!(!kind_refusal.contains('\n'));
+    }
+
+    #[test]
+    fn preapproved_redacts_scoped_custom_secret_before_target_truncation() {
+        let registry = PreapprovedRegistry::new();
+        assert!(registry.enable("chat", false).changed);
+        let secret = "mycustomval99221";
+        assert_eq!(secret.chars().count(), 16);
+        assert_eq!(Redactor::redact_text(secret, None), secret);
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("CUSTOM_PROFILE_VALUE", secret)
+            .unwrap_or_else(|error| panic!("test secret must be accepted: {error}"));
+        let padding = "x".repeat(190);
+        let target = format!("{padding}{secret} trailing");
+        let expected_target = format!("{padding}[REDACTED]");
+
+        let refusal = registry
+            .record_skipped("chat", "terminal", &target, Some(&secrets))
+            .unwrap_or_else(|| panic!("active session must record a custom-secret action"));
+        let wire = serde_json::to_string(&serde_json::json!({
+            "total": 1,
+            "items": [{"kind": "mcp", "target": target}]
+        }))
+        .unwrap_or_else(|error| panic!("custom-secret wire JSON must encode: {error}"));
+        registry.absorb_wire_json("chat", &wire, Some(&secrets));
+
+        let report = preapproved_report(&registry, "chat");
+        assert_eq!(report.total, 2);
+        assert_eq!(report.items.len(), 2);
+        for item in &report.items {
+            assert_eq!(item.target, expected_target);
+            assert_eq!(item.target.chars().count(), 200);
+            assert!(!item.target.contains(secret));
+        }
+        let human = PreapprovedRegistry::format_human_report(&report);
+        for displayed in [&refusal, &human] {
+            assert!(displayed.contains(&expected_target));
+            assert!(!displayed.contains(secret));
+            assert!(!displayed.contains("mycustom"));
+            assert!(!displayed.contains("trailing"));
+        }
+    }
+
+    #[test]
+    fn preapproved_report_keeps_latest_50_and_exact_footer() {
+        let registry = PreapprovedRegistry::new();
+        assert!(registry.enable("chat", false).changed);
+        for index in 0..55 {
+            let _ = preapproved_record(&registry, "chat", "terminal", &format!("target-{index}"));
+        }
+
+        let report = preapproved_report(&registry, "chat");
+        assert_eq!(report.total, 55);
+        assert_eq!(report.items.len(), 50);
+        assert_eq!(report.items[0].target, "target-5");
+        assert_eq!(report.items[49].target, "target-54");
+        let human = PreapprovedRegistry::format_human_report(&report);
+        assert!(human.starts_with("Skipped while preapproved-only (55):\n"));
+        assert!(
+            human.ends_with(
+                "\n  ... and 5 earlier item(s) not kept; only the latest 50 are listed."
+            )
+        );
+    }
+
+    #[test]
+    fn preapproved_transfer_disable_and_clear_manage_complete_state() {
+        let registry = PreapprovedRegistry::new();
+        assert!(registry.enable("old", false).changed);
+        let _ = preapproved_record(&registry, "old", "terminal", "first");
+        let _ = preapproved_record(&registry, "old", "write", "second");
+        registry.absorb_wire_json(
+            "old",
+            r#"{"total":7,"items":[{"kind":"mcp","target":"worker-target"}]}"#,
+            None,
+        );
+        assert_eq!(preapproved_report(&registry, "old").total, 9);
+        assert_eq!(preapproved_report(&registry, "old").items.len(), 3);
+
+        registry.transfer("old", "new");
+        assert!(!registry.is_active("old"));
+        assert!(registry.skipped_report("old").is_none());
+        let transferred = preapproved_report(&registry, "new");
+        assert_eq!(transferred.total, 9);
+        assert_eq!(transferred.items.len(), 3);
+        assert_eq!(transferred.items[2].target, "worker-target");
+
+        let disabled = registry
+            .disable("new")
+            .unwrap_or_else(|| panic!("disable must return the transferred report"));
+        assert_eq!(disabled, transferred);
+        assert!(registry.disable("new").is_none());
+        assert!(registry.skipped_report("new").is_none());
+        assert!(registry.to_wire_json("new").is_none());
+
+        assert!(registry.enable("clear-me", false).changed);
+        let _ = preapproved_record(&registry, "clear-me", "terminal", "target");
+        registry.clear("clear-me");
+        assert!(!registry.is_active("clear-me"));
+        assert!(registry.skipped_report("clear-me").is_none());
+        assert!(registry.disable("clear-me").is_none());
+    }
+
+    #[test]
+    fn preapproved_wire_export_is_byte_bounded_and_preserves_total() {
+        let registry = PreapprovedRegistry::new();
+        assert!(registry.enable("worker", false).changed);
+        for index in 0..45 {
+            let target = format!("{index:02}-{}", "é".repeat(220));
+            let _ = preapproved_record(&registry, "worker", "terminal", &target);
+        }
+        let source = preapproved_report(&registry, "worker");
+        let wire = registry
+            .to_wire_json("worker")
+            .unwrap_or_else(|| panic!("active worker must export a report"));
+        assert!(wire.len() <= PREAPPROVED_WIRE_MAX_BYTES);
+
+        let decoded: serde_json::Value = serde_json::from_str(&wire)
+            .unwrap_or_else(|error| panic!("exported wire JSON must parse: {error}"));
+        assert_eq!(
+            decoded.get("total").and_then(serde_json::Value::as_u64),
+            Some(45)
+        );
+        let exported_items = decoded
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| panic!("exported items must be an array"));
+        let empty: &[serde_json::Value] = &[];
+        assert_ne!(exported_items.as_slice(), empty);
+        assert!(exported_items.len() < source.items.len());
+        let offset = source.items.len() - exported_items.len();
+        for (exported, retained) in exported_items.iter().zip(&source.items[offset..]) {
+            assert_eq!(
+                exported.get("kind").and_then(serde_json::Value::as_str),
+                Some(retained.kind.as_str())
+            );
+            assert_eq!(
+                exported.get("target").and_then(serde_json::Value::as_str),
+                Some(retained.target.as_str())
+            );
+        }
+
+        assert!(registry.enable("owner", false).changed);
+        registry.absorb_wire_json("owner", &wire, None);
+        let absorbed = preapproved_report(&registry, "owner");
+        assert_eq!(absorbed.total, 45);
+        assert_eq!(absorbed.items.len(), exported_items.len());
+        assert_eq!(preapproved_report(&registry, "worker"), source);
+    }
+
+    #[test]
+    fn preapproved_absorb_reredacts_and_ignores_bad_input() {
+        let registry = PreapprovedRegistry::new();
+        assert_eq!(
+            registry.record_skipped("inactive", "terminal", "target", None),
+            None
+        );
+        assert!(registry.enable("owner", false).changed);
+        let secret = ["sk-", "abcdefghij", "1234567890XYZ"].concat();
+        let wire = serde_json::to_string(&serde_json::json!({
+            "total": 7,
+            "items": [{"kind": "k".repeat(80), "target": format!("first\n{secret}")}]
+        }))
+        .unwrap_or_else(|error| panic!("test wire JSON must encode: {error}"));
+        registry.absorb_wire_json("owner", &wire, None);
+
+        let absorbed = preapproved_report(&registry, "owner");
+        assert_eq!(absorbed.total, 7);
+        assert_eq!(absorbed.items.len(), 1);
+        assert_eq!(absorbed.items[0].kind, "k".repeat(40));
+        assert_eq!(absorbed.items[0].target, "first [REDACTED]");
+        let human = PreapprovedRegistry::format_human_report(&absorbed);
+        assert!(!human.contains(secret.as_str()));
+        assert!(!human.contains("sk-abcdef"));
+
+        let before = absorbed.clone();
+        let oversized = serde_json::to_string(&serde_json::json!({
+            "total": 99,
+            "items": [],
+            "padding": "x".repeat(PREAPPROVED_WIRE_MAX_BYTES)
+        }))
+        .unwrap_or_else(|error| panic!("oversized test JSON must encode: {error}"));
+        assert!(oversized.len() > PREAPPROVED_WIRE_MAX_BYTES);
+        let mut invalid = vec![
+            "{not json".to_owned(),
+            "null".to_owned(),
+            "[]".to_owned(),
+            "{}".to_owned(),
+            r#"{"total":"7","items":[]}"#.to_owned(),
+            r#"{"total":7.0,"items":[]}"#.to_owned(),
+            r#"{"total":-1,"items":[]}"#.to_owned(),
+            r#"{"total":true,"items":[]}"#.to_owned(),
+            r#"{"total":7,"items":{}}"#.to_owned(),
+        ];
+        invalid.push(oversized);
+        for malformed in invalid {
+            registry.absorb_wire_json("owner", &malformed, None);
+            assert_eq!(preapproved_report(&registry, "owner"), before);
+        }
+
+        assert!(registry.enable("entries", false).changed);
+        registry.absorb_wire_json(
+            "entries",
+            r#"{"total":3,"items":[{"kind":7,"target":"ignored"},{"kind":"bad","target":7},{"kind":"accepted","target":"safe"}]}"#,
+            None,
+        );
+        let filtered = preapproved_report(&registry, "entries");
+        assert_eq!(filtered.total, 3);
+        assert_eq!(filtered.items.len(), 1);
+        assert_eq!(filtered.items[0].kind, "accepted");
+        assert_eq!(filtered.items[0].target, "safe");
     }
 
     #[test]

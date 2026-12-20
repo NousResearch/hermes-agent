@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -109,9 +109,9 @@ afterEach(() => {
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
 })
 
-const renderPage = () =>
+const renderPage = (entry = '/settings?tab=backup') =>
   render(
-    <MemoryRouter initialEntries={['/settings?tab=backup']}>
+    <MemoryRouter initialEntries={[entry]}>
       <BackupSettings />
     </MemoryRouter>
   )
@@ -406,5 +406,21 @@ describe('Portal shell layout & functionality', () => {
 
     await waitFor(() => expect(mocks.transferAgents).toHaveBeenCalledTimes(1))
     expect(await screen.findByRole('button', { name: 'Open agent' })).toBeTruthy()
+  })
+
+  it('lands on Transfer to Hermes Cloud, scrolled to and focused, when opened with section=transfer', async () => {
+    $shellChoice.set(true)
+    // jsdom has no layout: give the scroll a body to observe.
+    Element.prototype.scrollIntoView ??= () => undefined
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined)
+
+    renderPage('/settings?tab=backup&section=transfer')
+
+    await waitFor(() => expect((window.document.activeElement as HTMLElement | null)?.id).toBe('backup-transfer-to-cloud'))
+    const section = window.document.activeElement as HTMLElement
+    expect(within(section).getByText('Transfer to Hermes Cloud')).toBeTruthy()
+    expect(within(section).getByText('Choose the cloud machine')).toBeTruthy()
+    expect(scrolled.mock.contexts).toContain(section)
+    scrolled.mockRestore()
   })
 })

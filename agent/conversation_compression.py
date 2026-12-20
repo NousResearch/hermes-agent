@@ -35,7 +35,10 @@ from agent.context_engine.host import (
 )
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
-from agent.conversation_compression_deadline import CompressionClock, resolve_context_compression_timeouts
+from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
+from agent.conversation_compression_deadline import (
+    CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
+)
 from agent.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
@@ -434,6 +437,7 @@ class CompressionCommitFence:
         self._last_progress = time.monotonic()
         self._progress_observed = False
         self._deadline: float | None = None
+        self._hard_deadline: float | None = None
         self._retain_cancelled_lock_until_worker_done = False
         # Set once the active-row watermark is captured: later rows survive as tail, so hosts may keep admission.
         self._commit_watermark_fenced = False
@@ -445,14 +449,23 @@ class CompressionCommitFence:
         seconds = float(seconds)
         if seconds <= 0:
             raise ValueError("total compression ceiling must be positive")
-        self._deadline = time.monotonic() + seconds
+        self._deadline = self._capped(time.monotonic() + seconds)
 
     def set_precommit_deadline_monotonic(self, deadline: float) -> None:
         """Arm one absolute pre-commit deadline shared across route attempts (primary + stall retry)."""
         deadline = float(deadline)
         if deadline <= 0:
             raise ValueError("compression deadline must be positive")
-        self._deadline = deadline
+        self._deadline = self._capped(deadline)
+
+    def cap_deadline_monotonic(self, hard_deadline: float | None) -> None:
+        """Outer limit (``context_hard_ceiling_seconds``) that no arm or prompt-reading extension passes."""
+        with self._lock:
+            self._hard_deadline = hard_deadline
+            self._deadline = None if self._deadline is None else self._capped(self._deadline)
+
+    def _capped(self, deadline: float) -> float:
+        return deadline if self._hard_deadline is None else min(deadline, self._hard_deadline)
 
     def extend_deadline(self, seconds: float) -> bool:
         """Push the armed deadline back by *seconds* (time llama-server spent reading the prompt). A cancelled
@@ -463,7 +476,7 @@ class CompressionCommitFence:
         try:
             alive = self._deadline is not None and not self.deadline_exceeded and not self.is_cancelled
             if alive:
-                self._deadline += seconds
+                self._deadline = self._capped(self._deadline + seconds)
             return alive
         finally:
             self._lock.release()
@@ -842,24 +855,6 @@ def _stall_retry_routes(escalate_deterministic: bool) -> list:
     return routes
 
 
-def _prior_timeout_failures(agent: Any) -> int:
-    """Timeout-class failures this session that no healthy summary has cleared yet (type-pinned)."""
-    count = getattr(getattr(agent, "context_compressor", None), "_consecutive_timeout_failures", 0)
-    return count if isinstance(count, int) and not isinstance(count, bool) else 0
-
-
-def request_exceeds_model_window(agent: Any, request_tokens: Any) -> Optional[bool]:
-    """Whether a ~``request_tokens`` request cannot be sent at all (above the model's context window).
-    ``None`` when either side is unknown (no compressor / unresolvable window / no estimate), so callers
-    keep their conservative default instead of treating "unknown" as "fits"."""
-    window = getattr(getattr(agent, "context_compressor", None), "context_length", None)
-    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
-        return None
-    if isinstance(request_tokens, bool) or not isinstance(request_tokens, int):
-        return None
-    return request_tokens > window
-
-
 def _retry_compression_on_fallback_chain(
     *, worker: Callable[[CompressionCommitFence], tuple[list, str]], messages: list,
     system_prompt_fallback: Any, idle_timeout_seconds: float, total_ceiling_seconds: float,
@@ -867,6 +862,7 @@ def _retry_compression_on_fallback_chain(
     on_commit_overrun: Optional[Callable[[float, float], None]] = None,
     on_timeout_cause: Optional[Callable[[bool, bool], None]] = None, telemetry_agent: Any = None,
     new_fence: Optional[Callable[[], CompressionCommitFence]] = None, escalate_deterministic: bool = False,
+    hard_deadline_monotonic: Optional[float] = None,
 ) -> Optional[tuple[list, str]]:
     """Re-run an aborted compression with the summary route pinned: once on the configured chain entry,
     then — when ``escalate_deterministic`` (a stall backoff already burned one idle window this session,
@@ -897,7 +893,7 @@ def _retry_compression_on_fallback_chain(
             idle_timeout_seconds=idle_timeout_seconds, total_ceiling_seconds=total_ceiling_seconds,
             precommit_deadline_monotonic=precommit_deadline_monotonic,
             on_commit_overrun=on_commit_overrun, on_timeout_cause=on_timeout_cause, telemetry_agent=telemetry_agent,
-            new_fence=new_fence,
+            new_fence=new_fence, hard_deadline_monotonic=hard_deadline_monotonic,
         )
         if recovered is not None:
             return recovered
@@ -910,6 +906,7 @@ def _run_pinned_compression_retry(
     precommit_deadline_monotonic: float,
     on_commit_overrun: Optional[Callable[[float, float], None]], on_timeout_cause: Optional[Callable[[bool, bool], None]],
     telemetry_agent: Any, new_fence: Optional[Callable[[], CompressionCommitFence]],
+    hard_deadline_monotonic: Optional[float] = None,
 ) -> Optional[tuple[list, str]]:
     """One bounded re-run of ``worker`` with ``route`` pinned; ``None`` when it produced no compression."""
     deterministic = route.get("deterministic") is True
@@ -971,6 +968,7 @@ def _run_pinned_compression_retry(
                 idle_timeout_seconds=idle, total_ceiling_seconds=ceiling, on_commit_overrun=on_commit_overrun,
                 on_timeout_cause=on_timeout_cause, fence=retry_fence, telemetry_agent=telemetry_agent,
                 stall_fallback=False, precommit_deadline_monotonic=deadline,
+                hard_deadline_monotonic=None if deterministic else hard_deadline_monotonic,
             )
     except Exception:
         # The primary already failed; a failing fallback must degrade, never
@@ -1118,6 +1116,7 @@ def run_compress_context_with_progress_timeout(
     fallback_worker: Optional[Callable[[CompressionCommitFence], tuple[list, str]]] = None,
     request_exceeds_window: bool = False,
     precommit_deadline_monotonic: Optional[float] = None,
+    hard_deadline_monotonic: Optional[float] = None,
 ) -> tuple[list, str]:
     """Run ``worker(fence)`` under a sync progress-aware (idle + ceiling) timeout.
     Budgets bound the PRE-commit phase only: an admitted commit always completes (overrun logged, surfaced
@@ -1127,7 +1126,8 @@ def run_compress_context_with_progress_timeout(
     window, so "continue without compression" is not an option — a stall escalates to the deterministic
     fallback summary on the FIRST timeout instead of waiting for a prior stall in the session (#114594).
     ``precommit_deadline_monotonic``: an absolute deadline inherited from an earlier attempt (the stall
-    retry passes the primary's), clamping this attempt's ceiling so the attempts share one budget."""
+    retry passes the primary's), clamping this attempt's ceiling so the attempts share one budget.
+    ``hard_deadline_monotonic``: an outer limit prompt reading cannot extend; the fallback retry inherits it."""
     if idle_timeout_seconds <= 0:
         raise ValueError(
             "run_compress_context_with_progress_timeout requires "
@@ -1146,17 +1146,18 @@ def run_compress_context_with_progress_timeout(
     # the Desktop for 10 minutes per turn).
     if request_exceeds_window:
         ceiling = idle
+    unclamped_ceiling, unclamped_idle = ceiling, idle
     wait_started = time.monotonic()
-    if precommit_deadline_monotonic is None:
-        precommit_deadline_monotonic = wait_started + ceiling
-    else:
-        ceiling = min(ceiling, float(precommit_deadline_monotonic) - wait_started)
-        if ceiling <= 0:
-            if fence is not None:
-                fence.revoke_commit_admission()
-            return messages, _resolve_fallback_prompt()
-        idle = min(idle, ceiling)
+    deadline = wait_started + ceiling if precommit_deadline_monotonic is None else precommit_deadline_monotonic
+    precommit_deadline_monotonic = min(deadline, hard_deadline_monotonic or float("inf"))
+    ceiling = min(ceiling, float(precommit_deadline_monotonic) - wait_started)
+    if ceiling <= 0:
+        if fence is not None:
+            fence.revoke_commit_admission()
+        return messages, _resolve_fallback_prompt()
+    idle = min(idle, ceiling)
     fence = fence if fence is not None else CompressionCommitFence()
+    fence.cap_deadline_monotonic(hard_deadline_monotonic)
     fence.set_precommit_deadline_monotonic(precommit_deadline_monotonic)
     # Read BEFORE this attempt runs: the host's ``stalled`` record and the cancelled worker's
     # ``stall_interrupted`` record both land during the unwind below, and this stall must not count as
@@ -1229,12 +1230,12 @@ def run_compress_context_with_progress_timeout(
         if stall_fallback:
             recovered = _retry_compression_on_fallback_chain(
                 worker=fallback_worker or worker, messages=messages, system_prompt_fallback=system_prompt_fallback,
-                idle_timeout_seconds=idle, total_ceiling_seconds=ceiling,
+                idle_timeout_seconds=unclamped_idle, total_ceiling_seconds=unclamped_ceiling,
                 # Prompt reading moves the fence deadline after the primary armed it.
                 precommit_deadline_monotonic=fence.deadline_monotonic or precommit_deadline_monotonic,
                 on_commit_overrun=on_commit_overrun,
                 on_timeout_cause=on_timeout_cause, telemetry_agent=telemetry_agent, new_fence=new_fence,
-                escalate_deterministic=escalate_deterministic,
+                escalate_deterministic=escalate_deterministic, hard_deadline_monotonic=hard_deadline_monotonic,
             )
             if recovered is not None:
                 return recovered
@@ -2152,9 +2153,8 @@ def _compressed_has_busy_steer(messages: list) -> bool:
 
 def _replace_message_content(message: dict, content: Any) -> None:
     """Rewrite message content without allowing an old API sidecar to replay."""
-    from session_rules.turns import drop_stale_api_content
-    message["content"] = content
-    drop_stale_api_content(message)
+    from session_rules.turn_spans import rewrite_user_content
+    rewrite_user_content(message, content)  # also keeps a merged row's constituent layout when it still holds
 
 
 # Compaction re-injects the todo list verbatim but prunes skills to markers, so
@@ -2801,7 +2801,7 @@ def _resolve_compress_call(
 
 def _run_summary_dispatch(
     agent: Any, messages: list, compress_fn: Callable[..., Any], compress_kwargs: dict[str, Any], *,
-    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any, hard_cancel_event: Any,
+    commit_fence: Optional[CompressionCommitFence], attempt_generation: Any, hard_cancel_event: Any, snapshot: Any = None, attempt: Any = None,
 ) -> list:
     """Run the compressor under the fence's progress hook, deadline and interrupt guard."""
     # Publish progress to the commit fence so hosts extend deadlines while tokens
@@ -2843,11 +2843,9 @@ def _run_summary_dispatch(
                 aux_progress_hook(_progress_hook), compression_deadline_scope(commit_fence),
                 aux_interrupt_protection(cancel_check=_compression_cancel_requested),
             ):
-                # This attempt is now doing real summary work: publish it as the working attempt so later
-                # no-op entry claims (lock sit-outs, gates, the cancelled-fence skip above) cannot supersede
-                # the candidate this run produces (#112482).
+                # Working attempt now: later no-op claims (sit-outs, gates, the skip above) can't supersede it (#112482).
                 _mark_compressor_working_attempt(agent.context_compressor, attempt_generation)
-                compressed = compress_fn(messages, **compress_kwargs)
+                compressed = record_selection(attempt, compress_keeping_turn(agent, compress_fn, messages, compress_kwargs, snapshot))
                 # Freeze a hard stop that arrived after the last provider attempt but before session state rotates.
                 if hard_cancel_event is not None and hard_cancel_event.is_set():
                     raise AuxiliaryExplicitCancellation()
@@ -3689,7 +3687,7 @@ def _run_summary_phase(
             approx_tokens=approx_tokens, focus_topic=focus_topic)
         compressed = _run_summary_dispatch(
             agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
-            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event)
+            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event, snapshot=messages_before_compression, attempt=attempt)
     except AuxiliaryExplicitCancellation:
         try:
             attempt.restore_compressor(agent.context_compressor)
@@ -3751,6 +3749,7 @@ class _Attempt:
     seed: dict[str, Any]
     durable_cooldown_authoritative: Optional[bool] = None
     durable_cooldown_state: Optional[dict[str, Any]] = None
+    selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
 
     def restore_compressor(self, compressor: Any) -> None:
         """Roll the compressor back to this attempt's snapshot (durable cooldown included)."""
@@ -4077,7 +4076,7 @@ def compress_context(
         if commit.refused_prompt is not None:
             _restore_messages_snapshot(messages, messages_before_compression)
             return messages, commit.refused_prompt
-        compressed = commit.compressed
+        compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status
         _compressed_est = _finish_compaction_boundary(
             agent, compressed, new_system_prompt=new_system_prompt, old_session_id=commit.old_session_id,

@@ -97,9 +97,9 @@ def _db_path_for(parent_agent: Any = None) -> Any:
     return profile_scope()
 
 
-def _write(target: Any, fn) -> Any:
+def _write(target: Any, fn, *, on_error: Any = None) -> Any:
     """``fn(ledger)`` on the subagent records of *target*'s profile store (a ``state.db`` path or a profile scope);
-    None when there is no store to write or the write failed."""
+    None when there is no store to write, ``on_error`` when the write failed."""
     if target is None:
         return None
     from persistence import ProfileScope
@@ -113,7 +113,7 @@ def _write(target: Any, fn) -> Any:
         return None
     except Exception:
         logger.warning("resumable subagent record write failed (%s)", target, exc_info=True)
-        return None
+        return on_error
 
 
 def _as_record(got: Any) -> Optional[dict[str, Any]]:
@@ -334,6 +334,10 @@ def record_start(run: Any) -> None:
                     return started.cancelled
                 if started.written:
                     return True
+            elif origin == "continue" and isinstance(cancel := prev.get("auto_cancel"), dict):
+                # A stop recorded on the claim while the child was built: the parent's later decision wins over
+                # its own continue. The claim stays on the child, so its hand-back applies that decision.
+                return f"Not continued: {cancel.get('note') or 'its parent stopped it'}"
             elif _upsert(ledger, sid, record, **columns, expected=stored):
                 return True
         return None
@@ -341,15 +345,34 @@ def record_start(run: Any) -> None:
     outcome = _write(path, _do)
     if isinstance(outcome, str):  # cancelled by the parent before it ran: no run record, the child does not start
         child._delegate_auto_cancelled = outcome
-        child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
+        if origin == "auto":
+            child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
         return
     if origin == "auto" and not outcome:
         # Fail closed: without its run record the parent's last word could not be checked, and a later retry would
         # check it while the child already runs. It does not start; cleanup hands the claim back to ``resumable``.
         child._delegate_auto_cancelled = "Not continued: its run record could not be written"
         return
+    if origin == "continue" and not outcome:  # same for the parent's own continue: ``refused_start`` reports it
+        return
     durable["pending"] = None if outcome else _do
     child._delegate_durable = durable
+
+
+_UNRECORDED_CONTINUE = ("Not continued: its run record could not be written, so a stop sent meanwhile could not be "
+                        "checked. Nothing ran; continue it again.")
+
+
+def refused_start(child: Any) -> Optional[tuple[str, str]]:
+    """``(status, reason)`` when a seeded run must not start: the parent's stop won (``interrupted``), or a continue
+    has no written run record (``error``): ``record_start`` failed or never ran, so a stop recorded on its claim may
+    be unseen. None = the run was validated and may dispatch."""
+    if isinstance(cancelled := getattr(child, "_delegate_auto_cancelled", None), str):
+        return "interrupted", cancelled
+    if getattr(child, "_delegate_run_origin", None) == "continue" and not isinstance(
+            getattr(child, "_delegate_durable", None), dict):
+        return "error", _UNRECORDED_CONTINUE
+    return None
 
 
 def _flush(durable: dict[str, Any]) -> bool:
@@ -662,9 +685,9 @@ def release_unstarted(child: Any, *, admission_failed: bool = False) -> bool:
     if not isinstance(claim, tuple) or (isinstance(durable, dict) and durable.get("pending") is None):
         return True
     path, sid, state, promised = claim
-    # A stop that reached this registered child before it ran (an automatic run failing closed) is the parent's
+    # A stop that reached this registered child before its run was admitted is the parent's
     # decision: the row ends ``stopped``, never handed back for the scheduler to resume.
-    stopped = (getattr(child, "_delegate_run_origin", None) == "auto"
+    stopped = (getattr(child, "_delegate_run_origin", None) in ("auto", "continue")
                and getattr(child, "_delegate_stop_requested", False) is True)
     # A missing start write alone does not prove the manual continue never ran.
     restore = promised if admission_failed and getattr(child, "_delegate_run_origin", None) == "continue" else None

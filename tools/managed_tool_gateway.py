@@ -133,7 +133,7 @@ def read_nous_access_token() -> Optional[str]:
         if isinstance(exc, AnonCredentialDead):
             return _live(_replace_dead_guest_token(nous_provider, str(exc.code or "anon_credential_dead")))
         logger.debug("Nous access token refresh failed: %s", exc)
-    return _live(_clean(held_connectors_token(nous_provider, skew_seconds=0)))
+    return _live(_clean(held_connectors_token(nous_provider, skew_seconds=0, dead=lambda token: _live(token) is None)))
 
 
 def _replace_dead_guest_token(dead_state: dict, code: str = "anon_credential_dead") -> Optional[str]:

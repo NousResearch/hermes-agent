@@ -321,8 +321,12 @@ class ConnectorClient:
                     raise
                 # The calls already answered keep their results and the rest are not sent, so retrying
                 # the batch would replay work the gateway already did.
-                unsent = {"code": exc.code, "message": f"Not sent: the connector gateway refused the sign-in ({exc})."}
-                return results + [{"data": None, "error": dict(unsent)} for _ in planned[index:]]
+                if exc.status == 401:
+                    unsent = {"code": exc.code, "message": f"Not sent: the connector gateway refused the sign-in ({exc})."}
+                    return results + [{"data": None, "error": dict(unsent)} for _ in planned[index:]]
+                rejected = {"code": exc.code, "message": str(exc)}
+                skipped = {"code": exc.code, "message": f"Not sent: an earlier call in the batch was rejected ({exc})."}
+                return results + [{"data": None, "error": rejected}] + [{"data": None, "error": dict(skipped)} for _ in planned[index + 1:]]
             if result is None:
                 if origin:
                     _LEGACY_EXECUTE_ORIGINS.add(origin)
@@ -435,8 +439,9 @@ class ConnectorClient:
             return response
         logger.info("Connector gateway refused the bearer; resending once with the refreshed sign-in")
         headers = self._attempt_headers(url, idempotency_key, auth=fresh)
-        response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=False)
-        note_gateway_status(headers, int(getattr(response, "status_code", 0)))
+        response = self._transmit(method, url, body, headers, timeout=timeout, retry_transport=retry_transport)
+        if response is not None:
+            note_gateway_status(headers, int(getattr(response, "status_code", 0)))
         return response
 
     def _transmit(

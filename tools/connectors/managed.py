@@ -164,7 +164,7 @@ def _status_for(client: Any, target: Target, *, timeout: float) -> Optional[dict
     try:
         return client.account_status(target.connection_id, timeout=timeout)
     except Exception as exc:
-        if isinstance(exc, RateLimited) or (isinstance(exc, GatewayAuthError) and exc.status == 401):
+        if isinstance(exc, RateLimited) or (isinstance(exc, GatewayAuthError) and exc.status == 401 and exc.code != "NO_TOKEN"):
             raise
         logger.warning("connector account read failed for %s: %s", target.name, exc)
         return None

@@ -55,6 +55,7 @@ from agent.tool_dispatch_helpers import (
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
+from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.context import propagate_context_to_thread
 from tools.results import (
@@ -690,6 +691,14 @@ def _dispatch_authorized_once(
         block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
     block_body = None if block_message is None else {"error": block_message}
+    if block_body is None:
+        # The user's approvals.tools rule, on the FINAL args (after plugin modify hooks), under the
+        # same serialization as plugin prompts so concurrent asks never interleave on screen.
+        from approval.tool_policy import tool_policy_block
+        ref.args = state.args = coerce_tool_args(ref.name, ref.args)  # judge exactly what the handler receives
+        check = lambda: tool_policy_block(ref.name, ref.args)
+        if policy_block := (check() if authorization_gate is None else authorization_gate.run(check)):
+            block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an
@@ -1746,6 +1755,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
                 skip_pre_tool_call_hook=True,
                 skip_tool_request_middleware=True,
                 skip_tool_execution_middleware=True,
+                tool_policy_checked=True,  # _dispatch_authorized_once enforced approvals.tools on these args
                 tool_request_middleware_trace=list(middleware_trace),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),

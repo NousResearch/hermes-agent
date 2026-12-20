@@ -14,10 +14,12 @@ from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import (
     AUTO_LOAD_SCAFFOLD_PREFIX,
     BOUNDARY_END_REASONS,
+    BotChatHead,
     CANONICAL_BOT_CHAT_TITLE,
     END_REASON_COMPRESSION,
     INTERNAL_LISTING_SOURCES,
     LOCAL_CHAT_PREFIX,
+    PREVIEW_MAX_CHARS,
     SKILL_SCAFFOLD_PREFIX,
     CronRunEntry,
     CronRunIdentity,
@@ -53,7 +55,7 @@ from session_rules.legacy_local import same_owner
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
 
-_PREVIEW_MAX_CHARS = 60
+_PREVIEW_MAX_CHARS = PREVIEW_MAX_CHARS
 # The store's reset boundaries: a child riding its parent's routing key after one is a legacy reset child.
 _RESET_END_REASONS = ("session_reset", "session_switch", "idle", "daily", "suspended", "resume_pending_expired")
 _CRON_PRINCIPAL_ID = "cron-owner"
@@ -422,7 +424,12 @@ class SessionListingMixin:
     def _counted(self, scope: ProfileScope, query: SessionCountQuery) -> list[dict[str, Any]]:
         table = self._table(scope)
         superseded = self._local_lineage_index(scope, table)[0] if query.exclude_children else set()
-        return [row for sid, row in table.items() if sid not in superseded and self._matches_filters(scope, table, row, query, query.exclude_children)]
+        hidden_ok = query.include_hidden or query.archived_only
+        return [
+            row for sid, row in table.items()
+            if sid not in superseded and (hidden_ok or not row["hidden"])
+            and self._matches_filters(scope, table, row, query, query.exclude_children)
+        ]
 
     def count_sessions(self, query: SessionCountQuery = SessionCountQuery()) -> int:
         scope = self._backend.scope
@@ -804,10 +811,17 @@ class SessionListingMixin:
     # ── the Bots roster ───────────────────────────────────────────────────
 
     def _roster_session(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], root: Mapping[str, Any]) -> RosterSession:
-        """A roster conversation: the root, its compression tip's columns and the tip's latest dialogue line."""
+        """A roster conversation: the root, its current transcript's columns and the tip's latest dialogue line."""
         from .lineage import compression_tip
 
-        tip = compression_tip(self._backend, scope, root["session_id"])
+        canonical = root["title"] == CANONICAL_BOT_CHAT_TITLE
+        if canonical:
+            head = BotChatHead.resolve(SessionId(root["session_id"]), self._backend.bindings.lineage_owner,
+                                       self._backend.lineage.current_segments)
+            root = table.get(head.owner) or root
+            tip = head.tip
+        else:
+            tip = compression_tip(self._backend, scope, root["session_id"])
         target = table.get(tip) or root
         transcript = self._transcripts(scope).get(tip)
         lines = [
@@ -819,7 +833,7 @@ class SessionListingMixin:
         return RosterSession(
             id=SessionId(root["session_id"]),
             resolved_id=SessionId(tip),
-            title=target["title"] or "",
+            title=BotChatHead.display_title(root["title"], root["end_reason"], target["title"]) if canonical else target["title"] or "",
             root_title=root["title"] or "",
             preview=text[:80] + "..." if len(text) > 80 else text,
             started_at=target["started_at"].timestamp(),

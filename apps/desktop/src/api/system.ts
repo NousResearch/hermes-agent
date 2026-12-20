@@ -209,9 +209,19 @@ export function cancelHermesUpdate(
 
 /** Query the connected backend's own update state. In remote mode this is the
  *  authoritative source for the backend's behind-count + "what's changed",
- *  distinct from the Electron client clone's git state. */
-export function checkHermesUpdate(force = false, owner?: ResolvedOwner): Promise<BackendUpdateCheckResponse> {
-  const request = { path: `/api/hermes/update/check${force ? '?force=true' : ''}` }
+ *  distinct from the Electron client clone's git state. `passive` asks only an
+ *  already-warm backend (main never dials, bootstraps or spawns for it);
+ *  `timeoutMs` bounds the request for a caller the user is waiting on. */
+export function checkHermesUpdate(
+  force = false,
+  owner?: ResolvedOwner,
+  { passive, timeoutMs }: { passive?: boolean; timeoutMs?: number } = {}
+): Promise<BackendUpdateCheckResponse> {
+  const request = {
+    path: `/api/hermes/update/check${force ? '?force=true' : ''}`,
+    ...(passive ? { passive: true } : {}),
+    ...(timeoutMs ? { timeoutMs } : {})
+  }
 
   return owner
     ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)

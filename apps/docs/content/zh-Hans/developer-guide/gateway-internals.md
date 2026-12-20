@@ -157,13 +157,14 @@ plugins/platforms/                  # 插件打包的适配器（每个一个目
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # 电子邮件（通过 IMAP/SMTP）
 ├── sms/adapter.py          # 短信（通过 Twilio）
-├── feishu/adapter.py       # 飞书/Lark WebSocket 或 webhook
 ├── line/adapter.py         # LINE Messaging API
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal（通过 signal-cli HTTP 守护进程，SSE + JSON-RPC）
 ├── irc/adapter.py          # IRC（作用域锁的标准示例）
 ├── bluebubbles/adapter.py  # Apple iMessage（通过 BlueBubbles macOS 服务端）
-└── …                       # google_chat、ntfy、photon、raft、simplex 等
+└── …                       # google_chat、ntfy、photon、raft、simplex、a2a 等
+                            # （feishu、weixin、qqbot、homeassistant、dingtalk、
+                            #  wecom、yuanbao 以目录插件形式提供）
 
 gateway/platforms/                  # 核心 base 与 HTTP 入站适配器
 ├── base.py              # BasePlatformAdapter — 所有平台的共享逻辑
@@ -172,10 +173,12 @@ gateway/platforms/                  # 核心 base 与 HTTP 入站适配器
 └── api_server.py        # REST API 服务器适配器
 ```
 
-适配器实现统一接口：
-- `connect()` / `disconnect()` — 生命周期管理
-- `send_message()` — 出站消息投递
-- `on_message()` — 入站消息规范化 → `MessageEvent`
+适配器实现 `BasePlatformAdapter` 的四个抽象方法：
+- `connect(*, is_reconnect=False)` / `disconnect()` — 生命周期管理（重连监视器重新建立断开的适配器时传入 `is_reconnect=True`）
+- `send(chat_id, content, reply_to=None, metadata=None)` — 出站消息投递
+- `get_chat_info(chat_id)` — 聊天或频道元数据
+
+入站事件走单独的路径：`GatewayRunner` 通过 `set_message_handler()` 安装回调，各适配器的平台监听器将事件规范化为 `MessageEvent`，再通过基类的 `handle_message()` 转发。
 
 ### Token 锁
 
@@ -217,7 +220,7 @@ Hook 从 `~/.hermes/hooks/`（用户安装）中发现。每个 hook 是一个�
 
 1. Gateway 为每条消息创建一个带会话 ID 的 `AIAgent`
 2. `MemoryManager` 使用会话上下文初始化提供者
-3. 提供者工具（如 `honcho_profile`、`viking_search`）通过以下路径路由：
+3. 当前记忆提供者注册的工具通过以下路径路由：
 
 ```text
 AIAgent._invoke_tool()

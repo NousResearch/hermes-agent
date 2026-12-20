@@ -36,9 +36,9 @@ def test_snapshot_reports_prepare_ahead_and_older_snapshots_still_package(tmp_pa
         value: collect_install_snapshot({"compression": {"prepare_ahead": value}})["compression_prepare_ahead"]
         for value in (True, "yes", "on", False, "false", None)
     }
-    assert states == {True: "on", "yes": "on", "on": "on", False: "off", "false": "off", None: "off"}
+    assert states == {True: "on", "yes": "on", "on": "on", False: "off", "false": "off", None: "on"}
     current = collect_install_snapshot({})
-    assert current["compression_prepare_ahead"] == "off", "absent reads off, as the agent's default"
+    assert current["compression_prepare_ahead"] == "on", "absent reads on, as the agent's default"
 
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
     # A pre-upgrade row also predates the later group chat counts and hosting.
@@ -122,7 +122,7 @@ def test_pass_and_splice_outcomes_are_counted_in_the_owning_profile(tmp_path, ma
         ("auto_disabled", "none", "provider_context", "none", "none"),
         ("discarded", "none", "provider_context", "none", "none"),
         *pass_rows, ("discarded", "none", "other_session", "none", "none"),
-        *pass_rows, ("discarded", "none", "session_boundary", "none", "none"),
+        *pass_rows, ("discarded", "none", "user_reset", "none", "none"),
     ])
     assert {home for _m, _d, home, _t in marks} == {str(owner)}, "every row lands in the owning profile"
     assert {t for _m, d, _h, t in marks if d["event"] == "pass_completed"} == {"compaction-prepare"}

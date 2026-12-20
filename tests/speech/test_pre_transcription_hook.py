@@ -122,6 +122,7 @@ class TestPromptThreading:
     def test_hook_prompt_and_language_reach_openai(self, monkeypatch, tmp_path):
         audio = _make_audio(tmp_path)
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+        monkeypatch.setattr("tools.tool_backend_helpers.read_selection", lambda *_a, **_k: "openai")  # an explicit OpenAI pick
         _fake_hooks(monkeypatch, [{"prompt": PROMPT, "language": "en"}])
 
         mock_client = MagicMock()
@@ -274,6 +275,7 @@ class TestNoHookPath:
         call carries exactly the same kwargs as before this feature."""
         audio = _make_audio(tmp_path)
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+        monkeypatch.setattr("tools.tool_backend_helpers.read_selection", lambda *_a, **_k: "openai")  # an explicit OpenAI pick
 
         mock_client = MagicMock()
         mock_client.audio.transcriptions.create.return_value = "hello"

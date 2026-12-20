@@ -94,6 +94,13 @@ a complete writable environment outside the signed package. Its first generation
 retains the shipped extras along with the new requirements. Later generations
 use the recorded extra selection as their baseline.
 
+An in-app update installs a new payload with no environment of its own. On its
+first launch, when an enabled plugin declares `python_dependencies` the shipped
+environment cannot satisfy, startup syncs those plugin dependencies
+automatically, with a bounded number of retries. With
+`security.allow_lazy_installs: false`, that automatic sync is refused; run
+`hermes pm repair` to build the environment explicitly.
+
 Termux uses a separate bionic build and a sealed APT package. Docker bakes its
 runtime into the image and disables on-demand dependency installation. Nix
 provides its runtime through derivations. See the
@@ -168,6 +175,13 @@ package moves to core's version for the installing interpreter's fork
 an update like any other plugin that no longer builds. Pins core did not move,
 packages core's lock does not pin, and conflicts between plugins keep the
 incumbent environment's versions.
+An environment built before PM recorded core's lock beside its seed (no
+`core-uv.lock`) cannot tell a core bump from a plugin's upper bound holding a
+package below core's pin. When such an upgrade conflicts, PM retries once with
+core's versions as ceilings (`name<=version`), so the package moves as far as
+the plugins allow. The new environment records core's lock, so later updates
+apply core's exact versions again; an upgrade that resolves, or a seed that
+already has the record, never takes the fallback.
 Each candidate gets a fresh workspace with explicit source, lock seed, and
 prepared environment inputs. Plugin snapshots keep a plugin's runtime dependencies
 and the optional extras this install selects (or the plugin's own requirements name);
@@ -361,8 +375,14 @@ Do not mutate a Hermes environment with raw pip or uv commands.
 
 PM's runtime contains `ruamel.yaml`, `packaging`, `tomli-w`, and `truststore`, not the application
 dependency tree. CLI commands and application-requested installs and repairs run
-there. Read-only path and installed-tool lookups remain local. Environment
-currency checks use a ready PM worker. PM never adds its dependencies to an
+there. Read-only path and installed-tool lookups remain local. A file-backed
+source launch answers its environment currency check in-process, importing the
+checker from the committed application environment it is about to activate.
+On a non-file config backend, or when that environment cannot answer, the
+launch's pre-activation check (the one that drives repair) and the public
+`pm.venv_is_current` use a ready PM worker; the later startup diagnostic in
+`check_runtime` still checks in-process when it has no verdict to reuse, as
+before. PM never adds its dependencies to an
 already-running agent's imports. First-party YAML
 readers and writers use ruamel; third-party packages can still require PyYAML in
 the application environment. Failure receipts remain stdlib-only.
@@ -673,6 +693,8 @@ not substitutes for an installed application's update mechanism.
 | `pm update --skip-target TARGET` | Leave TARGET's pins unchanged (repeatable), for example `linux-arm64-bionic` while the termux pool lags upstream. Later runs still report the package as current. `pm lock --bump NAME VERSION` re-pins every target at a version, and `pm update --termux` repins a retired `linux-arm64-bionic` row. |
 | `pm update --uv` / `--pnpm` | Also refresh the Python dependency resolution (`uv.lock`) or the JavaScript one (`pnpm-lock.yaml`). |
 | `pm update --termux [--check]` | Repin the termux pool archives the rolling pool has retired (the runtime-lib pin table and the bionic lock rows). `--check` reports without writing and exits 1 when a pin is retired. |
+| `pm install --test-environment[=EXTRAS]` | Also make the checkout's isolated test environment current, including the developer tools the lockfile pins. `EXTRAS` is comma-separated; without it, `[all]` is selected. `source ./activate` runs this for you. It does not take package names, `--extra`, `--target` or `--tools-only`. |
+| `pm install --trust-recorded` | Used by shell activation only: trusts the recorded tool digests instead of re-hashing every entry, installs the default closure, then stops. A deliberate `hermes pm install` always re-checks the bytes. |
 | `pm install --target TARGET NAME...` | Stage explicit cross-target packages without recording them as the host's installed runtime. The win32 `git` target pins a self-extracting PortableGit archive: staging it runs the vendor extractor and therefore requires a Windows host. |
 | `pm bundle --out DIR [--ref REF]` | Stage a source snapshot, native tools, facts, and Python dependencies. It does not produce a signed desktop installer. |
 
@@ -758,7 +780,11 @@ Nexus). The bytes must match the lock's SHA256 before PM uses them, a plain-http
 download over 256 MiB is abandoned, and a plain-http redirect must stay on the
 registry's host. When the registry is unreachable, lacks the file, sends too much
 or redirects elsewhere, PM falls back to its own pinned HTTPS archive. Every other
-download stays HTTPS-only.
+download stays HTTPS-only. To refuse the plain-http registry too, set
+`security.require_https_downloads: true` in `config.yaml` (`hermes config set
+security.require_https_downloads true`): PM then fails the download with
+`refusing non-https url` instead of using it, so point `registry=` at an
+`https://` mirror.
 
 ## Diagnostics
 

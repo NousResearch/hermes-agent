@@ -111,8 +111,9 @@ export function voiceProgressNote(progress: VoiceTurnProgress): null | string {
 const GIST_MAX_CHARS = 220
 
 /** The quiet note a live voice gets once the task is over, so a later "how far along are you?" is
- *  answered "That's done: …" instead of from the last progress note. `result` is what was said. */
-export function voiceFinishedNote(result: null | string): string {
+ *  answered "That's done: …" instead of from the last progress note. `result` is what was (or, with
+ *  `said` false, is about to be) said: a status question can land as the result arrives. */
+export function voiceFinishedNote(result: null | string, said = true): string {
   const clean = result?.replace(/\s+/g, ' ').trim() ?? ''
 
   if (!clean) {
@@ -121,9 +122,12 @@ export function voiceFinishedNote(result: null | string): string {
 
   const first = clean.split(/(?<=[.!?])\s+/)[0] ?? clean
   const gist = first.length > GIST_MAX_CHARS ? `${first.slice(0, GIST_MAX_CHARS).trimEnd()}…` : first
+  const state = said
+    ? 'the task is finished and its result was already said to the user'
+    : 'the task is done and its result is about to be said to the user'
 
   return (
-    `${NOTE_LABEL} the task is finished and its result was already said to the user: "${gist}" ` +
+    `${NOTE_LABEL} ${state}: "${gist}" ` +
     'If asked how it is going, say it is done and repeat that briefly; it is not still in progress.'
   )
 }

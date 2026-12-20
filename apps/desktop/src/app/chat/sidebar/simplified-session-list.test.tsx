@@ -142,6 +142,24 @@ describe('the settled row mark', () => {
     expect(idleMark(container).childElementCount).toBe(0)
   })
 
+  it('selects a compressed chat through a previous tip only on its own connection', () => {
+    const row = makeCwdSession('/www/app', {
+      _lineage_ids: ['root', 'previous', 'current'],
+      _lineage_root_id: 'root',
+      connection_id: 'local',
+      id: 'current',
+      profile: 'default',
+      title: 'Current chat'
+    })
+    const other = { ...row, connection_id: 'other', id: 'other-tip', title: 'Other machine' }
+    $sessions.set([row, other])
+    const { container } = mount([row, other], 'previous')
+    const selected = container.querySelectorAll('.portal-session-row[aria-current="page"]')
+
+    expect(selected).toHaveLength(1)
+    expect(selected[0].textContent).toContain('Current chat')
+  })
+
   it('colors a row whose color was picked under its durable lineage id', () => {
     // The row menu writes `sessionPinId(row)`, which is the lineage ROOT once
     // auto-compression has rotated the live id. The paint must resolve through
@@ -848,10 +866,47 @@ describe('active running indicators (HADESK-284)', () => {
       return isTitle(this) ? 1000 : 0
     })
 
+    // The row records its title width from the shared ResizeObserver, not from a per-render
+    // clientWidth read; jsdom's inert observer never delivers, so this one does it on demand.
+    class RevealResizeObserver {
+      static all: RevealResizeObserver[] = []
+      readonly targets = new Set<Element>()
+
+      constructor(private readonly callback: ResizeObserverCallback) {
+        RevealResizeObserver.all.push(this)
+      }
+
+      observe(target: Element) {
+        this.targets.add(target)
+      }
+
+      unobserve(target: Element) {
+        this.targets.delete(target)
+      }
+
+      disconnect() {
+        this.targets.clear()
+      }
+
+      fire(target: Element, width: number) {
+        this.callback(
+          [{ contentRect: { width } as DOMRect, target } as ResizeObserverEntry],
+          this as unknown as ResizeObserver
+        )
+      }
+    }
+
+    vi.stubGlobal('ResizeObserver', RevealResizeObserver)
+
     try {
       const { container } = mount([session])
       const title = container.querySelector<HTMLElement>('[data-slot="session-title"]')!
       expect(title.classList.contains('portal-title-reveal')).toBe(false)
+
+      const observer = RevealResizeObserver.all.find(entry => entry.targets.has(title))
+      expect(observer).toBeTruthy()
+
+      act(() => observer!.fire(title, titleWidth(title)))
 
       act(() => publishSessionState('rt-reveal-1', { ...createClientSessionState('reveal-1'), busy: false }))
 
@@ -860,6 +915,7 @@ describe('active running indicators (HADESK-284)', () => {
       // The mask starts where "Working" used to end, 32px of soft edge past it.
       expect(title.style.getPropertyValue('--rv-from')).toBe(`${300 - 8 * 'Working'.length + 32}px`)
     } finally {
+      vi.unstubAllGlobals()
       vi.restoreAllMocks()
     }
   })

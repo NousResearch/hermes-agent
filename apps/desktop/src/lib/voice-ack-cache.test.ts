@@ -54,6 +54,7 @@ class FakeAudioContext {
   resume = vi.fn(async () => undefined)
   decodeAudioData = vi.fn(async (bytes: ArrayBuffer) => ({ duration: 0.6, text: new TextDecoder().decode(bytes) }))
 
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
   createBufferSource = () => {
     const source: FakeSource = { buffer: null, connect: vi.fn(), onended: null, start: vi.fn(), stop: vi.fn() }
     FakeAudioContext.sources.push(source)

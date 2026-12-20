@@ -222,6 +222,24 @@ class TestDiscovery:
         return resp
 
 
+    @pytest.mark.parametrize("endpoint, expected", [
+        ("http://auth.example.com/revoke", False),
+        ("http://[", False),
+        ("", False),
+        ("https://auth.example.com/revoke", True),
+        ("http://127.0.0.1/revoke", True),
+    ])
+    def test_optional_revocation_transport(self, endpoint, expected):
+        provider = self._provider()
+        doc = dict(_DISCOVERY_DOC, revocation_endpoint=endpoint)
+        with patch.object(httpx, "get", return_value=self._mock_get(200, doc)), patch.object(httpx, "post") as post:
+            provider.revoke_session(refresh_token="test-refresh")
+        if expected:
+            post.assert_called_once()
+            assert post.call_args.args[0] == endpoint
+        else:
+            post.assert_not_called()
+
     def test_fetches_and_caches(self):
         p = self._provider()
         mock_resp = self._mock_get(200, dict(_DISCOVERY_DOC))

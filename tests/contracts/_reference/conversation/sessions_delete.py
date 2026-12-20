@@ -18,6 +18,7 @@ from persistence import (
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
+    PROVIDER_OUTAGE_PREFIX,
     RETAG_GATE_PREFIX,
     RETAG_SOURCE_FROM,
     RETAG_SOURCE_TO,
@@ -97,8 +98,9 @@ class SessionDeleteMixin:
 
     @staticmethod
     def _retire_staged(staged_scope: dict[str, Any], staged_authority: dict[str, Any], doomed: Sequence[str], media_root: Optional[str]) -> None:
-        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root`` and publish their permanent retirement markers on one staged view (published as one atomic swap)."""
+        """Record the spillover archives their rows name, remove the rows, drop their routing entries, retire their admissions' media under ``media_root``, clear their queue holds and publish their permanent retirement markers on one staged view (published as one atomic swap)."""
         from ..authority.admissions import _identity_key, _terminal_key
+        from ..authority.admissions_rows import QUEUE_HOLD_PREFIX
 
         sessions: dict[str, dict[str, Any]] = staged_scope.get("sessions", {})
         doomed_set = set(doomed)
@@ -141,11 +143,18 @@ class SessionDeleteMixin:
                 table = usage.get(name, {})
                 for key in [k for k in table if isinstance(k, tuple) and k and k[0] == sid]:
                     del table[key]
+        # The chat's provider-outage records (one per route) leave with it, as SQLite's ``retire_routes`` drops them.
+        state_meta = staged_scope.get("state_meta", {})
+        for sid in doomed:
+            prefix = f"{PROVIDER_OUTAGE_PREFIX}{sid}:"
+            for key in [k for k in state_meta if k.startswith(prefix) and ":" not in k[len(prefix):]]:
+                del state_meta[key]
         # Routes whose entry points at a doomed id vanish with the row, in the same transition.
         for entries in staged_scope.get("routing", {}).values():
             for key in [k for k, entry in entries.items() if str(entry.session_id) in doomed_set]:
                 del entries[key]
         for sid in doomed:
+            meta.pop(QUEUE_HOLD_PREFIX + sid, None)
             record_retirement(staged_authority, SessionId(sid))
 
     def _delete_cascade(self, scope: ProfileScope, doomed: Sequence[str], media_root: str) -> None:

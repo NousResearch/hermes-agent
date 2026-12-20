@@ -651,9 +651,9 @@ def load_permanent_allowlist() -> set:
     so is_approved() honors 'always' choices from previous sessions."""
     try:
         patterns = _read_permanent_allowlist()
-        load_permanent(patterns)
         with _lock:
-            _permanent_baseline_by_home[_baseline_key()] = set(patterns)
+            approved, key = _governing_set()
+            _sync_permanent_from_disk(approved, key, patterns)
         return patterns
     except Exception as e:
         logger.warning("Failed to load permanent allowlist: %s", e)
@@ -701,8 +701,11 @@ def save_permanent_allowlist(patterns: set):
             config["command_allowlist"] = sorted(merged)
             # Tell a frozen worker's save that this edit was made against the LIVE list, so a grant the
             # operator withdrew after the snapshot was taken can be granted (and written) again.
-            _hermes_config.save_config(config, **({} if live is None else {
-                "edit_base": {"command_allowlist": live.get("command_allowlist", _ABSENT)}}))
+            if live is None:
+                _hermes_config.save_config(config)
+            else:
+                _hermes_config.save_config(config, edit_base={
+                    "command_allowlist": live.get("command_allowlist", _ABSENT)})
             if live is None and _current_policy() is not None:
                 return  # bypass worker: it reads its frozen snapshot, which the write leaves as the baseline
             _permanent_baseline_by_home[key] = merged

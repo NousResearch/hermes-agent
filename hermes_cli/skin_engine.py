@@ -1,7 +1,11 @@
 """Hermes skin/theme engine — the theme SDK for every surface."""
 
 import logging
+import os
+import shutil
+import subprocess
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -381,16 +385,9 @@ def _load_skin_from_yaml(path: Path) -> Optional[dict[str, Any]]:
     return None
 
 
-def _chafa_render(image_path: str, size: str = "60x11") -> str:
-    """Run chafa on an image, returning ANSI output with trailing whitespace stripped."""
-    import os
-    import shutil
-    import subprocess
-
-    chafa = shutil.which("chafa")
-    expanded = os.path.expanduser(image_path)
-    if not chafa or not os.path.isfile(expanded):
-        return ""
+@lru_cache(maxsize=32)
+def _chafa_render_cached(chafa: str, expanded: str, size: str, _mtime_ns: int) -> str:
+    """Run chafa once per image version/size; output is ANSI block art for the TUI."""
     try:
         # Detached from the controlling terminal: chafa probes the terminal
         # (OSC 10/11, CSI 18t/14t/16t, DA1) even with its stdout piped, which
@@ -399,13 +396,29 @@ def _chafa_render(image_path: str, size: str = "60x11") -> str:
         result = subprocess.run(
             [chafa, "--size", size, "--colors", "full", "--symbols", "block+border+space", expanded],
             capture_output=True, text=True, timeout=10, check=False,
-            stdin=subprocess.DEVNULL, start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,  # detached-spawn: ok - awaited with a 10s timeout
         )
         lines = [line.rstrip() for line in result.stdout.split("\n")]
-        lines = [line for line in lines if line.strip() and "\x1b[?25" not in line]
-        return "\n".join(lines)
-    except Exception:
+        return "\n".join(line for line in lines if line.strip() and "\x1b[?25" not in line)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        logger.debug("chafa render failed for %s: %s", expanded, exc)
         return ""
+
+
+def _chafa_render(image_path: str, size: str = "60x11") -> str:
+    """Run chafa on an image, returning ANSI output with trailing whitespace stripped."""
+    if not isinstance(image_path, str):
+        return ""
+    chafa = shutil.which("chafa")
+    expanded = os.path.expanduser(image_path)
+    if not chafa or not os.path.isfile(expanded):
+        return ""
+    try:
+        mtime_ns = os.stat(expanded).st_mtime_ns
+    except OSError:
+        return ""
+    return _chafa_render_cached(chafa, expanded, size, mtime_ns)
 
 
 def _build_skin_config(data: dict[str, Any]) -> SkinConfig:

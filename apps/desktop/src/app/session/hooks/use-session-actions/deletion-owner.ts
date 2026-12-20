@@ -274,7 +274,7 @@ function ownerScopedDeletion(
         }
       }
 
-      untombstoneSessions(mutationIds)
+      untombstoneSessions(mutationIds, removed ?? owner)
       withoutPinIntent(() =>
         $pinnedSessionIds.set([...new Set([...$pinnedSessionIds.get(), ...removedPins.filter(canClearId)])])
       )
@@ -312,7 +312,7 @@ function ownerScopedDeletion(
       Boolean(id && ownsRuntime(id, storedSessionId) && canClearId(id))
     )
 
-    untombstoneSessions(mutationIds.filter(id => id && !canClearId(id)))
+    untombstoneSessions(mutationIds.filter(id => id && !canClearId(id)), owner)
 
     if (cleanupIds.length !== removedIds.filter(Boolean).length) {
       // A global tombstone would hide the surviving twin. Refresh the tree
@@ -398,7 +398,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       // Restore the archived-view row too (no-op when it wasn't archived).
       $archivedSessions.set(previousArchived)
 
-      untombstoneSessions(removedIds)
+      untombstoneSessions(removedIds, removed ?? profile)
       withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 
       return findListedSession(storedSessionId)?.session

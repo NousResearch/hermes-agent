@@ -24,6 +24,7 @@ use hermes_providers::router::ProviderRoute;
 use hermes_providers::types::{
     ChatRequest, ChatResponse, LlmProvider, MockProvider, StreamChunk, ToolDefinition,
 };
+use hermes_security::approval::{PreapprovedEnableOutcome, PreapprovedRegistry, SkippedReport};
 use hermes_security::{ApprovalDecision, ApprovalEngine, PathPolicy, Redactor, RiskLevel};
 use hermes_skills::{
     LearningCurator, LearningNudgeConfig, SkillManager, build_user_message_injection,
@@ -504,6 +505,8 @@ pub struct AgentInner {
     skills: Arc<SkillManager>,
     /// Profile-scoped secret store used for redaction.
     secrets: Arc<SecretScope>,
+    /// Session-local preapproved-only overlay shared by every cloned agent handle.
+    preapproved: Arc<PreapprovedRegistry>,
     /// Human approval callback used when the policy requires a decision.
     approval_handler: Arc<dyn ApprovalHandler>,
     /// Foreground command backend handed to tools.
@@ -666,6 +669,7 @@ impl AIAgent {
                 store,
                 skills,
                 secrets,
+                preapproved: Arc::new(PreapprovedRegistry::new()),
                 approval_handler,
                 terminal,
                 bg_processes,
@@ -762,6 +766,39 @@ impl AIAgent {
     #[must_use]
     pub fn secrets(&self) -> Arc<SecretScope> {
         Arc::clone(&self.secrets)
+    }
+
+    /// Enable preapproved-only behavior for one session unless a live bypass is present.
+    #[must_use]
+    pub fn enable_preapproved(
+        &self,
+        session_id: &SessionId,
+        bypass_live: bool,
+    ) -> PreapprovedEnableOutcome {
+        self.preapproved.enable(session_id.as_str(), bypass_live)
+    }
+
+    /// Disable preapproved-only behavior and return the session's skipped-action report.
+    #[must_use]
+    pub fn disable_preapproved(&self, session_id: &SessionId) -> Option<SkippedReport> {
+        self.preapproved.disable(session_id.as_str())
+    }
+
+    /// Return whether preapproved-only behavior is active for one session.
+    #[must_use]
+    pub fn is_preapproved_active(&self, session_id: &SessionId) -> bool {
+        self.preapproved.is_active(session_id.as_str())
+    }
+
+    /// Move preapproved-only activation and its report to a rotated session identifier.
+    pub fn transfer_preapproved(&self, from: &SessionId, to: &SessionId) {
+        self.preapproved.transfer(from.as_str(), to.as_str());
+    }
+
+    /// Clone a session's current skipped-action report while the overlay is active.
+    #[must_use]
+    pub fn preapproved_skipped_report(&self, session_id: &SessionId) -> Option<SkippedReport> {
+        self.preapproved.skipped_report(session_id.as_str())
     }
 
     /// Use an auxiliary provider and model for LLM-assisted context summaries.
@@ -1527,8 +1564,9 @@ impl AIAgent {
     }
 
     /// Evict all cached in-memory per-session state (approvals, steering queues,
-    /// and live event subscribers) for `session_id`.
+    /// preapproved-only state, and live event subscribers) for `session_id`.
     pub fn evict_session_state(&self, session_id: &SessionId) {
+        self.preapproved.clear(session_id.as_str());
         match self.session_approvals.lock() {
             Ok(mut map) => {
                 map.remove(session_id);
@@ -2465,7 +2503,9 @@ impl AIAgent {
     /// call made as `execute_code` is screened like `code_execution` when
     /// aliased, while directly registered tools keep their own policy name.
     /// Every check first applies a live config reload so removing an `always`
-    /// entry stops the originating chat on its very next decision.
+    /// entry stops the originating chat on its very next decision. While the
+    /// preapproved-only overlay is active, profile YOLO is evaluated as `Ask`;
+    /// explicit grants keep their normal precedence and deny rules still run first.
     fn evaluate_tool_for_session(
         &self,
         session_id: &SessionId,
@@ -2478,16 +2518,29 @@ impl AIAgent {
         } else {
             self.tools.policy_name(&call.name).to_owned()
         };
+        let overlay_active = self.is_preapproved_active(session_id);
+        let evaluate = |engine: &ApprovalEngine| {
+            let mode_is_bypass = engine.mode() == ApprovalMode::Yolo;
+            let bypass_honoured = self
+                .preapproved
+                .bypass_honoured(session_id.as_str(), mode_is_bypass);
+            if overlay_active && mode_is_bypass && !bypass_honoured {
+                engine
+                    .with_mode(ApprovalMode::Ask)
+                    .evaluate_tool(&evaluation_name, &call.arguments)
+            } else {
+                engine.evaluate_tool(&evaluation_name, &call.arguments)
+            }
+        };
         let mut engines = match self.session_approvals.lock() {
             Ok(engines) => engines,
             Err(poisoned) => poisoned.into_inner(),
         };
         if let Some(engine) = engines.get_mut(session_id) {
-            return engine.evaluate_tool(&evaluation_name, &call.arguments);
+            return evaluate(engine);
         }
         drop(engines);
-        self.base_approval
-            .evaluate_tool(&evaluation_name, &call.arguments)
+        evaluate(&self.base_approval)
     }
 
     /// Reload persisted permanent approvals when the profile config changed.
@@ -3043,10 +3096,10 @@ impl AIAgent {
             || tool_name_requires_per_call_approval(&call.name)
             || is_browser_evaluate_call(call)
             || is_browser_exec_call(&call.name);
-        if prepared.is_none()
+        let session_grant = prepared.is_none()
             && !requires_per_call_approval
-            && self.tool_is_session_approved(session_id, &call.name)
-        {
+            && self.tool_is_session_approved(session_id, &call.name);
+        if session_grant && !self.is_preapproved_active(session_id) {
             return self
                 .run_registered_tool(
                     session_id,
@@ -3068,6 +3121,21 @@ impl AIAgent {
             },
             (decision, _) => decision,
         };
+        if session_grant
+            && self.is_preapproved_active(session_id)
+            && !matches!(&decision, ApprovalDecision::Deny { .. })
+        {
+            return self
+                .run_registered_tool(
+                    session_id,
+                    call,
+                    delegation_depth,
+                    max_delegation_depth,
+                    cancel,
+                    checkpoint_state,
+                )
+                .await;
+        }
 
         match decision {
             ApprovalDecision::Allow => {
@@ -3086,6 +3154,9 @@ impl AIAgent {
                 call.name
             ))),
             ApprovalDecision::RequireApproval { reason, risk } => {
+                if self.is_preapproved_active(session_id) {
+                    return Ok(self.preapproved_refusal(session_id, call, prepared.as_ref()));
+                }
                 let request = self.emit_approval_request(
                     session_id,
                     policy,
@@ -3147,6 +3218,52 @@ impl AIAgent {
                 .await
             }
         }
+    }
+
+    fn preapproved_refusal(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+        prepared: Option<&hermes_tools::PreparedApproval>,
+    ) -> ToolResult {
+        let kind = match hermes_tools::canonical_tool_name(&call.name) {
+            "terminal" | "process_manage" => "command",
+            "code_execution" | "browser_exec" => "code",
+            "browser" if is_browser_evaluate_call(call) => "code",
+            _ => "action",
+        };
+        let summary_fields = prepared.map_or_else(serde_json::Map::new, |prepared| {
+            prepared.summary_fields.clone()
+        });
+        let preview_value = if summary_fields.is_empty() {
+            call.arguments.clone()
+        } else {
+            serde_json::json!({
+                "arguments": call.arguments,
+                "approval": summary_fields,
+            })
+        };
+        let target = self.redacted_preview(&preview_value.to_string(), 200);
+        let Some(refusal) = self.preapproved.record_skipped(
+            session_id.as_str(),
+            kind,
+            &target,
+            Some(self.secrets.as_ref()),
+        ) else {
+            return ToolResult::err(
+                "BLOCKED: this chat runs only preapproved actions; the action was skipped without asking.",
+            );
+        };
+        self.emit_for_session(
+            session_id,
+            AgentEvent::Status {
+                level: "warn".to_owned(),
+                message: format!(
+                    "This chat runs only preapproved actions — the {kind} was skipped."
+                ),
+            },
+        );
+        ToolResult::err(refusal)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4907,6 +5024,22 @@ mod tests {
         registry: super::ToolRegistry,
         responses: Vec<ChatResponse>,
     ) -> (AIAgent, tempfile::TempDir) {
+        agent_with_tools_and_handler(
+            config,
+            registry,
+            responses,
+            Arc::new(AllowAllApprovalHandler),
+            SecretScope::in_memory(),
+        )
+    }
+
+    fn agent_with_tools_and_handler(
+        config: HermesConfig,
+        registry: super::ToolRegistry,
+        responses: Vec<ChatResponse>,
+        approval_handler: Arc<dyn ApprovalHandler>,
+        secrets: SecretScope,
+    ) -> (AIAgent, tempfile::TempDir) {
         let dir = tempdir().unwrap();
         let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
         home.ensure_layout().unwrap();
@@ -4925,8 +5058,8 @@ mod tests {
             Arc::new(registry),
             Arc::new(StateStore::open_in_memory().unwrap()),
             skills,
-            Arc::new(super::SecretScope::in_memory()),
-            Arc::new(AllowAllApprovalHandler),
+            Arc::new(secrets),
+            approval_handler,
             Arc::new(NullTerminal),
             background,
             Vec::new(),
@@ -4968,6 +5101,25 @@ mod tests {
             name: "terminal".to_owned(),
             arguments: serde_json::json!({ "command": command }),
         }
+    }
+
+    async fn execute_with_approval_for_test(
+        agent: &AIAgent,
+        session_id: &SessionId,
+        call: &ToolCall,
+    ) -> ToolResult {
+        let (_cancel_tx, cancel) = watch::channel(false);
+        let mut attempted = false;
+        let mut checkpoint = None;
+        let mut state = super::TurnCheckpointState {
+            turn: 1,
+            attempted: &mut attempted,
+            checkpoint: &mut checkpoint,
+        };
+        agent
+            .execute_with_approval(session_id, call, 0, 2, &cancel, &mut state)
+            .await
+            .unwrap()
     }
 
     #[test]
@@ -5539,6 +5691,216 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(ToolResult::ok("ok"))
         }
+    }
+
+    #[tokio::test]
+    async fn preapproved_skips_prompt_without_handler_and_emits_redacted_status() {
+        let secret = "mycustomval99221";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("CUSTOM_PROFILE_VALUE", secret).unwrap();
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "terminal",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _dir) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            Arc::new(SessionApprovingHandler {
+                requests: Arc::clone(&approvals),
+            }),
+            secrets,
+        );
+        let session = SessionId("preapproved-redaction".to_owned());
+        let mut events = agent.subscribe_session(session.clone());
+        assert!(agent.enable_preapproved(&session, false).changed);
+
+        let result = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &terminal_call(
+                "skip-redacted",
+                &format!("custom_unrecognized_cmd {secret}"),
+            ),
+        )
+        .await;
+
+        assert!(result.is_error);
+        assert!(result.output.contains("BLOCKED"));
+        assert!(!result.output.contains(secret));
+        assert_eq!(approvals.load(Ordering::SeqCst), 0);
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        let report = agent.preapproved_skipped_report(&session).unwrap();
+        assert_eq!(report.total, 1);
+        assert_eq!(report.items[0].kind, "command");
+        assert!(report.items[0].target.contains("[REDACTED]"));
+        assert!(!report.items[0].target.contains(secret));
+        let human = hermes_security::approval::PreapprovedRegistry::format_human_report(&report);
+        assert!(!human.contains(secret));
+
+        let mut statuses = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let super::AgentEvent::Status { message, .. } = event {
+                statuses.push(message);
+            }
+        }
+        assert_eq!(
+            statuses,
+            vec!["This chat runs only preapproved actions — the command was skipped.".to_owned()]
+        );
+        assert!(statuses.iter().all(|message| !message.contains(secret)));
+    }
+
+    #[tokio::test]
+    async fn preapproved_existing_blanket_session_grant_runs_without_new_prompt() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let (agent, _dir) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            Arc::new(SessionApprovingHandler {
+                requests: Arc::clone(&approvals),
+            }),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("preapproved-existing-tool-grant".to_owned());
+        let call = ToolCall {
+            id: "existing-tool-grant".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "result.txt"}),
+        };
+
+        let first = execute_with_approval_for_test(&agent, &session, &call).await;
+        assert!(!first.is_error);
+        assert_eq!(approvals.load(Ordering::SeqCst), 1);
+        assert!(agent.enable_preapproved(&session, false).changed);
+        let cloned = agent.clone();
+        assert!(cloned.is_preapproved_active(&session));
+
+        let second = execute_with_approval_for_test(&cloned, &session, &call).await;
+        assert!(!second.is_error);
+        assert_eq!(approvals.load(Ordering::SeqCst), 1);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        assert_eq!(agent.preapproved_skipped_report(&session).unwrap().total, 0);
+        assert_eq!(agent.disable_preapproved(&session).unwrap().total, 0);
+        assert!(!agent.is_preapproved_active(&session));
+    }
+
+    #[tokio::test]
+    async fn preapproved_existing_command_session_and_always_grants_run() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "terminal",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (agent, _dir) = agent_with_tools(config, registry, Vec::new());
+        let session_grant = SessionId("preapproved-command-session-grant".to_owned());
+        let always_grant = SessionId("preapproved-command-always-grant".to_owned());
+        agent
+            .approve_pattern_for_session(&session_grant, "^custom_session_grant$".to_owned())
+            .unwrap();
+        agent
+            .base_approval
+            .grant_unsaved_always("^custom_always_grant$")
+            .unwrap();
+        assert!(agent.enable_preapproved(&session_grant, false).changed);
+        assert!(agent.enable_preapproved(&always_grant, false).changed);
+
+        for (session, id, command) in [
+            (&session_grant, "session-grant", "custom_session_grant"),
+            (&always_grant, "always-grant", "custom_always_grant"),
+        ] {
+            let result =
+                execute_with_approval_for_test(&agent, session, &terminal_call(id, command)).await;
+            assert!(!result.is_error, "{}", result.output);
+            assert_eq!(agent.preapproved_skipped_report(session).unwrap().total, 0);
+        }
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn preapproved_deny_still_wins_over_an_existing_grant() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "terminal",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        config.approval.deny_patterns = vec!["^custom_denied_command$".to_owned()];
+        let (agent, _dir) = agent_with_tools(config, registry, Vec::new());
+        let session = SessionId("preapproved-deny-precedence".to_owned());
+        agent
+            .approve_pattern_for_session(&session, "^custom_denied_command$".to_owned())
+            .unwrap();
+        assert!(agent.enable_preapproved(&session, false).changed);
+
+        let result = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &terminal_call("denied-command", "custom_denied_command"),
+        )
+        .await;
+
+        assert!(result.is_error);
+        assert!(result.output.contains("denied"));
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(agent.preapproved_skipped_report(&session).unwrap().total, 0);
+    }
+
+    #[tokio::test]
+    async fn preapproved_neutralizes_yolo_and_allow_all_for_prepared_prompt() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let issued = Arc::new(AtomicUsize::new(0));
+        let revoked = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(PreparedCountingTool {
+            name: "browser_exec",
+            calls: Arc::clone(&invocations),
+            issued: Arc::clone(&issued),
+            revoked: Arc::clone(&revoked),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (agent, _dir) = agent_with_tools(config, registry, Vec::new());
+        let session = SessionId("preapproved-prepared-yolo".to_owned());
+        assert!(agent.enable_preapproved(&session, false).changed);
+        assert!(!agent.preapproved.bypass_honoured(session.as_str(), true));
+        let call = ToolCall {
+            id: "prepared-yolo-call".to_owned(),
+            name: "browser_exec".to_owned(),
+            arguments: serde_json::json!({"expression": "1 + 1"}),
+        };
+
+        let result = execute_with_approval_for_test(&agent, &session, &call).await;
+
+        assert!(result.is_error);
+        assert!(result.output.contains("preapproved actions"));
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(issued.load(Ordering::SeqCst), 0);
+        assert_eq!(revoked.load(Ordering::SeqCst), 1);
+        assert_eq!(agent.preapproved_skipped_report(&session).unwrap().total, 1);
+        assert_eq!(
+            agent.preapproved_skipped_report(&session).unwrap().items[0].kind,
+            "code"
+        );
     }
 
     struct MutatingSummaryProvider {

@@ -26,10 +26,11 @@ use hermes_agent::{
     AIAgent, ApprovalHandler, ApprovalRequest, TurnTraceGuard, current_turn_trace, scope_turn_trace,
 };
 use hermes_core::{
-    AgentEvent, ApprovalAudience, ApprovalChoice, GatewayConfig, HermesError, HermesHome,
-    HermesResult, Message, SecretScope, SessionId, SessionMetadata, TokenUsage,
+    AgentEvent, ApprovalAudience, ApprovalChoice, ApprovalMode, GatewayConfig, HermesError,
+    HermesHome, HermesResult, Message, SecretScope, SessionId, SessionMetadata, TokenUsage,
 };
 use hermes_cron::CronScheduler;
+use hermes_security::approval::{PreapprovedEnableOutcome, PreapprovedRegistry, SkippedReport};
 use hermes_security::{PairingGate, Redactor};
 use hermes_storage::{SessionOrigin, StateStore, WebhookEventClaim, WebhookEventStatus};
 use hmac::{Hmac, Mac};
@@ -1657,8 +1658,13 @@ pub(crate) trait GatewayAgent: Send + Sync {
         source_id: &SessionId,
         title: Option<&str>,
     ) -> HermesResult<SessionMetadata> {
-        store.fork_session(source_id, title)
+        let forked = store.fork_session(source_id, title)?;
+        self.transfer_preapproved(source_id, &forked.id);
+        Ok(forked)
     }
+
+    /// Carry preapproved-only state to a forked session when supported.
+    fn transfer_preapproved(&self, _from: &SessionId, _to: &SessionId) {}
 
     /// Ensure a transport-generated session exists with its real system prompt.
     async fn create_session(&self, _session_id: &SessionId, _platform: &str) -> HermesResult<()> {
@@ -1696,6 +1702,30 @@ pub(crate) trait GatewayAgent: Send + Sync {
 
     /// Drop any pinned audience so a later surface cannot inherit it.
     fn clear_approval_audience(&self, _session_id: &SessionId) {}
+
+    /// Whether the active profile currently bypasses interactive approvals.
+    fn approval_bypass_live(&self) -> bool {
+        false
+    }
+
+    /// Enable preapproved-only behavior when supported by this backend.
+    fn enable_preapproved(
+        &self,
+        _session_id: &SessionId,
+        _bypass_live: bool,
+    ) -> Option<PreapprovedEnableOutcome> {
+        None
+    }
+
+    /// Disable preapproved-only behavior and return its report when supported.
+    fn disable_preapproved(&self, _session_id: &SessionId) -> Option<SkippedReport> {
+        None
+    }
+
+    /// Whether preapproved-only behavior is active for this session.
+    fn is_preapproved_active(&self, _session_id: &SessionId) -> bool {
+        false
+    }
 
     /// Whether [`GatewayAgent::execute_turn`] forwards live agent events itself.
     fn streams_events(&self) -> bool {
@@ -1852,13 +1882,35 @@ impl GatewayAgent for AIAgent {
         AIAgent::clear_approval_audience(self, session_id);
     }
 
+    fn approval_bypass_live(&self) -> bool {
+        self.config().approval.mode == ApprovalMode::Yolo
+    }
+
+    fn enable_preapproved(
+        &self,
+        session_id: &SessionId,
+        bypass_live: bool,
+    ) -> Option<PreapprovedEnableOutcome> {
+        Some(AIAgent::enable_preapproved(self, session_id, bypass_live))
+    }
+
+    fn disable_preapproved(&self, session_id: &SessionId) -> Option<SkippedReport> {
+        AIAgent::disable_preapproved(self, session_id)
+    }
+
+    fn is_preapproved_active(&self, session_id: &SessionId) -> bool {
+        AIAgent::is_preapproved_active(self, session_id)
+    }
+
     fn fork_session(
         &self,
         _store: &StateStore,
         source_id: &SessionId,
         title: Option<&str>,
     ) -> HermesResult<SessionMetadata> {
-        AIAgent::fork_session(self, source_id, title)
+        let forked = AIAgent::fork_session(self, source_id, title)?;
+        AIAgent::transfer_preapproved(self, source_id, &forked.id);
+        Ok(forked)
     }
 
     async fn execute_turn(
@@ -2030,6 +2082,7 @@ pub(crate) enum ControlAction {
     Stop,
     Approve(ApprovalChoice),
     ApproveAll(ApprovalChoice),
+    Approvals(String),
     Pair(String),
     None,
 }
@@ -2115,10 +2168,96 @@ pub(crate) fn control_action(input: &str) -> ControlAction {
                 .map_or(ControlAction::None, ControlAction::Approve)
         }
         "/deny" | "/reject" => ControlAction::Approve(ApprovalChoice::Deny),
+        "/approvals" => ControlAction::Approvals(words.collect::<Vec<_>>().join(" ")),
         "/pair" => words.next().map_or(ControlAction::None, |code| {
             ControlAction::Pair(code.to_owned())
         }),
         _ => ControlAction::None,
+    }
+}
+
+const APPROVALS_USAGE: &str =
+    "Usage: /approvals preapproved | off | disable | ask | safe | smart | yolo";
+
+fn approvals_actor_allowed(
+    config_path: Option<&std::path::Path>,
+    platform: &str,
+    sender_id: &str,
+    statically_allowed: bool,
+    chat_type: Option<&str>,
+    chat_id: Option<&str>,
+) -> bool {
+    crate::slash_access::is_private_chat(platform, chat_type, chat_id, false)
+        && crate::slash_access::is_private_owner_sender(
+            config_path,
+            platform,
+            sender_id,
+            statically_allowed,
+        )
+}
+
+pub(crate) fn approvals_command_reply(
+    agent: &dyn GatewayAgent,
+    session_id: &SessionId,
+    argument: &str,
+) -> (bool, String) {
+    let normalized = argument.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "preapproved" => {
+            let Some(outcome) = agent.enable_preapproved(session_id, agent.approval_bypass_live())
+            else {
+                return (
+                    false,
+                    "This chat cannot enable preapproved-only actions. No settings were changed."
+                        .to_owned(),
+                );
+            };
+            if outcome.refused {
+                return (
+                    false,
+                    "Preapproved-only was not enabled because the current profile uses YOLO approvals. Choose a non-bypass profile first; no configuration was changed."
+                        .to_owned(),
+                );
+            }
+            if outcome.changed {
+                (
+                    true,
+                    "Preapproved-only enabled for this chat. Existing explicit approvals remain allowed; new approval requests will be skipped. No configuration was changed."
+                        .to_owned(),
+                )
+            } else if agent.is_preapproved_active(session_id) {
+                (
+                    true,
+                    "Preapproved-only is already active for this chat. No configuration was changed."
+                        .to_owned(),
+                )
+            } else {
+                (
+                    false,
+                    "Preapproved-only could not be enabled for this chat. No settings were changed."
+                        .to_owned(),
+                )
+            }
+        }
+        "off" | "disable" | "ask" | "safe" | "smart" | "yolo" => {
+            let was_active = agent.is_preapproved_active(session_id);
+            let report = agent.disable_preapproved(session_id);
+            let mut message = if was_active {
+                "Preapproved-only disabled for this chat.".to_owned()
+            } else {
+                "Preapproved-only was not active for this chat.".to_owned()
+            };
+            if matches!(normalized.as_str(), "ask" | "safe" | "smart" | "yolo") {
+                message.push_str(" The requested profile mode was not applied.");
+            }
+            message.push_str(" The profile approval mode and config.yaml were not changed.");
+            if let Some(report) = report.filter(|report| report.total > 0) {
+                message.push_str("\n\n");
+                message.push_str(&PreapprovedRegistry::format_human_report(&report));
+            }
+            (true, message)
+        }
+        _ => (false, APPROVALS_USAGE.to_owned()),
     }
 }
 
@@ -2506,6 +2645,15 @@ async fn run_controlled_turn_inner(
     .await
 }
 
+fn approvals_transport_required_output() -> TurnOutput {
+    TurnOutput {
+        content: format!(
+            "{APPROVALS_USAGE}\nThis command requires an authorized private-chat transport; no approval state was changed."
+        ),
+        usage: TokenUsage::default(),
+    }
+}
+
 async fn run_controlled_turn_traced(
     agent: Arc<dyn GatewayAgent>,
     controls: Arc<TurnControls>,
@@ -2575,6 +2723,7 @@ async fn run_controlled_turn_traced(
                 usage: TokenUsage::default(),
             });
         }
+        ControlAction::Approvals(_) => return Ok(approvals_transport_required_output()),
         ControlAction::Pair(_) | ControlAction::None => {}
     }
 
@@ -3222,7 +3371,10 @@ async fn chat_completions(
     };
     let immediate_control = matches!(
         control_action(&prompt),
-        ControlAction::Stop | ControlAction::Approve(_) | ControlAction::ApproveAll(_)
+        ControlAction::Stop
+            | ControlAction::Approve(_)
+            | ControlAction::ApproveAll(_)
+            | ControlAction::Approvals(_)
     );
     let turn_permit = if immediate_control {
         None
@@ -3340,7 +3492,10 @@ fn stream_chat(
 ) -> Response {
     let immediate_control = matches!(
         control_action(&prompt),
-        ControlAction::Stop | ControlAction::Approve(_) | ControlAction::ApproveAll(_)
+        ControlAction::Stop
+            | ControlAction::Approve(_)
+            | ControlAction::ApproveAll(_)
+            | ControlAction::Approvals(_)
     );
     let prebooked = if immediate_control {
         None
@@ -4961,7 +5116,10 @@ async fn spawn_ws_turn(
     let immediate_control = mode == WsTurnMode::Native
         && matches!(
             control_action(&prompt),
-            ControlAction::Stop | ControlAction::Approve(_) | ControlAction::ApproveAll(_)
+            ControlAction::Stop
+                | ControlAction::Approve(_)
+                | ControlAction::ApproveAll(_)
+                | ControlAction::Approvals(_)
         );
     let permits = if immediate_control {
         let Ok(conn_permit) = Arc::clone(conn_control_permits).try_acquire_owned() else {
@@ -5759,6 +5917,13 @@ fn spawn_upstream_ws_event_forwarder(
                     let Some(text) = redactor.push(&delta, secrets.as_ref()) else {
                         continue;
                     };
+                    json!({ "text": text })
+                }
+                AgentEvent::Status { message, .. } => {
+                    let text = Redactor::redact_text(&message, secrets.as_ref());
+                    if text.trim().is_empty() {
+                        continue;
+                    }
                     json!({ "text": text })
                 }
                 AgentEvent::ReplySegmentSealed { .. } => json!({ "text": Value::Null }),
@@ -7060,6 +7225,47 @@ async fn dispatch_webhook_message(
                 ),
             )
             .await);
+        }
+        ControlAction::Approvals(argument) => {
+            let config_path = state.agent.hermes_home().map(HermesHome::config_file);
+            let actor_allowed = approvals_actor_allowed(
+                config_path.as_deref(),
+                platform,
+                sender_id,
+                configured_sender,
+                message.origin.chat_type.as_deref(),
+                message.origin.chat_id.as_deref(),
+            );
+            if !actor_allowed {
+                if let Err(error) =
+                    finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed)
+                        .await
+                {
+                    return Err(hermes_error(&error, state.secrets()));
+                }
+                return Ok((
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "accepted": false,
+                        "error": "Only gateway admins in private chats may change approval state"
+                    }),
+                ));
+            }
+            let (accepted, reply) =
+                approvals_command_reply(state.agent.as_ref(), &session_id, &argument);
+            if let Err(error) =
+                finish_webhook_attempt(state, &mut claim_guard, WebhookEventStatus::Completed).await
+            {
+                return Err(hermes_error(&error, state.secrets()));
+            }
+            return Ok((
+                StatusCode::OK,
+                json!({
+                    "accepted": accepted,
+                    "message": reply,
+                    "session_id": session_id,
+                }),
+            ));
         }
         ControlAction::Approve(choice) => {
             let response =
@@ -8938,6 +9144,123 @@ mod security_hardening_tests {
                 usage: TokenUsage::default(),
             })
         }
+    }
+
+    fn preapproved_test_agent(
+        mode: ApprovalMode,
+    ) -> (Arc<AIAgent>, Arc<StateStore>, tempfile::TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let mut config = hermes_core::HermesConfig::default();
+        config.approval.mode = mode;
+        let agent = Arc::new(
+            AIAgent::new_scripted(
+                hermes_agent::AgentConfig {
+                    config,
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home,
+                },
+                Arc::clone(&store),
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        (agent, store, directory)
+    }
+
+    #[test]
+    fn approvals_control_parsing_rejects_extra_and_unknown_args_without_state_change() {
+        assert_eq!(
+            control_action("/approvals preapproved"),
+            ControlAction::Approvals("preapproved".to_owned())
+        );
+        assert_eq!(
+            control_action("/APPROVALS OFF"),
+            ControlAction::Approvals("OFF".to_owned())
+        );
+        assert_eq!(
+            control_action("/approvals preapproved extra"),
+            ControlAction::Approvals("preapproved extra".to_owned())
+        );
+
+        let (agent, _store, _directory) = preapproved_test_agent(ApprovalMode::Ask);
+        let session = SessionId("approvals-command-validation".to_owned());
+        let (enabled, _) = approvals_command_reply(agent.as_ref(), &session, "preapproved");
+        assert!(enabled);
+        assert!(agent.is_preapproved_active(&session));
+        for argument in ["", "unknown", "preapproved extra", "off now", "smart extra"] {
+            let (accepted, reply) = approvals_command_reply(agent.as_ref(), &session, argument);
+            assert!(!accepted, "{argument}");
+            assert_eq!(reply, APPROVALS_USAGE, "{argument}");
+            assert!(agent.is_preapproved_active(&session), "{argument}");
+        }
+        let (disabled, _) = approvals_command_reply(agent.as_ref(), &session, "off");
+        assert!(disabled);
+        assert!(!agent.is_preapproved_active(&session));
+        assert!(!agent.agent_config().home.config_file().exists());
+
+        let (yolo_agent, _store, _directory) = preapproved_test_agent(ApprovalMode::Yolo);
+        let (accepted, reply) =
+            approvals_command_reply(yolo_agent.as_ref(), &session, "preapproved");
+        assert!(!accepted);
+        assert!(reply.contains("YOLO"));
+        assert!(!yolo_agent.is_preapproved_active(&session));
+        assert!(!yolo_agent.agent_config().home.config_file().exists());
+    }
+
+    #[test]
+    fn approvals_actor_gate_requires_a_private_admin_sender() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.yaml");
+        std::fs::write(&config, "gateway:\n  allow_admin_from: ['42']\n").unwrap();
+        assert!(approvals_actor_allowed(
+            Some(&config),
+            "telegram",
+            "42",
+            false,
+            Some("private"),
+            Some("42"),
+        ));
+        for (sender, chat_type) in [("43", "private"), ("42", "group"), ("42", "channel")] {
+            assert!(!approvals_actor_allowed(
+                Some(&config),
+                "telegram",
+                sender,
+                true,
+                Some(chat_type),
+                Some("chat"),
+            ));
+        }
+        assert!(!approvals_actor_allowed(
+            None,
+            "telegram",
+            "42",
+            true,
+            Some("private"),
+            Some("42"),
+        ));
+    }
+
+    #[test]
+    fn gateway_fork_transfers_preapproved_activation() {
+        let (agent, store, _directory) = preapproved_test_agent(ApprovalMode::Ask);
+        let source = agent.new_session("Source", "test").unwrap();
+        assert!(agent.enable_preapproved(&source.id, false).changed);
+        let backend: &dyn GatewayAgent = agent.as_ref();
+
+        let forked = backend
+            .fork_session(store.as_ref(), &source.id, Some("Fork"))
+            .unwrap();
+
+        assert!(!agent.is_preapproved_active(&source.id));
+        assert!(agent.is_preapproved_active(&forked.id));
+        assert_eq!(agent.disable_preapproved(&forked.id).unwrap().total, 0);
+        assert!(!agent.agent_config().home.config_file().exists());
     }
 
     async fn spawn_test_router(

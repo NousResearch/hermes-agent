@@ -32,8 +32,8 @@ use crate::adapters::{
 use crate::guard::{SessionTurnCoordinator, parse_approval_callback_data};
 use crate::media_upload::{OutboundMediaGuard, PreparedOutboundUpload};
 use crate::server::{
-    ActiveTurn, GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
-    run_controlled_turn_prebooked_with_broker,
+    ActiveTurn, GatewayAgent, GatewayApprovalBroker, TurnControls, approvals_command_reply,
+    cancel_session, run_controlled_turn_prebooked_with_broker,
 };
 use crate::slash_access::{
     AccountUsageView, account_usage_view, is_private_chat, private_account_only_pointer,
@@ -2589,6 +2589,11 @@ impl TelegramPoller {
                         .handle_plan_command(&session_id, argument, chat_id, thread)
                         .await;
                 }
+                "approvals" => {
+                    return self
+                        .handle_approvals_command(message, &session_id, argument, chat_id, thread)
+                        .await;
+                }
                 "approve" | "deny" if !argument.is_empty() => {
                     return self.resolve_approval(message, operator, argument).await;
                 }
@@ -2871,6 +2876,24 @@ impl TelegramPoller {
         )
     }
 
+    async fn handle_approvals_command(
+        &self,
+        message: &TelegramIncomingMessage,
+        session_id: &SessionId,
+        argument: &str,
+        chat_id: &str,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        let reply = if self.is_private_owner_chat(message) {
+            approvals_command_reply(self.agent.as_ref(), session_id, argument).1
+        } else {
+            "Only gateway admins in private chats may change approval state.".to_owned()
+        };
+        self.adapter
+            .send_chunked_in_thread(chat_id, &reply, message_thread_id)
+            .await
+    }
+
     /// Handle `/usage`: session token stats everywhere, account detail only in
     /// the owner's private chat, and a direct-message pointer elsewhere.
     async fn send_usage(
@@ -2994,6 +3017,7 @@ impl TelegramPoller {
         message_thread_id: Option<i64>,
     ) -> HermesResult<()> {
         let chat = session_chat_id(session_id)?;
+        let preapproved_report = self.agent.disable_preapproved(session_id);
         let cancel_result = cancel_session(&self.agent, &self.controls, session_id);
         let _ = self.approval_broker.deny_for_session(session_id.as_str());
         if let Some(coordinator) = &self.coordinator {
@@ -3009,12 +3033,15 @@ impl TelegramPoller {
         self.agent
             .create_session(session_id, TELEGRAM_PLATFORM)
             .await?;
+        let mut reply = "Conversation reset. Send a new message to begin.".to_owned();
+        if let Some(report) = preapproved_report.filter(|report| report.total > 0) {
+            reply.push_str("\n\n");
+            reply.push_str(
+                &hermes_security::approval::PreapprovedRegistry::format_human_report(&report),
+            );
+        }
         self.adapter
-            .send_chunked_in_thread(
-                &chat.to_string(),
-                "Conversation reset. Send a new message to begin.",
-                message_thread_id,
-            )
+            .send_chunked_in_thread(&chat.to_string(), &reply, message_thread_id)
             .await
     }
 
@@ -4066,7 +4093,7 @@ async fn sleep_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>
     }
 }
 
-const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/usage — session token usage and account usage\n/billing — account billing and plan\n/topup — account balance and top-up portal\n/stop — stop the active turn\n/new — reset this chat's conversation\n/compact — compact this chat's session transcript\n/undo — restore the latest workspace checkpoint\n/plan [on|off|status] — view or toggle read-only plan mode\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
+const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/usage — session token usage and account usage\n/billing — account billing and plan\n/topup — account balance and top-up portal\n/stop — stop the active turn\n/new — reset this chat's conversation\n/compact — compact this chat's session transcript\n/undo — restore the latest workspace checkpoint\n/plan [on|off|status] — view or toggle read-only plan mode\n/approvals preapproved|off — control preapproved-only actions\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlanCommandArg {
@@ -4132,6 +4159,7 @@ fn is_operator_name(operator: &str) -> bool {
             | "compact"
             | "undo"
             | "plan"
+            | "approvals"
             | "pair"
             | "approve"
             | "deny"
@@ -4419,6 +4447,65 @@ async fn join_in_flight(
     }
 }
 
+async fn forward_telegram_approval_request(
+    adapter: &TelegramAdapter,
+    broker: &GatewayApprovalBroker,
+    session_id: &SessionId,
+    chat_id: &str,
+    message_thread_id: Option<i64>,
+    event: AgentEvent,
+) {
+    let AgentEvent::ApprovalRequested {
+        call_id,
+        tool,
+        command_preview,
+        reason,
+        ..
+    } = event
+    else {
+        return;
+    };
+
+    broker.associate_call_id(session_id.as_str(), &call_id);
+    let (allow_always, allow_session, audience) = broker
+        .approval_policy_for_call_in_session(session_id.as_str(), &call_id)
+        .unwrap_or((false, true, String::new()));
+    let message = format_approval_prompt(
+        &tool,
+        &reason,
+        &command_preview,
+        &call_id,
+        allow_always,
+        allow_session,
+        &audience,
+    );
+    let keyboard = approval_inline_keyboard(&call_id, allow_always, allow_session);
+    let delivery = if let Some(keyboard) = keyboard
+        .as_ref()
+        .filter(|_| message.chars().count() <= 4_096)
+    {
+        adapter
+            .send_plain_message(chat_id, &message, message_thread_id, Some(keyboard))
+            .await
+    } else {
+        adapter
+            .send_chunked_in_thread(chat_id, &message, message_thread_id)
+            .await
+    };
+    if let Err(error) = delivery {
+        tracing::warn!(
+            error = %format_safe_log_error(&error),
+            chat_id = %chat_id,
+            session_id = session_id.as_str(),
+            call_id = %crate::server::sanitize_audit_identifier(&call_id),
+            "failed to deliver Telegram approval prompt; denying pending approval fail-closed"
+        );
+        if !broker.respond_for_session(session_id.as_str(), &call_id, ApprovalChoice::Deny) {
+            let _ = broker.deny_for_session(session_id.as_str());
+        }
+    }
+}
+
 /// Forward turn events to Telegram, optionally streaming draft previews.
 ///
 /// Approval prompts are delivered exactly as `forward_telegram_approvals`
@@ -4430,7 +4517,8 @@ async fn join_in_flight(
 /// first passed through [`sanitize_streaming_draft_preview`], so `MEDIA:`
 /// markers and their targets never reach Telegram, and a preview is only sent
 /// once it differs from the last one sent for the current reply segment.
-/// `ReasoningDelta` and every other variant are ignored so chain-of-thought
+/// Preapproved-only skip `Status` messages are scrubbed and delivered as plain
+/// text. `ReasoningDelta` and every other variant are ignored so chain-of-thought
 /// never leaks into chats, and a sealed reply segment restarts the buffer so
 /// a follow-up segment previews fresh. Transient draft errors are logged and
 /// skipped so the turn stays alive. Any single in-flight draft task is
@@ -4459,61 +4547,16 @@ async fn forward_telegram_events(
                     break;
                 };
                 match event {
-                    AgentEvent::ApprovalRequested {
-                        call_id,
-                        tool,
-                        command_preview,
-                        reason,
-                        ..
-                    } => {
-                        broker.associate_call_id(session_id.as_str(), &call_id);
-                        let (allow_always, allow_session, audience) = broker
-                            .approval_policy_for_call_in_session(session_id.as_str(), &call_id)
-                            .unwrap_or((false, true, String::new()));
-                        let message = format_approval_prompt(
-                            &tool,
-                            &reason,
-                            &command_preview,
-                            &call_id,
-                            allow_always,
-                            allow_session,
-                            &audience,
-                        );
-                        let keyboard =
-                            approval_inline_keyboard(&call_id, allow_always, allow_session);
-                        let delivery = if let Some(keyboard) = keyboard
-                            .as_ref()
-                            .filter(|_| message.chars().count() <= 4_096)
-                        {
-                            adapter
-                                .send_plain_message(
-                                    &chat_id,
-                                    &message,
-                                    message_thread_id,
-                                    Some(keyboard),
-                                )
-                                .await
-                        } else {
-                            adapter
-                                .send_chunked_in_thread(&chat_id, &message, message_thread_id)
-                                .await
-                        };
-                        if let Err(error) = delivery {
-                            tracing::warn!(
-                                error = %format_safe_log_error(&error),
-                                chat_id = %chat_id,
-                                session_id = session_id.as_str(),
-                                call_id = %crate::server::sanitize_audit_identifier(&call_id),
-                                "failed to deliver Telegram approval prompt; denying pending approval fail-closed"
-                            );
-                            if !broker.respond_for_session(
-                                session_id.as_str(),
-                                &call_id,
-                                ApprovalChoice::Deny,
-                            ) {
-                                let _ = broker.deny_for_session(session_id.as_str());
-                            }
-                        }
+                    event @ AgentEvent::ApprovalRequested { .. } => {
+                        forward_telegram_approval_request(
+                            &adapter,
+                            &broker,
+                            &session_id,
+                            &chat_id,
+                            message_thread_id,
+                            event,
+                        )
+                        .await;
                     }
                     AgentEvent::TextDelta { delta } if draft_enabled => {
                         let before = draft_buffer.len();
@@ -4541,6 +4584,25 @@ async fn forward_telegram_events(
                                     draft = Some(streamer);
                                 }
                             }
+                        }
+                    }
+                    AgentEvent::Status { message, .. }
+                        if message.starts_with(
+                            "This chat runs only preapproved actions — the ",
+                        ) =>
+                    {
+                        let message = adapter.scrub_sensitive_text(&message);
+                        if !message.trim().is_empty()
+                            && let Err(error) = adapter
+                                .send_chunked_in_thread(&chat_id, &message, message_thread_id)
+                                .await
+                        {
+                            tracing::warn!(
+                                error = %format_safe_log_error(&error),
+                                chat_id = %chat_id,
+                                session_id = session_id.as_str(),
+                                "failed to deliver Telegram preapproved-only skip status"
+                            );
                         }
                     }
                     AgentEvent::ReplySegmentSealed { .. } if draft_enabled => {

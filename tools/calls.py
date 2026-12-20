@@ -336,8 +336,6 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         dispatch_kwargs["enabled_tools"] = enabled_tools if enabled_tools is not None else schemas._last_resolved_tool_names
     else:
         dispatch_kwargs["user_task"] = user_task
-        if function_name == "computer_use":
-            dispatch_kwargs["dedicated_desktop"] = set(enabled_toolsets or ()) - {"context_engine"} == {"computer_use"}
     from agent.plugin_session_fork import current_turn_origin
     if (turn_origin := current_turn_origin()) is not None:
         # Only inside a plugin session fork ("plugin_fork:<plugin id>"), so a plugin's tool can

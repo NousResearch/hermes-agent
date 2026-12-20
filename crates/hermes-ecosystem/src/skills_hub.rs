@@ -75,25 +75,13 @@ pub enum SkillHubSource {
     GitHub,
     /// ClawHub ecosystem skill registry.
     ClawHub,
-    /// `skills.sh` public index.
+    /// SkillsSh public index.
     SkillsSh,
 }
 
 impl SkillHubSource {
     /// All supported Skills Hub sources in deterministic search order.
     pub const ALL: [Self; 4] = [Self::Official, Self::GitHub, Self::ClawHub, Self::SkillsSh];
-
-    /// Default HTTPS index endpoint for this source.
-    pub const fn default_index_url(self) -> &'static str {
-        match self {
-            Self::Official => "https://skills.hermes.madronis.dev/index.json",
-            Self::GitHub => {
-                "https://raw.githubusercontent.com/madronis/hermes-skills/main/index.json"
-            }
-            Self::ClawHub => "https://registry.clawhub.dev/v1/skills/index.json",
-            Self::SkillsSh => "https://skills.sh/api/v1/index.json",
-        }
-    }
 
     /// Stable snake_case identifier for this source.
     pub const fn as_str(self) -> &'static str {
@@ -964,16 +952,12 @@ impl Default for SkillsHubClient {
 }
 
 impl SkillsHubClient {
-    /// Construct a client pre-configured with all four default remote index sources,
+    /// Construct a client with no pre-configured remote index sources,
     /// HTTPS-only remote downloads (`require_https_downloads = true`), and strict
     /// SSRF enforcement (`allow_private = false`).
     pub fn new() -> Self {
-        let mut sources = BTreeMap::new();
-        for source in SkillHubSource::ALL {
-            sources.insert(source, source.default_index_url().to_owned());
-        }
         Self {
-            sources,
+            sources: BTreeMap::new(),
             allow_private: false,
             require_https_downloads: true,
             max_index_bytes: DEFAULT_MAX_INDEX_BYTES,
@@ -2611,6 +2595,15 @@ mod tests {
                 .get("test-skill")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn skills_hub_client_has_no_default_sources() {
+        let client = SkillsHubClient::new();
+        assert!(client.sources.is_empty());
+        for source in SkillHubSource::ALL {
+            assert_eq!(client.source_url(source), None);
+        }
     }
 
     #[tokio::test]

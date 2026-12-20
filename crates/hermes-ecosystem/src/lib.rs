@@ -279,7 +279,7 @@ mod tests {
             sha256: skill_sha.clone(),
             category: Some("devtools".to_owned()),
             tags: vec!["git".to_owned(), "workflow".to_owned()],
-            author: Some("madronis".to_owned()),
+            author: Some("example".to_owned()),
             extra_files: vec![SkillHubFile {
                 relative_path: "scripts/status.sh".to_owned(),
                 download_url: format!("{base}/files/git-clean/status.sh"),

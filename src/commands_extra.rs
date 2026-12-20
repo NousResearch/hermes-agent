@@ -1,5 +1,5 @@
 //! Extended CLI subcommands wiring `hermes-ecosystem`, `hermes-media`,
-//! `hermes-platforms`, and the React 19 `mad-core-ux` Web Dashboard.
+//! `hermes-platforms`, and the React 19 web dashboard.
 
 use std::io::Read;
 use std::path::Path;
@@ -34,9 +34,6 @@ use crate::{
     AuthCommand, Cli, EvalCommand, KanbanCommand, PluginsCommand, SkillHubSourceArgument,
     SkillsHubCommand, UpdateCommand, VoiceCommand, WebCommand, WorktreeCommand,
 };
-
-/// Default remote release manifest URL used by `hermes update check`.
-const DEFAULT_UPDATE_MANIFEST_URL: &str = "https://releases.hermes.madronis.dev/manifest.json";
 
 /// Maximum permitted size for a local release manifest JSON file (1 MiB).
 const MAX_UPDATE_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -610,16 +607,15 @@ pub(crate) async fn run_update(
                 .effective_config(cli)?
                 .security
                 .require_https_downloads;
+            if manifest_url.is_none() && manifest_file.is_none() {
+                return Err(HermesError::Config(
+                    "no update manifest configured; pass --manifest-url or --manifest-file"
+                        .to_owned(),
+                ));
+            }
             let current = SemVer::parse(env!("CARGO_PKG_VERSION"))?;
-            let url = manifest_url
-                .clone()
-                .or_else(|| {
-                    std::env::var("HERMES_UPDATE_MANIFEST_URL")
-                        .ok()
-                        .filter(|value| !value.trim().is_empty())
-                })
-                .unwrap_or_else(|| DEFAULT_UPDATE_MANIFEST_URL.to_owned());
-            let checker = UpdateChecker::new(current, &url)
+            let url = manifest_url.clone().unwrap_or_default();
+            let checker = UpdateChecker::new(current, url)
                 .with_allow_downgrade(*allow_downgrade)
                 .with_require_https_downloads(require_https);
 
@@ -714,6 +710,23 @@ fn audit_one_line(text: &str) -> String {
     output
 }
 
+/// Build a configured Skills Hub client with optional explicit source index URL.
+fn skills_hub_client(
+    require_https: bool,
+    source: Option<SkillHubSourceArgument>,
+    index_url: Option<&str>,
+    force: bool,
+) -> SkillsHubClient {
+    let client = SkillsHubClient::new()
+        .with_require_https_downloads(require_https)
+        .with_force_replace(force);
+    if let (Some(source), Some(index_url)) = (source, index_url) {
+        client.with_source_url(source.as_ecosystem(), index_url)
+    } else {
+        client
+    }
+}
+
 /// Dispatch `hermes skills hub` subcommands.
 pub(crate) async fn run_skills_hub(
     cli: &Cli,
@@ -725,8 +738,12 @@ pub(crate) async fn run_skills_hub(
         .security
         .require_https_downloads;
     match command {
-        SkillsHubCommand::Search { query, source } => {
-            let client = SkillsHubClient::new().with_require_https_downloads(require_https);
+        SkillsHubCommand::Search {
+            query,
+            source,
+            index_url,
+        } => {
+            let client = skills_hub_client(require_https, *source, index_url.as_deref(), false);
             let entries = client
                 .search(query, source.map(SkillHubSourceArgument::as_ecosystem))
                 .await?;
@@ -813,13 +830,12 @@ pub(crate) async fn run_skills_hub(
         SkillsHubCommand::Install {
             name,
             source,
+            index_url,
             force,
         } => {
             let environment = Environment::load(cli)?;
             environment.home.ensure_layout()?;
-            let client = SkillsHubClient::new()
-                .with_require_https_downloads(require_https)
-                .with_force_replace(*force);
+            let client = skills_hub_client(require_https, *source, index_url.as_deref(), *force);
             let entries = client
                 .search(name, source.map(SkillHubSourceArgument::as_ecosystem))
                 .await?;
@@ -934,7 +950,7 @@ pub(crate) fn run_voice(
     }
 }
 
-/// Dispatch `hermes web` subcommands for the React 19 `mad-core-ux` Dashboard.
+/// Dispatch `hermes web` subcommands for the React 19 web dashboard.
 pub(crate) async fn run_web(
     cli: &Cli,
     command: &WebCommand,

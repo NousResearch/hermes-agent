@@ -26,7 +26,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "hermes",
     version,
-    about = "Hermes Agent runtime, gateway, and mad-core-ux TUI",
+    about = "Hermes Agent runtime, gateway, and terminal UI",
     propagate_version = true
 )]
 pub(crate) struct Cli {
@@ -144,13 +144,13 @@ pub(crate) enum Command {
     /// Inspect and execute JSONL evaluation suites.
     #[command(subcommand)]
     Eval(EvalCommand),
-    /// Check for signed release updates with downgrade protection.
+    /// Check for release updates verified by SHA-256, with downgrade protection
     #[command(subcommand)]
     Update(UpdateCommand),
     /// Inspect voice/media runtime readiness and streaming TTS chunking.
     #[command(subcommand)]
     Voice(VoiceCommand),
-    /// Inspect and serve the React 19 mad-core-ux Web Dashboard.
+    /// Inspect and serve the React 19 web dashboard.
     #[command(subcommand)]
     Web(WebCommand),
     /// Check the health of the active profile without exposing secrets.
@@ -405,6 +405,9 @@ pub(crate) enum SkillsHubCommand {
         /// Restrict results to one upstream Skills Hub source.
         #[arg(long, value_enum)]
         source: Option<SkillHubSourceArgument>,
+        /// Register the index URL for the selected source.
+        #[arg(long, value_name = "URL", requires = "source")]
+        index_url: Option<String>,
     },
     /// Run the static security scanner over a local skill file or directory.
     Audit {
@@ -418,6 +421,9 @@ pub(crate) enum SkillsHubCommand {
         /// Restrict lookup to one upstream Skills Hub source.
         #[arg(long, value_enum)]
         source: Option<SkillHubSourceArgument>,
+        /// Register the index URL for the selected source.
+        #[arg(long, value_name = "URL", requires = "source")]
+        index_url: Option<String>,
         /// Replace an existing skill or reinstall a tracked skill (never overrides a dangerous audit verdict).
         #[arg(long)]
         force: bool,
@@ -435,7 +441,7 @@ pub(crate) enum SkillHubSourceArgument {
     /// ClawHub ecosystem registry.
     #[value(name = "clawhub")]
     ClawHub,
-    /// skills.sh public index.
+    /// SkillsSh public index.
     #[value(name = "skillssh")]
     SkillsSh,
 }
@@ -840,7 +846,7 @@ pub(crate) enum WebCommand {
         #[arg(long, env = "HERMES_WEB_DIST_DIR", value_name = "DIR")]
         dist_dir: Option<PathBuf>,
     },
-    /// Start `hermes-gateway` serving the React 19 `mad-core-ux` Web Dashboard.
+    /// Start `hermes-gateway` serving the React 19 web dashboard.
     Serve {
         /// Override the configured bind address.
         #[arg(long, value_name = "ADDR")]

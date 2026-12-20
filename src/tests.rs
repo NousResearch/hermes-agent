@@ -1382,6 +1382,65 @@ mod cli_tests {
     }
 
     #[tokio::test]
+    async fn update_check_without_manifest_source_is_a_config_error() {
+        let home = tempdir().unwrap();
+        let error = invoke_result(&home, &["update", "check"])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                hermes_core::HermesError::Config(message)
+                    if message == "no update manifest configured; pass --manifest-url or --manifest-file"
+            ),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn skills_hub_search_uses_index_url_flag() {
+        let home = tempdir().unwrap();
+        let missing = invoke_result(
+            &home,
+            &["skills", "hub", "search", "rust", "--source", "official"],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                &missing,
+                hermes_core::HermesError::NotFound(message)
+                    if message == "skills hub source 'official' is not configured"
+            ),
+            "{missing}"
+        );
+
+        let configured = invoke_result(
+            &home,
+            &[
+                "skills",
+                "hub",
+                "search",
+                "rust",
+                "--source",
+                "official",
+                "--index-url",
+                "http://192.0.2.10/index.json",
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                &configured,
+                hermes_core::HermesError::Security(message)
+                    if message.contains("non-https")
+            ),
+            "{configured}"
+        );
+    }
+
+    #[tokio::test]
     async fn update_check_evaluates_local_manifest_and_blocks_downgrade_and_ssrf() {
         let home = tempdir().unwrap();
         let newer = home.path().join("manifest-newer.json");
@@ -1390,7 +1449,7 @@ mod cli_tests {
             serde_json::json!({
                 "version": "1.0.0",
                 "sha256": "a".repeat(64),
-                "download_url": "https://releases.hermes.madronis.dev/hermes-1.0.0",
+                "download_url": "https://releases.example.invalid/hermes-1.0.0",
                 "notes": "Next major release"
             })
             .to_string(),
@@ -1416,7 +1475,7 @@ mod cli_tests {
             serde_json::json!({
                 "version": "0.0.1",
                 "sha256": "b".repeat(64),
-                "download_url": "https://releases.hermes.madronis.dev/hermes-0.0.1",
+                "download_url": "https://releases.example.invalid/hermes-0.0.1",
                 "notes": "Old release"
             })
             .to_string(),

@@ -116,6 +116,54 @@ export function shouldProvisionBundledCliLinks(
   return !location
 }
 
+function isOwnedBundledLinkTarget(destination: string, name: string): boolean {
+  const bin = path.dirname(destination)
+
+  return (
+    path.isAbsolute(destination) &&
+    path.basename(destination) === name &&
+    path.basename(bin) === 'bin' &&
+    path.basename(path.dirname(bin)) === 'agent-payload'
+  )
+}
+
+/**
+ * True when `provisionCliLinks` would replace an existing bundled CLI symlink pointing at a
+ * different build (either a superseded live link or a dangling bundled link).
+ */
+export function wouldReplaceBundledCliLink(
+  commands: Readonly<Record<string, string>>,
+  binDir: string,
+  io: ProvisionFs = fs
+): boolean {
+  for (const source of Object.values(commands)) {
+    const name: string = path.basename(source)
+    const target = path.join(binDir, name)
+
+    try {
+      const existing = io.lstatSync(target, { throwIfNoEntry: false })
+
+      if (!existing?.isSymbolicLink()) {
+        continue
+      }
+
+      const destination = io.readlinkSync(target)
+
+      if (!isOwnedBundledLinkTarget(destination, name) || destination === source) {
+        continue
+      }
+
+      if (!resolves(io, target) || supersededBuild(destination, source, io, () => undefined)) {
+        return true
+      }
+    } catch {
+      continue
+    }
+  }
+
+  return false
+}
+
 export function provisionCliLinks(
   commands: Readonly<Record<string, string>>,
   binDir: string,
@@ -152,14 +200,10 @@ export function provisionCliLinks(
       }
 
       const destination = io.readlinkSync(target)
-      const bin = path.dirname(destination)
 
       // Only bundled CLI links have this absolute destination shape.
       if (
-        !path.isAbsolute(destination) ||
-        path.basename(destination) !== name ||
-        path.basename(bin) !== 'bin' ||
-        path.basename(path.dirname(bin)) !== 'agent-payload' ||
+        !isOwnedBundledLinkTarget(destination, name) ||
         (resolves(io, target) && !supersededBuild(destination, source, io, log))
       ) {
         continue

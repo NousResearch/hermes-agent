@@ -18,6 +18,15 @@ import type { Dialog, MessageBoxOptions } from 'electron'
 
 import type { InstallStamp } from './install-stamp'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import {
+  formatStateCompatBlockDetail,
+  isStateCompatStopClass,
+  type StateCompatBlocked,
+  stateCompatBlocked,
+  type StateCompatCheckResult,
+  type StateCompatStopClass,
+  unverifiedStateCompat
+} from './state-compat-guard'
 
 export const SOURCE_MIGRATION_GUARD_FILENAME = 'source-migration-guard.json'
 
@@ -128,34 +137,42 @@ export interface SourceMigrationExecutionResult {
   live_work_units: string[]
   warnings: string[]
   error: string | null
+  stop_class?: string | null
 }
 
-export type SourceMigrationGuardResult = {
-  action: 'continue'
-  reason:
-    | 'cleaned-dangling'
-    | 'cli-provision-suppressed'
-    | 'dismissed'
-    | 'ephemeral-bundle-location'
-    | 'error'
-    | 'live-work-cancelled'
-    | 'migrated-deleted'
-    | 'migrated-partial'
-    | 'migrated-switched-over'
-    | 'migration-deferred'
-    | 'migration-failed'
-    | 'no-payload'
-    | 'no-source-install'
-    | 'not-stable-bundle'
-    | 'repair-failed'
-    | 'repaired-launchers'
-    | 'source-update-running'
-    | 'user-declined'
-  remembered?: boolean
-  error?: string
-  /** Set only when THIS launch completed migration of this source checkout. */
-  sourceRoot?: string
-}
+export type SourceMigrationGuardResult =
+  | {
+      action: 'exit'
+      reason: 'state-compat-blocked'
+      stopClass: StateCompatStopClass
+      error?: string
+    }
+  | {
+      action: 'continue'
+      reason:
+        | 'cleaned-dangling'
+        | 'cli-provision-suppressed'
+        | 'dismissed'
+        | 'ephemeral-bundle-location'
+        | 'error'
+        | 'live-work-cancelled'
+        | 'migrated-deleted'
+        | 'migrated-partial'
+        | 'migrated-switched-over'
+        | 'migration-deferred'
+        | 'migration-failed'
+        | 'no-payload'
+        | 'no-source-install'
+        | 'not-stable-bundle'
+        | 'repair-failed'
+        | 'repaired-launchers'
+        | 'source-update-running'
+        | 'user-declined'
+      remembered?: boolean
+      error?: string
+      /** Set only when THIS launch completed migration of this source checkout. */
+      sourceRoot?: string
+    }
 
 export interface SourceMigrationGuardDeps {
   dialog: Pick<Dialog, 'showMessageBox'>
@@ -200,6 +217,8 @@ export interface SourceMigrationGuardDeps {
   }) => Promise<SourceMigrationExecutionResult>
   /** Invoked right after migration succeeds to re-link ~/.local/bin/hermes to the bundle. */
   afterMigrate?: () => Promise<void> | void
+  /** Fail-closed D7b saved-state compatibility check invoked before repair or migration. */
+  checkStateCompat?: () => Promise<StateCompatCheckResult>
   log: (message: string) => void
 }
 
@@ -415,6 +434,56 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+async function reportSourceStateCompatBlocked(
+  deps: Pick<SourceMigrationGuardDeps, 'appName' | 'dialog' | 'log'>,
+  blocked: StateCompatBlocked
+): Promise<SourceMigrationGuardResult> {
+  const app = appNameOrFallback(deps.appName)
+
+  deps.log(`[migration] source migration blocked (${blocked.stopClass}): ${blocked.reason}`)
+
+  try {
+    await deps.dialog.showMessageBox({
+      type: 'warning',
+      title: app,
+      message: blocked.explanation.message,
+      detail: formatStateCompatBlockDetail(
+        blocked,
+        `Automatic activation paused. Your existing ${app} source install, CLI launchers, and background service were left active.`
+      ),
+      buttons: ['Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+  } catch (dialogError) {
+    deps.log(`[migration] could not display state-compat refusal dialog: ${errorText(dialogError)}`)
+  }
+
+  return {
+    action: 'exit',
+    reason: 'state-compat-blocked',
+    stopClass: blocked.stopClass,
+    error: blocked.reason
+  }
+}
+
+async function verifySourceMigrationStateCompat(
+  deps: Pick<SourceMigrationGuardDeps, 'appName' | 'dialog' | 'checkStateCompat' | 'log'>
+): Promise<SourceMigrationGuardResult | null> {
+  let result: StateCompatCheckResult
+
+  try {
+    result = deps.checkStateCompat
+      ? await deps.checkStateCompat()
+      : unverifiedStateCompat('saved-state compatibility check is not configured')
+  } catch (error) {
+    result = unverifiedStateCompat(`saved-state compatibility check failed: ${errorText(error)}`)
+  }
+
+  return result.ok ? null : reportSourceStateCompatBlocked(deps, result)
+}
+
 async function repairStaleSourceLaunchers(
   deps: SourceMigrationGuardDeps,
   saved: SourceMigrationPreference,
@@ -437,6 +506,13 @@ async function repairStaleSourceLaunchers(
       forceStop: false,
       repairDanglingShims: true
     })
+
+    if (result.status === 'refused' && isStateCompatStopClass(result.stop_class)) {
+      return await reportSourceStateCompatBlocked(
+        deps,
+        stateCompatBlocked(result.stop_class, result.error || 'saved-state compatibility check refused repair')
+      )
+    }
 
     if (!result.ok || (result.status !== 'cleaned_dangling_shims' && result.status !== 'nothing_to_migrate')) {
       failure = result.error || result.warnings.join('\n') || `status: ${result.status}`
@@ -557,6 +633,13 @@ async function finalizeMigrationOutcome(
     deps.log(`[migration] deferring source migration: ${execResult.error}`)
 
     return { action: 'continue', reason: 'migration-deferred' }
+  }
+
+  if (execResult.status === 'refused' && isStateCompatStopClass(execResult.stop_class)) {
+    return await reportSourceStateCompatBlocked(
+      deps,
+      stateCompatBlocked(execResult.stop_class, execResult.error || 'saved-state compatibility check refused migration')
+    )
   }
 
   if (!execResult.ok || !SUCCEEDED_STATUSES.has(execResult.status)) {
@@ -707,6 +790,53 @@ function recordDeclinedSourceMigration(
   return { action: 'continue', reason: 'user-declined', remembered }
 }
 
+async function runActionableSourceMigration(
+  deps: SourceMigrationGuardDeps,
+  report: SourceInspectionReport,
+  ctx: Omit<MigrationRunContext, 'sourceRoot'>
+): Promise<SourceMigrationGuardResult> {
+  const saved = readSourceMigrationPreference(deps.userDataDir, report.source_root)
+  const repairable = acceptedMigrationRepairableLaunchers(saved, report)
+
+  if (saved && repairable.length > 0) {
+    const repairBlocked = await verifySourceMigrationStateCompat(deps)
+
+    return repairBlocked ?? (await repairStaleSourceLaunchers(deps, saved, repairable, ctx))
+  }
+
+  if (saved) {
+    deps.log(`[migration] skipping source migration by saved preference (${saved.outcome ?? 'dismissed'})`)
+
+    return { action: 'continue', reason: 'dismissed' }
+  }
+
+  const compatBlocked = await verifySourceMigrationStateCompat(deps)
+
+  if (compatBlocked) {
+    return compatBlocked
+  }
+
+  const risk = hasDowngradeRisk(report)
+
+  if (risk) {
+    const { response, checkboxChecked } = await deps.dialog.showMessageBox(downgradeWarning(deps.appName, report))
+
+    if (response !== 0) {
+      return recordDeclinedSourceMigration(deps, report, Boolean(checkboxChecked))
+    }
+  }
+
+  const outcome = await runMigrationWithLiveWorkPrompt(deps, {
+    ...ctx,
+    allowDowngrade: risk,
+    sourceRoot: report.source_root
+  })
+
+  return outcome.cancelled
+    ? { action: 'continue', reason: 'live-work-cancelled' }
+    : await finalizeMigrationOutcome(deps, report, outcome.result)
+}
+
 export async function guardSourceToBundleMigration(
   deps: SourceMigrationGuardDeps
 ): Promise<SourceMigrationGuardResult> {
@@ -746,48 +876,12 @@ export async function guardSourceToBundleMigration(
       return { action: 'continue', reason: 'migration-deferred' }
     }
 
-    const saved = readSourceMigrationPreference(deps.userDataDir, report.source_root)
-    const repairable = acceptedMigrationRepairableLaunchers(saved, report)
-
-    if (saved && repairable.length > 0) {
-      return await repairStaleSourceLaunchers(deps, saved, repairable, {
-        runningAppPath,
-        bundleVersion,
-        bundleCommit,
-        bundleCommitDate
-      })
-    }
-
-    if (saved) {
-      deps.log(`[migration] skipping source migration by saved preference (${saved.outcome ?? 'dismissed'})`)
-
-      return { action: 'continue', reason: 'dismissed' }
-    }
-
-    const risk = hasDowngradeRisk(report)
-
-    if (risk) {
-      const { response, checkboxChecked } = await deps.dialog.showMessageBox(downgradeWarning(deps.appName, report))
-
-      if (response !== 0) {
-        return recordDeclinedSourceMigration(deps, report, Boolean(checkboxChecked))
-      }
-    }
-
-    const outcome = await runMigrationWithLiveWorkPrompt(deps, {
-      allowDowngrade: risk,
-      sourceRoot: report.source_root,
+    return await runActionableSourceMigration(deps, report, {
       runningAppPath,
       bundleVersion,
       bundleCommit,
       bundleCommitDate
     })
-
-    if (outcome.cancelled) {
-      return { action: 'continue', reason: 'live-work-cancelled' }
-    }
-
-    return await finalizeMigrationOutcome(deps, report, outcome.result)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 

@@ -1016,3 +1016,237 @@ describe('useVoiceConversation parks an undeliverable barge transcript (#123357)
     vi.useRealTimers()
   })
 })
+
+// #166440 — pressing End while a take is still capturing (or its transcript
+// still in flight) must not silently discard the words: the captured take is
+// transcribed and parked in the owning composer's draft, never submitted.
+describe('useVoiceConversation parks a take captured when the call ends (#166440)', () => {
+  const parkText = vi.fn()
+  const focusInput = vi.fn()
+
+  beforeEach(() => {
+    monitorCalls.length = 0
+    vi.clearAllMocks()
+    micHandle.start.mockResolvedValue(undefined)
+    micHandle.stop.mockResolvedValue(null)
+  })
+
+  afterEach(cleanup)
+
+  function renderEndingConversation(onTranscribeAudio: () => Promise<string>) {
+    const onSubmit = vi.fn(async () => undefined)
+
+    const hook = renderHook(() =>
+      useVoiceConversation({
+        busy: false,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        focusInput,
+        onSubmit,
+        onTranscribeAudio,
+        parkText,
+        pendingResponse: () => null
+      })
+    )
+
+    return { hook, onSubmit }
+  }
+
+  it('transcribes and parks the captured take when End is pressed while listening', async () => {
+    parkText.mockClear()
+    focusInput.mockClear()
+    const { hook, onSubmit } = renderEndingConversation(async () => 'last sentence before ending')
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['q'], { type: 'audio/webm' }),
+      durationMs: 900,
+      heardSpeech: true
+    })
+
+    await act(async () => {
+      await hook.result.current.end()
+    })
+
+    expect(parkText).toHaveBeenCalledTimes(1)
+    expect(parkText).toHaveBeenCalledWith('last sentence before ending')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(hook.result.current.status).toBe('idle')
+  })
+
+  it('parks a transcript that lands after End was pressed mid-transcription, without submitting', async () => {
+    parkText.mockClear()
+    focusInput.mockClear()
+    let resolveTranscript!: (text: string) => void
+    const onTranscribeAudio = vi.fn(
+      () =>
+        new Promise<string>(resolve => {
+          resolveTranscript = resolve
+        })
+    )
+    const { hook, onSubmit } = renderEndingConversation(onTranscribeAudio)
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['q'], { type: 'audio/webm' }),
+      durationMs: 900,
+      heardSpeech: true
+    })
+
+    act(() => {
+      hook.result.current.stopTurn()
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalled())
+
+    let ending!: Promise<void>
+
+    act(() => {
+      ending = hook.result.current.end()
+    })
+    resolveTranscript('words said before ending')
+    await act(async () => {
+      await ending
+    })
+
+    expect(parkText).toHaveBeenCalledTimes(1)
+    expect(parkText).toHaveBeenCalledWith('words said before ending')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(hook.result.current.status).toBe('idle')
+  })
+
+  // Review: End → quick-restart must not deadlock the replacement call. start() awaits the
+  // in-flight end() flush, so the old teardown finishes before the new conversation swaps
+  // in; the replacement call arms listening instead of being forced idle by the old call.
+  it('a restart begun during the end flush arms the new call instead of deadlocking', async () => {
+    parkText.mockClear()
+    const resolvers: Array<(text: string) => void> = []
+    const onTranscribeAudio = vi.fn(
+      () =>
+        new Promise<string>(resolve => {
+          resolvers.push(resolve)
+        })
+    )
+    const { hook, onSubmit } = renderEndingConversation(onTranscribeAudio)
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['q'], { type: 'audio/webm' }),
+      durationMs: 900,
+      heardSpeech: true
+    })
+
+    act(() => {
+      hook.result.current.stopTurn()
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(1))
+
+    let ending!: Promise<void>
+    let restarting!: Promise<void>
+
+    act(() => {
+      ending = hook.result.current.end()
+      restarting = hook.result.current.start()
+    })
+    resolvers[0]('words from the ended call')
+    await act(async () => {
+      await ending
+      await restarting
+    })
+
+    expect(parkText).toHaveBeenCalledWith('words from the ended call')
+    expect(onSubmit).not.toHaveBeenCalled()
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    expect(micHandle.start).toHaveBeenCalledTimes(2)
+  })
+
+  // Review: a barge-in capture still transcribing when End is pressed must park its words,
+  // not drop them at the live() fence once teardown clears the conversation.
+  it('parks a barge transcript that is still in flight when End is pressed', async () => {
+    parkText.mockClear()
+    focusInput.mockClear()
+    let resolveBarge!: (text: string) => void
+    let transcribeCalls = 0
+    const submitted: string[] = []
+
+    const hook = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useVoiceConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          focusInput,
+          onSubmit: async text => {
+            submitted.push(text)
+            hook.rerender({ busy: true })
+          },
+          onTranscribeAudio: async () => {
+            transcribeCalls += 1
+
+            if (transcribeCalls === 1) {
+              return 'kick off the task'
+            }
+
+            return new Promise<string>(resolve => {
+              resolveBarge = resolve
+            })
+          },
+          parkText,
+          pendingResponse: () => null
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['q'], { type: 'audio/webm' }),
+      durationMs: 900,
+      heardSpeech: true
+    })
+    await act(async () => {
+      hook.result.current.stopTurn()
+    })
+    expect(submitted).toEqual(['kick off the task'])
+    await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
+
+    const monitor = monitorCalls.at(-1)
+
+    act(() => {
+      monitor?.onSpeech(false)
+    })
+    act(() => {
+      void monitor?.onUtterance?.(new Blob(['barge'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(transcribeCalls).toBe(2))
+
+    let ending!: Promise<void>
+
+    act(() => {
+      ending = hook.result.current.end()
+    })
+    resolveBarge('interruption words')
+    await act(async () => {
+      await ending
+    })
+
+    expect(parkText).toHaveBeenCalledTimes(1)
+    expect(parkText).toHaveBeenCalledWith('interruption words')
+    expect(submitted).toEqual(['kick off the task'])
+    expect(hook.result.current.status).toBe('idle')
+  })
+})

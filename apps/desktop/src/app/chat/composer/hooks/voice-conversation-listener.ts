@@ -12,6 +12,7 @@ import type { SharedMic } from '@/lib/voice-shared-mic'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { beginVoiceTurnTiming, markVoiceTiming, type VoiceTurnTiming } from '@/lib/voice-timing'
 import { startUtteranceStream, type UtteranceStream } from '@/lib/voice-utterance-stream'
+import type { SessionDraft } from '@/store/composer'
 import { $voiceEndpointMaxMs, $voiceEndpointMs, $voiceSilenceMs, $voiceSilenceOverrideMs } from '@/store/voice-prefs'
 
 import { type MicRecorderErrorCopy, openSharedMic } from './use-mic-recorder'
@@ -127,12 +128,12 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
       lastHold =
         stream && !stream.preview
           ? endpointHoldMs(stream.partial(), {
-            endpointMaxMs: $voiceEndpointMaxMs.get(),
-            endpointMs: $voiceEndpointMs.get(),
-            fixedMs: $voiceSilenceOverrideMs.get(),
-            isStopPhrase: isVoiceStopCommand
-          })
-        : legacyHold()
+              endpointMaxMs: $voiceEndpointMaxMs.get(),
+              endpointMs: $voiceEndpointMs.get(),
+              fixedMs: $voiceSilenceOverrideMs.get(),
+              isStopPhrase: isVoiceStopCommand
+            })
+          : legacyHold()
 
       return lastHold
     }
@@ -248,4 +249,38 @@ export async function transcribeListenTake({
   timing.mark('stt_final')
 
   return live() ? transcript.trim() : null
+}
+
+/** Where an undeliverable transcript parks (#166440): the draft of the session that owns the
+ *  call. Injected so this stays pure: the composer supplies the stash primitives. */
+export interface ParkedTranscriptTarget {
+  /** The owning session is the one currently loaded in the editor. */
+  isLiveScope: boolean
+  /** The owning session's stashed draft (text + attachments), when not live. */
+  readStash: () => SessionDraft
+  /** Append the parked words to the owning session's stash, keeping its attachments. */
+  writeStash: (text: string, attachments: SessionDraft['attachments']) => void
+  /** Append to the live editor draft (owning session is on screen). */
+  insertLive: (text: string) => void
+  /** Focus the live editor (owning session is on screen) — never across a switch. */
+  focusLive: () => void
+}
+
+/** Park an undeliverable transcript in its OWNING session's draft (#166440). When the owner is
+ *  still on screen the words append to the live draft (the draft engine stashes them from
+ *  there); after a chat switch the editor shows another session, so the words merge into the
+ *  owner's stash instead — appending to the live draft would file them under the wrong chat. */
+export function parkTranscriptInOwningScope(text: string, target: ParkedTranscriptTarget): void {
+  if (target.isLiveScope) {
+    target.insertLive(text)
+    target.focusLive()
+
+    return
+  }
+
+  const stashed = target.readStash()
+  const base = stashed.text
+  const sep = base && !base.endsWith('\n') ? '\n' : ''
+
+  target.writeStash(`${base}${sep}${text}`, stashed.attachments)
 }

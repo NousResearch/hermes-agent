@@ -97,7 +97,21 @@ def test_responses_quota_deadline_survives_stream_and_soft_failures():
             _raise_stream_error({"type": "error", "error": error})
         soft = _CodexSoftFailure(_codex_soft_failure_error(SimpleNamespace(error=error)))
         for exc in (caught.value, soft):
-            assert extract_api_error_context(exc).get("reset_at") == deadline
+            context = extract_api_error_context(exc)
+            assert (context["reason"], context["reset_at"]) == ("usage_limit_reached", deadline)
+
+    typed = {"type": "usage_limit_reached", "message": detail["message"]}
+    with pytest.raises(_StreamErrorEvent) as caught:
+        _raise_stream_error({"type": "error", "error": typed, "resets_at": deadline})
+    sdk = ResponseError.model_construct(**typed, resets_at=deadline)
+    for exc in (caught.value, _CodexSoftFailure(_codex_soft_failure_error(SimpleNamespace(error=sdk)))):
+        context = extract_api_error_context(exc)
+        assert (context["reason"], context["reset_at"]) == ("usage_limit_reached", deadline)
+
+    from agent.provider_error_resets import responses_reset_fields
+
+    hints = dict(reset_at="123", retry_after=2.5, resets_in_seconds=True, resets_at="")
+    assert responses_reset_fields(hints) == {"reset_at": "123", "retry_after": 2.5}
 
 
 def test_quota_soft_failure_rotates_pool_before_provider_fallback():

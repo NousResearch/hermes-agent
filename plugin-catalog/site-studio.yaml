@@ -1,11 +1,11 @@
 name: site-studio
 repo: https://github.com/sneakyhipp0/hermes-site-studio
-sha: 2fbce49f23f5c734f1b3e44bdd798fc65c3f3402
+sha: 119d939b4517fc706edb4110f2252d0468d146d9
 description: >-
   A Hermes Desktop page for building and running small-business websites: a live preview of a Next.js (or
   WordPress-over-SSH) site with a design agent beside it (Claude Code lead designer, Codex second opinion, optional
   local model through OpenCode); pick elements, ask for changes, step through and reroll edits; a New-site wizard
-  from a public starter; Site Health checks with one-press fix requests; publishing through GitHub and Vercel; and
+  from a public starter; Site Health checks (including Google's PageSpeed phone score, run on Google's servers) with one-press fix requests; publishing through GitHub and Vercel; and
   Google tools (Search Console, Business Profile compared with the site, reviews with drafted replies, profile
   numbers) on the user's own Google Cloud client, signed in with `hermes auth add site-studio:google`. Disclosure —
   runs node/npm/git and, on the user's press, gh, vercel, ssh and the Claude Code/Codex/OpenCode CLIs (Claude Code
@@ -18,14 +18,14 @@ tier: community
 category: desktop
 title: Site Studio
 docs_url: https://github.com/sneakyhipp0/hermes-site-studio#readme
-version: "1.1.1"
+version: "1.2.0"
 requires_hermes: ">=1.0.3"
 platforms: [windows]
 screenshots:
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/2fbce49f23f5c734f1b3e44bdd798fc65c3f3402/docs/screenshots/site-editor.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/2fbce49f23f5c734f1b3e44bdd798fc65c3f3402/docs/screenshots/site-health.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/2fbce49f23f5c734f1b3e44bdd798fc65c3f3402/docs/screenshots/business-profile.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/2fbce49f23f5c734f1b3e44bdd798fc65c3f3402/docs/screenshots/next-card.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/119d939b4517fc706edb4110f2252d0468d146d9/docs/screenshots/site-editor.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/119d939b4517fc706edb4110f2252d0468d146d9/docs/screenshots/site-health.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/119d939b4517fc706edb4110f2252d0468d146d9/docs/screenshots/business-profile.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/119d939b4517fc706edb4110f2252d0468d146d9/docs/screenshots/next-card.png
 capabilities:
   provides_tools: []
   provides_hooks: []

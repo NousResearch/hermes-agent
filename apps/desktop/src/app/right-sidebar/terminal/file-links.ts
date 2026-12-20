@@ -23,12 +23,15 @@ const PATH_CHAR = String.raw`[^\s"'\x60<>()[\]{}|,;]`
 // stays inside the run. Quotes, brackets and trailing punctuation are trimmed
 // rather than linked, so `"x.py",` and `(src/a.ts)` still yield their path.
 const TOKEN_RE = new RegExp(String.raw`(?:\\ (?=${PATH_CHAR})|${PATH_CHAR})+`, 'g')
-// A quoted run holding a space (`"docs/Release Notes.md"`) is one path or none:
-// its pieces are never offered. Apostrophes inside words do not open a quote.
-const QUOTED_RE = /(?<![\w\\])(["'])([^"'\n]*\s[^"'\n]*)\1(?!\w)/g
+// A quoted run (`"docs/Bob's Notes.md"`, `"docs/a,b.md"`) is parsed up to its
+// matching quote as one path or none: its pieces are never offered. A single
+// quote inside a word is an apostrophe, not an opening quote.
+const QUOTED_RE = /(?<!\\)"([^"\n]*)"|(?<![\w\\])'([^'\n]*)'(?!\w)/g
 // `:12`, `:12:3`, `:12-20` and GitHub-style `#L12` / `#L12-L20` location suffixes.
 const LOCATION_SUFFIX_RE = /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?):?$/
 const TRAILING_PUNCT_RE = /[.:!?]+$/
+// `.` and `..` are path segments, not sentence punctuation (`./dir/..`).
+const DOT_SEGMENT_RE = /(?:^|[\\/])\.\.?$/
 const ABSOLUTE_RE = /^(?:~(?:[\\/]|$)|\/|[A-Za-z]:[\\/]|\\\\)/
 
 export interface PathCandidate {
@@ -51,7 +54,7 @@ export function pathCandidates(line: string): PathCandidate[] {
 
   for (const match of line.matchAll(QUOTED_RE)) {
     const start = match.index ?? 0
-    const inner = match[2]
+    const inner = match[1] ?? match[2]
     const path = inner.replace(LOCATION_SUFFIX_RE, '')
 
     quoted.push([start, start + match[0].length])
@@ -70,7 +73,8 @@ export function pathCandidates(line: string): PathCandidate[] {
       continue
     }
 
-    token = token.replace(TRAILING_PUNCT_RE, '')
+    token = token.replace(/[:!?]+$/, '')
+    token = DOT_SEGMENT_RE.test(token) ? token : token.replace(TRAILING_PUNCT_RE, '')
     const end = start + token.length
 
     if (quoted.some(([from, to]) => start < to && end > from)) {
@@ -81,8 +85,8 @@ export function pathCandidates(line: string): PathCandidate[] {
     const escaped = printed.includes('\\ ')
     const path = escaped ? printed.replaceAll('\\ ', ' ') : printed
 
-    // An escaped space only joins a path that names a directory (`dir/my\ file`).
-    if (escaped ? !path.includes('/') : !looksLikePath(path)) {
+    // An escaped space joins a path (`dir/my\ file`) or a dotted name (`my\ notes.md`).
+    if (!looksLikePath(path, escaped)) {
       continue
     }
 
@@ -107,7 +111,7 @@ function looksLikePath(path: string, spaced = false): boolean {
   const dot = path.lastIndexOf('.')
   const stem = path.slice(0, dot)
   const ext = path.slice(dot + 1)
-  const name = spaced ? /^\.?[\w-][\w. -]*\.[A-Za-z0-9]{1,10}$/ : /^\.?[\w-][\w.-]*\.[A-Za-z0-9]{1,10}$/
+  const name = spaced ? /^\.?[\w-][\w. ',-]*\.[A-Za-z0-9]{1,10}$/ : /^\.?[\w-][\w.-]*\.[A-Za-z0-9]{1,10}$/
 
   return name.test(path) && /[A-Za-z]/.test(ext) && (stem === '' || /[A-Za-z_]/.test(stem))
 }
@@ -260,6 +264,8 @@ async function openResolved(resolution: Resolution) {
 export interface TerminalFileLinkOptions {
   /** False when the printed paths live on another machine (SSH shell, remote backend). */
   isLocal: () => boolean
+  /** The shell's cwd read now, unthrottled; null when this platform can't tell. */
+  liveCwd?: () => Promise<null | string | undefined>
 }
 
 export interface TerminalFileLinks {
@@ -326,7 +332,7 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
         const links: ILink[] = []
 
         resolutions.forEach((resolution, index) => {
-          const { candidate } = pending[index]
+          const { base, candidate } = pending[index]
           const start = cells[candidate.start]
           const end = cells[candidate.end - 1]
 
@@ -337,7 +343,7 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
           links.push({
             activate: event => {
               if (isTerminalLinkActivation(event)) {
-                void openResolved(resolution)
+                void activate(base, resolution)
               }
             },
             range: { end: { x: end.x + end.width - 1, y: end.y }, start: { x: start.x, y: start.y } },
@@ -352,21 +358,41 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
 
   const disposable = term.registerLinkProvider(provider)
 
+  const noteCwd = (next: string) => {
+    if (next === cwd) {
+      return
+    }
+
+    since?.dispose()
+    cwd = next
+    // Undefined on the alternate screen: nothing links relative until the next change.
+    since = term.registerMarker(0)
+  }
+
+  // The throttled cwd probe can miss a quick `cd` before the output it printed.
+  // A relative link opens only if the shell is still in the cwd it resolved
+  // against; otherwise the move is recorded here and nothing opens.
+  const activate = async (base: string, resolution: Resolution) => {
+    if (base && options.liveCwd) {
+      const live = (await options.liveCwd().catch(() => null))?.trim()
+
+      // Recording the move (idempotent if the caller already did) stops this row linking.
+      if (live && live !== base) {
+        noteCwd(live)
+
+        return
+      }
+    }
+
+    await openResolved(resolution)
+  }
+
   return {
     dispose: () => {
       since?.dispose()
       disposable.dispose()
     },
-    noteCwd: next => {
-      if (next === cwd) {
-        return
-      }
-
-      since?.dispose()
-      cwd = next
-      // Undefined on the alternate screen: nothing links relative until the next change.
-      since = term.registerMarker(0)
-    }
+    noteCwd
   }
 }
 

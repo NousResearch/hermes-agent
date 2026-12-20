@@ -364,7 +364,8 @@ export function useTerminalSession({
 
     // Paths a shell on another machine prints live on that host, not this one.
     const fileLinks = registerTerminalFileLinks(term, {
-      isLocal: () => !runsElsewhere(terminalGatewayOf($terminals.get().find(entry => entry.id === id)) ?? gateway)
+      isLocal: () => !runsElsewhere(terminalGatewayOf($terminals.get().find(entry => entry.id === id)) ?? gateway),
+      liveCwd: () => cwdTracker.current()
     })
 
     cleanup.push(fileLinks.dispose)

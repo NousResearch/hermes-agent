@@ -66,7 +66,7 @@ interface TerminalCwdTrackerOptions {
 export function trackTerminalCwd(
   id: string,
   { getSessionId, lastObservedCwdRef, onChange, term, terminalApi }: TerminalCwdTrackerOptions
-): { dispose: () => void; probe: () => void } {
+): { current: () => Promise<null | string>; dispose: () => void; probe: () => void } {
   // This terminal's own last report: a retried shell's first one is news to
   // `onChange` even when it matches the cwd remembered from the shell before.
   let reported = ''
@@ -113,5 +113,16 @@ export function trackTerminalCwd(
       })
   }
 
-  return { dispose: () => cwdOscHandlers.forEach(handler => handler.dispose()), probe: probeCwd }
+  // Unthrottled read for a click that must not trust a cwd the throttle may
+  // have left stale; it is recorded like any other report.
+  const current = async () => {
+    const sessionId = getSessionId()
+    const value = sessionId && terminalApi.cwd ? ((await terminalApi.cwd(sessionId).catch(() => null)) ?? '').trim() : ''
+
+    recordCwd(value)
+
+    return value || null
+  }
+
+  return { current, dispose: () => cwdOscHandlers.forEach(handler => handler.dispose()), probe: probeCwd }
 }

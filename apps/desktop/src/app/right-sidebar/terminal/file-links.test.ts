@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $previewTabs, closeRightRail } from '@/store/preview'
 
-import { clearTerminalFileLinkCache, registerTerminalFileLinks } from './file-links'
+import { clearTerminalFileLinkCache, pathCandidates, registerTerminalFileLinks } from './file-links'
 
 const FILES = new Set(['/repo/src/app.ts', '/repo/README.md', '/repo/Notes.md', '/tmp/hello world.ts', '/other/a.ts'])
 const DIRS = new Set(['/repo/src'])
@@ -38,7 +38,12 @@ beforeEach(() => {
 
 async function terminalWith(
   text: string,
-  { cols = 120, cwd = '/repo', isLocal = true }: { cols?: number; cwd?: string; isLocal?: boolean } = {}
+  {
+    cols = 120,
+    cwd = '/repo',
+    isLocal = true,
+    liveCwd
+  }: { cols?: number; cwd?: string; isLocal?: boolean; liveCwd?: () => Promise<string> } = {}
 ) {
   const term = new Terminal({ allowProposedApi: true, cols, rows: 5 })
   const providers: Array<Parameters<TerminalType['registerLinkProvider']>[0]> = []
@@ -50,7 +55,7 @@ async function terminalWith(
     return register(provider)
   }
 
-  const links = registerTerminalFileLinks(term, { isLocal: () => isLocal })
+  const links = registerTerminalFileLinks(term, { isLocal: () => isLocal, liveCwd })
   links.noteCwd(cwd)
   await new Promise<void>(resolve => term.write(`${text}\r\n`, resolve))
 
@@ -75,6 +80,11 @@ describe('terminal file links', () => {
 
     // A quoted path with a space is one lookup; `Notes.md` alone exists but is not offered.
     expect(await linksIn('modified: "docs/Release Notes.md"')).toEqual([])
+
+    // Quotes are matched whole (apostrophes, commas inside), dot segments stay, a bare escaped name counts.
+    const paths = (text: string) => pathCandidates(text).map(candidate => candidate.path)
+    expect(paths(`"docs/Bob's Notes.md" "docs/a,b.md"`)).toEqual(["docs/Bob's Notes.md", 'docs/a,b.md'])
+    expect(paths('cd ./dir/.. && cat my\\ notes.md')).toEqual(['./dir/..', 'my notes.md'])
   })
 
   it('links a path the terminal soft-wrapped across rows, from either row', async () => {
@@ -99,6 +109,16 @@ describe('terminal file links', () => {
     // The old row keeps its absolute path and never borrows the new directory.
     expect((await linksAt(1)).map(link => link.text)).toEqual(['/repo/README.md'])
     expect((await linksAt(2)).map(link => link.text)).toEqual(['./a.ts'])
+  })
+
+  it('opens nothing when the shell left the cwd a relative link resolved against', async () => {
+    // A quick `cd /other` the throttled probe has not reported yet.
+    const { linksAt } = await terminalWith('./README.md', { liveCwd: async () => '/other' })
+    const [link] = await linksAt(1)
+
+    link.activate(new MouseEvent('click', { metaKey: true }), link.text)
+    await vi.waitFor(async () => expect(await linksAt(1)).toEqual([]))
+    expect($previewTabs.get()).toHaveLength(0)
   })
 
   it('opens a ⌘-clicked file in the preview and shows a folder; a bare click or an SSH shell opens nothing', async () => {

@@ -65,11 +65,11 @@ class _HeldSlot:
     notices: str = ""
     observation: Optional[tuple] = None
 
-    def defer_observation(self, name, args, result, *, failed: bool, tool_call_id: str = "") -> Any:
+    def defer_observation(self, name, args, result, *, failed: bool, tool_call_id: str = "", **flags) -> Any:
         """Stand in for the guardrail observation: keep its arguments for ``_join``. The result is copied as
         the guardrail would read it, before hints land on a multimodal one in place."""
         self.observation = (name, args, result if isinstance(result, str) else copy.deepcopy(result), failed,
-                            tool_call_id)
+                            tool_call_id, flags)
         return result
 
 
@@ -162,7 +162,7 @@ class ConcurrentBatchLanding:
             agent, self.messages, ref, function_result,
             budget=self.budget, tool_duration=tool_duration, is_error=is_error, blocked=blocked,
             effect_disposition=effect_disposition, observed=outcome is not None,
-            facts=facts,
+            facts=facts, policy_refused=bool(outcome and outcome.policy_refused),
             error_preview=lambda res: te._multimodal_text_summary(res)[:200],
             land=self._lander(index, held), guardrail=held.defer_observation if held else None,
         )
@@ -224,10 +224,11 @@ class ConcurrentBatchLanding:
         row = held.row
         if held.observation is None or row is None:
             return
-        name, args, result, failed, call_id = held.observation
+        name, args, result, failed, call_id, flags = held.observation
         # A note lands on an envelope in place: observe a copy, so ``result`` shows whether it added output.
         subject = result if isinstance(result, str) else copy.deepcopy(result)
-        observed = self.agent._append_guardrail_observation(name, args, subject, failed=failed, tool_call_id=call_id)
+        observed = self.agent._append_guardrail_observation(
+            name, args, subject, failed=failed, tool_call_id=call_id, **flags)
         if observed == result:
             return
         # Under a name of its own: the stored row's preview points at the first spill, which a refused or

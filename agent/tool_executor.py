@@ -467,6 +467,7 @@ class _ManagedToolResult:
     blocked: bool
     dispatched: bool
     facts: DispatchFacts = field(default_factory=DispatchFacts)
+    policy_refused: bool = False  # blocked by a plugin hook, the hosted scope or the pruned-argument check
 
 
 class _ToolTimeoutResult(str):
@@ -704,6 +705,8 @@ def _dispatch_authorized_once(
             guardrail_decision = None
 
     if block_body is not None or guardrail_decision is not None:
+        # A bridge rejection names the wrapper, not the tool the model was after, so it is not counted here.
+        state.policy_refused = block_body is not None and block_error_type != "tool_scope_block"
         return _blocked(block_body, block_error_type, guardrail_decision)
 
     from agent.terminal_approval_batch import prepare_current_terminal
@@ -1073,6 +1076,7 @@ def _commit_tool_result(
     effect_disposition,
     observed: bool = False,
     facts: DispatchFacts = DispatchFacts(),
+    policy_refused: bool = False,
     error_preview: Callable[[Any], Any] = lambda result: result,
     success_log_chars: Optional[int] = None,
     verbose_text: Callable[[Any], Any] = lambda result: result,
@@ -1084,8 +1088,8 @@ def _commit_tool_result(
     project ``tool.completed``. ``land(row, subdir_hints, notices)`` replaces the append + flush (the row must be
     durable first); it gets the hints and plugin notices on the row, what rebuilding its content takes.
 
-    Blocked calls never ran, so they are neither guardrail-observed nor fed to the file-
-    mutation verifier; ``success_log_chars`` (sequential path) also logs the completion line.
+    Blocked calls never ran, so they are never fed to the file-mutation verifier and only a ``policy_refused``
+    one is guardrail-observed (as a refusal); ``success_log_chars`` (sequential path) also logs the completion line.
     Returns ``(persisted_result, display_result, risk_metadata)`` (``display_result`` =
     pre-persist content for UI previews) or ``None`` when the flush failed (stop the batch).
     """
@@ -1096,7 +1100,10 @@ def _commit_tool_result(
     if not (blocked or is_error):
         function_result = observe_onboarding_result(agent, function_name, function_args, function_result)
     if observed:
-        if not blocked:
+        if policy_refused:
+            function_result = (guardrail or agent._append_guardrail_observation)(
+                function_name, function_args, function_result, failed=True, tool_call_id=tool_call_id, policy_refused=True)
+        elif not blocked:
             function_result = (guardrail or agent._append_guardrail_observation)(
                 function_name, function_args, function_result, failed=is_error, tool_call_id=tool_call_id)
         if is_error:
@@ -1264,6 +1271,7 @@ class _ToolOutcome:
     is_error: bool
     blocked: bool
     facts: DispatchFacts = field(default_factory=DispatchFacts)
+    policy_refused: bool = False
 
 
 def _start_order_gate_timeout(batch_timeout: float | None) -> float:
@@ -1379,7 +1387,7 @@ class _ConcurrentBatch:
         # Approval/sudo callbacks (thread-local) and the agent turn's ContextVars are propagated by
         # propagate_context_to_thread() at the submit site below (GHSA-qg5c-hvr5-hjgr, #13617).
         start = time.time()
-        blocked = dispatched = False
+        blocked = dispatched = policy_refused = False
         facts = DispatchFacts()
         try:
             managed = _run_agent_tool_execution_middleware(
@@ -1400,7 +1408,7 @@ class _ConcurrentBatch:
                 emit_tool_start=resolve_invoke_tool_executor(agent, ref.name) is not None,
             )
             result, ref.args, ref.trace = managed.result, managed.args, managed.middleware_trace
-            blocked, dispatched, facts = managed.blocked, managed.dispatched, managed.facts
+            blocked, dispatched, facts, policy_refused = managed.blocked, managed.dispatched, managed.facts, managed.policy_refused
         except _BatchAbandoned:
             logger.info("tool %s abandoned at start-order gate; skipping dispatch", ref.name)
             return None
@@ -1425,7 +1433,7 @@ class _ConcurrentBatch:
             logger.info(
                 "tool %s completed (%.2fs, %d chars)", ref.name, duration, result_chars
             )
-        return _ToolOutcome(ref, result, duration, is_error, blocked, facts)
+        return _ToolOutcome(ref, result, duration, is_error, blocked, facts, policy_refused)
 
     def run_worker(self, index: int, start_order: int) -> None:
         """Worker function executed in a thread."""
@@ -1859,6 +1867,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
         agent, messages, ref, function_result,
         budget=budget, tool_duration=tool_duration, is_error=_is_error_result, blocked=managed.blocked,
         effect_disposition=("unknown" if managed.dispatched else "none") if _execution_timed_out else None, observed=True, facts=managed.facts,
+        policy_refused=managed.policy_refused,
         error_preview=lambda res: res[:200] if isinstance(res, str) and not agent.verbose_logging else res,
         success_log_chars=_result_len,
         verbose_text=_multimodal_text_summary,

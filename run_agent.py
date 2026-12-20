@@ -1326,14 +1326,21 @@ class AIAgent(
     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
         # Shown to the user as the reply, so no decision codes; the code stays in result["guardrail"].
         return (
-            f"I stopped retrying because I kept running {decision.tool_name or 'the same tool'} "
+            f"I stopped retrying because I kept trying {decision.tool_name or 'the same tool'} "
             f"{decision.count} times without making progress. The last result above shows what "
             "blocked it. Tell me how you'd like to proceed, or send `continue` and I'll try a "
             "different approach."
         )
 
     def _append_guardrail_observation(self, tool_name: str, function_args: dict, function_result: str, *,
-                                      failed: bool, tool_call_id: str = "") -> str:
+                                      failed: bool, tool_call_id: str = "", policy_refused: bool = False) -> str:
+        if policy_refused:
+            # Refused before dispatch, so nothing ran: only the refusal count sees it. The execution and
+            # identical-result detectors would steer or stub a call that policy later allows.
+            decision = self._tool_guardrails.after_refusal(tool_name, function_args)  # ty: ignore[missing-attribute]  # set by init_agent
+            record_guardrail_warnings(self, decision, None)
+            self._set_tool_guardrail_halt(decision)
+            return append_toolguard_guidance(function_result, decision)
         decision = self._tool_guardrails.after_call(tool_name, function_args, function_result, failed=failed)
         # Identical-call stall guards observe the RAW result (before the per-call loop suffix) and are applied
         # at result construction so tool results stay append-only / cache-safe.

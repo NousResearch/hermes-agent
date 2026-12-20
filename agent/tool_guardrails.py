@@ -308,6 +308,28 @@ _DECISION_MESSAGES: dict[str, str] = {
     ),
 }
 
+# The failure verdicts as worded for a call policy refused before dispatch: it never ran, and the
+# refusal itself (already in the tool result) says what to do instead.
+_REFUSAL_MESSAGES: dict[str, str] = {
+    "repeated_exact_failure_warning": (
+        "{tool_name} was refused {count} times with identical arguments and did not run. Resending it "
+        "unchanged is unlikely to help; follow the refusal above or tell the user what was refused."
+    ),
+    "repeated_exact_failure_steer": (
+        "This is attempt {count} of the exact same {tool_name} call with identical arguments, and it was "
+        "refused before running every time. Stop resending it; follow the refusal above or tell the user "
+        "what was refused."
+    ),
+    "same_tool_failure_warning": (
+        "{tool_name} was refused {count} times this turn with different arguments; none of the calls ran. "
+        "Rewording a refused call rarely helps; follow the refusal above or tell the user what was refused."
+    ),
+    "same_tool_failure_halt": (
+        "Stopped {tool_name}: it was refused {count} times this turn with different arguments and never "
+        "ran. Tell the user what was refused instead of rewording the call."
+    ),
+}
+
 _IDENTICAL_CALL_NOTICE = (
     "[hermes note: this is the {ordinal} consecutive identical call to "
     "{tool_name} with identical arguments returning the same result. "
@@ -347,6 +369,10 @@ class ToolCallGuardrailController:
         # tool -> DISTINCT failing signatures this turn. An identical repeat is the exact-failure
         # steer's job, never this halt's, so repeats add nothing here (#96247).
         self._same_tool_failure_sigs: dict[str, set[ToolCallSignature]] = {}
+        # tool -> refusals per signature for calls policy refused before dispatch (plugin block, hosted
+        # scope, pruned arguments). Apart from the execution counters above: nothing ran, so a call
+        # policy later allows must not find itself steered or stubbed.
+        self._refusals: dict[str, dict[ToolCallSignature, int]] = {}
         # signature -> a mutating call succeeded since its last failure
         self._progress_since_failure: dict[ToolCallSignature, bool] = {}
         self._no_progress: dict[ToolCallSignature, tuple[str, int]] = {}
@@ -478,6 +504,7 @@ class ToolCallGuardrailController:
 
         self._exact_failure_counts.pop(signature, None)
         self._same_tool_failure_sigs.pop(tool_name, None)
+        self._refusals.pop(tool_name, None)
         # A successful mutation is progress for every failing signature still counted
         # this turn. Pure loops never mutate between attempts, so the replay detector keeps its teeth.
         if tool_name in PROGRESS_RESET_TOOL_NAMES or file_mutation_result_landed(tool_name, result):
@@ -505,6 +532,30 @@ class ToolCallGuardrailController:
         if warnings and repeat_count >= self.config.no_progress_warn_after:
             return self._decide("warn", "idempotent_no_progress_warning", tool_name, repeat_count, signature)
         return ToolGuardrailDecision(tool_name=tool_name, count=repeat_count, signature=signature)
+
+    def after_refusal(self, tool_name: str, args: Mapping[str, Any] | None) -> ToolGuardrailDecision:
+        """Count a call that policy refused before dispatch, with the failure thresholds.
+
+        The same rules as a failing call: an identical refusal warns, then steers (the turn goes on),
+        and only the same tool refused with DIFFERENT arguments halts, where hard stops are on.
+        Failure-tolerant tools halt too: a refused command ran nothing, so it is not diagnosis.
+        """
+        signature = ToolCallSignature.from_call(tool_name, _coerce_args(args))
+        refused = self._refusals.setdefault(tool_name, {})
+        count = refused[signature] = refused.get(signature, 0) + 1
+        distinct, config = len(refused), self.config
+        if config.hard_stop_enabled and distinct >= config.same_tool_failure_halt_after:
+            action, code, count = "halt", "same_tool_failure_halt", distinct
+        elif count >= config.exact_failure_block_after:
+            action, code = "steer", "repeated_exact_failure_steer"
+        elif config.warnings_enabled and count >= config.exact_failure_warn_after:
+            action, code = "warn", "repeated_exact_failure_warning"
+        elif config.warnings_enabled and distinct >= config.same_tool_failure_warn_after:
+            action, code, count = "warn", "same_tool_failure_warning", distinct
+        else:
+            return ToolGuardrailDecision(tool_name=tool_name, count=count, signature=signature)
+        message = _REFUSAL_MESSAGES[code].format(tool_name=tool_name, count=count)
+        return self._decide(action, code, tool_name, count, signature, message=message)
 
     def _is_idempotent(self, tool_name: str) -> bool:
         return tool_name in self.config.idempotent_tools
@@ -695,7 +746,7 @@ def toolguard_note(decision: ToolGuardrailDecision) -> str:
 
 def append_toolguard_guidance(result: Any, decision: ToolGuardrailDecision) -> Any:
     """Append runtime guidance to the current tool result content."""
-    if decision.action not in {"warn", "halt"} or not decision.message:
+    if decision.action not in {"warn", "steer", "halt"} or not decision.message:
         return result
     return append_tool_result_note(result, toolguard_note(decision))
 

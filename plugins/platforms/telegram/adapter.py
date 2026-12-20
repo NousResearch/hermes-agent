@@ -4137,9 +4137,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _picker_switch(self, query, chat_id: str, model_id: str, provider_slug: str, callback) -> None:
         """Perform the model switch, render the result, and drop the picker state."""
-        switch_failed = False
         try:
             result_text = await callback(chat_id, model_id, provider_slug)
+            switch_failed = getattr(result_text, "switch_failed", False) is True
         except Exception as exc:
             logger.error("Model picker switch failed: %s", exc)
             result_text = t("platform.telegram.picker.switch_error", error=str(exc))

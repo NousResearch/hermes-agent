@@ -12,13 +12,17 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
+from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from utils import base_url_host_matches
+
+if TYPE_CHECKING:
+    from gateway.session import AsyncSessionStore
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
 
@@ -127,6 +131,46 @@ class _ModelSwitchContext:
 
 
 
+@dataclasses.dataclass(frozen=True)
+class _SavedModelPick:
+    """Non-secret selection shown before the session's first turn."""
+
+    session_id: str
+    route: dict[str, str]
+
+    @property
+    def bare_endpoint(self) -> str:
+        return self.route.get("base_url", "") if self.route.get("provider") == "custom" else ""
+
+    def matches_endpoint(self, provider: Optional[str], url: Optional[str]) -> bool:
+        return (provider == "custom" and bool(self.bare_endpoint)
+                and normalize_route_base_url(url) == normalize_route_base_url(self.bare_endpoint))
+
+    def can_probe_current_endpoint(self, ctx: _ModelSwitchContext) -> bool:
+        """Keep discovery on the same bare endpoint the chat already probed before restart."""
+        from hermes_cli.model_switch_providers import _entry_base_url, _norm_url
+        from hermes_cli.providers import custom_provider_aliases
+
+        if not self.matches_endpoint(ctx.current_provider, ctx.current_base_url):
+            return False
+        # Picker rows also match by alias or folded URL. A named row can write its
+        # discoveries to config.yaml, even when the saved provider is bare custom.
+        url = _norm_url(self.bare_endpoint)
+        return not any(
+            isinstance(entry, dict) and (
+                _norm_url(_entry_base_url(entry)) == url
+                or "custom" in custom_provider_aliases(entry.get("name"), entry.get("provider_key"))
+            )
+            for entry in ctx.custom_provs or ()
+        )
+
+
+class _ModelPickerFailure(str):
+    """Keep the text callback contract across adapters with different profile languages."""
+
+    switch_failed = True
+
+
 _TEXT_LISTING_MODELS = 5
 
 
@@ -150,6 +194,14 @@ def _model_provider_listing_lines(providers) -> list[str]:
 
 class GatewayModelCommandsMixin:
     """Model-route slash commands (/model, /codex-runtime, /reasoning, /fast, /personality)."""
+
+    if TYPE_CHECKING:
+        async_session_store: AsyncSessionStore
+
+        def _session_model_override(self, session_key: str) -> Optional[dict]: ...
+
+        @staticmethod
+        def _async_scope_or_null(scope_factory, profile_home) -> contextlib.AbstractAsyncContextManager: ...
 
     # ----------------------------------------------------------------- /model
 
@@ -447,7 +499,7 @@ class GatewayModelCommandsMixin:
         else:
             error = self._switch_cached_agent_model(result, ctx, picker)
             if error is not None:
-                return error
+                return _ModelPickerFailure(error) if picker else error
             self._record_switch_metrics(result, ctx, source)
             global_error = await self._record_model_switch(
                 result, ctx, source=source, one_turn=one_turn, picker=picker)
@@ -492,7 +544,7 @@ class GatewayModelCommandsMixin:
         )
         return bool(result.success)
 
-    async def _resolve_display_provider(self, profile_home) -> str:
+    async def _resolve_display_provider(self) -> str:
         """Provider the ``/model`` listing should mark current when config.yaml has no ``model.provider``.
 
         The runtime resolver's auto-detect answer (env keys can out-rank a logged-in OAuth provider,
@@ -503,60 +555,114 @@ class GatewayModelCommandsMixin:
         from hermes_cli.auth import resolve_provider
         from hermes_cli.runtime_provider import resolve_requested_provider
 
-        def _detect() -> str:
-            # The turn's own request order (config, then HERMES_INFERENCE_PROVIDER, else auto),
-            # resolved read-only: an env-pinned provider must be named, not auto-detect's pick.
-            if profile_home is None:
-                return resolve_provider(resolve_requested_provider())
-            from gateway.run import _profile_runtime_scope
-            with _profile_runtime_scope(profile_home):
-                return resolve_provider(resolve_requested_provider())
-
         with contextlib.suppress(Exception):
-            return await asyncio.to_thread(_detect)
+            # to_thread carries the listing's profile scope into both resolvers.
+            return await asyncio.to_thread(lambda: resolve_provider(resolve_requested_provider()))
         return ""
 
+    async def _saved_model_pick(self, key: str) -> Optional[_SavedModelPick]:
+        """Copy both fields from one routing entry. A reset can reuse the key with a new id."""
+        from gateway.session import sanitize_model_override
+
+        try:
+            entry = await self.async_session_store.lookup_by_session_key(key)
+        except Exception:
+            logger.debug("Failed to read persisted session model for /model", exc_info=True)
+            return None
+        if not entry or not entry.session_id or not (route := sanitize_model_override(entry.model_override)):
+            return None
+        # A one-turn pick may supersede the persisted route without updating it.
+        live = self._session_model_override(key)
+        if live and sanitize_model_override(live) != route:
+            return None
+        return _SavedModelPick(entry.session_id, route)
+
+    async def _switch_saved_endpoint(
+        self, ctx: _ModelSwitchContext, saved: _SavedModelPick, model_id: str,
+    ) -> str:
+        """The bare custom button carries no URL. Resolve its saved endpoint as a turn would."""
+        from gateway.run_turn_prepare import resolve_override_runtime_kwargs
+
+        expired = _ModelPickerFailure(t("gateway.model.error_prefix", error=t("platform.shared.model_picker_expired")))
+        async with self._model_switch_lock():
+            if await self._saved_model_pick(ctx.session_key) != saved:
+                return expired
+            url = saved.bare_endpoint
+            try:
+                runtime = await asyncio.to_thread(resolve_override_runtime_kwargs, "custom", model_id, url)
+            except RuntimeError:
+                logger.debug("Saved model picker endpoint unavailable", exc_info=True)
+                return expired
+            if not runtime.get("api_key") or not saved.matches_endpoint(runtime.get("provider"), runtime.get("base_url")):
+                return expired
+            # This row has no name. Otherwise resolve_custom_provider("custom") can substitute
+            # the first unrelated named entry when the profile has both kinds of endpoint.
+            switch = dataclasses.replace(
+                ctx, current_model=saved.route.get("model", ctx.current_model),
+                current_provider="custom", route_provider="custom",
+                current_base_url=url, current_api_key=runtime["api_key"], custom_provs=None,
+            )
+            result, error = await self._perform_model_switch(switch, model_id, "custom", ctx.source)
+            if error is not None:
+                return _ModelPickerFailure(error)
+            if (not saved.matches_endpoint(result.target_provider, result.base_url)
+                    or await self._saved_model_pick(ctx.session_key) != saved):
+                return expired
+            return await self._commit_model_switch_locked(result, switch, source=ctx.source, picker=True)
+
     async def _model_listing_reply(
-        self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home
+        self, event: MessageEvent, ctx: _ModelSwitchContext, profile_home, *, force_refresh: bool = False,
     ) -> Optional[str]:
         """``/model`` with no args: interactive picker where supported, else the text list."""
         from hermes_cli.model_switch import list_authenticated_providers
         from hermes_cli.providers import get_label
 
-        # Unset, empty or ``auto`` ``model.provider``: ``ctx.current_provider`` holds a placeholder
+        saved = None
+        if getattr(self, "session_store", None) is not None and not self._session_model_override(ctx.session_key):
+            saved = await self._saved_model_pick(ctx.session_key)
+        # A turn may have restored the live route during the store read.
+        if live := getattr(self, "_session_model_overrides", {}).get(ctx.session_key):
+            ctx.apply_override(live)
+            saved = None
+        display = ctx
+        if saved:
+            display = dataclasses.replace(ctx, current_api_key="")
+            if saved.route.get("provider", ctx.route_provider) != ctx.route_provider:
+                display.current_base_url = ""
+            display.apply_override(saved.route)
+        # Unset, empty or ``auto`` ``model.provider``: ``display.current_provider`` holds a placeholder
         # (``openrouter``, ``auto``, ``""``) — display the provider the resolver routes through instead.
-        display_provider = ctx.current_provider
-        if str(ctx.route_provider or "").strip().lower() in ("", "auto"):
-            display_provider = await self._resolve_display_provider(profile_home) or display_provider
+        display_provider = display.current_provider
+        if str(display.route_provider or "").strip().lower() in ("", "auto"):
+            display_provider = await self._resolve_display_provider() or display_provider
         listing_kwargs: dict[str, Any] = dict(
-            current_provider=display_provider, current_base_url=ctx.current_base_url,
-            current_model=ctx.current_model, user_providers=ctx.user_provs,
+            current_provider=display_provider, current_base_url=display.current_base_url,
+            current_model=display.current_model, user_providers=ctx.user_provs,
             custom_providers=ctx.custom_provs, excluded_providers=ctx.excluded_provs,
-            # Chat `/model` is a read path: catalogs come from the disk cache and stale ones warm
-            # in the background, and only the selected custom endpoint is probed live, so one
-            # degraded provider can't stall the reply (#74003). Mirrors the GUI read path.
-            non_blocking_catalogs=True, probe_custom_providers=False, probe_current_custom_provider=True,
+            # A saved pick must not introduce a new live probe or a config write.
+            non_blocking_catalogs=True, probe_custom_providers=False,
+            probe_current_custom_provider=saved is None or force_refresh or saved.can_probe_current_endpoint(ctx),
         )
         adapter = self._delivery_adapter_for(ctx.source)
         if adapter is not None and getattr(type(adapter), "send_model_picker", None) is not None:
             async def _picker_switch(model_id: str, provider_slug: str) -> str:
+                if saved and saved.bare_endpoint and provider_slug == "custom":
+                    return await self._switch_saved_endpoint(ctx, saved, model_id)
                 # The picker callback binds the raw event source (pre-normalization).
                 result, error = await self._perform_model_switch(ctx, model_id, provider_slug, event.source)
                 if error is not None:
-                    return error
+                    return _ModelPickerFailure(error)
                 return await self._commit_model_switch(result, ctx, source=event.source, picker=True)
 
             async def _on_model_selected(_chat_id: str, model_id: str, provider_slug: str) -> str:
-                if profile_home is None:
-                    return await _picker_switch(model_id, provider_slug)
-                from gateway.run import _profile_runtime_scope
-                with _profile_runtime_scope(profile_home):
+                from gateway.run import _async_profile_runtime_scope
+                async with self._async_scope_or_null(_async_profile_runtime_scope, profile_home):
                     return await _picker_switch(model_id, provider_slug)
 
             if await self._send_model_picker(event, ctx.source, adapter, ctx.session_key, listing_kwargs, _on_model_selected):
                 return None  # Picker sent — adapter handles the response
 
-        lines = [t("gateway.model.current_label", model=ctx.current_model or t("gateway.shared.unknown_value"),
+        lines = [t("gateway.model.current_label", model=display.current_model or t("gateway.shared.unknown_value"),
                    provider=get_label(display_provider)), ""]
         try:  # off-loop: listing still reads config/disk cache synchronously (#41289)
             providers = await asyncio.to_thread(list_authenticated_providers, max_models=_TEXT_LISTING_MODELS, **listing_kwargs)
@@ -669,9 +775,11 @@ class GatewayModelCommandsMixin:
             self._serving_channel_config(source) if source is not None else None, source))
         if _ch_model:
             ctx.apply_override({"model": _ch_model, **(_ch_route or ({"provider": _ch_forced} if _ch_forced else {}))})
-        ctx.apply_override(self._session_model_overrides.get(session_key, {}))
         if not request.target and not request.explicit_provider:
-            return await self._model_listing_reply(event, ctx, profile_home)
+            from gateway.run import _async_profile_runtime_scope
+            async with self._async_scope_or_null(_async_profile_runtime_scope, profile_home):
+                return await self._model_listing_reply(event, ctx, profile_home, force_refresh=request.force_refresh)
+        ctx.apply_override(self._session_model_overrides.get(session_key, {}))
         result, error = await self._perform_model_switch(ctx, request.target, request.explicit_provider, source)
         if error is not None:
             return error

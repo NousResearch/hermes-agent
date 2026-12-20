@@ -2020,7 +2020,8 @@ def _(rid, params: dict, session: dict) -> dict:
     except Exception:
         logger.warning("session.save: stored-session read failed; saving the in-memory history", exc_info=True)
         data = None
-    path = Path(session.get("profile_home") or get_hermes_home()) / "sessions/saved" / f"hermes_conversation_{datetime.now():%Y%m%d_%H%M%S}.json"
+    directory = Path(session.get("profile_home") or get_hermes_home()) / "sessions/saved"
+    path = directory / f"hermes_conversation_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex}.json"
     if not data:  # No stored row: the in-memory history as an importable snapshot (CLI fallback shape).
         started = getattr(agent := session["agent"], "session_start", None)
         started = started.timestamp() if isinstance(started, datetime) else session.get("created_at")
@@ -2030,8 +2031,8 @@ def _(rid, params: dict, session: dict) -> dict:
                     "system_prompt": getattr(agent, "_cached_system_prompt", "") or "",
                     "messages": list(session.get("history", []))}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render_session_for_save(data, "json"), encoding="utf-8")
+        from utils import atomic_write_text
+        atomic_write_text(path, render_session_for_save(data, "json"), mode=0o600)
     except Exception as e:
         return _err(rid, 5011, f"failed to save {path}: {e}")
     return _ok(rid, {"file": str(path)})
@@ -2176,11 +2177,11 @@ def _(rid, params: dict) -> dict:
     except (TypeError, ValueError):
         return _err(rid, -32602, "invalid params: last_seen must be an integer")
     from tui_gateway import event_replay as er
-    frames = er.events_since(sid, last_seen)
+    frames, latest, truncated = er.replay_snapshot(sid, last_seen)
     # ``epoch``: in-process seq — clients reset watermarks when this differs from gateway.ready's.
     # ``open_requests``: server→client requests still unanswered — the ring cannot carry "a question still
     # waiting", so the reconnecting client re-delivers these to its request handlers.
-    return _ok(rid, {"events": frames, "latest_seq": er.latest_seq(sid), "truncated": er.is_truncated(sid, last_seen),
+    return _ok(rid, {"events": frames, "latest_seq": latest, "truncated": truncated,
                      "count": len(frames), "epoch": er.replay_epoch(), "open_requests": _open_requests(sid)})
 
 

@@ -83,3 +83,22 @@ def test_prompt_claim_and_automatic_continuations_cannot_cross_prepare(runtime, 
     assert fence.cancel(token) == {"ok": True}
     assert server._notif_claim_turn(session) is True
     assert session["running"] is True
+
+
+def test_racing_submit_queues_behind_winner(runtime, monkeypatch):
+    server, _ = runtime
+    session = {"history_lock": threading.Lock(), "running": False, "history": [], "session_key": "chat"}
+    monkeypatch.setitem(server._sessions, "chat", session)
+    monkeypatch.setattr(server, "_ensure_active_session_slot", lambda *a: None)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *a: True)
+    monkeypatch.setattr(server, "_submit_prompt_to_compute_host", lambda *a, **kw: server._ok("r", {"status": "streaming"}))
+    claim = server._lock_in_submit_turn
+
+    def race(*args):
+        assert claim("first", "chat", session, "winner", {}, False, None, None, None)[0] is None
+        return claim(*args)
+
+    monkeypatch.setattr(server, "_lock_in_submit_turn", race)
+    response = server._methods["prompt.submit"]("r", {"session_id": "chat", "text": "second", "queued": True})
+    assert response["result"]["status"] == "queued"
+    assert session["queued_prompt"]["text"] == "second"

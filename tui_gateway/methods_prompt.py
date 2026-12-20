@@ -800,6 +800,9 @@ def _unstage_refused_images(session) -> int:
     return dropped
 
 
+_SUBMIT_RACED = object()
+
+
 def _lock_in_submit_turn(
     rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind):
     """Under ``history_lock``: refuse watch-child races / malformed truncation / lost ownership, apply
@@ -807,8 +810,14 @@ def _lock_in_submit_turn(
     ownership refusal itself (a str) when an idle-released lease cannot be re-claimed."""
     fields = {}
     with _session_turn_admission(session) as admitted:
+        if session.get("_closing") or session.get("_finalized"):
+            return _err(rid, 4001, "session closed"), fields
+        if session.get("_rollback_active"):
+            return _err(rid, 4009, "rollback restore in progress"), fields
         if not admitted:
             return _err(rid, 5035, "backend is retiring; reconnect to continue"), fields
+        if session.get("running"):
+            return _SUBMIT_RACED, fields
         # The ownership check above ran before this lock: the idle reaper (which releases under it) may have
         # freed the lease since, and another surface claimed and extended the transcript. Re-claim here,
         # before the cut and the turn's writes; a refusal (an ActiveSessionRefusal str) writes nothing.
@@ -944,13 +953,27 @@ def _(rid, params: dict) -> dict:
     # history_lock is released (a non-interruptible tool may hold it); if the old turn
     # finished between the two acquisitions, retry the claim rather than strand this
     # prompt in a queue whose drain already ran.
+    raw_rebind_ids = params.get("rebind_survivor_row_ids")
+    requested_rebind_ids = (
+        {r for r in raw_rebind_ids if isinstance(r, int) and not isinstance(r, bool)}
+        if isinstance(raw_rebind_ids, list) else None)
     while True:
         with session["history_lock"]:
-            if not session.get("running"):
-                break
-            if internal_hosted_submit:
-                return _err(rid, 4091, "hosted room member session is busy")
+            if session.get("_closing") or session.get("_finalized"):
+                return _err(rid, 4001, "session closed")
+            busy = session.get("running")
             busy_transport = t or session.get("transport")
+        if not busy:
+            err, survivor_fields, resolved = _claim_submit_turn(
+                rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
+                internal_hosted_submit)
+            if err is not _SUBMIT_RACED:
+                if err is not None:
+                    return err
+                text = resolved
+                break
+        if internal_hosted_submit:
+            return _err(rid, 4091, "hosted room member session is busy")
         if has_truncation:
             # A rewind/edit/restore/regenerate must land as a truncation, never as a
             # steered correction or a plain follow-up queued to run after the live
@@ -964,15 +987,6 @@ def _(rid, params: dict) -> dict:
             display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"))
         if busy_response is not None:
             return busy_response
-    raw_rebind_ids = params.get("rebind_survivor_row_ids")
-    requested_rebind_ids = (
-        {r for r in raw_rebind_ids if isinstance(r, int) and not isinstance(r, bool)}
-        if isinstance(raw_rebind_ids, list) else None)
-    err, survivor_fields, text = _claim_submit_turn(
-        rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
-        internal_hosted_submit)
-    if err is not None:
-        return err
     if turn_isolation:
         if turn_author:
             logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",

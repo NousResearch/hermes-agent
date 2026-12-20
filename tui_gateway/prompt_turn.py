@@ -359,10 +359,15 @@ def _commit_turn_history(
         current_no_markers = [e for e in current_history if not _is_pivot_marker(e)]
         if current_no_markers == history_no_markers and any(
                 _is_pivot_marker(e) for e in current_history):
-            # Auto-compression can leave the result shorter than the turn-start history.
             msgs = result["messages"]
-            new_messages = msgs[len(history):] if len(msgs) > len(history) else list(msgs)
-            session["history"] = current_history + new_messages
+            if msgs[:len(history)] == history:
+                session["history"] = current_history + msgs[len(history):]
+            else:
+                # Compression replaced the prefix. Carry only pivots added during this turn.
+                pivots = [e for e in current_history if _is_pivot_marker(e) and e not in history]
+                if any(_is_model_switch_marker(e) for e in pivots):
+                    msgs = [e for e in msgs if not _is_model_switch_marker(e)]
+                session["history"] = msgs + [e for e in pivots if e not in msgs]
             session["history_version"] = current_version + 1
             return None
         print(

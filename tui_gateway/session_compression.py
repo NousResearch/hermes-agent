@@ -239,7 +239,7 @@ def _manual_compress_turn(sid: str, session: dict):
     by ``_session_compression_in_flight``) instead of snapshotting a history version the compaction is
     about to bump, which dropped the turn's reply (#133504). The queued prompt drains on release."""
     with session["history_lock"]:
-        if session.get("running"):
+        if session.get("running") or session.get("_rollback_active"):
             raise CompressionBusy(busy_message("compress", bool(session.get("_manual_compress_active"))))
         if session.get("_closing") or session.get("_finalized"):
             # A queued job (cache-expiry) holding the dict of a chat closed meanwhile (``_pop_session_by_id``

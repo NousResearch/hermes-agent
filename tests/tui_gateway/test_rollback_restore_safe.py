@@ -65,6 +65,24 @@ def test_rollback_restore_refuses_a_non_boolean_all_before_touching_anything():
     assert calls == []
 
 
+def test_restore_excludes_turns_until_failed_restore_returns(monkeypatch):
+    session = _session(types.SimpleNamespace())
+    monkeypatch.setitem(server._sessions, "sid", session)
+    attempts = []
+
+    def restore(*args, **kwargs):
+        attempts.append(server._lock_in_submit_turn("p", "sid", session, "hi", {}, False, None, None, None)[0])
+        raise OSError("restore failed")
+
+    manager = types.SimpleNamespace(restore=restore, list_checkpoints=lambda cwd: [{"hash": "aaa111"}],
+                                    unsupported_backend_reason=lambda task_id: None)
+    monkeypatch.setattr(server, "_with_checkpoints", lambda session, go: go(manager, "."))
+    response = server._methods["rollback.restore"]("r", {"session_id": "sid", "hash": "1"})
+    assert "restore failed" in response["error"]["message"]
+    assert attempts[0]["error"]["code"] == 4009
+    assert server._lock_in_submit_turn("p", "sid", session, "hi", {}, False, None, None, None)[0] is None
+
+
 def _session(agent, **extra):
     return {
         "agent": agent,

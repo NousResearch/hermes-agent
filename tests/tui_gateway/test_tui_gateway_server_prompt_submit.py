@@ -1103,6 +1103,32 @@ def test_notification_poller_requeues_when_busy(monkeypatch):
             process_registry.completion_queue.get_nowait()
 
 
+def test_personality_pivot_during_compaction_keeps_only_compacted_history():
+    old = [{"role": "user", "content": "old"}, {"role": "assistant", "content": "old reply"}]
+    pivot = {"role": "user", "display_kind": "personality_switch", "content": "new style"}
+    session = {"history": old + [pivot], "history_version": 1, "history_lock": threading.Lock()}
+    compacted = [{"role": "user", "content": "summary"}]
+    assert server._commit_turn_history(session, {"messages": compacted}, old, 0) is None
+    assert session["history"] == compacted + [pivot]
+
+
+def test_same_second_saves_preserve_both_snapshots(monkeypatch, tmp_path):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 1, 1)
+
+    monkeypatch.setattr(server, "datetime", Frozen)
+    monkeypatch.setattr(server, "_session_db", lambda session: contextlib.nullcontext(None))
+    paths = []
+    for sid in ("first", "second"):
+        session = _session(agent=types.SimpleNamespace(session_id=sid))
+        session.update(profile_home=str(tmp_path), session_key=sid)
+        monkeypatch.setitem(server._sessions, sid, session)
+        paths.append(Path(server._methods["session.save"](sid, {"session_id": sid})["result"]["file"]))
+    assert [json.loads(p.read_text(encoding="utf-8-sig"))["id"] for p in paths] == ["first", "second"]
+
+
 def test_session_save_writes_under_hermes_home_with_system_prompt(monkeypatch, tmp_path):
     """TUI /save (session.save RPC) must snapshot under the Hermes profile
     home — not the project/workspace CWD — and include the system prompt,

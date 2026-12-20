@@ -196,6 +196,10 @@ def release_key(key: str, *, blocking: bool = True) -> None:
 
 
 def events_since(sid: str, last_seen: int) -> list[dict]:
+    return replay_snapshot(sid, last_seen)[0]
+
+
+def replay_snapshot(sid: str, last_seen: int) -> tuple[list[dict], int, bool]:
     """Recorded EVENT OBJECTS (each frame's ``params`` dict) with seq > last_seen for *sid*.
 
     Returning the full JSON-RPC envelope would make every replayed event fail the
@@ -205,7 +209,9 @@ def events_since(sid: str, last_seen: int) -> list[dict]:
     with _replay_lock:
         buf = _replay_buffers.get(sid or "")
         snapshots = [(seq, payload) for seq, payload, _size in buf if seq > last_seen] if buf else []
-    return [_thaw_params(payload, seq) for seq, payload in snapshots]
+        latest = _replay_next_seq.get(sid or "", 0)
+        truncated = last_seen < _replay_evicted_through.get(sid or "", 0)
+    return [_thaw_params(payload, seq) for seq, payload in snapshots], latest, truncated
 
 
 def is_truncated(sid: str, last_seen: int) -> bool:

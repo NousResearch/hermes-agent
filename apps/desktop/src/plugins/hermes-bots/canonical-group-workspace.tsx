@@ -24,6 +24,7 @@ import { RoomBotAvatar } from './group-room-avatar'
 import type { MemberStatus } from './group-room-status'
 import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './group-room-ui'
 import { useRoomComposerClaim } from './room-composer-claim'
+import { forgetRoomDraft, stashedRoomDraft, useRoomDraftStash } from './room-draft-stash'
 import { useRoomEscapeStop } from './room-escape-stop'
 import { retainRouteSocket } from './route-lease'
 
@@ -244,14 +245,17 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
   const [binding] = useState(() => ({ ...initialBinding }))
+  const draftKey = canonicalGroupKey(binding, binding.roomId)
+  // What this window had typed when the room's tab last parked (room-draft-stash.ts).
+  const [stashed] = useState(() => stashedRoomDraft<Attachment, RoomReply>(draftKey))
   const labels = useCanonicalGroupLabels()
   const methods = useGroupMethods(binding, visible)
   const [state, setState] = useState<RoomState | null>(null)
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
-  const [draft, setDraft] = useState('')
-  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [draft, setDraft] = useState(() => stashed?.text ?? '')
+  const [attachments, setAttachments] = useState(() => stashed?.attachments ?? [])
   const [uploading, setUploading] = useState(false)
   const [restored, setRestored] = useState(false)
   const [journalError, setJournalError] = useState('')
@@ -273,9 +277,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const revision = useRef(0)
   // This window's typed draft while it sends the room's one pending intent another window prepared.
   const heldDraft = useRef<HeldDraft | null>(null)
-  const [reply, setReply] = useState<RoomReply | null>(null)
+  const [reply, setReply] = useState(() => stashed?.reply ?? null)
   // A handed-back journal entry keeps its thread even without a visible reply chip.
-  const draftThread = useRef<string | undefined>(undefined)
+  const draftThread = useRef(stashed?.thread)
   const composerInput = useRef<HTMLTextAreaElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const scroller = useStickToBottom()
@@ -309,7 +313,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         setRestoredPending(true)
       }
 
-      if (entry) {
+      // Words this window edited after the hand-back, stashed when its tab parked, are newer than the journal's.
+      if (entry && !(entry.handedBack && stashed)) {
         draftThread.current = entry.params.payload.thread_id as string | undefined
         setDraft(String(entry.params.payload.text ?? ''))
         setAttachments((entry.params.payload.attachments as Attachment[] | undefined) ?? [])
@@ -319,7 +324,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }).catch(e => { if (!cancelled) {setJournalError(e instanceof Error ? e.message : String(e))} })
 
     return () => { cancelled = true }
-  }, [binding, journalAttempt])
+  }, [binding, journalAttempt, stashed])
+
+  useRoomDraftStash(draftKey, { text: draft, attachments, reply, thread: draftThread.current }, !!pending)
 
   const readFailure = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
@@ -761,6 +768,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
     if (alive.current) {onBack?.()}
     endCanonicalGroup(binding)
+    forgetRoomDraft(draftKey)
     host.notify({ kind: 'success', message: labels.disbanded(state?.room.name || binding.roomName || '') })
   }
 

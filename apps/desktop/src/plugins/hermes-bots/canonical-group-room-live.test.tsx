@@ -31,6 +31,7 @@ import { $canonicalRoomLive, canonicalRoomLiveKey } from './canonical-group-deta
 import { CANONICAL_GROUP_LOCALES } from './canonical-group-locales'
 import { prepareCanonicalGroupSend, readCanonicalGroupSend } from './canonical-group-send'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
+import { __resetRoomDraftsForTests } from './room-draft-stash'
 
 const originalDesktop = window.hermesDesktop
 beforeEach(() => {
@@ -40,6 +41,7 @@ afterEach(() => {
   cleanup()
   request.mockReset()
   localStorage.clear()
+  __resetRoomDraftsForTests()
   window.hermesDesktop = originalDesktop
   vi.unstubAllGlobals()
 })
@@ -245,4 +247,119 @@ it('keeps a refused other-window reply in its thread, then hands this window its
   const sends = request.mock.calls.filter(call => call[1] === 'groups.send')
   expect(sends[1][2].payload).toMatchObject({ text: 'edited other reply', thread_id: 'other-thread' })
   expect(sends[1][2].event_id).not.toBe(sends[0][2].event_id)
+})
+
+/** A room whose member wrote one message, answering every read and accepting every Send. */
+function quietRoom(roomId: string) {
+  const events = [
+    {
+      seq: 1,
+      room_id: roomId,
+      event_id: 'm1',
+      kind: 'message.member',
+      actor: { kind: 'member', id: 'ops' },
+      payload: { text: 'Deploy is green.', thread_id: 'thread-ops' }
+    }
+  ]
+
+  request.mockImplementation(async (_route, method, params) =>
+    method === 'groups.state'
+      ? { room: { name: 'Room', members }, driver_status: {} }
+      : method === 'groups.log'
+        ? { events }
+        : method === 'groups.send'
+          ? { accepted: true, client_event_id: params.event_id }
+          : {}
+  )
+
+  return { connectionId: 'remote', profile: 'team', roomId }
+}
+
+const composer = () => screen.getByRole('textbox') as HTMLTextAreaElement
+
+// A zone keeps only a few tabs mounted: leaving a room's tab long enough unmounts its view (parks it).
+it('brings back the words and the reply a parked room tab was holding', async () => {
+  const binding = quietRoom('parked-draft')
+  const first = render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  fireEvent.click(await screen.findByRole('button', { name: 'Reply to Ops' }))
+  fireEvent.change(composer(), { target: { value: '@ops half-typed thought' } })
+  first.unmount()
+
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  expect(composer().value).toBe('@ops half-typed thought')
+  expect(screen.getByText('Replying to Ops')).toBeTruthy()
+
+  // Still a reply in the member's thread, as it was before the tab parked.
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request.mock.calls.filter(call => call[1] === 'groups.send')).toHaveLength(1))
+  expect(request.mock.calls.find(call => call[1] === 'groups.send')?.[2].payload).toMatchObject({ text: '@ops half-typed thought', thread_id: 'thread-ops' })
+})
+
+it('never offers words sent while the tab was parked as a fresh draft', async () => {
+  const binding = quietRoom('parked-mid-send')
+  const accept = request.getMockImplementation()!
+  let deliver!: () => void
+  const delivered = new Promise<void>(resolve => { deliver = resolve })
+  request.mockImplementation(async (route, method, params) => {
+    if (method === 'groups.send') {await delivered}
+
+    return accept(route, method, params)
+  })
+  const first = render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  fireEvent.change(composer(), { target: { value: 'ship it' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(request.mock.calls.some(call => call[1] === 'groups.send')).toBe(true))
+  // The tab parks while the Send is on the wire; it lands with no view to clear the composer.
+  first.unmount()
+  deliver()
+  await waitFor(async () => expect(await readCanonicalGroupSend(binding)).toBeUndefined())
+
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  expect(composer().value).toBe('')
+  expect(request.mock.calls.filter(call => call[1] === 'groups.send')).toHaveLength(1)
+})
+
+it('keeps edits made to a refused message over the journal\'s copy when the room tab comes back', async () => {
+  const binding = quietRoom('parked-handed-back')
+  const accept = request.getMockImplementation()!
+  request.mockImplementation(async (route, method, params) => {
+    if (method === 'groups.send') {throw Object.assign(new Error('not admitted'), { data: { admitted: false } })}
+
+    return accept(route, method, params)
+  })
+  const first = render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  fireEvent.change(composer(), { target: { value: 'first try' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByText(CANONICAL_GROUP_LOCALES.en.sendRefused)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  fireEvent.change(composer(), { target: { value: 'second try' } })
+  first.unmount()
+
+  request.mockImplementation(accept)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  expect(composer().value).toBe('second try')
+
+  // The edit still replaces the handed-back intent rather than posting beside it.
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(composer().value).toBe(''))
+  const sends = request.mock.calls.filter(call => call[1] === 'groups.send')
+  expect(sends.at(-1)?.[2].payload.text).toBe('second try')
+  expect(await readCanonicalGroupSend(binding)).toBeUndefined()
+})
+
+it('keeps each room\'s draft to that room', async () => {
+  const first = render(<CanonicalGroupWorkspace binding={quietRoom('draft-room-a')} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  fireEvent.change(composer(), { target: { value: 'for room A' } })
+  first.unmount()
+
+  render(<CanonicalGroupWorkspace binding={quietRoom('draft-room-b')} />)
+  await waitFor(() => expect(composer().disabled).toBe(false))
+  expect(composer().value).toBe('')
 })

@@ -63,6 +63,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 
 import { CanonicalGroupWorkspace, roomLogPageAfter } from './canonical-group-workspace'
+import { __resetRoomDraftsForTests } from './room-draft-stash'
 
 const binding = { connectionId: 'local', profile: 'team', roomId: 'feed', roomName: 'Room' }
 const message = (seq: number, text = `m${seq}`) => ({ seq, kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text } })
@@ -97,7 +98,7 @@ beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable
 const sdkHost = async () => (await import('@hermes/plugin-sdk')).host as { retainProfile?: unknown }
 const defaultRetain = sdkHost().then(host => host.retainProfile)
 afterEach(async () => {
-  cleanup(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
+  cleanup(); request.mockReset(); listeners.clear(); localStorage.clear(); __resetRoomDraftsForTests(); vi.useRealTimers()
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
 })
 

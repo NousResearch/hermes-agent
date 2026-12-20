@@ -15,8 +15,10 @@ description: >-
   exists). Tool results enter the session context and so reach the user's model provider. Write-capable tools
   write only to the user's own Keel workspace: saving a strategy or note, running a backtest, screen or study,
   starting or changing a simulated paper run (no orders, no exchange account), and creating a share link the
-  user asks for. None places a trade or moves funds; strategies with real capital are started in the Keel web
-  app. The package marks the server untrusted, so Hermes asks before every write-capable call. The tool list
+  user asks for. Read-only tools also read the user's strategies running in Keel: positions, fills, account
+  value, P&L, funding and fees, including a Hyperliquid account the user linked in Keel; they cannot place
+  orders or start or stop a strategy. None places a trade or moves funds; strategies with real capital are
+  started in the Keel web app. The package marks the server untrusted, so Hermes asks before every write-capable call. The tool list
   comes from Keel's server at run time, so the pinned commit doesn't cover it.
 maintainer: Keel
 tier: community

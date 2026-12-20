@@ -111,10 +111,41 @@ def test_add_list_get_delete_attachment(kanban_home, tmp_path):
         conn.close()
 
 
+
 def test_delete_attachment_missing_returns_none(kanban_home):
     conn = kbc.connect()
     try:
         assert kb.delete_attachment(conn, 999999) is None
+    finally:
+        conn.close()
+
+
+def test_delete_attachment_keeps_blob_referenced_by_another_row(kanban_home):
+    conn = kbc.connect()
+    try:
+        task_id = _make_task(conn)
+        blob = kb.task_attachments_dir(task_id) / "shared.txt"
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_bytes(b"shared attachment")
+
+        first_id = kb.add_attachment(
+            conn,
+            task_id,
+            filename="first.txt",
+            stored_path=str(blob),
+            size=blob.stat().st_size,
+        )
+        second_id = kb.add_attachment(
+            conn,
+            task_id,
+            filename="second.txt",
+            stored_path=str(blob),
+            size=blob.stat().st_size,
+        )
+
+        assert kb.delete_attachment(conn, first_id) is not None
+        assert blob.exists(), "a surviving attachment row must keep its shared blob"
+        assert kb.get_attachment(conn, second_id) is not None
     finally:
         conn.close()
 
@@ -208,6 +239,26 @@ def test_upload_list_download_delete_roundtrip(client):
     ).json()["attachments"] == []
 
 
+def test_upload_rejects_linked_task_attachment_directory(client, kanban_home):
+    task_id = _create_task_via_api(client)
+    outside = kanban_home / "outside"
+    outside.mkdir()
+    task_dir = kb.task_attachments_dir(task_id)
+    task_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        task_dir.symlink_to(outside, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+
+    response = client.post(
+        f"/api/plugins/kanban/tasks/{task_id}/attachments",
+        files={"file": ("notes.txt", b"notes", "text/plain")},
+    )
+
+    assert response.status_code == 400
+    assert not (outside / "notes.txt").exists()
+
+
 def test_upload_sanitizes_traversal_filename(client):
     task_id = _create_task_via_api(client)
     r = client.post(
@@ -292,5 +343,3 @@ def test_cli_attach_attachments_and_rm(kanban_home, tmp_path):
         assert kb.list_attachments(conn, task_id) == []
     finally:
         conn.close()
-
-

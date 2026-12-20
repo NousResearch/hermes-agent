@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,6 +8,8 @@ vi.mock('./goals', async importOriginal => ({
   ...(await importOriginal()),
   refreshSessionGoal: refreshLegacyGoal
 }))
+
+import { goalDisplayState } from '@/app/chat/composer/status-stack/goal-display-state'
 
 import { $gateway } from './gateway'
 import { resetBackgroundPollingGuard } from './runtime-gone'
@@ -107,6 +110,26 @@ describe('session-control store', () => {
     expect(parsed!.goal!.contract).not.toBe(FULL_SNAPSHOT.goal!.contract)
     expect(parsed!.loop!.mode).toBe('interval')
     expect(parsed!.goal!.wait_barrier).toEqual({ reason: 'waiting for deploy', type: 'until', until_at: 1_700_000_200 })
+  })
+
+  it('parses a goal paused waiting on the user, as the backend sends it, into the waiting-on-you badge', () => {
+    // `tui_gateway/methods_session_control.py::_safe_goal_snapshot`: a needs-user pause goes out as a
+    // block (older parsers reject unknown verdicts); its state rides in paused_reason.
+    const { wait_barrier: _barrier, ...goal } = FULL_SNAPSHOT.goal!
+
+    const parsed = parseSessionControlSnapshot({
+      ...FULL_SNAPSHOT,
+      goal: {
+        ...goal,
+        last_reason: 'sign in over VNC',
+        last_verdict: 'blocked',
+        paused_reason: 'waiting on you: sign in over VNC',
+        status: 'paused'
+      }
+    })
+
+    expect(parsed?.goal).toBeTruthy()
+    expect(goalDisplayState(parsed!.goal!)).toBe('needsYou')
   })
 
   it.each([
@@ -290,6 +313,20 @@ describe('session-control store', () => {
 
     expect($sessionControlBySession.get().s1).toMatchObject({ error: 'backend unavailable', pendingAction: null })
     expect($sessionControlBySession.get().s1!.snapshot!.revision).toBe(FULL_SNAPSHOT.revision)
+  })
+
+  it('reports a refused action by the reason the gateway gave, not its code', async () => {
+    applySessionControlSnapshot('s1', FULL_SNAPSHOT)
+    const detail = 'No active goal. Set one with /goal <text>.'
+    useGateway(
+      vi.fn(async () => {
+        throw new JsonRpcGatewayError('goal_not_active', { code: 4001, data: { detail, reason: 'goal_not_active' } })
+      })
+    )
+
+    await expect(runSessionControlAction('s1', 'subgoal.add', { text: 'cite the changelog' })).rejects.toThrow(detail)
+
+    expect($sessionControlBySession.get().s1).toMatchObject({ error: detail, pendingAction: null })
   })
 
   it('keeps a pending action current through an event and publishes its later failure', async () => {

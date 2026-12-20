@@ -6,6 +6,7 @@ Prompt strings and config write order are behavior.
 
 from __future__ import annotations
 
+from pm import install_hint
 from dataclasses import dataclass, field
 
 from hermes_cli.config import clear_model_endpoint_credentials
@@ -54,8 +55,10 @@ def _azure_entra_preflight(current_entra: dict):
     print()
     if not has_azure_identity_installed():
         _say("◐ The 'azure-identity' package is not installed yet.",
-             "  Hermes will install it now (the preflight below triggers the lazy-install). "
-             "To skip lazy installs, run:  pip install azure-identity")
+             "  The preflight requests it through PM if lazy installs are enabled.",
+             "  To install explicitly, run from the Hermes environment:",
+             f"    {install_hint('azure-identity')}",
+             "  Then restart Hermes.")
 
     # Only the optional scope override is persisted; identity selection (tenant,
     # user-assigned MI, workload identity, SP) stays in AZURE_* SDK env vars.
@@ -167,7 +170,7 @@ def _model_flow_azure_foundry(config, current_model=""):
     if cur.auth_mode == "entra_id":
         print("  Current auth mode: Microsoft Entra ID (keyless)")
     elif cur.api_key:
-        print(f"  Current auth mode: API key ({cur.api_key[:8]}...)")
+        print("  Current auth mode: API key")
     print()
 
     # Step 1: endpoint URL
@@ -209,7 +212,8 @@ def _model_flow_azure_foundry(config, current_model=""):
             token_provider, entra_overrides = preflight
     if not use_entra:
         print()
-        api_key = _ask(f"API key [{cur.api_key[:8] + '...' if cur.api_key else 'required'}]: ", secret=True)
+        prompt = "API key [Enter to keep current]: " if cur.api_key else "API key [required]: "
+        api_key = _ask(prompt, secret=True)
         if api_key is None:
             return
         effective_key = api_key or cur.api_key

@@ -44,6 +44,61 @@ def current_provider_catalog_match(model_name: str, current_provider: str) -> Op
         (mid for mid in catalog if "/" in mid and mid.split("/", 1)[1].lower() == wanted), None)
 
 
+def current_provider_owns_vendor(model_name: str, current_provider: str) -> bool:
+    """True when *model_name* belongs to the vendor a single-vendor first-party provider natively
+    serves (``gpt-6-astra`` on ``openai-codex``, ``grok-4.6`` on ``xai-oauth``).
+
+    A first-party session plus that vendor's own id is a selection, not a guess: when the live
+    catalog could not confirm the id (fetch failed, static fallback lags an early-access rollout)
+    the answer is "stay and let the vendor accept or reject it", never "a reseller lists it, so
+    switch there". Aggregators, custom endpoints and multi-vendor resellers (nvidia, alibaba, ...)
+    have no single native vendor and are skipped."""
+    from hermes_cli.model_normalize import detect_vendor
+
+    vendor = detect_vendor(model_name or "")
+    return bool(vendor) and native_vendor(current_provider) == vendor
+
+
+def native_first(providers: list[str], model_name: str) -> list[str]:
+    """*providers* (ladder order) with the model vendor's first-party home moved ahead of
+    resellers relisting the same id: ``deepseek-flash`` → ``deepseek`` before MiniMax/DashScope."""
+    from hermes_cli.model_normalize import detect_vendor
+
+    vendor = detect_vendor(model_name or "")
+    return sorted(providers, key=lambda p: not vendor or native_vendor(p) != vendor)
+
+
+def owned_models(provider: str) -> list[str]:
+    """The ids *provider*'s static catalog OWNS — the one seam for vendor/family inference
+    (``native_vendor``, the family exemption in ``static_model_provider_conflict``, alias
+    families). Listing checks (pickers, "is this id offered here") keep the full catalog.
+    Owned = the catalog minus the provider's declared relistings (``_RELISTED_MODELS``); the key
+    is used as given, exactly like ``static_catalog``."""
+    from hermes_cli.models import static_catalog
+    from hermes_cli.models_catalog_static import _RELISTED_MODELS
+
+    relisted = _RELISTED_MODELS.get(provider, frozenset())
+    return [mid for mid in static_catalog(provider) if mid.lower() not in relisted]
+
+
+def native_vendor(provider: str) -> Optional[str]:
+    """The one vendor whose first-party home *provider* is: every id it OWNS
+    (``owned_models``) classifies to that vendor. ``None`` for aggregators, custom endpoints
+    and multi-vendor resellers. An id the classifier cannot place (Bedrock
+    ``us.anthropic.claude-…``) is evidence the provider is NOT single-vendor."""
+    from hermes_cli.model_normalize import detect_vendor
+    from hermes_cli.models import _AGGREGATOR_PROVIDERS, normalize_provider
+
+    provider = (provider or "").strip().lower()
+    if provider in _SKIP or provider.startswith("custom:"):
+        return None
+    normalized = normalize_provider(provider)
+    if normalized in _SKIP or normalized in _AGGREGATOR_PROVIDERS:
+        return None
+    vendors = {detect_vendor(mid) for mid in owned_models(normalized)}
+    return next(iter(vendors)) if len(vendors) == 1 and None not in vendors else None
+
+
 def provider_has_credentials(provider: str) -> bool:
     """Whether *provider* can be switched to without the user typing a key: env/.env key, auth
     store login, or a usable credential-pool entry. ``custom``/``custom:*`` targets only come out

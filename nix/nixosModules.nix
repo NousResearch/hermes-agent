@@ -58,6 +58,11 @@
       # (.env) stay 0640 regardless.
       configYamlMode = if cfg.addToSystemPackages then "0660" else "0640";
 
+      # The command prefix for an activation step that runs as the service
+      # user. The chdir keeps tools working when activation starts in a
+      # directory that this user cannot enter, such as /root.
+      asUser = "${pkgs.util-linux}/bin/setpriv --reuid=${cfg.user} --regid=${cfg.group} --init-groups ${pkgs.coreutils}/bin/env -C / ";
+
       containerName = "hermes-agent";
       containerDataDir = "/data"; # stateDir mount point inside container
       containerHomeDir = "/home/hermes";
@@ -192,19 +197,41 @@
 
       # The CLI on the host reads this file, in get_container_exec_info. The
       # file tells the CLI to run in the container and not on the host.
-      containerModeFile = pkgs.writeText "hermes-container-mode" ''
-        # Written by the NixOS activation script. Do not edit manually.
+      # It goes to two places: $HERMES_HOME/.container-mode (older CLIs) and a
+      # root-owned copy at /etc/hermes/container-mode (environment.etc below).
+      # The container mounts the state directory, so it can change the home
+      # copy; it mounts nothing under /etc, so the CLI trusts only that copy
+      # for the home named by hermes_home (and its profiles) when it exists.
+      containerModeText = ''
+        # Written by the NixOS module. Do not edit manually.
         backend=${cfg.container.backend}
         container_name=${containerName}
         exec_user=${cfg.user}
         hermes_bin=${containerDataDir}/current-package/bin/hermes
+        hermes_home=${hermesHome}
       '';
+      containerModeFile = pkgs.writeText "hermes-container-mode" containerModeText;
+
+      # Compare directory components so a trailing slash cannot change who
+      # creates the workspace, and /var/lib/hermes2 stays outside /var/lib/hermes.
+      components = path: lib.filter (part: part != "") (lib.splitString "/" path);
+      directoryAssertion = option:
+        let
+          path = cfg.${option};
+        in
+        {
+          assertion = lib.hasPrefix "/" path && lib.all (part: part != "." && part != "..") (components path);
+          message = "services.hermes-agent.${option} must be an absolute path without '.' or '..' segments; got '${path}'.";
+        };
+      stateParts = components cfg.stateDir;
+      workParts = components cfg.workingDirectory;
+      workspaceInState = lib.lists.hasPrefix stateParts workParts;
 
       # Default: /var/lib/hermes/workspace → /data/workspace.
       # Custom paths outside stateDir pass through unchanged (user must add extraVolumes).
       containerWorkDir =
-        if lib.hasPrefix "${cfg.stateDir}/" cfg.workingDirectory then
-          "${containerDataDir}/${lib.removePrefix "${cfg.stateDir}/" cfg.workingDirectory}"
+        if workspaceInState then
+          lib.concatStringsSep "/" ([ containerDataDir ] ++ lib.drop (lib.length stateParts) workParts)
         else
           cfg.workingDirectory;
 
@@ -236,9 +263,17 @@
       commonUnitEnvironment = {
         HOME = cfg.stateDir;
       }
-      // common.processEnvironment { inherit hermesHome; };
+      // common.processEnvironment { inherit hermesHome; }
+      // common.backendSessionEnvironment { inherit cfg; };
 
       unitPath = common.processPath { inherit pkgs cfg; };
+
+      # Whether the service uid gets a systemd user manager, and with it the
+      # user bus that restart-safe cron workers need (see the `linger` attribute
+      # under createUser). Read back off `config` rather than assumed, so an
+      # operator who declares the user themselves — or who turns the default off
+      # — does not pay for a bus that will never arrive.
+      lingerEnabled = ((config.users.users.${cfg.user} or { }).linger or false) == true;
 
     in
     {
@@ -350,6 +385,16 @@
               home = cfg.stateDir;
               createHome = true;
               shell = pkgs.bashInteractive;
+
+              # The cron scheduler launches every job in a transient `systemd-run
+              # --user --scope` so a gateway restart cannot kill a running job,
+              # and that needs a systemd user manager for this uid. A system
+              # service has no /run/user/<uid> unless the uid lingers, and the
+              # dispatch fails closed — without this, no cron job runs at all.
+              #
+              # Needs nixpkgs >= 25.05 (users.manageLingering). In container mode cron
+              # runs inside the container, so the host uid needs no user manager.
+              linger = lib.mkDefault (!cfg.container.enable);
             };
           })
 
@@ -372,7 +417,8 @@
           # ── Assertions ─────────────────────────────────────────────────────
           {
             assertions =
-              common.pluginNameAssertions {
+              map directoryAssertion [ "stateDir" "workingDirectory" ]
+              ++ common.pluginNameAssertions {
                 inherit cfg;
                 optionPath = "services.hermes-agent";
               }
@@ -441,25 +487,29 @@
                   [ "users" ] ++ lib.optional (config.system.activationScripts ? setupSecrets) "setupSecrets"
                 )
                 ''
-                  # Ensure directories exist (activation runs before tmpfiles)
-                  mkdir -p ${hermesHome}
-                  mkdir -p ${cfg.stateDir}/home
-                  mkdir -p ${cfg.workingDirectory}
-                  chown ${cfg.user}:${cfg.group} ${cfg.stateDir} ${hermesHome} ${cfg.stateDir}/home ${cfg.workingDirectory}
-                  chmod 2770 ${cfg.stateDir} ${hermesHome} ${cfg.workingDirectory}
-                  chmod 0750 ${cfg.stateDir}/home
+                  # Ensure directories exist (activation runs before tmpfiles).
+                  # Root makes only the directories whose parent the service
+                  # user cannot change. The service user owns everything below
+                  # stateDir, so each step there runs as that user (asUser): a
+                  # link in that tree then reaches only what the user can.
+                  install -d -o ${cfg.user} -g ${cfg.group} -m 2770 ${cfg.stateDir}
+                  ${lib.optionalString (!workspaceInState) ''
+                    install -d -o ${cfg.user} -g ${cfg.group} -m 2770 ${cfg.workingDirectory}
+                  ''}
+                  ${asUser}mkdir -p ${hermesHome} ${cfg.stateDir}/home ${cfg.workingDirectory}
+                  ${asUser}chmod 2770 ${hermesHome} ${cfg.workingDirectory}
+                  ${asUser}chmod 0750 ${cfg.stateDir}/home
 
                   # Create subdirs, set setgid + group-writable, migrate existing files.
                   # Nix-managed .env/.managed stay 0640/0644; config.yaml uses
                   # configYamlMode (0660 under addToSystemPackages, else 0640).
-                  find ${hermesHome} -maxdepth 1 \
+                  ${asUser}find ${hermesHome} -maxdepth 1 \
                     \( -name "*.db" -o -name "*.db-wal" -o -name "*.db-shm" -o -name "SOUL.md" \) \
                     -exec chmod g+rw {} + 2>/dev/null || true
                   for _subdir in ${lib.concatStringsSep " " common.stateSubdirs}; do
-                    mkdir -p "${hermesHome}/$_subdir"
-                    chown ${cfg.user}:${cfg.group} "${hermesHome}/$_subdir"
-                    chmod 2770 "${hermesHome}/$_subdir"
-                    find "${hermesHome}/$_subdir" -type f \
+                    ${asUser}mkdir -p "${hermesHome}/$_subdir"
+                    ${asUser}chmod 2770 "${hermesHome}/$_subdir"
+                    ${asUser}find "${hermesHome}/$_subdir" -type f \
                       -exec chmod g+rw {} + 2>/dev/null || true
                   done
 
@@ -468,6 +518,8 @@
                     workingDirectory = cfg.workingDirectory;
                     configWorkingDirectory = effectiveWorkDir;
                     owner = "${cfg.user}:${cfg.group}";
+                    run = asUser;
+                    pipeSources = true;
                     stateDirs = common.stateSubdirs;
                     modes = {
                       config = configYamlMode;
@@ -478,19 +530,17 @@
                     };
                   }}
 
-                  chown -h ${cfg.user}:${cfg.group} ${hermesHome}/plugins/nix-managed-* 2>/dev/null || true
-
                   # Container mode metadata — tells the host CLI to exec into the
                   # container instead of running locally. Removed when container mode
                   # is disabled so the host CLI falls back to native execution.
                   ${
                     if cfg.container.enable then
                       ''
-                        install -o ${cfg.user} -g ${cfg.group} -m 0644 ${containerModeFile} ${hermesHome}/.container-mode
+                        ${asUser}install -o ${cfg.user} -g ${cfg.group} -m 0644 ${containerModeFile} ${hermesHome}/.container-mode
                       ''
                     else
                       ''
-                        rm -f ${hermesHome}/.container-mode
+                        ${asUser}rm -f ${hermesHome}/.container-mode
 
                         # Remove symlink bridge for hostUsers
                         ${lib.concatStringsSep "\n" (
@@ -549,13 +599,41 @@
             systemd.services.hermes-agent = {
               description = "Hermes Agent Gateway";
               wantedBy = [ "multi-user.target" ];
-              after = [ "network-online.target" ];
-              wants = [ "network-online.target" ];
+              # linger-users.service is the unit that runs `loginctl
+              # enable-linger` for a declared `users.users.<name>.linger`.
+              after = [
+                "network-online.target"
+              ]
+              ++ lib.optional lingerEnabled "linger-users.service";
+              wants = [
+                "network-online.target"
+              ]
+              ++ lib.optional lingerEnabled "linger-users.service";
 
               # cfg.environment and cfg.environmentFiles are written to
               # $HERMES_HOME/.env by the activation script. load_hermes_dotenv()
               # reads them at Python startup — no systemd EnvironmentFile needed.
               environment = commonUnitEnvironment;
+
+              # Wait for the user bus that `systemd-run --user --scope` connects
+              # to. Ordering after linger-users.service is not enough on its own:
+              # `loginctl enable-linger` returns before logind has finished
+              # starting user@<uid>.service, and run_gateway() resolves
+              # XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS exactly once at
+              # startup — so a bus that appears after ExecStart is a bus this
+              # process never sees, for its whole lifetime.
+              #
+              # Bounded and non-fatal: a gateway without cron beats no gateway.
+              preStart = lib.mkIf lingerEnabled ''
+                for _ in $(seq 1 50); do
+                  [ -S "/run/user/$(id -u)/bus" ] && break
+                  sleep 0.2
+                done
+                if [ ! -S "/run/user/$(id -u)/bus" ]; then
+                  echo "hermes-agent: no user bus at /run/user/$(id -u)/bus after 10s;" \
+                       "restart-safe cron dispatch will fail for the life of this process" >&2
+                fi
+              '';
 
               serviceConfig = commonServiceConfig // {
                 ExecStart = lib.escapeShellArgs (common.gatewayArgv cfg);
@@ -591,6 +669,14 @@
           (lib.mkIf cfg.container.enable {
             # Ensure the container runtime is available
             virtualisation.docker.enable = lib.mkDefault (cfg.container.backend == "docker");
+
+            # The routing file the host CLI trusts (see containerModeText). A
+            # `mode` makes NixOS copy it as a regular root:root file instead of
+            # a link into the store; it is removed when container mode is off.
+            environment.etc."hermes/container-mode" = {
+              text = containerModeText;
+              mode = "0644";
+            };
 
             systemd.services.hermes-agent = {
               description = "Hermes Agent Gateway (container)";

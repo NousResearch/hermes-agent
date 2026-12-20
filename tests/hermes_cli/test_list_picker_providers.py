@@ -1,22 +1,8 @@
-"""Tests for ``list_picker_providers`` — the /model picker filter.
-
-``list_picker_providers`` wraps ``list_authenticated_providers`` and
-post-processes the result for interactive pickers (Telegram, Discord):
-
-- OpenRouter's ``models`` are replaced with the live-filtered output of
-  ``fetch_openrouter_models``, so IDs the live catalog no longer carries
-  drop out.
-- Provider rows with an empty ``models`` list are dropped, except custom
-  endpoints (``is_user_defined=True`` with an ``api_url``) where the user
-  may supply their own model set through config.
-
-These tests exercise the filter in isolation by mocking
-``list_authenticated_providers`` and ``fetch_openrouter_models`` so no
-network or auth state is required.
-"""
+"""Interactive picker rows, including custom endpoints, provider aliases and model caps."""
 
 import pytest
 from hermes_cli import model_switch
+import hermes_cli.models as models_mod
 import hermes_cli.model_switch_providers as hermes_cli_model_switch_providers
 from hermes_cli import model_switch_providers
 
@@ -25,39 +11,6 @@ from hermes_cli import model_switch_providers
 def _disable_live_custom_provider_model_probe(monkeypatch):
     """Keep custom-provider picker fixtures independent of local model servers."""
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
-
-
-def _make_provider(slug, name=None, models=None, *, is_current=False,
-                   is_user_defined=False, source="built-in", api_url=None):
-    """Build a dict shaped like ``list_authenticated_providers`` output."""
-    entry = {
-        "slug": slug,
-        "name": name or slug.title(),
-        "is_current": is_current,
-        "is_user_defined": is_user_defined,
-        "models": list(models or []),
-        "total_models": len(models or []),
-        "source": source,
-    }
-    if api_url is not None:
-        entry["api_url"] = api_url
-    return entry
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def test_passthrough_kwargs_to_base(monkeypatch):
@@ -98,7 +51,7 @@ def test_passthrough_kwargs_to_base(monkeypatch):
 
 def test_current_custom_endpoint_passthrough_marks_current_row(monkeypatch):
     """Interactive picker should preserve current custom endpoint semantics."""
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda: {})
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr("agent.models_dev.PROVIDER_TO_MODELS_DEV", {})
     monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
     monkeypatch.setattr("hermes_cli.models.fetch_openrouter_models",
@@ -240,3 +193,52 @@ def test_distinct_kimi_china_credential_still_listed(monkeypatch):
     assert slugs.count("kimi-coding") == 1
     assert "kimi" not in slugs          # alias collapsed into the canonical row
     assert "kimi-coding-cn" in slugs    # distinct China endpoint preserved
+
+
+def test_non_blocking_listing_opens_no_socket(monkeypatch, tmp_path):
+    """#74003: ``non_blocking_catalogs=True`` must not run a single live catalog probe in the calling
+    thread — not the per-provider ``/models`` prefetch and not OpenRouter's curated-catalog GET —
+    even with several credentialed providers and an empty on-disk cache."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY",
+                "MISTRAL_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.setenv(key, "dummy")
+    (tmp_path / "provider_models_cache.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **k: {})
+
+    live: list[str] = []
+
+    def _live_probe(*args, **kwargs):
+        live.append((args, kwargs))
+        return []
+
+    monkeypatch.setattr(models_mod, "provider_model_ids", _live_probe)
+    monkeypatch.setattr(models_mod, "fetch_api_models", _live_probe)
+    monkeypatch.setattr(models_mod, "_fetch_live_catalog_index", _live_probe)
+    monkeypatch.setattr(models_mod, "_spawn_swr_refresh", lambda *a, **k: None)  # background warm is not "live"
+
+    rows = model_switch_providers.list_picker_providers(
+        max_models=50, include_moa=True, current_provider="openrouter", user_providers={},
+        custom_providers=[], excluded_providers=[], non_blocking_catalogs=True)
+
+    assert live == [], f"cache-only listing ran live probes in the request path: {live}"
+    assert any(r.get("slug") == "openrouter" and r.get("models") for r in rows), "OpenRouter row lost its curated snapshot"
+
+
+def test_curated_openrouter_row_keeps_free_tail_past_max_models(monkeypatch):
+    """The OpenRouter row is already curated; its bottom "Free tier" block must survive the picker cap
+    while an ordinary provider row stays capped."""
+    curated = [(f"vendor/model-{i}", "") for i in range(55)] + [("stealth/free-model", "free, stealth model")]
+    other = [f"other-{i}" for i in range(60)]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    providers = {slug: {"env": [f"{slug.upper()}_API_KEY"]} for slug in ("openrouter", "deepseek")}
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **kw: providers)
+    monkeypatch.setattr(models_mod, "cached_provider_model_ids", lambda *a, **kw: other)
+    monkeypatch.setattr(models_mod, "fetch_openrouter_models", lambda **_: curated)
+
+    rows = {r["slug"]: r for r in model_switch_providers.list_picker_providers(
+        max_models=50, non_blocking_catalogs=True)}
+
+    assert rows["openrouter"]["models"] == [mid for mid, _ in curated]
+    assert len(rows["deepseek"]["models"]) == 50

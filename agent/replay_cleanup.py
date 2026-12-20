@@ -7,11 +7,16 @@ re-issues the unanswered call → endless "thinking"/reboot loop. These pure hel
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+import math
+import time
+from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
-from agent.tool_result_classification import tool_may_have_side_effect
-from agent.turn_context import drop_stale_api_content
+from tools.results import tool_may_have_side_effect
+from session_rules.recovery import DANGLING_NOTICES
+from session_rules.tool_outcomes import is_interrupted_tool_result
+from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
 
@@ -20,29 +25,17 @@ _INTERRUPTED_NOTICES = (
     "[Orphan recovery: interrupted side-effecting tool may have executed; its effect is UNKNOWN. Inspect state before retrying.]",
     "[Orphan recovery: interrupted read-only tool did not complete.]",
 )
-_DANGLING_NOTICES = (
-    "[Orphan recovery: this tool may have executed before Hermes stopped; its effect is UNKNOWN. Inspect current state before retrying.]",
-    "[Orphan recovery: this read-only tool did not complete and had no effect.]",
-)
 
 
-def is_interrupted_tool_result(content: Any) -> bool:
-    """Return True if a tool result indicates the tool was interrupted."""
-    if not isinstance(content, str):
-        return False
-    lowered = content.lower()
-    return "[command interrupted]" in lowered or ("exit_code" in lowered and ("130" in lowered or "-1" in lowered) and "interrupt" in lowered)
-
-
-def _call_name(call: Dict[str, Any]) -> str:
+def _call_name(call: dict[str, Any]) -> str:
     return str((call.get("function") or {}).get("name") or "")
 
 
-def _call_id(call: Dict[str, Any]) -> str:
+def _call_id(call: dict[str, Any]) -> str:
     return str(call.get("id") or call.get("call_id") or "")
 
 
-def _any_side_effecting(calls: List[Dict[str, Any]]) -> bool:
+def _any_side_effecting(calls: list[dict[str, Any]]) -> bool:
     return any(tool_may_have_side_effect(_call_name(call)) for call in calls)
 
 
@@ -53,13 +46,13 @@ def _orphan_recovery(name: str, notices: tuple) -> tuple:
     return "none", notices[1]
 
 
-def strip_interrupted_tool_tails(agent_history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip interrupted assistant→tool blocks anywhere in history (a queued user message may follow one).
     Read-only blocks are dropped; blocks with a side-effecting call are KEPT with the interrupted results
     rewritten as orphan-recovery notices, since the effect may have happened."""
     if not agent_history:
         return agent_history
-    cleaned: List[Dict[str, Any]] = []
+    cleaned: list[dict[str, Any]] = []
     i, n = 0, len(agent_history)
     while i < n:
         msg = agent_history[i]
@@ -92,7 +85,7 @@ def strip_interrupted_tool_tails(agent_history: List[Dict[str, Any]]) -> List[Di
     return cleaned
 
 
-def strip_dangling_tool_call_tail(agent_history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip a trailing ``assistant(tool_calls)`` with NO answers — a call that killed the gateway itself
     (``docker restart``) left zero ``tool`` rows, invisible to ``strip_interrupted_tool_tails``. A partially
     answered block still resumes. Read-only tails are dropped; side-effecting ones get UNKNOWN-effect results.
@@ -111,7 +104,7 @@ def strip_dangling_tool_call_tail(agent_history: List[Dict[str, Any]]) -> List[D
         recovered = list(agent_history)
         for call in tool_calls:
             name = _call_name(call) or "unknown"
-            disposition, content = _orphan_recovery(name, _DANGLING_NOTICES)
+            disposition, content = _orphan_recovery(name, DANGLING_NOTICES)
             recovered.append(make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition))
         logger.warning("Recovered dangling side-effecting tool call(s) as UNKNOWN instead of erasing them")
         return recovered
@@ -119,11 +112,31 @@ def strip_dangling_tool_call_tail(agent_history: List[Dict[str, Any]]) -> List[D
     return agent_history[:-1]
 
 
-def sanitize_replay_history(agent_history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Both strippers in canonical order (interrupted blocks, then dangling tail); same list object when nothing strips."""
     if not agent_history:
         return agent_history
     return strip_dangling_tool_call_tail(strip_interrupted_tool_tails(agent_history))
+
+
+def canonicalize_replay_history(
+    agent_history: list[dict[str, Any]], *, now: Optional[float] = None
+) -> list[dict[str, Any]]:
+    """Apply every destructive replay transform in the shared, fixed order.
+
+    Resume surfaces and the send path must serialize the same history bytes, or a
+    resumed request diverges in the middle of the cached prefix.
+
+    The input is never modified. ``now`` is the expiry clock; the send path passes the
+    turn's admission time so every request in one turn sees the same bytes.
+    """
+    if not agent_history:
+        return agent_history
+    if now is None:
+        now = time.time()
+    cleaned = strip_interrupted_tool_tails(agent_history)
+    cleaned = strip_dangling_tool_call_tail(cleaned)
+    return strip_stale_dangerous_confirmations(cleaned, now=now)
 
 
 # --- Stale dangerous-confirmation text expiry ---
@@ -151,15 +164,18 @@ _EXPIRED_CONFIRMATION_SENTINEL = (
 
 def is_dangerous_confirmation(content: Any) -> bool:
     """True if user-message text contains a known dangerous confirmation phrase."""
-    return isinstance(content, str) and any(pattern in content.strip().lower() for pattern in _DANGEROUS_CONFIRMATION_PATTERNS)
+    if not isinstance(content, str):
+        return False
+    lowered = content.strip().lower()
+    return any(pattern in lowered for pattern in _DANGEROUS_CONFIRMATION_PATTERNS)
 
 
 def strip_stale_dangerous_confirmations(
-    agent_history: List[Dict[str, Any]],
+    agent_history: list[dict[str, Any]],
     *,
     now: float,
     expiry_seconds: float = _DANGEROUS_CONFIRMATION_EXPIRY_SECONDS,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Redact IN PLACE dangerous-confirmation text older than ``expiry_seconds`` in user messages: a confirmation
     surviving a restart reads as a fresh re-confirmation minutes later. Untimestamped messages (legacy
     transcripts, test scaffolding) are left untouched.
@@ -171,19 +187,28 @@ def strip_stale_dangerous_confirmations(
     """
     if not agent_history:
         return agent_history
-    cleaned: List[Dict[str, Any]] = []
+    cleaned: list[dict[str, Any]] = []
     for msg in agent_history:
         ts = msg.get("timestamp") if isinstance(msg, dict) and msg.get("role") == "user" else None
-        if ts is None or not is_dangerous_confirmation(msg.get("content", "")) or (now - float(ts)) <= expiry_seconds:
+        if ts is None or not is_dangerous_confirmation(msg.get("content", "")):
+            cleaned.append(msg)
+            continue
+        # A present-but-untrustworthy stamp (corrupt, or issued in the future relative to
+        # the admission clock) is treated as expired: its age is unknowable, and keeping the
+        # text (plus its api_content sidecar) would replay a live confirmation.
+        ts_f = coerce_epoch(ts, field="message timestamp")
+        age = math.inf if ts_f is None else now - ts_f
+        if 0 <= age <= expiry_seconds:
             cleaned.append(msg)
             continue
         logger.debug(
             "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
-            now - float(ts), expiry_seconds, (msg.get("content") or "")[:80],
+            age, expiry_seconds, (msg.get("content") or "")[:80],
         )
         redacted = dict(msg)
         redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
         # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
         drop_stale_api_content(redacted)
+        drop_typed_ask(redacted)  # the stamp holds the same confirmation text
         cleaned.append(redacted)
     return cleaned

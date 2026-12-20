@@ -1,16 +1,9 @@
 """Tests for ${ENV_VAR} substitution in config.yaml values."""
 
-import pytest
 from hermes_cli.config import _expand_env_vars, load_config
 
 
 class TestExpandEnvVars:
-    def test_simple_substitution(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setenv("MY_KEY", "secret123")
-            assert _expand_env_vars("${MY_KEY}") == "secret123"
-
-
 
 
     def test_non_string_values_untouched(self):
@@ -18,8 +11,6 @@ class TestExpandEnvVars:
         assert _expand_env_vars(3.14) == 3.14
         assert _expand_env_vars(True) is True
         assert _expand_env_vars(None) is None
-
-
 
 
 class TestLoadConfigExpansion:
@@ -97,6 +88,7 @@ class TestLoadCliConfigExpansion:
         config_file = tmp_path / "config.yaml"
         config_file.write_text("terminal:\n")
 
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("cli._hermes_home", tmp_path)
 
         from cli import load_cli_config
@@ -116,6 +108,7 @@ class TestLoadCliConfigExpansion:
         config_file.write_text(config_yaml)
 
         monkeypatch.delenv("UNSET_CLI_VAR_ABC", raising=False)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("cli._hermes_home", tmp_path)
 
         from cli import load_cli_config

@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@/lib/chat-messages'
-import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
+import { withStringText, withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 
 // ── Durable transcript-tail cache (#89206 "feels instant" layer) ────────────
 // The in-memory warm cache (sessionStateByRuntimeIdRef) makes same-window
@@ -13,8 +13,9 @@ import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 // (the existing reconcilers already treat painted content as "previous").
 //
 // Scope and bounds:
-//   - TAIL ONLY (last TAIL_MESSAGES), size-capped per entry; oversized
-//     messages evict the entry rather than truncating a message mid-parts.
+//   - TAIL ONLY (last TAIL_MESSAGES), size-capped per entry. Keep the largest
+//     suffix of whole messages that fits; skip the save if even the newest
+//     message alone cannot fit (never truncate a message mid-parts).
 //   - LRU across MAX_ENTRIES sessions; corrupt entries self-evict.
 //   - Same trust domain as state.db on the same disk — no new exposure.
 //   - Keyed by stored session id (durable identity), never runtime id,
@@ -23,8 +24,10 @@ import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 //     profile switches in the same window: an unscoped key let profile A's
 //     tail be painted against profile B's backend, which then retried a
 //     session id that does not exist there ("session not found") on every
-//     wake. The scope mirrors the in-memory twin's transcriptTailKey
-//     (transcript-tail.ts). Entries persisted before scoping shipped (v1,
+//     wake. The scope is the REQUEST scope the resume path passes (always a
+//     named profile); the in-memory twin (transcript-tail.ts) keys by the
+//     resolved owner instead and the two are never cross-read. Entries
+//     persisted before scoping shipped (v1,
 //     bare-id keys) carry no owner and are unreachable by construction —
 //     they are swept once per window so a stale tail can never paint again.
 
@@ -32,7 +35,8 @@ const PREFIX = 'hermes.transcript-tail.v2:'
 const LEGACY_ROOT = 'hermes.transcript-tail.v1'
 const INDEX_KEY = 'hermes.transcript-tail.v2-index'
 const TAIL_MESSAGES = 40
-const MAX_ENTRY_BYTES = 256 * 1024
+// Preserve the existing serialized-string limit (UTF-16 code units).
+const MAX_ENTRY_LENGTH = 256 * 1024
 const MAX_ENTRIES = 50
 
 /** Owning scope of an entry — same shape the REST layer threads through
@@ -112,6 +116,11 @@ function normalizedScope(scope?: TranscriptTailScope): { connectionId: string; p
   }
 }
 
+/** True when two REST transcript scopes normalize to the same backend entry. */
+export function sameTranscriptScope(a: TranscriptTailScope | undefined, b: TranscriptTailScope | undefined): boolean {
+  return JSON.stringify(normalizedScope(a)) === JSON.stringify(normalizedScope(b))
+}
+
 /** Index identity of an entry: the bare stored id (legacy/unscoped callers)
  *  or the JSON [connectionId, profile, storedId] composite. */
 function entrySuffix(storedSessionId: string, scope?: TranscriptTailScope): string {
@@ -158,6 +167,40 @@ function touchIndex(store: Storage, suffix: string): void {
   writeIndex(store, ids)
 }
 
+/** Keep fitting tails on the single-serialization path; search only oversized
+ *  tails so retaining more history doesn't multiply normal save work. */
+function serializeLargestTail(messages: ChatMessage[], savedAt: number): string | null {
+  const bounded = messages.slice(-TAIL_MESSAGES)
+
+  try {
+    const full = JSON.stringify({ messages: bounded, savedAt } satisfies CacheEntry)
+
+    if (full.length <= MAX_ENTRY_LENGTH) {
+      return full
+    }
+
+    let low = 1
+    let high = bounded.length - 1
+    let best: string | null = null
+
+    while (low <= high) {
+      const count = Math.floor((low + high) / 2)
+      const serialized = JSON.stringify({ messages: bounded.slice(-count), savedAt } satisfies CacheEntry)
+
+      if (serialized.length <= MAX_ENTRY_LENGTH) {
+        best = serialized
+        low = count + 1
+      } else {
+        high = count - 1
+      }
+    }
+
+    return best
+  } catch {
+    return null // Non-serializable live parts must not break session resume.
+  }
+}
+
 /** Persist the tail of a session's transcript. No-op on empty/oversized.
  *  Pass the session's owning scope ({connectionId, profile}, or just the
  *  profile name) so the entry can only ever be read against that backend. */
@@ -173,30 +216,10 @@ export function saveTranscriptTail(
     return
   }
 
-  const entry: CacheEntry = { messages: messages.slice(-TAIL_MESSAGES), savedAt: Date.now() }
+  const serialized = serializeLargestTail(messages, Date.now())
 
-  let serialized: string
-
-  try {
-    serialized = JSON.stringify(entry)
-  } catch {
-    return // non-serializable parts (live handles) — skip, never throw
-  }
-
-  if (serialized.length > MAX_ENTRY_BYTES) {
-    // Retry with a shorter tail before giving up; a session dominated by a
-    // few huge tool results still caches its recent turns.
-    const shorter: CacheEntry = { messages: messages.slice(-8), savedAt: entry.savedAt }
-
-    try {
-      serialized = JSON.stringify(shorter)
-    } catch {
-      return
-    }
-
-    if (serialized.length > MAX_ENTRY_BYTES) {
-      return
-    }
+  if (!serialized) {
+    return
   }
 
   const suffix = entrySuffix(id, scope)
@@ -251,7 +274,13 @@ export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTa
     // poisoned entry is re-read identically on every launch — the "one pane
     // permanently broken" shape of #87857. Renaming at read keeps already-
     // affected installs from crash-looping forever on upgraded builds.
-    return parsed.messages.map(withUniqueToolCallIdsWithinMessage)
+    // The same read makes every text and reasoning part's `text` a string.
+    return parsed.messages.map(message => {
+      const unique = withUniqueToolCallIdsWithinMessage(message)
+      const parts = withStringText(unique.parts)
+
+      return parts === unique.parts ? unique : { ...unique, parts }
+    })
   } catch {
     try {
       store.removeItem(PREFIX + entrySuffix(id, scope))
@@ -334,6 +363,61 @@ export function dropTranscriptTailEverywhere(storedSessionId: string): void {
   } catch {
     // best effort
   }
+}
+
+/** Re-key every cached tail owned by `oldProfile` under `newProfile` (profile
+ *  rename; the sessions still exist, only their owner's name changed). Entries
+ *  stay unreachable under the old name by construction, so without this a
+ *  rename costs a cold paint for every open chat. Local connection only. Best effort. */
+export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile: string): void {
+  const store = storage()
+  const from = oldProfile.trim() || 'default'
+  const to = newProfile.trim() || 'default'
+
+  if (!store || from === to) {
+    return
+  }
+
+  const ids = readIndex(store)
+
+  for (const [position, suffix] of ids.entries()) {
+    let parsed: unknown
+
+    try {
+      parsed = JSON.parse(suffix)
+    } catch {
+      continue // bare-id legacy suffix: carries no owner
+    }
+
+    if (!Array.isArray(parsed) || parsed.length !== 3 || parsed[1] !== from) {
+      continue
+    }
+
+    const [connectionId, , storedId] = parsed as [string, string, string]
+
+    // Local-connection state only (same rule as migrateTilesForProfile): a same-named
+    // profile on a remote connection was not renamed.
+    if ((String(connectionId ?? '').trim() || 'local') !== 'local') {
+      continue
+    }
+
+    const next = JSON.stringify([connectionId, to, storedId])
+
+    try {
+      const raw = store.getItem(PREFIX + suffix)
+
+      if (raw !== null) {
+        store.setItem(PREFIX + next, raw)
+      }
+
+      store.removeItem(PREFIX + suffix)
+      ids[position] = next
+    } catch {
+      // best effort
+    }
+  }
+
+  writeIndex(store, ids)
 }
 
 /** Wipe the whole cache (connection/mode re-home, quota recovery). */

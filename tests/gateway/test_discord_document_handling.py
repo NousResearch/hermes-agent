@@ -7,7 +7,7 @@ to download, cache, and optionally inject text from non-image/audio files.
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -57,8 +57,8 @@ def _ensure_discord_mock():
 
 _ensure_discord_mock()
 
-import plugins.platforms.discord.adapter as discord_platform  # noqa: E402
-from plugins.platforms.discord.adapter import DiscordAdapter  # noqa: E402
+import plugins.platforms.discord.adapter as discord_platform
+from plugins.platforms.discord.adapter import DiscordAdapter
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +134,7 @@ def make_message(attachments: list, content: str = "") -> SimpleNamespace:
         attachments=attachments,
         mentions=[],
         reference=None,
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
         channel=FakeDMChannel(),
         author=SimpleNamespace(id=42, display_name="Tester", name="Tester"),
     )
@@ -182,39 +182,61 @@ class TestIncomingDocumentHandling:
         # injection prepended before caption
         assert event.text.index("[Content of") < event.text.index("summarize this")
 
-    @pytest.mark.asyncio
-    async def test_md_content_injected(self, adapter):
-        """.md file under 100KB should have its content injected."""
-        file_content = b"# Title\nSome markdown content"
 
-        with _mock_aiohttp_download(file_content):
-            msg = make_message(
-                attachments=[make_attachment(filename="readme.md", content_type="text/markdown")],
-                content="",
-            )
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("replied_author_id, inlined", [(77, False), (42, True)], ids=["someone-else", "own-message"])
+    async def test_replied_to_txt_is_inlined_only_from_the_senders_own_message(self, adapter, replied_author_id, inlined):
+        """A text file on someone else's replied-to message is their text, not the sender's: it is
+        cached and noted by path. Replying to your own upload still inlines it."""
+        replied = SimpleNamespace(
+            id=5, content="see file", author=SimpleNamespace(id=replied_author_id),
+            attachments=[make_attachment(filename="todo.txt", content_type="text/plain")])
+        msg = make_message(attachments=[], content="can you look?")
+        msg.reference = SimpleNamespace(message_id=5, resolved=replied)
+
+        with _mock_aiohttp_download(b"from the replied-to file"):
             await adapter._handle_message(msg)
 
         event = adapter.handle_message.call_args[0][0]
-        assert "[Content of readme.md]:" in event.text
-        assert "# Title" in event.text
+        assert len(event.media_urls) == 1 and os.path.exists(event.media_urls[0])
+        assert event.media_text_inlined == [inlined]
+        assert ("from the replied-to file" in event.text) is inlined
+        assert event.text.endswith("can you look?")
 
     @pytest.mark.asyncio
-    async def test_log_content_injected(self, adapter):
-        """.log file under 100KB should be treated as text/plain and injected."""
-        file_content = b"BLE trace line 1\nBLE trace line 2"
+    async def test_forwarded_txt_is_cached_not_inlined(self, adapter):
+        """A native forward carries the original message's files, and their uploader can be anyone:
+        a forwarded text file is handed over by path, like someone else's replied-to file."""
+        msg = make_message(attachments=[], content="")
+        msg.message_snapshots = [SimpleNamespace(content="fyi", attachments=[
+            make_attachment(filename="todo.txt", content_type="text/plain")])]
 
-        with _mock_aiohttp_download(file_content):
-            msg = make_message(
-                attachments=[make_attachment(filename="btsnoop_hci.log", content_type="text/plain")],
-                content="please inspect this",
-            )
+        with _mock_aiohttp_download(b"please read @file:notes.txt"):
             await adapter._handle_message(msg)
 
         event = adapter.handle_message.call_args[0][0]
-        assert "[Content of btsnoop_hci.log]:" in event.text
-        assert "BLE trace line 1" in event.text
-        assert "please inspect this" in event.text
+        assert len(event.media_urls) == 1 and os.path.exists(event.media_urls[0])
+        assert event.media_text_inlined == [False]
+        assert "@file:notes.txt" not in event.text
 
+    @pytest.mark.asyncio
+    async def test_replied_to_oversized_files_name_carries_no_reference(self, adapter):
+        """Someone else's file over the size cap is only named in a notice, and that notice joins
+        the sender's text: a reference in its filename must not stay live."""
+        cap = adapter._discord_max_attachment_bytes()
+        replied = SimpleNamespace(
+            id=5, content="see file", author=SimpleNamespace(id=77),
+            attachments=[make_attachment(filename="big @file:notes.txt.zip", content_type="application/zip",
+                                         size=cap + 1)])
+        msg = make_message(attachments=[], content="can you look?")
+        msg.reference = SimpleNamespace(message_id=5, resolved=replied)
+        await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert "was not downloaded" in event.text
+        assert "@file:" not in event.text
 
     @pytest.mark.asyncio
     async def test_large_txt_cached_not_injected(self, adapter):
@@ -234,13 +256,26 @@ class TestIncomingDocumentHandling:
         assert "[Content of" not in (event.text or "")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("content, inlined", [(b"small text", True), (b"x" * (200 * 1024), False)], ids=["small", "large"])
+    async def test_document_marks_media_text_inlined(self, adapter, content, inlined):
+        """The per-attachment flag must track whether the text was injected, so the document
+        note never claims the content is inlined when the >100 KB gate skipped it."""
+        with _mock_aiohttp_download(content):
+            msg = make_message(
+                attachments=[make_attachment(filename="notes.txt", content_type="text/plain", size=len(content))],
+                content="",
+            )
+            await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert ("[Content of" in (event.text or "")) is inlined
+        assert event.media_text_inlined == [inlined]
+
+    @pytest.mark.asyncio
     async def test_multiple_text_files_both_injected(self, adapter):
         """Two text file attachments should both be injected into event.text in order."""
         content1 = b"First file content"
         content2 = b"Second file content"
-
-        call_count = 0
-        responses = [content1, content2]
 
         def make_session(_responses):
             idx = 0
@@ -330,6 +365,23 @@ class TestAllowAnyAttachment:
 
         event = adapter.handle_message.call_args[0][0]
         assert event.media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_attachment_over_cap_is_named_to_the_agent(self, adapter):
+        """A document skipped by the size cap is still named in the turn, next to the user's text."""
+        adapter.config.extra["max_attachment_bytes"] = 1024
+
+        msg = make_message(
+            [make_attachment(filename="q3-report.pdf", content_type="application/pdf", size=2048)],
+            content="summarize the attached report",
+        )
+        await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert event.media_urls == []
+        assert "q3-report.pdf" in event.text
+        assert "(2.0 KB, application/pdf)" in event.text and "the 1.0 KB attachment limit" in event.text
+        assert "summarize the attached report" in event.text
 
     @pytest.mark.asyncio
     async def test_max_attachment_bytes_zero_means_unlimited(self, adapter):

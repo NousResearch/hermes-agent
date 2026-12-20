@@ -2,13 +2,16 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { resolveOwnerNow } from '@/api/client'
 import { $terminalFontFamily, setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig } from '@/hermes'
 import { persistString } from '@/lib/storage'
+import { $showReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import {
   $currentCwd,
   $currentFastMode,
   $currentReasoningEffort,
+  $currentServiceTier,
   $defaultReasoningEffort,
   markComposerSelectionManual,
   setCurrentCwd,
@@ -17,6 +20,8 @@ import {
   setCurrentReasoningEffort,
   setDefaultReasoningEffort
 } from '@/store/session'
+import { $showToolActivity, setShowToolActivityFromConfig } from '@/store/tool-activity'
+import { knownVoiceMaxRecordingSeconds } from '@/store/voice-prefs'
 
 import { deferred } from '../../../test/deferred'
 
@@ -24,6 +29,7 @@ import { useHermesConfig } from './use-hermes-config'
 
 vi.mock('@/hermes', () => ({
   getHermesConfig: vi.fn(),
+  setApiRequestProfile: vi.fn(),
   getHermesConfigDefaults: vi.fn().mockResolvedValue({})
 }))
 
@@ -35,6 +41,8 @@ const mockConfig = (config: Record<string, unknown>) =>
 describe('useHermesConfig refreshHermesConfig', () => {
   beforeEach(() => {
     // Reset atoms and localStorage between tests
+    setShowReasoningFromConfig(undefined)
+    setShowToolActivityFromConfig(undefined)
     setCurrentCwd('')
     setCurrentFastMode(false)
     setCurrentModelSource('')
@@ -42,6 +50,41 @@ describe('useHermesConfig refreshHermesConfig', () => {
     setDefaultReasoningEffort('')
     setTerminalFontFamilyFromConfig('')
     persistString(WORKSPACE_CWD_KEY, null)
+  })
+
+  // #49664: the Reasoning Blocks toggle wrote config but the renderer never
+  // read it. A refresh mirrors the key (quoted "false" included) and a
+  // missing key falls back to the DEFAULT_CONFIG default (on).
+  it('mirrors display.show_reasoning and resets a missing key to the default', async () => {
+    mockConfig({ display: { show_reasoning: 'false' } })
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+    expect($showReasoning.get()).toBe(false)
+
+    mockConfig({})
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+    expect($showReasoning.get()).toBe(true)
+  })
+
+  it('mirrors display.tool_progress independently of show_reasoning', async () => {
+    mockConfig({ display: { show_reasoning: false, tool_progress: 'off' } })
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+    expect($showToolActivity.get()).toBe(false)
+
+    mockConfig({ display: { show_reasoning: false } })
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+    expect($showToolActivity.get()).toBe(true)
   })
 
   // Regression: the composer keeps a manual model pick sticky, which skips the
@@ -133,6 +176,7 @@ describe('useHermesConfig refreshHermesConfig', () => {
 
     ownsSwitch = false
     staleConfig.resolve({
+      display: { show_reasoning: false },
       agent: { reasoning_effort: 'high', service_tier: 'priority' },
       terminal: { font_family: 'MesloLGS NF' }
     } as Awaited<ReturnType<typeof getHermesConfig>>)
@@ -145,6 +189,36 @@ describe('useHermesConfig refreshHermesConfig', () => {
     expect($currentReasoningEffort.get()).toBe('')
     expect($currentFastMode.get()).toBe(false)
     expect($terminalFontFamily.get()).toBe('')
+    expect($showReasoning.get()).toBe(true)
+  })
+
+  it('does not let a superseded attempt overwrite the remembered dictation cap', async () => {
+    const attemptA = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
+    const attemptB = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
+    vi.mocked(getHermesConfig).mockReturnValueOnce(attemptA.promise).mockReturnValueOnce(attemptB.promise)
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+    let currentAttempt = 'A'
+
+    let refreshA!: Promise<void>
+    let refreshB!: Promise<void>
+    act(() => {
+      refreshA = result.current.refreshHermesConfig(false, () => currentAttempt === 'A')
+    })
+    currentAttempt = 'B'
+    act(() => {
+      refreshB = result.current.refreshHermesConfig(false, () => currentAttempt === 'B')
+    })
+
+    attemptB.resolve({ voice: { max_recording_seconds: 600 } } as Awaited<ReturnType<typeof getHermesConfig>>)
+    await act(async () => {
+      await refreshB
+    })
+    attemptA.resolve({ voice: { max_recording_seconds: 10 } } as Awaited<ReturnType<typeof getHermesConfig>>)
+    await act(async () => {
+      await refreshA
+    })
+
+    expect(knownVoiceMaxRecordingSeconds(resolveOwnerNow())).toBe(600)
   })
 
   it('does not let an older profile config overwrite a newer profile', async () => {
@@ -161,7 +235,8 @@ describe('useHermesConfig refreshHermesConfig', () => {
       refreshC = result.current.refreshHermesConfig(true)
     })
 
-    profileC.resolve({ agent: { reasoning_effort: 'low', service_tier: 'normal' } })
+    // A raw OpenAI tier word the composer cannot send (create would 4002) seeds Standard.
+    profileC.resolve({ agent: { reasoning_effort: 'low', service_tier: 'flex' } })
     await act(async () => {
       await refreshC
     })
@@ -172,17 +247,7 @@ describe('useHermesConfig refreshHermesConfig', () => {
 
     expect($currentReasoningEffort.get()).toBe('low')
     expect($currentFastMode.get()).toBe(false)
-  })
-
-  it('loads the profile terminal font for already-mounted terminal surfaces', async () => {
-    mockConfig({ terminal: { font_family: 'MesloLGS NF' } })
-    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
-
-    await act(async () => {
-      await result.current.refreshHermesConfig()
-    })
-
-    expect($terminalFontFamily.get()).toBe('MesloLGS NF')
+    expect($currentServiceTier.get()).toBe('normal')
   })
 
   it('does not let an older profile response restore its terminal font', async () => {

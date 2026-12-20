@@ -231,6 +231,7 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
                 "access_token": creds.get("accessToken", ""),
                 "refresh_token": creds.get("refreshToken"),
                 "expires_at_ms": creds.get("expiresAt"),
+                "claude_owner": creds.get("_owner") if source_name == "claude_code" else None,
                 "label": label_from_token(creds.get("accessToken", ""), source_name),
             })
 

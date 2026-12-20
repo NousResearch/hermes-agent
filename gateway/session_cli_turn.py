@@ -12,7 +12,7 @@ from contextvars import ContextVar
 
 from persistence.core.errors import AuthorityRefusal
 
-_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch')
+_SUBMIT_FIELDS = ('turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch')
 _API_TEXT_LIMIT = 1_000_000
 _cli_turn: ContextVar[tuple | None] = ContextVar('cli_turn', default=None)
 
@@ -31,6 +31,10 @@ def admit_cli_turn(params):
         if author is None:
             raise AuthorityRefusal('invalid_params')
         committed['turn_author'] = author
+    if (resume := params.get('goal_resume')) is not None:
+        if not isinstance(resume, str) or not 0 < len(resume) <= 128:
+            raise AuthorityRefusal('invalid_params')
+        committed['goal_resume'] = resume
     api_text = params.get('api_text')
     if api_text is not None:
         if not isinstance(api_text, str) or len(api_text) > _API_TEXT_LIMIT:

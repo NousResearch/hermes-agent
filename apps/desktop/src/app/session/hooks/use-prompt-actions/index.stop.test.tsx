@@ -1,6 +1,7 @@
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { getLatestSessionMessages } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
 import {
@@ -97,6 +98,20 @@ describe('main chat Stop', () => {
     await vi.waitFor(() => expect(handle.state()).toMatchObject({ busy: false, interrupted: true }))
   })
 
+  it('asks a capable owner to hold unread transfers even when the visible queue is empty', async () => {
+    const requestGateway = vi.fn(async () => ({}) as never)
+    const handle = await mountRunning(requestGateway)
+
+    reconcileOwnerQueueHold(RUNTIME_SESSION_ID, false)
+    await handle.cancelRun()
+
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', {
+      session_id: RUNTIME_SESSION_ID,
+      hold_queue: true,
+      [USER_STOP]: true
+    })
+  })
+
   it('asks an owner that holds its queue to hold it when the Stop parked the queue', async () => {
     const requestGateway = vi.fn(async () => ({}) as never)
     const handle = await mountRunning(requestGateway)
@@ -112,8 +127,21 @@ describe('main chat Stop', () => {
 
     expect(requestGateway).toHaveBeenCalledWith('session.interrupt', {
       session_id: RUNTIME_SESSION_ID,
-      hold_queue: true
+      hold_queue: true,
+      [USER_STOP]: true
     })
+  })
+
+  it("sends Send now's interrupt unmarked, so a reconnect never replays it as the person's Stop", async () => {
+    const requestGateway = vi.fn(async (_method: string, _params: Record<string, unknown>) => ({}) as never)
+    const handle = await mountRunning(requestGateway)
+
+    await handle.cancelRun('advance')
+
+    const [, params] = requestGateway.mock.calls.find(([method]) => method === 'session.interrupt')!
+
+    expect(params).toEqual({ session_id: RUNTIME_SESSION_ID })
+    expect(USER_STOP in params).toBe(false)
   })
 
   it('leaves a turn that settled while its Stop was pending settled when that Stop is refused', async () => {

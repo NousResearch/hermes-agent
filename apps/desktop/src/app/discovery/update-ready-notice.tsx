@@ -32,21 +32,21 @@ export function UpdateReadyNotice() {
         <Button
           className="discovery-welcome-action"
           onClick={() => {
-            recordIaAction('ia.update.web_refresh')
-            window.location.reload()
-          }}
-        >
-          {copy.refresh}
-        </Button>
-        <Button
-          className="discovery-welcome-action"
-          onClick={() => {
             recordIaAction('ia.update.web_later')
             putNewVersionNoticeAway()
           }}
           variant="secondary"
         >
           {copy.later}
+        </Button>
+        <Button
+          className="discovery-welcome-action"
+          onClick={() => {
+            recordIaAction('ia.update.web_refresh')
+            window.location.reload()
+          }}
+        >
+          {copy.refresh}
         </Button>
       </div>
     </section>

@@ -54,7 +54,7 @@ export function withoutCoveredAssistantPrefix(stored: ChatMessage[], local: Chat
   return anchored ? remaining : local
 }
 
-function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): boolean {
+export function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): boolean {
   return (
     stored.type === 'tool-call' &&
     local.type === 'tool-call' &&
@@ -62,6 +62,50 @@ function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): boolean 
     stored.toolCallId === local.toolCallId &&
     (!stored.toolName || !local.toolName || stored.toolName === local.toolName)
   )
+}
+
+// The journal keeps tool identities and order but omits payloads. Within
+// each tool interval consume reasoning once, ignoring intervening prose.
+export function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessage {
+  const parts = [...saved.parts]
+  let cursor = 0
+  for (const part of live.parts) {
+    if (part.type === 'tool-call') {
+      const index = part.toolCallId
+        ? parts.findIndex(p => sameToolCall(p, part))
+        : parts.findIndex((p, i) => i >= cursor && p.type === 'tool-call' && !p.toolCallId && p.toolName === part.toolName)
+      const stub = parts[index]
+      if (stub?.type === 'tool-call') {
+        const completed = stub.result !== undefined && part.result === undefined ? stub : part
+        parts[index] = { ...stub, ...part, ...completed, args: Object.keys(part.args ?? {}).length ? part.args : stub.args }
+        cursor = index + 1
+      } else {
+        cursor = parts.push(part)
+      }
+    } else if (part.type === 'reasoning') {
+      cursor = mergeReasoning(parts, cursor, part)
+    }
+  }
+  return { ...saved, parts }
+}
+
+function mergeReasoning(parts: ChatMessagePart[], cursor: number, part: Extract<ChatMessagePart, { type: 'reasoning' }>) {
+  const incoming = normalizedText(part.text)
+  let insert = cursor
+  for (let i = cursor; i < parts.length && parts[i].type !== 'tool-call'; i++) {
+    const existing = parts[i]
+    if (existing.type !== 'reasoning') {
+      continue
+    }
+    insert = i + 1
+    const current = normalizedText(existing.text)
+    if (existing.parentId === part.parentId && (current.startsWith(incoming) || incoming.startsWith(current))) {
+      parts[i] = current.length >= incoming.length ? existing : part
+      return insert
+    }
+  }
+  parts.splice(insert, 0, part)
+  return insert + 1
 }
 
 function storedTailCoversPart(storedTail: ChatMessagePart[], part: ChatMessagePart): boolean {

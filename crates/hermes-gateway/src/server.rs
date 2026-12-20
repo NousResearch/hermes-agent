@@ -646,6 +646,103 @@ impl GatewayApprovalBroker {
         settled
     }
 
+    /// Deliver `choice` to the single pending approval whose session belongs to
+    /// the caller-selected scope and whose identifier matches `approval_id`.
+    ///
+    /// The direct match is scoped by `matches` before ambiguity is considered.
+    /// A session-scoped call-ID alias is consulted only when no direct match
+    /// exists. Two or more candidates fail closed so one chat member can never
+    /// settle an ambiguous prompt.
+    pub fn respond_for_sessions_matching_settled<F: Fn(&str) -> bool>(
+        &self,
+        matches: F,
+        approval_id: &str,
+        choice: ApprovalChoice,
+    ) -> Option<ApprovalChoice> {
+        let safe_approval = sanitize_audit_identifier(approval_id);
+        if approval_id.is_empty()
+            || approval_id.eq_ignore_ascii_case("current")
+            || safe_approval == "[invalid]"
+        {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = "[unknown]",
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision rejected because the scoped-set identifier is invalid"
+            );
+            return None;
+        }
+        let (entry, session_key, ambiguous) = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            inner.prune_closed_pending();
+            let mut candidates: Vec<String> = inner
+                .pending
+                .iter()
+                .filter(|(_, entry)| matches(&entry.session_id) && entry.approval_id == approval_id)
+                .map(|(key, _)| key.clone())
+                .collect();
+            if candidates.is_empty() {
+                for (alias, target) in &inner.aliases {
+                    let (alias_session, alias_call) = split_scoped_approval_key(alias);
+                    if alias_call == approval_id
+                        && matches(alias_session)
+                        && inner
+                            .pending
+                            .get(target)
+                            .is_some_and(|entry| matches(&entry.session_id))
+                    {
+                        candidates.push(target.clone());
+                    }
+                }
+            }
+            candidates.sort();
+            candidates.dedup();
+            let ambiguous = candidates.len() > 1;
+            if candidates.len() == 1 {
+                let key = candidates.remove(0);
+                if let Some(entry) = inner.remove_entry(&key) {
+                    let session_id = entry.session_id.clone();
+                    (Some(entry), Some(session_id), false)
+                } else {
+                    (None, None, false)
+                }
+            } else {
+                (None, None, ambiguous)
+            }
+        };
+        let safe_session = session_key
+            .as_deref()
+            .map_or("[unknown]", sanitize_audit_identifier);
+        let settled = entry.and_then(|entry| {
+            let effective = entry.settled(choice);
+            entry.sender.send(effective).ok().map(|()| effective)
+        });
+        if let Some(effective) = settled {
+            tracing::info!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                effective = ?effective,
+                "Approval decision accepted"
+            );
+        } else {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                ambiguous,
+                "Approval decision rejected because no unambiguous prompt is pending in scope"
+            );
+        }
+        settled
+    }
+
     /// Deliver `choice` only to an approval registered under a non-empty `call_id` alias.
     ///
     /// Unlike [`Self::respond`], this never accepts a direct approval key or the
@@ -815,6 +912,43 @@ impl GatewayApprovalBroker {
                 .keys_for_session(session_id)
                 .into_iter()
                 .filter_map(|key| inner.remove_entry(&key))
+                .collect::<Vec<_>>()
+        };
+        let mut settled = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let effective = entry.settled(choice);
+            if entry.sender.send(effective).is_ok() {
+                settled.push(effective);
+            }
+        }
+        settled
+    }
+
+    /// Settle every pending approval whose session belongs to the caller-selected
+    /// scope, each at its own offered tier.
+    ///
+    /// The predicate is evaluated only against each entry's exact session key, so
+    /// a caller can never reach a prompt outside its own scope.
+    pub fn respond_all_for_sessions_matching<F: Fn(&str) -> bool>(
+        &self,
+        matches: F,
+        choice: ApprovalChoice,
+    ) -> Vec<ApprovalChoice> {
+        let entries = {
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            inner.prune_closed_pending();
+            let mut keys: Vec<_> = inner
+                .pending
+                .iter()
+                .filter(|(_, entry)| matches(&entry.session_id))
+                .map(|(key, entry)| (entry.entry_id, key.clone()))
+                .collect();
+            keys.sort_by_key(|(entry_id, _)| *entry_id);
+            keys.into_iter()
+                .filter_map(|(_, key)| inner.remove_entry(&key))
                 .collect::<Vec<_>>()
         };
         let mut settled = Vec::with_capacity(entries.len());

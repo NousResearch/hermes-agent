@@ -2347,8 +2347,8 @@ impl TelegramPoller {
             query.data.as_deref().and_then(parse_approval_callback_data)
         {
             let safe_approval = crate::server::sanitize_audit_identifier(request_id);
-            let settled = self.approval_broker.respond_for_session_settled(
-                session_id.as_str(),
+            let settled = self.approval_broker.respond_for_sessions_matching_settled(
+                |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
                 request_id,
                 choice,
             );
@@ -2359,7 +2359,7 @@ impl TelegramPoller {
                     approval_id = safe_approval,
                     decision = ?choice,
                     effective = ?effective,
-                    sender_id = sender.id,
+                    responder_id = sender.id,
                     chat_id = message.chat.id,
                     "Telegram callback approval decision accepted"
                 );
@@ -2370,7 +2370,7 @@ impl TelegramPoller {
                     session_key = session_id.as_str(),
                     approval_id = safe_approval,
                     decision = ?choice,
-                    sender_id = sender.id,
+                    responder_id = sender.id,
                     chat_id = message.chat.id,
                     "Telegram callback approval decision rejected because no matching prompt is pending"
                 );
@@ -2381,7 +2381,7 @@ impl TelegramPoller {
                 target: "hermes::audit::telegram_approval",
                 session_key = session_id.as_str(),
                 approval_id = "[invalid]",
-                sender_id = sender.id,
+                responder_id = sender.id,
                 chat_id = message.chat.id,
                 "Telegram callback approval data rejected as malformed"
             );
@@ -3424,15 +3424,16 @@ impl TelegramPoller {
                         .await;
                 }
             };
-            let settled = self
-                .approval_broker
-                .respond_all_for_session(session_id.as_str(), choice);
+            let settled = self.approval_broker.respond_all_for_sessions_matching(
+                |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
+                choice,
+            );
             if settled.is_empty() {
                 tracing::warn!(
                     target: "hermes::audit::telegram_approval",
                     session_key = session_id.as_str(),
                     decision = ?choice,
-                    sender_id = sender.id,
+                    responder_id = sender.id,
                     chat_id = message.chat.id,
                     "Telegram batch approval decision rejected because no prompt is pending"
                 );
@@ -3443,7 +3444,7 @@ impl TelegramPoller {
                     decision = ?choice,
                     settled = settled.len(),
                     effective = ?settled,
-                    sender_id = sender.id,
+                    responder_id = sender.id,
                     chat_id = message.chat.id,
                     "Telegram batch approval decision settled"
                 );
@@ -3480,7 +3481,7 @@ impl TelegramPoller {
                 session_key = session_id.as_str(),
                 approval_id = "[invalid]",
                 decision = ?choice,
-                sender_id = sender.id,
+                responder_id = sender.id,
                 chat_id = message.chat.id,
                 "Telegram approval decision rejected because its identifier is invalid"
             );
@@ -3489,8 +3490,8 @@ impl TelegramPoller {
                 .send_chunked_in_thread(&chat_id, "Invalid approval ID.", message.message_thread_id)
                 .await;
         }
-        let settled = self.approval_broker.respond_for_session_settled(
-            session_id.as_str(),
+        let settled = self.approval_broker.respond_for_sessions_matching_settled(
+            |sid| session_belongs_to_telegram_chat(sid, message.chat.id),
             approval_id,
             choice,
         );
@@ -3501,7 +3502,7 @@ impl TelegramPoller {
                 approval_id = safe_approval,
                 decision = ?choice,
                 effective = ?effective,
-                sender_id = sender.id,
+                responder_id = sender.id,
                 chat_id = message.chat.id,
                 "Telegram approval decision accepted"
             );
@@ -3511,7 +3512,7 @@ impl TelegramPoller {
                 session_key = session_id.as_str(),
                 approval_id = safe_approval,
                 decision = ?choice,
-                sender_id = sender.id,
+                responder_id = sender.id,
                 chat_id = message.chat.id,
                 "Telegram approval decision rejected because no matching session prompt is pending"
             );
@@ -4065,6 +4066,22 @@ fn is_operator_name(operator: &str) -> bool {
 
 fn telegram_session_id(chat: i64) -> SessionId {
     SessionId(format!("telegram-{chat}"))
+}
+
+/// Whether `session_id` is this exact Telegram chat's shared session or one of
+/// its sender-scoped group sessions.
+///
+/// The prefix is followed by `-<digits>`, so negative group IDs and their
+/// prefix neighbors stay distinct and non-numeric suffixes are rejected.
+fn session_belongs_to_telegram_chat(session_id: &str, chat_id: i64) -> bool {
+    let shared = format!("telegram-{chat_id}");
+    if session_id == shared {
+        return true;
+    }
+    session_id
+        .strip_prefix(&shared)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|sender| !sender.is_empty() && sender.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn telegram_turn_session_id(
@@ -6582,6 +6599,192 @@ mod tests {
         assert!(fixture.broker.deny_for_session("ws-session-9"));
         assert_eq!(websocket.await.unwrap(), ApprovalChoice::Deny);
         assert_eq!(fixture.broker.pending_count(), 0);
+    }
+
+    async fn sender_scoped_group_fixture() -> Fixture {
+        let mut fixture = gated_fixture("group_sessions:\n  recall_scope: sender\n").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .allowed_users
+            .extend(["111".to_owned(), "222".to_owned()]);
+        fixture
+    }
+
+    fn assert_approval_pending(receiver: &mut tokio::sync::oneshot::Receiver<ApprovalChoice>) {
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn sender_scoped_group_approvals_accept_any_authorized_chat_member() {
+        let fixture = sender_scoped_group_fixture().await;
+
+        let by_command =
+            fixture
+                .broker
+                .register_scoped("command-call", "telegram--100-111", true, true, "");
+        fixture
+            .poller
+            .process_update(&group_update(1, 222, -100, "/approve command-call"))
+            .await
+            .unwrap();
+        assert_eq!(by_command.await.unwrap(), ApprovalChoice::ApproveOnce);
+
+        let by_callback =
+            fixture
+                .broker
+                .register_scoped("callback-call", "telegram--100-111", true, true, "");
+        let mut callback =
+            callback_update(2, 222, -100, "approve_session:callback-call", 501, None);
+        callback
+            .callback_query
+            .as_mut()
+            .unwrap()
+            .message
+            .as_mut()
+            .unwrap()
+            .chat
+            .chat_type = Some("supergroup".to_owned());
+        fixture.poller.process_update(&callback).await.unwrap();
+        assert_eq!(by_callback.await.unwrap(), ApprovalChoice::ApproveSession);
+        assert!(
+            fixture
+                .api
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, payload)| {
+                    method == "answerCallbackQuery"
+                        && payload["text"] == "Approved for this session."
+                })
+        );
+
+        let by_all =
+            fixture
+                .broker
+                .register_scoped("all-call", "telegram--100-111", false, true, "");
+        fixture
+            .poller
+            .process_update(&group_update(3, 222, -100, "/approve all always"))
+            .await
+            .unwrap();
+        assert_eq!(by_all.await.unwrap(), ApprovalChoice::ApproveSession);
+        assert!(
+            fixture
+                .api
+                .sent_texts()
+                .iter()
+                .any(|text| text.contains("1 for this session"))
+        );
+        assert_eq!(fixture.broker.pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn sender_scoped_group_approvals_never_cross_chat_boundaries() {
+        let fixture = sender_scoped_group_fixture().await;
+
+        let target =
+            fixture
+                .broker
+                .register_scoped("shared-call", "telegram--100-111", true, true, "");
+        let mut other_chat =
+            fixture
+                .broker
+                .register_scoped("shared-call", "telegram--200-111", true, true, "");
+        let mut prefix_neighbor =
+            fixture
+                .broker
+                .register_scoped("shared-call", "telegram--1001-111", true, true, "");
+        fixture
+            .poller
+            .process_update(&group_update(1, 222, -100, "/approve shared-call"))
+            .await
+            .unwrap();
+        assert_eq!(target.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert_approval_pending(&mut other_chat);
+        assert_approval_pending(&mut prefix_neighbor);
+        assert_eq!(fixture.broker.pending_count(), 2);
+
+        let callback_target =
+            fixture
+                .broker
+                .register_scoped("callback-cross", "telegram--100-111", true, true, "");
+        let mut callback_other =
+            fixture
+                .broker
+                .register_scoped("callback-cross", "telegram--200-111", true, true, "");
+        let mut callback = callback_update(2, 222, -100, "approve_once:callback-cross", 502, None);
+        callback
+            .callback_query
+            .as_mut()
+            .unwrap()
+            .message
+            .as_mut()
+            .unwrap()
+            .chat
+            .chat_type = Some("supergroup".to_owned());
+        fixture.poller.process_update(&callback).await.unwrap();
+        assert_eq!(callback_target.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert_approval_pending(&mut callback_other);
+        assert_approval_pending(&mut other_chat);
+        assert_approval_pending(&mut prefix_neighbor);
+        assert_eq!(fixture.broker.pending_count(), 3);
+
+        let all_target =
+            fixture
+                .broker
+                .register_scoped("all-cross", "telegram--100-111", true, true, "");
+        fixture
+            .poller
+            .process_update(&group_update(3, 222, -100, "/approve all"))
+            .await
+            .unwrap();
+        assert_eq!(all_target.await.unwrap(), ApprovalChoice::ApproveOnce);
+        assert_approval_pending(&mut callback_other);
+        assert_approval_pending(&mut other_chat);
+        assert_approval_pending(&mut prefix_neighbor);
+        assert_eq!(fixture.broker.pending_count(), 3);
+    }
+
+    #[test]
+    fn telegram_chat_membership_rejects_prefix_neighbors_and_bad_senders() {
+        assert!(session_belongs_to_telegram_chat("telegram--100", -100));
+        assert!(session_belongs_to_telegram_chat("telegram--100-111", -100));
+        assert!(!session_belongs_to_telegram_chat(
+            "telegram--1001-111",
+            -100
+        ));
+        assert!(!session_belongs_to_telegram_chat("telegram--1001", -100));
+        assert!(!session_belongs_to_telegram_chat("telegram--100-", -100));
+        assert!(!session_belongs_to_telegram_chat("telegram--100-abc", -100));
+        assert!(!session_belongs_to_telegram_chat("telegram--100-11x", -100));
+    }
+
+    #[tokio::test]
+    async fn sender_scoped_group_duplicate_approval_ids_fail_closed() {
+        let fixture = sender_scoped_group_fixture().await;
+        let mut first =
+            fixture
+                .broker
+                .register_scoped("duplicate-call", "telegram--100-111", true, true, "");
+        let mut second =
+            fixture
+                .broker
+                .register_scoped("duplicate-call", "telegram--100-222", true, true, "");
+
+        fixture
+            .poller
+            .process_update(&group_update(1, 222, -100, "/approve duplicate-call"))
+            .await
+            .unwrap();
+        assert_approval_pending(&mut first);
+        assert_approval_pending(&mut second);
+        assert_eq!(fixture.broker.pending_count(), 2);
+        assert_eq!(
+            fixture.api.sent_texts().last().map(String::as_str),
+            Some("No matching approval prompt is pending.")
+        );
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ unchanged. Disabled by 0 (driver default), tuned by config, and read through the
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -50,7 +51,7 @@ class TestAxWalkBound:
         stub = _StubCapture()
         assert stub._gws_args()["max_elements"] == 350
         # ... and capture() forwards the bound it actually sent onto the CaptureResult
-        monkeypatch.setattr(stub, "_capture_window_state", lambda: (None, None, [], ""))
+        monkeypatch.setattr(stub, "_capture_window_state", lambda args: (None, None, [], "", False))
         assert stub.capture("ax").ax_max_elements == 350
 
     def test_zero_disables_the_bound(self, tmp_path, monkeypatch):
@@ -59,6 +60,48 @@ class TestAxWalkBound:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         assert cua_backend._cua_configured_ax_max_elements() == 0
         assert "max_elements" not in _StubCapture()._gws_args()
+
+
+def test_search_walk_is_opt_in_and_respects_explicit_limits(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    stub = _StubCapture()
+    normal = stub._gws_args()
+    assert normal["max_elements"] == 200
+    assert stub._gws_args(focused=True)["max_elements"] == 2000
+    stub._session._tool_schemas = {"get_window_state": {"properties": {"timeout_ms": {}, "include_screenshot": {}}}}
+    focused = stub._gws_args(focused=True)
+    assert focused["timeout_ms"] == 8000 and focused["include_screenshot"] is False
+    assert stub._gws_args() == normal
+    for limit in (200, 135, 0):
+        _write_config(tmp_path, f"computer_use:\n  ax_max_elements: {limit}\n")
+        assert stub._gws_args(focused=True).get("max_elements") == (limit or None)
+
+
+def test_search_filters_safe_snapshot_without_renumbering(tmp_path, monkeypatch):
+    from agent.redact_secret_sources import publish_secret_source_values
+    from tools.computer_use.backend import CaptureResult, UIElement
+    from tools.computer_use.tool import _search_response
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    secret = "opaque-probe-value"
+    publish_secret_source_values(tmp_path, {"API_KEY": secret})
+    try:
+        rows = [UIElement(i, "AXButton", "Save") for i in range(110)]
+        rows += [UIElement(817, "AXButton", "Straße [1] " + secret, element_token="private-token"),
+                 UIElement(901, "AXText", "x" * 120 + "hidden-tail")]
+        cap = CaptureResult("ax", 0, 0, elements=rows, ax_max_elements=len(rows))
+        result = json.loads(_search_response(cap, "STRASSE [1]"))
+        assert result["match_count"] == 1 and result["walk_truncated"]
+        assert result["elements"][0]["index"] == 817
+        assert secret not in str(result) and "private-token" not in str(result)
+        for needle in ("probe-value", "hidden-tail", ".*"):
+            assert json.loads(_search_response(cap, needle))["match_count"] == 0
+        broad = json.loads(_search_response(cap, "butTon"))
+        assert broad["match_count"] == 111
+        assert len(broad["elements"]) == 20 and broad["truncated_matches"] == 91
+        assert rows[-2].element_token == "private-token" and rows[-2].index == 817
+    finally:
+        publish_secret_source_values(tmp_path, {})
 
 
 class TestCappedWalkHint:

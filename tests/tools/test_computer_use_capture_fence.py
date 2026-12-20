@@ -48,11 +48,13 @@ def _spy_sinks(monkeypatch, tool):
     return leaked
 
 
-@pytest.mark.parametrize("args", [{"action": "capture"}, {"action": "click", "coordinate": [1, 1], "capture_after": True}])
+@pytest.mark.parametrize("args", [{"action": "capture"}, {"action": "capture", "query": "login"},
+                                  {"action": "click", "coordinate": [1, 1], "capture_after": True}])
 def test_frame_captured_across_a_takeover_is_dropped_before_any_sink(monkeypatch, args):
     monkeypatch.setattr(tool, "_new_backend", lambda mode: _TakeoverBackend())
     monkeypatch.setattr(tool, "_request_approval", lambda *a, **k: None)
     leaked = _spy_sinks(monkeypatch, tool)
+    monkeypatch.setattr(tool, "_search_response", lambda cap, query: leaked.append(("search", cap)))
     res = json.loads(tool.handle_computer_use(args))
     assert res["code"] == "human_has_control", res
     assert leaked == [], f"the human's frame reached a sink: {leaked}"

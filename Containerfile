@@ -17,7 +17,10 @@ FROM --platform=$BUILDPLATFORM docker.io/library/node:26.13.1-trixie@sha256:e18c
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+# The only dependency shipping a lifecycle script is a macOS-only optional
+# file watcher, skipped on Linux; the bundler and linters use prebuilt
+# platform binaries, so dependency code never runs at install time.
+RUN npm ci --ignore-scripts
 
 COPY web/index.html web/tsconfig.json web/vite.config.ts web/biome.json ./
 COPY web/public ./public
@@ -43,11 +46,13 @@ ENV HERMES_HOME=/var/lib/hermes \
 
 WORKDIR /workspace
 COPY --from=builder --chmod=0755 /src/target/release/hermes /usr/local/bin/hermes
-COPY --from=web-builder --chown=65532:65532 /web/dist /usr/share/hermes/web
+# Packaged assets stay root-owned and read-only for the non-root runtime UID,
+# so a compromised runtime process cannot modify served web or skill files.
+COPY --from=web-builder /web/dist /usr/share/hermes/web
 COPY --chmod=0644 SOUL.md cli-config.yaml.example /etc/hermes/
-COPY skills /usr/share/hermes/skills
-COPY optional-skills /usr/share/hermes/optional-skills
-COPY locales /usr/share/hermes/locales
+COPY --chown=0:0 skills /usr/share/hermes/skills
+COPY --chown=0:0 optional-skills /usr/share/hermes/optional-skills
+COPY --chown=0:0 locales /usr/share/hermes/locales
 
 USER 65532:65532
 EXPOSE 8642

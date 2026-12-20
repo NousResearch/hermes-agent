@@ -1,5 +1,7 @@
 //! Safe profile diagnostics that report key presence without exposing credentials.
 
+use std::path::Path;
+
 use hermes_core::{HermesConfig, HermesError, SecretScope};
 use hermes_skills::SkillManager;
 use hermes_storage::StateStore;
@@ -85,15 +87,8 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
         }
     };
 
-    let ignored_config_sections =
-        HermesConfig::ignored_top_level_keys_from_path(&config_path).unwrap_or_default();
-    if !ignored_config_sections.is_empty() {
-        warn(
-            &mut checks,
-            "config sections this build ignores",
-            ignored_config_sections.join(", "),
-        );
-    }
+    let inspection_secrets = loaded_secrets.as_ref().unwrap_or(&fallback_secrets);
+    check_ignored_config_sections(&config_path, inspection_secrets, &mut checks);
 
     let loaded_secrets = match loaded_secrets {
         Ok(mut secrets) => {
@@ -194,6 +189,107 @@ pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::Herm
         "Summary: {} passed, {} warning(s)",
         report.passed, report.warnings
     ))
+}
+
+const MAX_IGNORED_CONFIG_SECTIONS: usize = 16;
+const MAX_IGNORED_CONFIG_SECTION_BYTES: usize = 64;
+const MAX_IGNORED_CONFIG_DETAIL_BYTES: usize = 512;
+
+fn sanitize_ignored_config_key(raw: &str, secrets: &SecretScope) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(MAX_IGNORED_CONFIG_SECTION_BYTES)
+        .collect();
+    let redacted = hermes_security::Redactor::redact_text(&stripped, Some(secrets));
+    let sensitive = redacted != stripped || crate::output::is_sensitive_key(raw);
+    let identifier = !raw.is_empty()
+        && raw.len() <= MAX_IGNORED_CONFIG_SECTION_BYTES
+        && stripped == raw
+        && raw.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        });
+    let safe = if sensitive {
+        "[REDACTED]".to_owned()
+    } else if identifier {
+        stripped
+    } else {
+        "[redacted-key]".to_owned()
+    };
+    hermes_security::Redactor::redact_text(&safe, Some(secrets))
+}
+
+fn truncate_utf8(value: &mut String, max_bytes: usize) {
+    if value.len() <= max_bytes {
+        return;
+    }
+    let mut boundary = max_bytes;
+    while !value.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    value.truncate(boundary);
+}
+
+fn format_inspection_error(error: &HermesError, secrets: &SecretScope) -> String {
+    let mut detail = redact_display_text(&error.to_string(), secrets)
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    truncate_utf8(&mut detail, MAX_IGNORED_CONFIG_DETAIL_BYTES);
+    detail
+}
+
+fn format_ignored_config_sections(sections: &[String], secrets: &SecretScope) -> String {
+    let mut detail = sections
+        .iter()
+        .take(MAX_IGNORED_CONFIG_SECTIONS)
+        .map(|section| sanitize_ignored_config_key(section, secrets))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let omitted = sections.len().saturating_sub(MAX_IGNORED_CONFIG_SECTIONS);
+    let suffix = if omitted == 0 {
+        String::new()
+    } else {
+        format!(" (+{omitted} more)")
+    };
+    let available = MAX_IGNORED_CONFIG_DETAIL_BYTES.saturating_sub(suffix.len());
+    truncate_utf8(&mut detail, available);
+    detail.push_str(&suffix);
+    detail
+}
+
+/// Report top-level config sections this build ignores.
+///
+/// Section names are sanitized, redacted, and bounded because a pasted
+/// credential can appear as a YAML key. A config file that exists but cannot be
+/// inspected safely (oversized, symlinked, or otherwise rejected) surfaces its
+/// redacted error instead of being silently swallowed; a missing config file
+/// produces no check.
+fn check_ignored_config_sections(
+    config_path: &Path,
+    secrets: &SecretScope,
+    checks: &mut Vec<DoctorCheck>,
+) {
+    match HermesConfig::ignored_top_level_keys_from_path(config_path) {
+        Ok(sections) => {
+            if !sections.is_empty() {
+                warn(
+                    checks,
+                    "config sections this build ignores",
+                    format_ignored_config_sections(&sections, secrets),
+                );
+            }
+        }
+        Err(error) => {
+            if config_path.exists() || std::fs::symlink_metadata(config_path).is_ok() {
+                warn(
+                    checks,
+                    "config sections this build ignores",
+                    format_inspection_error(&error, secrets),
+                );
+            }
+        }
+    }
 }
 
 fn check_env_permissions(home: &hermes_core::HermesHome, checks: &mut Vec<DoctorCheck>) {
@@ -300,6 +396,63 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn ignored_config_sections_are_redacted_and_inspection_errors_surface() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.yaml");
+        let mut secrets = SecretScope::in_memory();
+        let section_name = "sk-section-name-123456";
+        secrets.set("SECTION_NAME_TOKEN", section_name).unwrap();
+
+        // A missing config file produces no check.
+        let mut checks = Vec::new();
+        check_ignored_config_sections(&config_path, &secrets, &mut checks);
+        assert_eq!(checks.len(), 0);
+
+        // Unknown top-level sections are reported with their names redacted.
+        std::fs::write(
+            &config_path,
+            format!("{section_name}:\n  nested: true\nprovider: openai\n"),
+        )
+        .unwrap();
+        checks.clear();
+        check_ignored_config_sections(&config_path, &secrets, &mut checks);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, "WARN");
+        assert_eq!(checks[0].name, "config sections this build ignores");
+        assert!(
+            checks[0].detail.contains("[REDACTED]"),
+            "{}",
+            checks[0].detail
+        );
+        assert!(!checks[0].detail.contains(section_name));
+
+        // A config file that exists but cannot be inspected safely surfaces
+        // its redacted error instead of being silently swallowed.
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real.yaml");
+            std::fs::write(&real, "provider: openai\n").unwrap();
+            let linked = dir.path().join("linked.yaml");
+            std::os::unix::fs::symlink(&real, &linked).unwrap();
+            checks.clear();
+            check_ignored_config_sections(&linked, &secrets, &mut checks);
+            assert_eq!(checks.len(), 1);
+            assert_eq!(checks[0].status, "WARN");
+            assert_ne!(checks[0].detail, "");
+        }
+    }
+
+    #[test]
+    fn inspection_error_details_are_bounded_and_control_free() {
+        let secrets = SecretScope::in_memory();
+        let oversized = format!("\u{1b}[31m{}\u{1b}[0m\n", "é".repeat(300));
+        let detail = super::format_inspection_error(&HermesError::Config(oversized), &secrets);
+        assert!(detail.len() <= MAX_IGNORED_CONFIG_DETAIL_BYTES);
+        assert!(detail.is_char_boundary(detail.len()));
+        assert!(!detail.chars().any(char::is_control));
+    }
 
     #[test]
     fn doctor_does_not_confirm_custom_endpoints_with_the_ambient_openai_key() {
@@ -416,5 +569,60 @@ mod tests {
         check_provider_key(&alias_cfg, &secrets, &mut checks);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].status, "PASS");
+    }
+
+    #[test]
+    fn ignored_config_sections_hide_opaque_and_secret_keys() {
+        let opaque = "not an identifier!";
+        let scoped = "synthetic-test-value-123456";
+        let patterned = "sk-section-name-123456";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("SECTION_VALUE", scoped).unwrap();
+        let sections = vec![
+            opaque.to_owned(),
+            scoped.to_owned(),
+            patterned.to_owned(),
+            "service.api_key".to_owned(),
+        ];
+
+        let detail = super::format_ignored_config_sections(&sections, &secrets);
+
+        assert!(detail.contains("[redacted-key]"), "{detail}");
+        assert!(detail.contains("[REDACTED]"), "{detail}");
+        for sensitive in [opaque, scoped, patterned, "service.api_key"] {
+            assert!(!detail.contains(sensitive), "{detail}");
+        }
+    }
+
+    #[test]
+    fn ignored_config_sections_remove_terminal_escape_input() {
+        let secrets = SecretScope::in_memory();
+        let injected = "\u{1b}[31mfirst\u{1b}[0m\nsecond";
+
+        let detail = super::format_ignored_config_sections(&[injected.to_owned()], &secrets);
+
+        assert_eq!(detail, "[redacted-key]");
+        assert!(!detail.contains('\u{1b}'));
+        assert!(!detail.contains('\n'));
+    }
+
+    #[test]
+    fn ignored_config_sections_bound_key_count_and_detail_length() {
+        let secrets = SecretScope::in_memory();
+        let oversized = (0..20)
+            .map(|index| format!("section_{index}_{}", "x".repeat(65)))
+            .collect::<Vec<_>>();
+        let detail = super::format_ignored_config_sections(&oversized, &secrets);
+        assert_eq!(detail.matches("[redacted-key]").count(), 16);
+        assert!(detail.ends_with(" (+4 more)"), "{detail}");
+        assert!(detail.len() <= 512);
+
+        let long_identifiers = (0..20)
+            .map(|index| format!("section_{index:02}_{}", "x".repeat(48)))
+            .collect::<Vec<_>>();
+        let detail = super::format_ignored_config_sections(&long_identifiers, &secrets);
+        assert!(detail.len() <= 512);
+        assert!(detail.ends_with(" (+4 more)"), "{detail}");
+        assert!(!detail.contains("section_19"));
     }
 }

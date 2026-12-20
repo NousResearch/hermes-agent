@@ -356,10 +356,18 @@ mod cli_tests {
         let mut scope = SecretScope::load(&home.path().join(".env"), false).unwrap();
         scope.set("OPENAI_API_KEY", secret).unwrap();
         scope.save_atomic().unwrap();
-        let config = HermesConfig {
+        let userinfo_config = HermesConfig {
             base_url: Some(format!(
                 "https://user:password@example.com/v1?api_key={secret}"
             )),
+            ..HermesConfig::default()
+        };
+        let save_err = userinfo_config
+            .save_atomic(&home.path().join("config.yaml"))
+            .unwrap_err();
+        assert!(save_err.to_string().contains("userinfo"));
+        let config = HermesConfig {
+            base_url: Some(format!("https://example.com/v1?api_key={secret}")),
             ..HermesConfig::default()
         };
         config
@@ -367,8 +375,12 @@ mod cli_tests {
             .unwrap();
         let output = invoke(&home, &["config", "show"]).await;
         assert!(!output.contains(secret));
-        assert!(!output.contains("user:password"));
         assert!(output.contains("[REDACTED]"));
+        let redacted = crate::output::redacted_config_value(&userinfo_config, &scope)
+            .unwrap()
+            .to_string();
+        assert!(!redacted.contains("user:password"));
+        assert!(!redacted.contains(secret));
     }
 
     #[tokio::test]

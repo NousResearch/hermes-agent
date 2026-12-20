@@ -31,8 +31,8 @@ use hermes_skills::{SkillManager, SkillSource};
 use hermes_storage::{CronJobRecord, StateStore};
 use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
 use hermes_tools::{
-    McpClient, McpHttpClient, McpStdioClient, McpToolAdapter, ToolPinStore, ToolRegistry,
-    build_default_registry, sanitize_mcp_error_text,
+    McpClient, McpHttpClient, McpStdioClient, McpToolAdapter, Tool, ToolContext, ToolPinStore,
+    ToolRegistry, ToolResult, build_default_registry, sanitize_mcp_error_text,
 };
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
 use time::OffsetDateTime;
@@ -50,11 +50,35 @@ const BUNDLED_SKILLS_ENV: &str = "HERMES_BUNDLED_SKILLS";
 const BUNDLED_LOCALES_ENV: &str = "HERMES_BUNDLED_LOCALES";
 
 /// Resolve an optional directory override from a raw environment value.
+///
+/// The value must name a real directory without symlink components: the
+/// packaged asset roots come from the environment, and following a link would
+/// let an attacker-controlled value redirect them anywhere on the filesystem.
 fn configured_directory(value: Option<OsString>) -> Option<PathBuf> {
     value
         .filter(|raw| !raw.is_empty())
         .map(PathBuf::from)
-        .filter(|path| path.is_dir())
+        .filter(|path| {
+            let (mut current, tail) = hermes_core::paths::split_trusted_os_prefix(path);
+            for component in tail.components() {
+                match component {
+                    std::path::Component::Normal(part) => {
+                        current.push(part);
+                        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+                            return false;
+                        };
+                        if metadata.file_type().is_symlink() {
+                            return false;
+                        }
+                    }
+                    std::path::Component::CurDir => {}
+                    std::path::Component::Prefix(_)
+                    | std::path::Component::RootDir
+                    | std::path::Component::ParentDir => return false,
+                }
+            }
+            std::fs::symlink_metadata(current).is_ok_and(|metadata| metadata.is_dir())
+        })
 }
 
 /// Return the configured additional bundled-skills roots.
@@ -362,59 +386,111 @@ impl DesktopBackend for LazyCdpDesktopBackend {
     }
 }
 
+/// Registration stand-in for a native tool whose real constructor touches
+/// disk; it never executes a call.
+///
+/// Registering the stand-in under the real tool's name and toolset lets the
+/// single [`ToolRegistry::filtered`] pass decide whether the expensive
+/// constructor must run at all, so a disabled toolset never creates kernel or
+/// Kanban state on disk.
+struct NativeToolPlaceholder {
+    name: &'static str,
+    toolset: &'static str,
+}
+
+#[async_trait]
+impl Tool for NativeToolPlaceholder {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn description(&self) -> &str {
+        "Availability stand-in for a lazily constructed native tool."
+    }
+
+    fn toolset(&self) -> &str {
+        self.toolset
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> HermesResult<ToolResult> {
+        Err(HermesError::Config(format!(
+            "native tool '{}' was registered only as a stand-in",
+            self.name
+        )))
+    }
+}
+
 /// Build the full 25-tool native registry, optionally filtered by `toolsets`.
+///
+/// Every native tool registers before the single [`ToolRegistry::filtered`]
+/// pass, so configured upstream toolset names (for example `coding` or
+/// `hermes-cli`) govern native tools in both `enabled` and `disabled` exactly
+/// like the default registry tools. The two constructors that touch disk
+/// register a [`NativeToolPlaceholder`] first and are built for real only when
+/// the filter admits the tool.
 pub(crate) fn build_full_native_registry(
     kernel_root: &Path,
     kanban_path: &Path,
     secrets: &SecretScope,
     toolsets: Option<&ToolsetsConfig>,
 ) -> HermesResult<ToolRegistry> {
-    let mut registry = match toolsets {
-        Some(cfg) => build_default_registry().filtered(cfg),
-        None => build_default_registry(),
-    };
-    let enabled = |toolset: &str| toolsets.is_none_or(|cfg| cfg.is_enabled(toolset));
+    let mut registry = build_default_registry();
 
-    if enabled("browser") {
-        let sessions = Arc::new(BrowserSessionManager::default());
-        let cdp_config = secrets
-            .get("HERMES_BROWSER_CDP_URL")
-            .or_else(|| secrets.get("HERMES_CDP_ENDPOINT"))
-            .map_or_else(CdpConfig::default, |endpoint| {
-                CdpConfig::new(endpoint.as_str())
-            });
-        registry.register(Arc::new(BrowserTool::with_cdp_config(
-            sessions,
-            BrowserUrlPolicy::default(),
-            cdp_config,
-        )));
-        registry.register(Arc::new(BrowserExecTool::with_tokio_runner(Arc::new(
-            ExecApprovalGate::default(),
-        ))));
+    let browser_cdp_config = secrets
+        .get("HERMES_BROWSER_CDP_URL")
+        .or_else(|| secrets.get("HERMES_CDP_ENDPOINT"))
+        .map_or_else(CdpConfig::default, |endpoint| {
+            CdpConfig::new(endpoint.as_str())
+        });
+    registry.register(Arc::new(BrowserTool::with_cdp_config(
+        Arc::new(BrowserSessionManager::default()),
+        BrowserUrlPolicy::default(),
+        browser_cdp_config,
+    )));
+    registry.register(Arc::new(BrowserExecTool::with_tokio_runner(Arc::new(
+        ExecApprovalGate::default(),
+    ))));
+    let desktop_cdp_config = secrets
+        .get("HERMES_CDP_ENDPOINT")
+        .or_else(|| secrets.get("HERMES_BROWSER_CDP_URL"))
+        .map_or_else(CdpConfig::default, |endpoint| {
+            CdpConfig::new(endpoint.as_str())
+        });
+    registry.register(Arc::new(ComputerUseTool::new(
+        Arc::new(LazyCdpDesktopBackend::new(desktop_cdp_config)),
+        Viewport::default(),
+    )));
+    registry.register(Arc::new(SpeakTool::new()));
+    registry.register(Arc::new(TranscribeTool::new()));
+    registry.register(Arc::new(ImageGenerationTool::new()));
+    registry.register(Arc::new(VideoGenerationTool::new()));
+    registry.register(Arc::new(NativeToolPlaceholder {
+        name: "code_execution",
+        toolset: "code_execution",
+    }));
+    registry.register(Arc::new(NativeToolPlaceholder {
+        name: "kanban",
+        toolset: "kanban",
+    }));
+
+    if let Some(cfg) = toolsets {
+        registry = registry.filtered(cfg);
     }
-    if enabled("computer_use") {
-        let cdp_config = secrets
-            .get("HERMES_CDP_ENDPOINT")
-            .or_else(|| secrets.get("HERMES_BROWSER_CDP_URL"))
-            .map_or_else(CdpConfig::default, |endpoint| {
-                CdpConfig::new(endpoint.as_str())
-            });
-        let desktop = Arc::new(LazyCdpDesktopBackend::new(cdp_config));
-        registry.register(Arc::new(ComputerUseTool::new(desktop, Viewport::default())));
-    }
-    if enabled("speech") {
-        registry.register(Arc::new(SpeakTool::new()));
-        registry.register(Arc::new(TranscribeTool::new()));
-    }
-    if enabled("media") {
-        registry.register(Arc::new(ImageGenerationTool::new()));
-        registry.register(Arc::new(VideoGenerationTool::new()));
-    }
-    if enabled("code_execution") {
+
+    if registry.get("code_execution").is_some() {
         let kernel = CodeExecutionKernel::new(kernel_root, KernelLimits::default())?;
         registry.register(Arc::new(CodeExecutionTool::new(kernel)));
     }
-    if enabled("kanban") {
+    if registry.get("kanban").is_some() {
         registry.register(Arc::new(KanbanTool::open(kanban_path)?));
     }
     Ok(registry)
@@ -890,6 +966,16 @@ pub(crate) fn initial_tui_state(
     ))
 }
 
+/// Redact a locale catalog load failure for logging.
+///
+/// Catalog errors may quote file paths or parse fragments from locale files,
+/// so credential-shaped values and URL userinfo are stripped before the
+/// message reaches logs. No scoped secrets are reachable on this path, so the
+/// built-in pattern redaction runs over an empty scope.
+fn redact_i18n_error(error: &HermesError) -> String {
+    crate::output::redact_display_text(&error.to_string(), &SecretScope::in_memory())
+}
+
 /// Attach the terminal UI translation catalog, falling back to English when the
 /// configured language catalog cannot be loaded.
 fn attach_tui_i18n_catalog(
@@ -901,6 +987,7 @@ fn attach_tui_i18n_catalog(
     match I18nCatalog::load_with_tui_overlay(home, bundled_locales_dir, language) {
         Ok(catalog) => state.with_i18n_catalog(catalog),
         Err(error) => {
+            let error = redact_i18n_error(&error);
             tracing::warn!(
                 %error,
                 language,
@@ -912,6 +999,7 @@ fn attach_tui_i18n_catalog(
             match I18nCatalog::load_with_tui_overlay(home, bundled_locales_dir, "en") {
                 Ok(catalog) => state.with_i18n_catalog(catalog),
                 Err(english_error) => {
+                    let english_error = redact_i18n_error(&english_error);
                     tracing::warn!(
                         %english_error,
                         "failed to load English terminal UI translation catalog"
@@ -1113,7 +1201,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
 
-    use hermes_core::{HermesHome, SessionId, ThemeName};
+    use hermes_core::{HermesHome, SecretScope, SessionId, ThemeName, ToolsetsConfig};
     use hermes_tui::AppState;
     use tempfile::tempdir;
 
@@ -1163,6 +1251,155 @@ mod tests {
             ))),
             [] as [(super::SkillSource, PathBuf); 0]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_bundled_skills_directory_is_rejected() {
+        let root = tempdir().unwrap();
+        let real = root.path().join("packaged-skills");
+        std::fs::create_dir_all(&real).unwrap();
+        let linked = root.path().join("linked-skills");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+
+        assert_eq!(
+            super::bundled_skills_roots_from(Some(linked.as_os_str().to_os_string())),
+            [] as [(super::SkillSource, PathBuf); 0]
+        );
+        // The same directory referenced directly is still accepted.
+        assert_eq!(
+            super::bundled_skills_roots_from(Some(real.as_os_str().to_os_string())).len(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundled_skills_root_rejects_symlinked_ancestor() {
+        let root = tempdir().unwrap();
+        let real_parent = root.path().join("real-parent");
+        let real_directory = real_parent.join("subdir");
+        std::fs::create_dir_all(&real_directory).unwrap();
+        let linked_parent = root.path().join("linked-parent");
+        std::os::unix::fs::symlink(&real_parent, &linked_parent).unwrap();
+        let linked_directory = linked_parent.join("subdir");
+
+        assert!(
+            std::fs::symlink_metadata(&linked_directory).is_ok_and(|metadata| metadata.is_dir())
+        );
+        assert_eq!(
+            super::configured_directory(Some(linked_directory.as_os_str().to_os_string())),
+            None
+        );
+        assert_eq!(
+            super::configured_directory(Some(real_directory.as_os_str().to_os_string())),
+            Some(real_directory)
+        );
+    }
+
+    #[test]
+    fn upstream_toolset_disabling_covers_native_tools() {
+        let root = tempdir().unwrap();
+        let kernel_root = root.path().join("kernel");
+        let kanban_path = root.path().join("kanban.json");
+        let secrets = SecretScope::in_memory();
+        let scratch_dir = kernel_root.join("hermes-kernel-sessions");
+
+        let coding_disabled = ToolsetsConfig {
+            disabled: vec!["coding".to_owned()],
+            ..ToolsetsConfig::default()
+        };
+        let names = super::build_full_native_registry(
+            &kernel_root,
+            &kanban_path,
+            &secrets,
+            Some(&coding_disabled),
+        )
+        .unwrap()
+        .names();
+        for absent in [
+            "code_execution",
+            "browser",
+            "browser_exec",
+            "terminal",
+            "read_file",
+        ] {
+            assert!(
+                !names.iter().any(|name| name == absent),
+                "'{absent}' survived a disabled toolset: {names:?}"
+            );
+        }
+        assert!(names.iter().any(|name| name == "kanban"));
+        // A disabled toolset must not construct its on-disk state either.
+        assert!(!scratch_dir.exists());
+
+        let bundle_disabled = ToolsetsConfig {
+            disabled: vec!["hermes-cli".to_owned()],
+            ..ToolsetsConfig::default()
+        };
+        let rejected_kanban_path = root.path().join("rejected-kanban");
+        std::fs::create_dir(&rejected_kanban_path).unwrap();
+        let names = super::build_full_native_registry(
+            &kernel_root,
+            &rejected_kanban_path,
+            &secrets,
+            Some(&bundle_disabled),
+        )
+        .unwrap()
+        .names();
+        for absent in [
+            "code_execution",
+            "browser",
+            "browser_exec",
+            "kanban",
+            "computer_use",
+            "speak",
+            "image_generation",
+        ] {
+            assert!(
+                !names.iter().any(|name| name == absent),
+                "'{absent}' survived a disabled toolset: {names:?}"
+            );
+        }
+        assert!(!scratch_dir.exists());
+
+        let bundle_enabled = ToolsetsConfig {
+            enabled: vec!["hermes-cli".to_owned()],
+            disabled: Vec::new(),
+        };
+        let enabled_kanban_path = root.path().join("enabled-kanban.json");
+        let names = super::build_full_native_registry(
+            &kernel_root,
+            &enabled_kanban_path,
+            &secrets,
+            Some(&bundle_enabled),
+        )
+        .unwrap()
+        .names();
+        for present in ["code_execution", "browser", "browser_exec", "kanban"] {
+            assert!(
+                names.iter().any(|name| name == present),
+                "'{present}' missing from the enabled bundle: {names:?}"
+            );
+        }
+
+        // With every toolset enabled the stand-ins are replaced by the real
+        // tools and the eagerly created kernel state exists.
+        let names = super::build_full_native_registry(
+            &kernel_root,
+            &kanban_path,
+            &secrets,
+            Some(&ToolsetsConfig::default()),
+        )
+        .unwrap()
+        .names();
+        for present in ["code_execution", "kanban", "browser", "browser_exec"] {
+            assert!(
+                names.iter().any(|name| name == present),
+                "'{present}' missing from the full registry: {names:?}"
+            );
+        }
+        assert!(scratch_dir.is_dir());
     }
 
     #[test]

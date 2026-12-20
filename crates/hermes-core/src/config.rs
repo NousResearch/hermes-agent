@@ -304,7 +304,7 @@ impl Default for SecurityConfig {
 pub struct DisplayConfig {
     /// Active terminal UI theme.
     pub theme: ThemeName,
-    /// BCP-47 language code (`en`, `fr`, `es`, `zh-CN`, ...).
+    /// BCP-47 language code with an optional locale encoding suffix.
     pub language: String,
     /// Stream assistant tokens live as they arrive.
     pub streaming: bool,
@@ -845,6 +845,107 @@ const KNOWN_FALLBACK_PROVIDERS: &[&str] = &[
     "lm-studio",
 ];
 
+fn contains_encoded_path_separator(segment: &str) -> bool {
+    segment.as_bytes().windows(3).any(|window| {
+        window[0] == b'%'
+            && ((window[1].eq_ignore_ascii_case(&b'2') && window[2].eq_ignore_ascii_case(&b'f'))
+                || (window[1].eq_ignore_ascii_case(&b'5') && window[2].eq_ignore_ascii_case(&b'c')))
+    })
+}
+
+fn decode_percent_encoded_dots(segment: &str) -> String {
+    let mut decoded = String::with_capacity(segment.len());
+    let mut index = 0;
+    while index < segment.len() {
+        let remaining = &segment[index..];
+        let bytes = remaining.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'%'
+            && bytes[1] == b'2'
+            && bytes[2].eq_ignore_ascii_case(&b'e')
+        {
+            decoded.push('.');
+            index += 3;
+        } else if let Some(character) = remaining.chars().next() {
+            decoded.push(character);
+            index += character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    decoded
+}
+
+fn validate_http_url(field: &str, raw: &str) -> HermesResult<()> {
+    if raw.trim().is_empty() || raw.len() > 2_048 {
+        return Err(HermesError::Config(format!(
+            "{field} must contain 1..=2048 bytes and must not be blank"
+        )));
+    }
+    if raw
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(HermesError::Config(format!(
+            "{field} must not contain control or whitespace characters"
+        )));
+    }
+    if raw.contains('\\') {
+        return Err(HermesError::Config(format!(
+            "{field} must not contain backslashes"
+        )));
+    }
+    let Some((scheme, remainder)) = raw.split_once("://") else {
+        return Err(HermesError::Config(format!(
+            "{field} must start with http:// or https://"
+        )));
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(HermesError::Config(format!(
+            "{field} must start with http:// or https://"
+        )));
+    }
+    let authority_end = remainder.find(['/', '?', '#']).unwrap_or(remainder.len());
+    let authority = &remainder[..authority_end];
+    if authority.contains('@') {
+        return Err(HermesError::Config(format!(
+            "{field} must not contain userinfo"
+        )));
+    }
+    let has_host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split_once(']').is_some_and(|(host, suffix)| {
+            !host.is_empty() && (suffix.is_empty() || suffix.starts_with(':'))
+        })
+    } else {
+        authority
+            .split(':')
+            .next()
+            .is_some_and(|host| !host.is_empty())
+    };
+    if !has_host {
+        return Err(HermesError::Config(format!(
+            "{field} must contain a non-empty host"
+        )));
+    }
+    let path = remainder[authority_end..]
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    for segment in path.split('/') {
+        if contains_encoded_path_separator(segment) {
+            return Err(HermesError::Config(format!(
+                "{field} must not contain percent-encoded path separators"
+            )));
+        }
+        if decode_percent_encoded_dots(segment) == ".." {
+            return Err(HermesError::Config(format!(
+                "{field} must not contain parent-directory path segments"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Validate ordered fallback provider entries for bounds, identifier, URL scheme, and secret key safety.
 pub fn validate_fallbacks(fallbacks: &[FallbackProviderConfig]) -> HermesResult<()> {
     if fallbacks.len() > 16 {
@@ -865,23 +966,17 @@ pub fn validate_fallbacks(fallbacks: &[FallbackProviderConfig]) -> HermesResult<
                 "fallbacks[{index}] provider '{provider}' is not supported"
             )));
         }
-        for (field, value, maximum) in [
-            ("model", fallback.model.as_deref(), 256_usize),
-            ("base_url", fallback.base_url.as_deref(), 2_048_usize),
-        ] {
-            if value.is_some_and(|value| value.trim().is_empty() || value.len() > maximum) {
-                return Err(HermesError::Config(format!(
-                    "fallbacks[{index}] {field} must contain 1..={maximum} characters"
-                )));
-            }
+        if fallback
+            .model
+            .as_deref()
+            .is_some_and(|model| model.trim().is_empty() || model.len() > 256)
+        {
+            return Err(HermesError::Config(format!(
+                "fallbacks[{index}] model must contain 1..=256 characters"
+            )));
         }
         if let Some(base_url) = fallback.base_url.as_deref() {
-            let lower = base_url.trim().to_ascii_lowercase();
-            if !lower.starts_with("http://") && !lower.starts_with("https://") {
-                return Err(HermesError::Config(format!(
-                    "fallbacks[{index}] base_url must start with http:// or https://"
-                )));
-            }
+            validate_http_url(&format!("fallbacks[{index}].base_url"), base_url)?;
         }
         if fallback.cooldown_secs == 0 || fallback.cooldown_secs > 86_400 {
             return Err(HermesError::Config(format!(
@@ -1019,6 +1114,24 @@ impl HermesConfig {
                 "max_iterations must be within 1..=2000".to_owned(),
             ));
         }
+        let language = &self.display.language;
+        if language.is_empty()
+            || language.len() > 64
+            || language.starts_with('.')
+            || language.ends_with('.')
+            || language.contains("..")
+            || !language.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+            })
+        {
+            return Err(HermesError::Config(
+                "display.language must contain 1..=64 characters from [A-Za-z0-9_.-], without leading, trailing, or consecutive dots"
+                    .to_owned(),
+            ));
+        }
+        if let Some(base_url) = self.base_url.as_deref() {
+            validate_http_url("base_url", base_url)?;
+        }
         if self.context_file_max_chars > crate::context::MAX_CONTEXT_FILE_MAX_CHARS {
             return Err(HermesError::Config(format!(
                 "context_file_max_chars must be within 0..={}",
@@ -1048,6 +1161,11 @@ impl HermesConfig {
             ));
         }
         validate_fallbacks(&self.fallbacks)?;
+        for (name, route) in &self.auxiliary {
+            if let Some(base_url) = route.base_url.as_deref() {
+                validate_http_url(&format!("auxiliary.{name}.base_url"), base_url)?;
+            }
+        }
         for (name, server) in &self.mcp_servers {
             validate_mcp_server(name, server)?;
         }

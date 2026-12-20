@@ -32,6 +32,23 @@ pub const CANONICAL_TOOL_ALIASES: &[(&str, &str)] = &[
     ("cronjob_manage", "cronjob"),
     ("skills_list", "skills"),
     ("skill_manage", "skills"),
+    ("browser_cdp", "browser"),
+    ("browser_dialog", "browser"),
+    ("browser_vault", "browser"),
+    ("kanban_attach", "kanban"),
+    ("kanban_attach_url", "kanban"),
+    ("kanban_attachments", "kanban"),
+    ("kanban_block", "kanban"),
+    ("kanban_comment", "kanban"),
+    ("kanban_complete", "kanban"),
+    ("kanban_create", "kanban"),
+    ("kanban_heartbeat", "kanban"),
+    ("kanban_link", "kanban"),
+    ("kanban_list", "kanban"),
+    ("kanban_request_changes", "kanban"),
+    ("kanban_request_review", "kanban"),
+    ("kanban_show", "kanban"),
+    ("kanban_unblock", "kanban"),
 ];
 
 // Upstream bundles repeat the same resolved member sets, so each set is

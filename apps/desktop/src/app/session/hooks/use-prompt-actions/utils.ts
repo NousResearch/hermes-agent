@@ -379,11 +379,13 @@ export function isForwardedReceipt(
   return legacyAccepted && result?.forwarded === true && result.status === 'queued'
 }
 
-/** TUI-26: the owner ended the session's voice chat on a typed stop phrase and admitted nothing. The
- * identityless legacy retry gets the same reply (the sidecar forwards it to the ledger owner), and no
- * turn will complete that send either. */
-export function isVoiceStoppedReceipt(result: { voice_stopped?: boolean } | undefined): boolean {
-  return result?.voice_stopped === true
+/** A typed stop ends voice chat without a turn. Only the identityless legacy path can also
+ * cancel a stale generated goal resume without an admission; owner receipts still need validation. */
+export function isNoTurnReceipt(
+  legacyAccepted: boolean,
+  result: { voice_stopped?: boolean; status?: string } | undefined
+): boolean {
+  return result?.voice_stopped === true || (legacyAccepted && result?.status === 'cancelled')
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))

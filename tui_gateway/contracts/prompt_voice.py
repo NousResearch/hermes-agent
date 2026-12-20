@@ -66,6 +66,7 @@ class PromptSubmitStatus(WireEnum):
     queued = "queued"
     steered = "steered"
     redirected = "redirected"
+    cancelled = "cancelled"  # a stale generated resume admitted no turn
 
 
 class PromptSubmitResult(Result):

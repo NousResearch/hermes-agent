@@ -37752,7 +37752,8 @@
           "streaming",
           "queued",
           "steered",
-          "redirected"
+          "redirected",
+          "cancelled"
         ],
         "title": "PromptSubmitStatus",
         "type": "string"

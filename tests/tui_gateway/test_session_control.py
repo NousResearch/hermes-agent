@@ -278,9 +278,33 @@ class TestDispatcherBackedMutations:
         assert server._resolved_resume_text(entry, original + " mine", token) == original + " mine"
         other = GoalManager("other")
         other.set("unrelated")
-        assert server._resolved_resume_text({"session_key": "other"}, original, token) == original
+        assert server._resolved_resume_text({"session_key": "other"}, original, token) is None
+        assert server._resolved_resume_text({"session_key": "other"}, original, None) == original
         manager.resume()
-        assert server._resolved_resume_text(entry, original, token) == original
+        assert server._resolved_resume_text(entry, original, token) is None
+
+    @pytest.mark.parametrize("action", ["pause", "clear", "done", "resume"])
+    def test_stale_local_resume_settles_without_a_turn(self, server, session, action):
+        from hermes_cli.goals import GoalManager
+        from hermes_cli.goal_command import resume_token
+
+        sid, key, entry = session
+        manager = GoalManager(key)
+        manager.set("before")
+        manager.resume()
+        original = manager.next_continuation_prompt()
+        token = resume_token(manager.state, original)
+        if action == "done":
+            manager.mark_done("finished")
+        else:
+            getattr(manager, action)()
+        assert server._resolved_resume_text(entry, original + " mine", token) == original + " mine"
+        assert server._resolved_resume_text(entry, "mine " + original, token) == "mine " + original
+        assert server._resolved_resume_text(entry, "@file:notes\n\n" + original, token) == "@file:notes"
+        assert server._resolved_resume_text(entry, original, token, media=True) == "What's in this attachment?"
+        reply = _call(server, "prompt.submit", session_id=sid, text=original, goal_resume=token)
+        assert reply["result"] == {"status": "cancelled"}
+        assert not entry.get("running")
 
     def test_edit_changes_only_goal_text_and_next_prompt(self, server, session):
         from hermes_cli.goals import GoalManager

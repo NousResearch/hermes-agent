@@ -31,16 +31,21 @@ def resume_token(state, prompt: str) -> str:
     return f"{state.created_at}:{state.resumed_at}:{len(prompt)}:{digest}"
 
 
-def refresh_resume(mgr, text: str, token: str) -> str:
-    """Resolve only an unmodified resume, never a pasted prompt or a different round."""
-    fields = token.split(":")
-    if not mgr.state or len(fields) != 4 or not re.fullmatch(r"[1-9][0-9]{0,8}", fields[2]):
+def refresh_resume(mgr, text: str, token: str, *, media: bool = False) -> str | None:
+    """None cancels only a verified generated prompt with no remaining user content."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):([1-9][0-9]{0,8}):([a-f0-9]{64})", token)
+    if not match:
         return text
-    size = int(fields[2])
-    if resume_token(mgr.state, text[-size:]) != token:
+    size = int(match[3])
+    prefix, generated = text[:-size], text[-size:]
+    if len(generated) != size or hashlib.sha256(generated.encode()).hexdigest() != match[4]:
         return text
-    prompt = mgr.next_continuation_prompt()
-    return text[:-size] + prompt if prompt else text
+    # Desktop prepends context references. Any other prefix is an edit, not a generated send.
+    if prefix and not re.fullmatch(r"(?:@\w+:[^\n]+\n)+\n", prefix):
+        return text
+    if mgr.state and resume_token(mgr.state, generated) == token and (prompt := mgr.next_continuation_prompt()):
+        return prefix + prompt
+    return prefix.removesuffix("\n\n") or ("What's in this attachment?" if media else None)
 
 
 def _english(key, default, **values):

@@ -78,11 +78,35 @@ export function isUnpackedOnly(formats) {
 }
 
 /** @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
+export function azureSigningRequested(env = process.env) {
+  return Boolean(env.AZURE_SIGN_ENDPOINT && (env.AZURE_CLIENT_ID || (env.AZURE_SIGN_ACCOUNT && env.AZURE_SIGN_PROFILE)))
+}
+
+/** @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
 function windowsSigningRequested(env = process.env) {
-  if (env.AZURE_SIGN_ENDPOINT && (env.AZURE_CLIENT_ID || (env.AZURE_SIGN_ACCOUNT && env.AZURE_SIGN_PROFILE))) {
-    return true
-  }
+  if (azureSigningRequested(env)) return true
   return Boolean(env.WIN_CSC_LINK ?? env.CSC_LINK)
+}
+
+/** @param {string} source @param {NodeJS.ProcessEnv} [env] @param {string} [envDir] @returns {NodeJS.ProcessEnv} */
+export function resolveBuilderEnv(source, env = process.env, envDir = path.join(source, 'apps/desktop')) {
+  const envFile = path.join(envDir, 'electron-builder.env')
+  let data
+  try {
+    data = fs.readFileSync(envFile, 'utf8')
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return env
+    throw error
+  }
+  const require = createRequire(path.join(pinnedPackageRoot(source, 'app-builder-lib'), 'package.json'))
+  const parsed = require('dotenv').parse(data)
+  /** @type {NodeJS.ProcessEnv} */
+  const effective = { ...env }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!Object.prototype.hasOwnProperty.call(effective, key)) effective[key] = value
+  }
+  require('dotenv-expand').expand({ parsed, processEnv: effective })
+  return effective
 }
 
 /** @param {string[]} formats @param {NodeJS.Platform} [platform] @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
@@ -116,7 +140,16 @@ async function preparePackagingTools({ source, out, cache, target = `${process.p
   packagingTargetArch(target)
   formats ??= process.platform === 'win32' ? ['msix'] : process.platform === 'darwin' ? ['dmg', 'zip'] : ['AppImage']
   const manifest = path.join(out, 'prepared.json')
-  const needWindowsTools = requiresWindowsSigningTools(formats)
+  let needWindowsTools = false
+  try {
+    const signingEnv = process.platform === 'win32' && isUnpackedOnly(formats)
+      ? resolveBuilderEnv(source)
+      : process.env
+    needWindowsTools = requiresWindowsSigningTools(formats, process.platform, signingEnv)
+  } catch (error) {
+    fs.rmSync(manifest, { force: true })
+    throw error
+  }
   if (reuse && target === `${process.platform}-${process.arch}` && isUnpackedOnly(formats) && !process.env.CUSTOM_DMGBUILD_PATH) {
     try {
       const prepared = readPackagingInputs(manifest, source, target)
@@ -146,7 +179,7 @@ async function preparePackagingTools({ source, out, cache, target = `${process.p
     // stale redirect that a fresh request passes. Its cache keeps what already arrived, so a retry
     // fetches only what failed, here instead of failing the whole build (or install, or update).
     return await retryTransient(
-      () => acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild: dmg }),
+      () => acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild: dmg, needWindowsTools }),
       { label: 'Acquiring packaging tools' })
   } finally {
     if (previousCache === undefined) delete process.env.ELECTRON_BUILDER_CACHE
@@ -155,10 +188,10 @@ async function preparePackagingTools({ source, out, cache, target = `${process.p
 }
 
 /**
- * @param {{ source: string, out: string, cache: string, target: string, formats: string[], builderRoot: string, config: import('app-builder-lib').Configuration, dmgbuild: string | null }} options
+ * @param {{ source: string, out: string, cache: string, target: string, formats: string[], builderRoot: string, config: import('app-builder-lib').Configuration, dmgbuild: string | null, needWindowsTools: boolean }} options
  * @returns {Promise<string>}
  */
-async function acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild }) {
+async function acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild, needWindowsTools }) {
   /** @param {string} relative */
   const load = (relative) => import(pathToFileURL(path.join(builderRoot, 'dist', relative)).href)
   const resourcesDir = path.join(source, 'apps/desktop', config.directories?.buildResources || 'build')
@@ -191,7 +224,7 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
     markIconsToolsetCommonJS(out)
   }
   let windows = null
-  if (requiresWindowsSigningTools(formats)) {
+  if (needWindowsTools) {
     const builder = await load('toolsets/winCodeSign.js')
     const tools = await ensureWindowsBundleTools({ config, resourcesDir, signing: true, load: async () => builder, prepared: null })
     const kitRoot = copyTool(path.dirname(path.dirname(tools.makeappx)), path.join(out, 'winCodeSign'))

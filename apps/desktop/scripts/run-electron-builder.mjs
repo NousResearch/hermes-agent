@@ -7,7 +7,13 @@ import { pathToFileURL } from 'node:url'
 import { isMain } from './utils.mjs'
 import { readPackagingInputs, preparationRequired } from './prepared-packaging.mjs'
 import { readNativeInputs } from './prepared-native-deps.mjs'
-import { isUnpackedOnly, pinnedPackageRoot } from './prepare-packaging-tools.mjs'
+import {
+  azureSigningRequested,
+  isUnpackedOnly,
+  pinnedPackageRoot,
+  requiresWindowsSigningTools,
+  resolveBuilderEnv,
+} from './prepare-packaging-tools.mjs'
 
 const source = path.resolve(import.meta.dirname, '../../..')
 const app = path.join(source, 'apps/desktop')
@@ -141,8 +147,8 @@ function selectedPlatform(args) {
   return platforms[0] || process.platform
 }
 
-/** @param {string[]} args @param {{ spawn?: typeof spawnSync, preparedToolsDir?: string }} [options] @returns {number} */
-export function runElectronBuilder(args, { spawn = spawnSync, preparedToolsDir } = {}) {
+/** @param {string[]} args @param {{ spawn?: typeof spawnSync, preparedToolsDir?: string, envDir?: string }} [options] @returns {number} */
+export function runElectronBuilder(args, { spawn = spawnSync, preparedToolsDir, envDir } = {}) {
   const validateOnly = args.includes('--validate-only')
   args = args.filter(arg => arg !== '--validate-only')
   const manifest = takeOption(args, '--prepared')
@@ -153,6 +159,14 @@ export function runElectronBuilder(args, { spawn = spawnSync, preparedToolsDir }
   const arch = args.find(arg => architectures.includes(arg))?.slice(2) || process.arch
   const inputs = readPackagingInputs(manifest, source, `${platform}-${arch}`)
   validatePreparedBuilderArgs(args, inputs)
+  if (platform === 'win32' && (!inputs.windows || !inputs.toolsets.winCodeSign || !inputs.windows.dotnetRoot || !inputs.windows.dlib)) {
+    const signingEnv = resolveBuilderEnv(source, process.env, envDir)
+    if (requiresWindowsSigningTools(inputs.formats, 'win32', signingEnv)) {
+      const missing = !inputs.windows || !inputs.toolsets.winCodeSign || !inputs.windows.dotnetRoot
+        || (azureSigningRequested(signingEnv) && !inputs.windows.dlib)
+      if (missing) throw preparationRequired('Missing Windows tool selection')
+    }
+  }
   if (!nativeDeps) throw preparationRequired('--native-deps is required with --prepared')
   readNativeInputs({ source, nativeDeps, platform, arch })
   if (validateOnly) return 0

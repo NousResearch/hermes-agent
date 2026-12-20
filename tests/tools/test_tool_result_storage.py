@@ -816,6 +816,9 @@ class TestMcpEnvelopeSpillover:
         def view(raw):
             return pageable_archive_text(raw, "report.json", width)[0].splitlines()
 
+        xml = ('<?xml version="1.0"?>\n\n<mcp-result-metadata>\n{\n<entry>' + "a" * (width - 15)
+               + '</entry>\n}\n</mcp-result-metadata>')
+        assert view(json.dumps({"result": xml})) == xml.splitlines()
         for suffix in ("\nB", "\tB", "\\B", "\x01B"):
             field = "A" * (width - len('  "s": "') - 1) + suffix
             original = json.dumps({"result": "report", "structuredContent": {"s": field}})

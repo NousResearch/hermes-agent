@@ -1051,11 +1051,16 @@ describe('mid-turn redirect corrections', () => {
     const stored = base.with(1, durable)
       .with(2, { ...base[2], id: 'history-5', rowId: 5 })
     const toolOnly = tail.with(1, { ...first, parts: first.parts.slice(0, 1) })
-    for (const owner of [base, stored]) {
+    // REST has the call/result, but the following prose is still projected.
+    const storedCall = { ...assistantWithTool('history-2', '').parts[0], result: 'ok' }
+    const split = base.toSpliced(1, 0, { ...durable, parts: [storedCall] })
+    for (const owner of [base, stored, split]) {
       for (const saved of [tail.slice(0, 2), tail, toolOnly.slice(0, 2), toolOnly]) {
         const result = mergeInFlightMessages(owner, saved, options)
-        expect.soft(result.messages.map(chatMessageText)).toEqual(base.map(chatMessageText))
-        expect.soft(result.messages[1]).toMatchObject(owner === stored ? durable : { ...owner[1], parts: first.parts })
+        expect.soft(result.messages.map(chatMessageText)).toEqual(owner.map(chatMessageText))
+        expect.soft(result.messages[1]).toMatchObject(owner === base ? { ...owner[1], parts: first.parts } : owner[1])
+        expect.soft(result.messages.flatMap(row => row.parts).filter(part => part.type === 'tool-call'))
+          .toEqual([first.parts[0]])
         expect.soft(result.streamId).toBe(live.id)
         expect.soft(mergeInFlightMessages(result.messages, saved, options)).toEqual(result)
       }

@@ -160,6 +160,101 @@ def _mirrored_oauth(run):
 
 
 @pytest.mark.allow_macos_keychain
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize("rotation", ["keychain", "file", "split_file", "access_only", "early_access", "another_login",
+                                      "unknown_owner", "spent", "unknown_expiry", "opt_out", "no_grant",
+                                      "moved_to_file", "conflict"])
+def test_rotation_during_oversize_preflight(monkeypatch, claude_dir, token_endpoint, pooled, rotation):
+    """Only a verifiable renewal of the same login can rescue the current attempt."""
+    from agent.credential_pool import load_pool
+
+    home = claude_dir.parent / "hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("model:\n  provider: anthropic\n  default: claude-sonnet-4-6\n")
+    old = {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1, "accountUuid": "acct-A"}
+    new = {**old, "accessToken": "A1", "refreshToken": "R1", "expiresAt": int(time.time() * 1000) + 3600000}
+    new.update({
+        "access_only": {"refreshToken": old["refreshToken"]},
+        "early_access": {"refreshToken": old["refreshToken"]},
+        "moved_to_file": {"refreshToken": old["refreshToken"]},
+        "another_login": {"accountUuid": "acct-B"},  # same Mac, different Anthropic account
+        "unknown_expiry": {"expiresAt": 0},
+    }.get(rotation, {}))
+    if rotation == "no_grant":
+        new.pop("refreshToken")
+    if rotation == "unknown_owner":
+        old.pop("accountUuid")
+        new.pop("accountUuid")
+    if rotation == "spent":
+        monkeypatch.setattr(ac, "_SPENT_ROTATION_FINGERPRINTS", ac._SPENT_ROTATION_FINGERPRINTS.copy())
+        ac.mark_rotation_consumed_uncommitted("R1", source_path=ac.claude_code_credentials_path())
+
+    item = ("example", {"claudeAiOauth": old, "mcpOAuth": {"example": {"padding": "x" * 4096}}})
+    mirror = _keychain(monkeypatch, item)
+    selected_access = old["accessToken"]
+    if rotation == "split_file":  # later expiry wins, but both sources are stale and share R0
+        selected_access = "stale-file"
+        _write_creds(claude_dir, {**old, "accessToken": selected_access, "expiresAt": 2})
+        new["refreshToken"] = old["refreshToken"]
+    file_renewal = rotation in ("file", "split_file", "no_grant", "moved_to_file", "conflict")
+    pool = load_pool("anthropic") if pooled else None
+    reads = []
+
+    def rotate():
+        if reads and rotation == "moved_to_file":
+            return None
+        if reads and rotation == "conflict":
+            return item[0], {"claudeAiOauth": {**old, "accountUuid": "acct-B"}}
+        if rotation == "early_access":  # after selection, before the preflight snapshot
+            item[1]["claudeAiOauth"] = new
+        snapshot = (item[0], item[1].copy())
+        if not reads:  # owner writes just as the old snapshot fails the size check
+            if rotation == "opt_out":
+                (home / "config.yaml").write_text("auth:\n  adopt_external_logins: false\n")
+            if file_renewal:
+                _write_creds(claude_dir, new)
+            else:
+                item[1]["claudeAiOauth"] = new
+        reads.append(True)
+        return snapshot
+
+    monkeypatch.setattr(ac, "_find_claude_code_keychain_item", rotate)
+    if pool is not None:
+        assert pool.entry_id_for_api_key(selected_access)
+        selected = pool.try_refresh_matching(api_key_hint=selected_access)
+        if rotation == "no_grant":
+            assert selected is not None and not selected.refresh_token
+        token = selected.access_token if selected else None
+    else:
+        token = ac.resolve_anthropic_token()
+    assert reads and token_endpoint["posts"] == 0
+    mirror.assert_not_called()
+    assert (claude_dir / ".credentials.json").exists() == file_renewal
+    success = (file_renewal and rotation != "conflict") or rotation in ("keychain", "access_only", "early_access")
+    assert token == ("A1" if success else None)
+
+
+@pytest.mark.allow_macos_keychain
+def test_oversize_preflight_does_not_follow_a_login_switch_under_lock(monkeypatch, claude_dir, token_endpoint):
+    """The selected grant, not just the two later Keychain reads, must match."""
+    selected = {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1}
+    other = {"accessToken": "B0", "refreshToken": "R2", "expiresAt": 1, "accountUuid": "acct-B"}
+    item = ("example", {"claudeAiOauth": other, "mcpOAuth": {"padding": "x" * 4096}})
+    mirror = _keychain(monkeypatch, item)
+
+    def rotate():
+        snapshot = (item[0], item[1].copy())
+        item[1]["claudeAiOauth"] = {**other, "accessToken": "B1", "expiresAt": int(time.time() * 1000) + 3600000}
+        return snapshot
+
+    monkeypatch.setattr(ac, "_find_claude_code_keychain_item", rotate)
+    assert ac._refresh_oauth_token(selected) is None
+    assert token_endpoint["posts"] == 0
+    mirror.assert_not_called()
+
+
+@pytest.mark.allow_macos_keychain
 def test_a_keychain_only_login_keeps_its_metadata_in_the_file(monkeypatch, claude_dir):
     """The spent pair lived only in the Keychain: the file (absent here) gets the rotated pair WITH that login's
     plan and account, and the Keychain item is rotated in place."""

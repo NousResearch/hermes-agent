@@ -229,7 +229,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
-    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE, CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -237,6 +237,8 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
+    if any(isinstance(link, AuthError) and link.code == CLAUDE_CODE_REFRESH_BLOCKED for link in _cause_chain(exc)):
+        return f"⚠️ {CLAUDE_CODE_RENEWAL_MESSAGE}", CLAUDE_CODE_REFRESH_BLOCKED, False
     if any(isinstance(link, AuthError) and link.code == "invalid_provider" for link in _cause_chain(exc)):
         # The chat names a provider that is no longer registered (a renamed or removed custom
         # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).

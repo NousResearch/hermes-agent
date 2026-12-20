@@ -31,6 +31,11 @@ def _kbn():
     return kanban_db_notify
 
 
+def _kes():
+    from hermes_cli import kanban_event_state
+    return kanban_event_state
+
+
 def _pin_first():
     """Machine-flow board resolution: env pins outrank the enumerated slug.
 
@@ -339,7 +344,11 @@ class _Collector:
         task = self.kb.get_task(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
-        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}
+        # One read of the task's present state for the WHOLE batch, taken here while the board
+        # connection is open and before delivery splits the batch into diagnostic / result groups.
+        disposition = _kes().assess(conn, task, events)
+        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task,
+                "board": slug, "disposition": disposition}
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -408,7 +417,41 @@ def _first_line(text: str, limit: int) -> str:
     return lines[0][:limit] if lines else text[:limit]
 
 
+def _disp(n):
+    """The batch disposition of ``n``; a notification built without one is UNKNOWN (neutral, no promise)."""
+    return getattr(n, "disposition", None) or _kes().UNKNOWN
+
+
+def _superseded(ev, n) -> Optional[tuple]:
+    """The labelled historical line for an event that no longer describes the task, else ``None``.
+
+    It never carries a handoff into a wake, and it never reads as a current result."""
+    view = _disp(n).view(ev)
+    if view.current:
+        return None
+    what = t(f"gateway.kanban.ping.superseded_what.{ev.kind}")
+    if view.superseded == "later":
+        return t("gateway.kanban.ping.superseded_later", head=n.head, what=what), None, None
+    return t("gateway.kanban.ping.superseded", head=n.head, what=what, status=_disp(n).status or "?"), None, None
+
+
+def _state_note(n, *, queued: bool = False) -> str:
+    """The task's present state as a sentence fragment for a failure line; ``""`` when it adds nothing."""
+    d = _disp(n)
+    if queued:
+        key = "queued"
+    elif d.state == "blocked":
+        key = {"content_policy": "blocked_content_policy", "terminal_provider": "blocked_terminal_provider"}.get(d.cause, "blocked")
+    elif d.state in ("running", "waiting"):
+        key = d.state
+    else:
+        return ""
+    return t(f"gateway.kanban.ping.state.{key}")
+
+
 def _fmt_completed(ev, n) -> tuple:
+    if (old := _superseded(ev, n)) is not None:
+        return old
     # Prefer the run summary from the event payload; fall back to task.result for legacy rows.
     wake_handoff = None
     payload_summary = _payload(ev, "summary")
@@ -421,6 +464,8 @@ def _fmt_completed(ev, n) -> tuple:
 
 
 def _fmt_review_requested(ev, n) -> tuple:
+    if (old := _superseded(ev, n)) is not None:
+        return old
     # Implementation done; task moved to the review lane. Carry the handoff
     # into the wake turn like ``completed`` so the reviewer needn't re-read the board.
     handoff = ""
@@ -469,20 +514,58 @@ def _fmt_block_loop_detected(ev, n) -> tuple:
 
 
 def _fmt_gave_up(ev, n) -> tuple:
+    if (old := _superseded(ev, n)) is not None:
+        return old
+    last = _clip(ev, "error", "gateway.kanban.ping.last_error", 160)
+    cause = _kes().gave_up_cause(ev.payload or {})
+    # A policy refusal or a rejected provider blocks on the FIRST occurrence and counts no failure:
+    # "kept failing" / "retries exhausted" would describe something that did not happen.
+    if cause in ("content_policy", "terminal_provider"):
+        return t(f"gateway.kanban.ping.gave_up_{cause}", head=n.head, last=last, task_id=n.task_id), None, None
     # The dispatcher auto-blocked the task after ``failures`` consecutive non-success attempts
     # (spawn failure, crash, or timeout alike): it is now Blocked and waiting for a human.
     failures = _payload(ev, "failures")
     count = (t("gateway.kanban.ping.failed_n_times", count=int(failures)) if failures
              else t("gateway.kanban.ping.kept_failing"))
-    last = _clip(ev, "error", "gateway.kanban.ping.last_error", 160)
     return t("gateway.kanban.ping.gave_up", head=n.head, count=count, last=last, task_id=n.task_id), None, None
 
 
+def _fmt_crashed(ev, n) -> tuple:
+    view = _disp(n).view(ev)
+    if not view.current:
+        return t("gateway.kanban.ping.crashed_earlier", head=n.head), None, None
+    if view.retry_queued:  # the only case the (translated) retry promise is true
+        return t("gateway.kanban.ping.crashed", head=n.head), None, None
+    return t("gateway.kanban.ping.crashed_final", head=n.head, state=_state_note(n)), None, None
+
+
 def _fmt_timed_out(ev, n) -> tuple:
-    limit = int(_payload(ev, "limit_seconds") or 0)
-    minutes = max(1, round(limit / 60)) if limit else 0
-    span = t("gateway.kanban.ping.limit_minutes", minutes=minutes) if minutes else t("gateway.kanban.ping.limit_generic")
-    return t("gateway.kanban.ping.timed_out", head=n.head, span=span), None, None
+    view = _disp(n).view(ev)
+    if not view.current:
+        return t("gateway.kanban.ping.stopped_earlier", head=n.head), None, None
+    reason = _kes().stop_reason(ev.payload or {})
+    queued = view.retry_queued
+    if reason[0] == "wall":
+        minutes = max(1, round(reason[1] / 60))
+        span = t("gateway.kanban.ping.limit_minutes", minutes=minutes)
+        if queued:  # the only case the (translated) retry promise is true
+            return t("gateway.kanban.ping.timed_out", head=n.head, span=span), None, None
+        return t("gateway.kanban.ping.stopped_wall", head=n.head, span=span, state=_state_note(n)), None, None
+    if reason[0] == "iterations":
+        return t("gateway.kanban.ping.stopped_iterations", head=n.head, used=reason[1], max=reason[2],
+                 state=_state_note(n, queued=queued)), None, None
+    return t("gateway.kanban.ping.stopped_unknown", head=n.head, state=_state_note(n, queued=queued)), None, None
+
+
+def _fmt_blocked(ev, n) -> tuple:
+    if (old := _superseded(ev, n)) is not None:
+        return old
+    return t("gateway.kanban.ping.blocked", head=n.head,
+             reason=_clip(ev, "reason", "gateway.kanban.ping.reason_suffix", 160)), None, None
+
+
+def _fmt_status(ev, n) -> tuple:
+    return t("gateway.kanban.ping.status", head=n.head, status=_payload(ev, "status") or ""), None, None
 
 
 # archived / unblocked are claimed (so the cursor advances past them) but
@@ -490,14 +573,11 @@ def _fmt_timed_out(ev, n) -> tuple:
 # never wake the creator.
 _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "completed": _fmt_completed,
-    "blocked": lambda ev, n: (
-        t("gateway.kanban.ping.blocked", head=n.head, reason=_clip(ev, "reason", "gateway.kanban.ping.reason_suffix", 160)),
-        None, None,
-    ),
+    "blocked": _fmt_blocked,
     "gave_up": _fmt_gave_up,
-    "crashed": lambda ev, n: (t("gateway.kanban.ping.crashed", head=n.head), None, None),
+    "crashed": _fmt_crashed,
     "timed_out": _fmt_timed_out,
-    "status": lambda ev, n: (t("gateway.kanban.ping.status", head=n.head, status=_payload(ev, "status") or ""), None, None),
+    "status": _fmt_status,
     "review_requested": _fmt_review_requested,
     "changes_requested": _fmt_changes_requested,
     "block_loop_detected": _fmt_block_loop_detected,
@@ -522,6 +602,8 @@ class _KanbanNotification:
         self.sub_fail_counts = sub_fail_counts
         self.sub = sub = d["sub"]
         self.task = task = d["task"]
+        # Batch-level truth (see hermes_cli.kanban_event_state). Absent => UNKNOWN: neutral wording, no promise.
+        self.disposition = d.get("disposition") or _kes().UNKNOWN
         self.board_slug = d.get("board")
         self.platform_str = (sub["platform"] or "").lower()
         self.task_id = sub["task_id"]
@@ -593,8 +675,13 @@ class _KanbanNotification:
     def build_wake_text(self) -> None:
         """Set ``wake_kinds`` / ``session_key`` / ``synth`` for the wake paths."""
         task, sub = self.task, self.sub
-        self.wake_kinds = {ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS} if self.wake_agent else set()
-        self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
+        disp = self.disposition
+        # Only events that still describe the task may wake the origin: an earlier result the task
+        # has been reopened out of, or an earlier attempt a newer run replaced, is history. (Their
+        # passive lines are still sent, labelled; the audit rows and the cursor are untouched.)
+        live = [ev for ev in self.d["events"] if ev.kind in _WAKE_KINDS and disp.view(ev).current]
+        self.wake_kinds = {ev.kind for ev in live} if self.wake_agent else set()
+        self.wake_diagnostic = all(diagnostic_event(ev) for ev in live if ev.kind in self.wake_kinds)
         if not self.wake_kinds:
             return
         if self.is_push_adapter:
@@ -605,7 +692,20 @@ class _KanbanNotification:
             # for child tasks; use it only for legacy rows.
             self.session_key = sub["chat_id"] or getattr(task, "session_id", None) or ""
         # i18n keys: gateway.kanban.wake.<kind> for each _WAKE_KINDS entry.
-        _parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in self.wake_kinds]
+        # The retry promise in ``wake.crashed`` / ``wake.timed_out`` (translated in every locale) is
+        # used ONLY while a retry really is queued; every other case states the fact without it.
+        queued = {k: any(disp.view(ev).retry_queued for ev in live if ev.kind == k) for k in ("crashed", "timed_out")}
+        gave_up_cause = next((_kes().gave_up_cause(ev.payload or {}) for ev in live if ev.kind == "gave_up"), None)
+        _parts = []
+        for k in _WAKE_KINDS:
+            if k not in self.wake_kinds:
+                continue
+            if k in queued and not queued[k]:
+                _parts.append(t(f"gateway.kanban.wake.{k}_final"))
+            elif k == "gave_up" and gave_up_cause in ("content_policy", "terminal_provider"):
+                _parts.append(t(f"gateway.kanban.wake.gave_up_{gave_up_cause}"))
+            else:
+                _parts.append(t(f"gateway.kanban.wake.{k}"))
         _status = t("gateway.kanban.wake.status_joiner").join(_parts) or t("gateway.kanban.wake.status_default")
         synth = t(
             "gateway.kanban.wake.message",
@@ -618,7 +718,20 @@ class _KanbanNotification:
             synth += "\n" + t("gateway.kanban.wake.handoff", summary=self.wake_handoff)
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
+        # ONE statement of what happens next, from the task's present state, for any batch that
+        # reports a failure: never a per-event mix of "will retry" and "gave up".
+        if self.wake_kinds & {"crashed", "timed_out", "gave_up"}:
+            state_key = self._wake_state_key()
+            if state_key:
+                synth += "\n" + t(f"gateway.kanban.wake.state.{state_key}")
         self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
+
+    def _wake_state_key(self) -> str:
+        d = self.disposition
+        if d.state == "blocked":
+            return {"content_policy": "blocked_content_policy", "terminal_provider": "blocked_terminal_provider"}.get(
+                d.cause, "blocked")
+        return d.state if d.state in ("queued", "running", "waiting") else ""
 
     def _log_woke(self) -> None:
         logger.info("kanban notifier: woke agent for %s on %s/%s profile=%s events=%s",

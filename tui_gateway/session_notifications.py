@@ -441,48 +441,108 @@ def _kb_first_line(value: Any, limit: int) -> str:
     return f"\n{lines[0][:limit]}" if lines else ""
 
 
-def _kb_completed(task, payload: dict, title: str) -> str:
+def _kb_state_note(disp, *, queued: bool = False) -> str:
+    """The task's present state after a failed attempt; ``""`` when it adds nothing. A retry is promised
+    only when ``queued`` (the dispatcher released the card to a retry lane and nothing replaced it)."""
+    if queued:
+        return "; queued for another automatic attempt"
+    if disp.state == "blocked":
+        return {"content_policy": "; blocked by provider policy, automatic retry stopped, human review required",
+                "terminal_provider": "; blocked until the provider setup is fixed"}.get(
+            disp.cause, "; blocked, automatic retries have stopped")
+    return {"running": "; a replacement attempt is already running", "waiting": "; waiting on other work"}.get(disp.state, "")
+
+
+def _kb_superseded(kind: str, view, disp) -> str:
+    what = {"completed": "result", "review_requested": "review hand-off", "blocked": "block",
+            "gave_up": "failure-limit block", "block_loop_detected": "triage routing",
+            "changes_requested": "review verdict"}.get(kind, "update")
+    if view.superseded == "later":
+        return f" - an earlier {what} was replaced by a newer one"
+    return f" - an earlier {what} no longer applies: the task is now {disp.status or 'in a different state'}"
+
+
+def _kb_completed(task, payload: dict, title: str, view=None, disp=None) -> str:
+    if view is not None and not view.current:
+        return _kb_superseded("completed", view, disp)
     handoff = (_kb_first_line(payload["summary"], 200) if payload.get("summary")
                else _kb_first_line(task.result, 160) if getattr(task, "result", None) else "")
     return f" done — {title}{handoff}"
 
 
-def _kb_timed_out(task, payload: dict, title: str) -> str:
-    with contextlib.suppress(TypeError, ValueError):
-        return f" timed out (max_runtime={int(payload.get('limit_seconds') or 0)}s); will retry"
-    return " timed out (max_runtime=0s); will retry"
+def _kb_crashed(task, payload: dict, title: str, view=None, disp=None) -> str:
+    if view is not None and not view.current:
+        return " - an earlier attempt's worker stopped unexpectedly; see the task's current state"
+    if view is not None and view.retry_queued:
+        return " worker crashed (pid gone); dispatcher will retry"
+    return " worker crashed (pid gone)" + (_kb_state_note(disp) if disp is not None else "")
+
+
+def _kb_timed_out(task, payload: dict, title: str, view=None, disp=None) -> str:
+    from hermes_cli.kanban_event_state import stop_reason
+    if view is not None and not view.current:
+        return " - an earlier attempt was stopped by a limit; see the task's current state"
+    queued = bool(view is not None and view.retry_queued)
+    reason = stop_reason(payload)
+    note = _kb_state_note(disp, queued=queued) if disp is not None else ""
+    if reason[0] == "iterations":
+        return f" used up its iteration budget ({reason[1]}/{reason[2]}) and was stopped{note}"
+    if reason[0] == "wall":
+        return f" timed out (max_runtime={reason[1]}s)" + (note if disp is not None else "")
+    return f" timed out (limit not recorded){note}"
+
+
+def _kb_gave_up(task, payload: dict, title: str, view=None, disp=None) -> str:
+    from hermes_cli.kanban_event_state import gave_up_cause
+    if view is not None and not view.current:
+        return _kb_superseded("gave_up", view, disp)
+    err = f"\n{str(payload.get('error'))[:200]}" if payload.get("error") else ""
+    cause = gave_up_cause(payload)
+    if cause == "content_policy":
+        return " is blocked by provider policy; automatic retry stopped; human review required" + err
+    if cause == "terminal_provider":
+        return " is blocked: the provider rejected this profile's credential or model; fix the provider setup, then unblock" + err
+    return " gave up after repeated failures" + err
+
+
+def _kb_blocked(task, payload: dict, title: str, view=None, disp=None) -> str:
+    if view is not None and not view.current:
+        return _kb_superseded("blocked", view, disp)
+    return " blocked" + (f": {str(payload.get('reason'))[:160]}" if payload.get("reason") else "")
 
 
 # kind -> (glyph, suffix after "Kanban <id>"); silent kinds (archived/unblocked) are absent → None.
+# Every formatter receives the event's view and the task's disposition (hermes_cli.kanban_event_state)
+# computed once per claimed batch; absent => legacy neutral wording with no promise.
 _KANBAN_EVENT_FORMATTERS = {
     "completed": ("✔", _kb_completed),
-    "blocked": ("⏸", lambda t, p, title: " blocked" + (f": {str(p.get('reason'))[:160]}" if p.get("reason") else "")),
-    "gave_up": ("✖", lambda t, p, title: " gave up after repeated spawn failures"
-                + (f"\n{str(p.get('error'))[:200]}" if p.get("error") else "")),
-    # "crashed" notifications need to reconcile with current task state:
-    # - blocked/gave_up means NO further retries
-    # - ready/todo means retries ARE pending
-    # The formatter receives the live task object, so we can check status.
-    "crashed": ("✖", lambda t, p, title: (
-        " worker crashed (pid gone)" +
-        ("; dispatcher will retry" if t and getattr(t, "status", "") in ("ready", "todo") else "")
-    )),
+    "blocked": ("⏸", _kb_blocked),
+    "gave_up": ("✖", _kb_gave_up),
+    "crashed": ("✖", _kb_crashed),
     "timed_out": ("⏱", _kb_timed_out),
-    "status": ("🔄", lambda t, p, title: f" → {p.get('status') or ''}"),
+    "status": ("🔄", lambda t, p, title, view=None, disp=None: f" → {p.get('status') or ''}"),
 }
 
 
-def _format_kanban_event_text(sub: dict, task, ev, board_slug: str) -> Optional[str]:
+def _format_kanban_event_text(sub: dict, task, ev, board_slug: str, disposition=None) -> Optional[str]:
     """Single-line notification text for one kanban event; wording mirrors gateway/kanban_watchers.py (reads the same
-    as on Telegram). None for silent kinds."""
+    as on Telegram). None for silent kinds. ``disposition`` (from ``kanban_event_state.assess``) says what the event
+    may still claim; without it the wording makes no promise about what happens next."""
     if (entry := _KANBAN_EVENT_FORMATTERS.get(getattr(ev, "kind", ""))) is None:
         return None
+    from hermes_cli.kanban_event_state import UNKNOWN
+    disp = disposition or UNKNOWN
     glyph, fmt = entry
     task_id = sub.get("task_id", "")
     title = (getattr(task, "title", None) or task_id)[:120]
     who = getattr(task, "assignee", None) or ""
     prefix = f"{glyph} " + (f"[{board_slug}] " if board_slug else "") + (f"@{who} " if who else "")
-    return f"{prefix}Kanban {task_id}{fmt(task, getattr(ev, 'payload', None) or {}, title)}"
+    body = fmt(task, getattr(ev, "payload", None) or {}, title, disp.view(ev), disp)
+    if body is None:
+        return None
+    if not disp.view(ev).current:
+        prefix = prefix.replace(glyph, "ℹ️", 1)
+    return f"{prefix}Kanban {task_id}{body}"
 
 
 def _kb_board_key(_kb, board_meta) -> tuple[str, str]:
@@ -564,8 +624,11 @@ def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclai
             task = _kb.get_task(conn, sub["task_id"])
             from gateway.kanban_watchers_notifier import diagnostic_event
             from gateway.warning_notifications import DiagnosticText
+            from hermes_cli.kanban_event_state import assess
+            # One read of the task's present state for the whole claimed batch (same module the gateway uses).
+            disposition = assess(conn, task, events)
             for ev in events:
-                text = _format_kanban_event_text(sub, task, ev, slug)
+                text = _format_kanban_event_text(sub, task, ev, slug, disposition)
                 if text:
                     texts.append(DiagnosticText(text) if diagnostic_event(ev) else text)
             # Unsubscribe only on archive: ``done`` is reversible in review/controller flows, so keeping the sub lets a

@@ -84,7 +84,8 @@ async def test_each_kanban_wake_of_a_split_batch_names_its_own_receipt(tmp_path,
     monkeypatch.setattr(warning_notifications, 'warning_notifications_enabled', lambda *_a, **_k: False)
     task_id, queued = await _kanban_wakes_into_a_local_chat(tmp_path, monkeypatch, 'crashed')
     assert [(n.notification_category, n.display_text) for n in queued] == [
-        ('diagnostic', f'[kanban] Task {task_id} crashed (worker exited); dispatcher will retry.'),
+        # The card is already done: no retry is queued, so the crash line must not promise one.
+        ('diagnostic', f'[kanban] Task {task_id} crashed (worker exited).'),
         ('result', f'[kanban] Task {task_id} completed.')]
     assert all(str(n).startswith(n.display_text + '\n') for n in queued)
 

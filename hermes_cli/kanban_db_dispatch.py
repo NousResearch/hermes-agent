@@ -17,6 +17,7 @@ import sys
 import time
 from dataclasses import dataclass
 from dataclasses import field
+from functools import partial
 from pathlib import Path
 from typing import Any
 from typing import Callable
@@ -703,18 +704,18 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
                 )
                 _kb._append_event(conn, tid, "timed_out", payload, run_id=run_id)
                 timed_out.append(tid)
-        # Outside the write_txn above because ``_record_task_failure`` opens its
-        # own. If the breaker trips this flips the task to ``blocked`` and emits
-        # ``gave_up`` on top of the ``timed_out`` already emitted.
-        if cur.rowcount == 1:
-            _record_task_failure(
-                conn, tid,
-                error=error,
-                outcome="timed_out",
-                release_claim=False,
-                end_run=False,
-                event_payload_extra={"pid": pid, "sigkill": killed, "retry_status": retry_status},
-            )
+                # Same txn as the release: if the breaker trips this flips the task to ``blocked``
+                # and emits ``gave_up`` on top of the ``timed_out`` already emitted, and nothing can
+                # observe the card as "timed out, ready" with that decision still pending.
+                _record_task_failure(
+                    conn, tid,
+                    error=error,
+                    outcome="timed_out",
+                    release_claim=False,
+                    end_run=False,
+                    nested=True,
+                    event_payload_extra={"pid": pid, "sigkill": killed, "retry_status": retry_status},
+                )
     return timed_out
 
 
@@ -1149,8 +1150,8 @@ class _CrashSweep:
 
     crashed: list[str] = field(default_factory=list)
     rate_limited: list[str] = field(default_factory=list)
-    # ``(task_id, pid, claimer, dead_worker)``: accounted after the txn via
-    # ``_record_task_failure`` (needs its own write_txn).
+    # ``(task_id, pid, claimer, dead_worker)``: accounted at the end of the same txn via
+    # ``_record_task_failure(nested=True)``.
     crash_details: list[tuple[str, int, str, _DeadWorker]] = field(default_factory=list)
     # Tasks already blocked INSIDE the reclaim txn (provider-policy refusals): the card never
     # passes through ``ready``, so no second dispatcher can claim it before the breaker runs.
@@ -1248,11 +1249,19 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             else:
                 sweep.crashed.append(row["id"])
                 sweep.crash_details.append((row["id"], pid, row["claim_lock"], dead))
+        # Same txn as the releases above (after the loop, so the systemic same-error fingerprint
+        # counts still see the whole sweep): the reaper and the breaker are one decision.
+        if sweep.crash_details:
+            sweep.auto_blocked.extend(_account_crashes(conn, sweep.crash_details, nested=True))
     return sweep
 
 
-def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]:
+def _account_crashes(conn: sqlite3.Connection, crash_details: list, *, nested: bool = False) -> list[str]:
     """Count each crash against the breaker; returns the task ids it tripped.
+
+    ``nested=True``: the caller holds the reclaim write txn, so the accounting commits WITH the
+    reclaim. A card is then never visible as "crashed, ready" with its breaker decision still
+    pending: ``ready`` after the sweep means a retry really is queued.
 
     Protocol violations get a BOUNDED violation-only budget independent of
     ``consecutive_failures`` (per-task ``max_retries`` takes precedence);
@@ -1261,6 +1270,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
     heal them) trip immediately.
     """
     auto_blocked: list[str] = []
+    _rtf = partial(_record_task_failure, nested=nested)
     fp_counts: dict[str, int] = {}
     for _, _, _, dead in crash_details:
         fp = _error_fingerprint(dead.error_text)
@@ -1282,7 +1292,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 continue
             # ``force_trip``: the decision (incl. per-task ``max_retries``) was
             # already made against the violation streak above.
-            tripped = _record_task_failure(
+            tripped = _rtf(
                 conn, tid,
                 error=error_text,
                 outcome="crashed",
@@ -1302,7 +1312,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
             # the whole ``failure_limit`` budget would be spent on identical
             # failures. ``force_trip`` blocks now, sticky: ``recompute_ready``
             # must not auto-resume it before the operator fixes the provider.
-            tripped = _record_task_failure(
+            tripped = _rtf(
                 conn, tid,
                 error=error_text,
                 outcome="crashed",
@@ -1314,7 +1324,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
         elif dead.content_policy:
             # Normally blocked atomically inside ``_reclaim_dead_workers``; kept so a refusal that
             # reaches the breaker any other way still never spends the retry budget.
-            tripped = _record_task_failure(
+            tripped = _rtf(
                 conn, tid,
                 error=error_text,
                 outcome="crashed",
@@ -1330,7 +1340,7 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
             if is_systemic:
                 # Trips at 1, below any ``failure_limit``: hold it for an operator.
                 extra["sticky"] = True
-            tripped = _record_task_failure(
+            tripped = _rtf(
                 conn, tid,
                 error=error_text,
                 outcome="crashed",
@@ -1355,8 +1365,8 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     ``_last_rate_limited`` attribute (the return stays crashed-only).
     """
     sweep = _reclaim_dead_workers(conn, board=board)
-    # Outside the main txn: account each crash and maybe trip the breaker.
-    auto_blocked = [*sweep.auto_blocked, *(_account_crashes(conn, sweep.crash_details) if sweep.crash_details else [])]
+    # Breaker accounting already committed with the reclaim (``_reclaim_dead_workers``).
+    auto_blocked = list(sweep.auto_blocked)
     # Side-channel attributes keep the public ``list[str]`` return stable;
     # ``dispatch_once`` reads them to populate ``DispatchResult``. Rate-limited
     # requeues did NOT count a failure and are NOT crashes.
@@ -1473,6 +1483,10 @@ def _record_task_failure(
             # Timeout/crash path's caller already emitted its own event.
             if end_run:
                 detail = {"failures": failures, "retry_status": retry_status}
+                # Additive: e.g. the iteration-budget recorder's ``budget_used``/``budget_max`` so
+                # the event says WHY the run stopped (it was dropped here, only the trip kept it).
+                for key, value in (event_payload_extra or {}).items():
+                    detail.setdefault(key, value)
                 if infrastructure:
                     detail["infrastructure"] = True
                 run_id = _kb._end_run(

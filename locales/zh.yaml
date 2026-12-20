@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "当前不在语音频道中。"
     channel_left: "已离开语音频道。"
     transcript_echo: "**[语音]** <@{user}>：{text}"
+  nolearn:
+    enabled: "此对话的学习已**关闭**。我仍可使用已保存的记忆和技能，但不会保存任何新内容，其他对话的搜索也找不到此对话。再次发送 /nolearn 可重新开启学习。"
+    disabled: "此对话的学习已重新**开启**。"
   yolo:
     disabled: "⚠️ 本会话 YOLO 模式 **已关闭** — 危险命令将需要批准。"
     enabled: "⚡ 本会话 YOLO 模式 **已开启** — 所有命令自动批准。请谨慎使用。"
@@ -1629,6 +1632,8 @@ slash:
     description: "循环切换工具进度显示：off -> new -> all -> verbose"
   footer:
     description: "开关最终回复中的网关运行时元数据页脚"
+  nolearn:
+    description: "关闭此对话的学习：读取记忆和技能，但不保存任何内容"
   yolo:
     description: "开关 YOLO 模式（跳过所有危险命令审批）"
   approvals:

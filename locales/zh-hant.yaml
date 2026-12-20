@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "目前不在語音頻道中。"
     channel_left: "已離開語音頻道。"
     transcript_echo: "**[語音]** <@{user}>：{text}"
+  nolearn:
+    enabled: "此對話的學習已**關閉**。我仍可使用已儲存的記憶和技能，但不會儲存任何新內容，其他對話的搜尋也找不到此對話。再次傳送 /nolearn 可重新開啟學習。"
+    disabled: "此對話的學習已重新**開啟**。"
   yolo:
     disabled: "⚠️ 本工作階段 YOLO 模式 **已關閉** — 危險指令將需要批准。"
     enabled: "⚡ 本工作階段 YOLO 模式 **已開啟** — 所有指令自動批准。請謹慎使用。"
@@ -1629,6 +1632,8 @@ slash:
     description: "循環切換工具進度顯示：off -> new -> all -> verbose"
   footer:
     description: "切換最終回覆的閘道執行階段中繼資料頁尾"
+  nolearn:
+    description: "關閉此對話的學習：讀取記憶和技能，但不儲存任何內容"
   yolo:
     description: "切換 YOLO 模式（略過所有危險指令批准）"
   approvals:

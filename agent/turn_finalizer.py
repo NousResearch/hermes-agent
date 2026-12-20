@@ -651,8 +651,10 @@ def _mirror_turn_to_memory(
     agent, *, original_user_message, final_response, interrupted, messages, review_memory, review_skills, vetoed,
 ) -> None:
     """External-memory sync (+ next prefetch), then the background memory/skill review. A prompt a
-    ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
-    if vetoed:
+    ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn; nor does a
+    no-learn chat (``/nolearn``) teach either one."""
+    from agent.learning_policy import is_no_learn
+    if vetoed or is_no_learn(agent):
         return
     agent._sync_external_memory_for_turn(
         original_user_message=original_user_message, final_response=final_response,

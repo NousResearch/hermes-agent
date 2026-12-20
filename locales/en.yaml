@@ -637,6 +637,9 @@ gateway:
     channel_not_joined: "Not in a voice channel."
     channel_left: "Left voice channel."
     transcript_echo: "**[Voice]** <@{user}>: {text}"
+  nolearn:
+    enabled: "Learning is **off** for this chat. I can still use saved memory and skills, but nothing new is saved and other chats' searches won't find this one. Send /nolearn again to turn learning back on."
+    disabled: "Learning is back **on** for this chat."
   yolo:
     disabled: "⚠️ YOLO mode **OFF** for this session — dangerous commands will require approval."
     enabled: "⚡ YOLO mode **ON** for this session — all commands auto-approved. Use with caution."
@@ -1696,6 +1699,8 @@ slash:
     description: "Cycle tool progress display: off -> new -> all -> verbose"
   footer:
     description: "Toggle gateway runtime-metadata footer on final replies"
+  nolearn:
+    description: "Toggle learning off for this chat: it reads memory and skills but saves nothing"
   yolo:
     description: "Toggle YOLO mode (skip all dangerous command approvals)"
   approvals:

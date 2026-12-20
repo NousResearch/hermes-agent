@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "Non sono in un canale vocale."
     channel_left: "Ho lasciato il canale vocale."
     transcript_echo: "**[Voce]** <@{user}>: {text}"
+  nolearn:
+    enabled: "L'apprendimento è **disattivato** per questa chat. Posso ancora usare memoria e skill salvate, ma non viene salvato nulla di nuovo e le ricerche dalle altre chat non troveranno questa. Invia di nuovo /nolearn per riattivare l'apprendimento."
+    disabled: "L'apprendimento è di nuovo **attivo** per questa chat."
   yolo:
     disabled: "⚠️ Modalità YOLO **OFF** per questa sessione — i comandi pericolosi richiederanno approvazione."
     enabled: "⚡ Modalità YOLO **ON** per questa sessione — tutti i comandi auto-approvati. Usa con cautela."
@@ -1629,6 +1632,8 @@ slash:
     description: "Cicla la visualizzazione dell'avanzamento degli strumenti: off -> new -> all -> verbose"
   footer:
     description: "Attiva/disattiva il footer con i metadati di runtime del gateway nelle risposte finali"
+  nolearn:
+    description: "Disattiva l'apprendimento per questa chat: legge memoria e skill ma non salva nulla"
   yolo:
     description: "Attiva/disattiva la modalità YOLO (salta tutte le approvazioni dei comandi pericolosi)"
   approvals:

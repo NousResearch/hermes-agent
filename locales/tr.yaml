@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "Bir ses kanalında değilim."
     channel_left: "Ses kanalından ayrıldım."
     transcript_echo: "**[Ses]** <@{user}>: {text}"
+  nolearn:
+    enabled: "Bu sohbette öğrenme **kapalı**. Kayıtlı bellek ve becerileri kullanmaya devam edebilirim, ancak yeni hiçbir şey kaydedilmez ve diğer sohbetlerdeki aramalar bu sohbeti bulamaz. Öğrenmeyi yeniden açmak için /nolearn komutunu tekrar gönderin."
+    disabled: "Bu sohbette öğrenme yeniden **açık**."
   yolo:
     disabled: "⚠️ Bu oturumda YOLO modu **KAPALI** — tehlikeli komutlar onay gerektirecek."
     enabled: "⚡ Bu oturumda YOLO modu **AÇIK** — tüm komutlar otomatik onaylanır. Dikkatli kullanın."
@@ -1629,6 +1632,8 @@ slash:
     description: "Araç ilerleme gösterimini değiştir: off -> new -> all -> verbose"
   footer:
     description: "Son yanıtlarda gateway çalışma zamanı meta veri altbilgisini aç/kapat"
+  nolearn:
+    description: "Bu sohbet için öğrenmeyi kapat: bellek ve becerileri okur ama hiçbir şey kaydetmez"
   yolo:
     description: "YOLO modunu aç/kapat (tüm tehlikeli komut onaylarını atla)"
   approvals:

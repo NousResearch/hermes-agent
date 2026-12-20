@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "音声チャンネルに参加していません。"
     channel_left: "音声チャンネルから退出しました。"
     transcript_echo: "**[音声]** <@{user}>: {text}"
+  nolearn:
+    enabled: "このチャットでは学習が**オフ**です。保存済みのメモリとスキルは引き続き使えますが、新しいことは保存されず、他のチャットの検索でもこのチャットは見つかりません。学習を再開するにはもう一度 /nolearn を送信してください。"
+    disabled: "このチャットの学習を再び**オン**にしました。"
   yolo:
     disabled: "⚠️ このセッションの YOLO モードは **OFF** — 危険なコマンドには承認が必要です。"
     enabled: "⚡ このセッションの YOLO モードは **ON** — すべてのコマンドが自動承認されます。注意して使用してください。"
@@ -1629,6 +1632,8 @@ slash:
     description: "ツール進行表示を切り替え: off -> new -> all -> verbose"
   footer:
     description: "最終返信に付くゲートウェイのランタイムメタデータフッターを切り替え"
+  nolearn:
+    description: "このチャットの学習をオフにする: メモリとスキルを読むだけで何も保存しない"
   yolo:
     description: "YOLO モードを切り替え（危険なコマンドの承認をすべてスキップ）"
   approvals:

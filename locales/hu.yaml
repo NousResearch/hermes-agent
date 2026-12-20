@@ -636,6 +636,9 @@ gateway:
     channel_not_joined: "Nem vagyok hangcsatornában."
     channel_left: "Kiléptem a hangcsatornából."
     transcript_echo: "**[Hang]** <@{user}>: {text}"
+  nolearn:
+    enabled: "A tanulás **ki van kapcsolva** ebben a csevegésben. A mentett emlékeket és képességeket továbbra is használhatom, de semmi új nem mentődik, és más csevegések keresései nem találják meg ezt. Küldd el újra a /nolearn parancsot a tanulás visszakapcsolásához."
+    disabled: "A tanulás újra **be van kapcsolva** ebben a csevegésben."
   yolo:
     disabled: "⚠️ YOLO mód **KI** ebben a munkamenetben — a veszélyes parancsok jóváhagyást igényelnek."
     enabled: "⚡ YOLO mód **BE** ebben a munkamenetben — minden parancs automatikusan jóváhagyva. Óvatosan használd."
@@ -1646,6 +1649,8 @@ slash:
     description: "Eszközfolyamat-kijelzés váltása: off -> new -> all -> verbose"
   footer:
     description: "Az átjáró futásidejű metaadat-lábléce a végső válaszokon be/ki"
+  nolearn:
+    description: "Tanulás kikapcsolása ebben a csevegésben: olvassa az emlékeket és képességeket, de semmit sem ment"
   yolo:
     description: "YOLO mód be-/kikapcsolása (minden veszélyes parancs jóváhagyásának kihagyása)"
   approvals:

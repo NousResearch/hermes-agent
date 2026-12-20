@@ -633,6 +633,9 @@ gateway:
     channel_not_joined: "Nicht in einem Sprachkanal."
     channel_left: "Sprachkanal verlassen."
     transcript_echo: "**[Sprache]** <@{user}>: {text}"
+  nolearn:
+    enabled: "Lernen ist für diesen Chat **aus**. Gespeicherte Erinnerungen und Skills kann ich weiter nutzen, aber nichts Neues wird gespeichert, und Suchen aus anderen Chats finden diesen nicht. Sende /nolearn erneut, um das Lernen wieder einzuschalten."
+    disabled: "Lernen ist für diesen Chat wieder **an**."
   yolo:
     disabled: "⚠️ YOLO-Modus für diese Sitzung **AUS** — gefährliche Befehle benötigen eine Genehmigung."
     enabled: "⚡ YOLO-Modus für diese Sitzung **AN** — alle Befehle werden automatisch genehmigt. Mit Vorsicht verwenden."
@@ -1629,6 +1632,8 @@ slash:
     description: "Tool-Fortschrittsanzeige durchschalten: off -> new -> all -> verbose"
   footer:
     description: "Gateway-Fußzeile mit Runtime-Metadaten bei finalen Antworten umschalten"
+  nolearn:
+    description: "Lernen für diesen Chat ausschalten: liest Erinnerungen und Skills, speichert nichts"
   yolo:
     description: "YOLO-Modus umschalten (alle Genehmigungen gefährlicher Befehle überspringen)"
   approvals:

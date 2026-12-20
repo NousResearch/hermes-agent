@@ -1375,8 +1375,8 @@ class GoalManager:
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
-    def resume(self, *, reset_budget: bool = True, max_turns: Optional[int] = None) -> Optional[GoalState]:
-        """Reactivate the goal. A reset starts a fresh round of ``max_turns`` (the goal's own budget by default)."""
+    def resume(self, *, reset_budget: Optional[bool] = None, max_turns: Optional[int] = None) -> Optional[GoalState]:
+        """Reactivate with the remaining turns unless exhausted or given a new budget."""
         if not self._state:
             return None
         if max_turns:
@@ -1387,9 +1387,12 @@ class GoalManager:
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False
-        if reset_budget:
-            self._state.turns_used = 0
+        # User resumes invalidate stale judges and queued continuations even when
+        # the budget carries over. Automatic blocker checks stay in the same round.
+        if reset_budget is not False:
             self._state.round += 1
+            if reset_budget or max_turns or self._state.turns_used >= self._state.max_turns:
+                self._state.turns_used = 0
         return self._save()
 
     def clear(self) -> None:

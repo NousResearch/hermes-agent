@@ -29,7 +29,7 @@ pub enum ApprovalMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolVerb {
-    /// Run the tool without prompting.
+    /// No per-tool policy override; falls through to the standard approval rules.
     Allow,
     /// Prompt for approval before every invocation.
     Ask,

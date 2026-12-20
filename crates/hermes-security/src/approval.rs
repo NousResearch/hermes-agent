@@ -3,13 +3,14 @@
 //! [`ApprovalEngine`] evaluates shell commands and tool invocations against, in
 //! order of precedence:
 //!
-//! 1. user-configured `deny_patterns` — these always win, producing a `Critical`
+//! 1. an explicit per-tool `deny`, producing a `Critical`
 //!    [`ApprovalDecision::Deny`] even in [`ApprovalMode::Yolo`];
-//! 2. a built-in threat table (filesystem-destroying commands, reverse shells,
+//! 2. user-configured `deny_patterns` with the same fail-closed precedence;
+//! 3. a built-in threat table (filesystem-destroying commands, reverse shells,
 //!    remote-code-execution pipes, credential reads, privilege escalation, and
 //!    destructive infrastructure operations);
-//! 3. session-approved and user-configured `allow_patterns`;
-//! 4. the active [`ApprovalMode`] applied to a coarse risk classification of the
+//! 4. session-approved and user-configured `allow_patterns`;
+//! 5. the active [`ApprovalMode`] applied to a coarse risk classification of the
 //!    command (read-only, build, write, or network-facing).
 //!
 //! The classifier additionally hardens two bypass vectors: environment-assignment
@@ -33,6 +34,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::redact::Redactor;
+use crate::tool_policy::{ToolVerb, deny_message, resolve_tool_policy};
 use crate::{SecurityViolation, is_dangerous_env_key, validate_env_entry};
 
 /// Locale outcome identifier for preapproved-only approval summaries.
@@ -863,6 +865,7 @@ pub struct ApprovalEngine {
     mode: ApprovalMode,
     allow_patterns: Arc<[Regex]>,
     deny_patterns: Arc<[Regex]>,
+    tools_policy: Vec<(String, ToolVerb)>,
     threats: &'static [ThreatRule],
     session_allow: Vec<Regex>,
     always_allow: Arc<RwLock<ApprovalAllowlist>>,
@@ -880,7 +883,7 @@ impl ApprovalEngine {
             deny_patterns,
             shared_chat_always: _,
             approvers: _,
-            tools: _,
+            tools,
         } = config;
         let always_allow =
             ApprovalAllowlist::from_persisted(allow_patterns.iter().map(String::as_str))?;
@@ -900,6 +903,7 @@ impl ApprovalEngine {
             mode,
             allow_patterns: Arc::from(compiled_allow),
             deny_patterns: Arc::from(compiled_deny),
+            tools_policy: tools,
             threats,
             session_allow: Vec::new(),
             always_allow: Arc::new(RwLock::new(always_allow)),
@@ -907,15 +911,38 @@ impl ApprovalEngine {
     }
 
     /// Return a clone of this engine with `mode` replaced and compiled base patterns shared.
+    #[must_use]
     pub fn with_mode(&self, mode: ApprovalMode) -> Self {
         Self {
             mode,
             allow_patterns: Arc::clone(&self.allow_patterns),
             deny_patterns: Arc::clone(&self.deny_patterns),
+            tools_policy: self.tools_policy.clone(),
             threats: self.threats,
             session_allow: self.session_allow.clone(),
             always_allow: Arc::clone(&self.always_allow),
         }
+    }
+
+    /// Ordered per-tool rules retained by this engine.
+    #[must_use]
+    pub fn tools_policy(&self) -> &[(String, ToolVerb)] {
+        &self.tools_policy
+    }
+
+    /// Return a clone with a replacement per-tool policy.
+    #[must_use]
+    pub fn with_tools_policy(&self, tools: Vec<(String, ToolVerb)>) -> Self {
+        Self {
+            tools_policy: tools,
+            ..self.clone()
+        }
+    }
+
+    /// Resolve the configured verb for a tool name.
+    #[must_use]
+    pub fn resolve_tool_verb(&self, tool_name: &str) -> Option<ToolVerb> {
+        resolve_tool_policy(&self.tools_policy, tool_name)
     }
 
     /// Add a durable permanent grant visible to every clone of this engine.
@@ -1069,8 +1096,16 @@ impl ApprovalEngine {
     /// `write`/`submit` at high risk with shell deny/threat evaluation on `data`,
     /// `kill`/`close` at medium risk, read-only actions at low risk, and
     /// unknown/malformed actions at high risk; `read_file`, `search_files`, and
-    /// `todo` are low risk; every unrecognized tool is medium risk.
+    /// `todo` are low risk; every unrecognized tool is medium risk. An explicit
+    /// per-tool `deny` wins before every existing mode or grant. `ask` and `allow`
+    /// deliberately leave this baseline decision intact for the interactive caller.
     pub fn evaluate_tool(&self, tool_name: &str, args: &serde_json::Value) -> ApprovalDecision {
+        if self.resolve_tool_verb(tool_name) == Some(ToolVerb::Deny) {
+            return ApprovalDecision::Deny {
+                risk: RiskLevel::Critical,
+                reason: deny_message(tool_name),
+            };
+        }
         match tool_name {
             "terminal" => self.evaluate_terminal(args),
             "process_manage" => self.evaluate_process_manage(args),
@@ -4354,6 +4389,74 @@ mod tests {
             ..ApprovalConfig::default()
         })
         .unwrap_or_else(|error| panic!("approval engine must build: {error}"))
+    }
+
+    #[test]
+    fn tool_policy_deny_precedes_yolo_and_permanent_command_grants() {
+        let engine = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Yolo,
+            allow_patterns: vec!["^custom_permanent_grant$".to_owned()],
+            tools: vec![("terminal".to_owned(), ToolVerb::Deny)],
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        assert_eq!(
+            engine.resolve_tool_verb("  TeRmInAl  "),
+            Some(ToolVerb::Deny)
+        );
+        assert_eq!(engine.tools_policy().len(), 1);
+        assert_eq!(
+            engine.evaluate_tool(
+                "terminal",
+                &serde_json::json!({"command": "custom_permanent_grant"}),
+            ),
+            ApprovalDecision::Deny {
+                risk: RiskLevel::Critical,
+                reason: deny_message("terminal"),
+            }
+        );
+
+        let replaced = engine.with_tools_policy(vec![("write_file".to_owned(), ToolVerb::Ask)]);
+        assert_eq!(replaced.resolve_tool_verb("terminal"), None);
+        assert_eq!(
+            replaced.resolve_tool_verb("write_file"),
+            Some(ToolVerb::Ask)
+        );
+        assert_eq!(engine.resolve_tool_verb("terminal"), Some(ToolVerb::Deny));
+    }
+
+    #[test]
+    fn tool_policy_allow_preserves_native_deny_patterns_and_critical_threats() {
+        let engine = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Yolo,
+            deny_patterns: vec!["^custom_denied_invocation$".to_owned()],
+            tools: vec![
+                ("terminal".to_owned(), ToolVerb::Allow),
+                ("code_execution".to_owned(), ToolVerb::Allow),
+            ],
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+        assert!(matches!(
+            engine.evaluate_tool(
+                "terminal",
+                &serde_json::json!({"command": "custom_denied_invocation"}),
+            ),
+            ApprovalDecision::Deny {
+                risk: RiskLevel::Critical,
+                ..
+            }
+        ));
+        assert!(matches!(
+            engine.evaluate_tool(
+                "code_execution",
+                &serde_json::json!({"language": "shell", "code": "rm -rf /"}),
+            ),
+            ApprovalDecision::Deny {
+                risk: RiskLevel::Critical,
+                ..
+            }
+        ));
     }
 
     #[test]

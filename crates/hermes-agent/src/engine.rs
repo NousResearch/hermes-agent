@@ -25,7 +25,10 @@ use hermes_providers::types::{
     ChatRequest, ChatResponse, LlmProvider, MockProvider, StreamChunk, ToolDefinition,
 };
 use hermes_security::approval::{PreapprovedEnableOutcome, PreapprovedRegistry, SkippedReport};
-use hermes_security::{ApprovalDecision, ApprovalEngine, PathPolicy, Redactor, RiskLevel};
+use hermes_security::{
+    ApprovalDecision, ApprovalEngine, PathPolicy, Redactor, RiskLevel, ToolVerb, deny_message,
+    display_invocation, no_human_message, policy_pattern_key, unavailable_message,
+};
 use hermes_skills::{
     LearningCurator, LearningNudgeConfig, SkillManager, build_user_message_injection,
     parse_slash_skill,
@@ -485,6 +488,12 @@ impl ConfigStamp {
     }
 }
 
+struct RuntimeToolPolicy {
+    tools: Vec<(String, ToolVerb)>,
+    loaded: bool,
+    unavailable: bool,
+}
+
 /// Serializes read-modify-write cycles that persist permanent approvals.
 static ALWAYS_PERSIST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -515,8 +524,10 @@ pub struct AgentInner {
     bg_processes: Arc<BackgroundProcessRegistry>,
     /// Pre-compiled approval engine cloned for per-session overrides without recompiling regexes.
     base_approval: ApprovalEngine,
-    /// Pre-compiled `Yolo` registry guard cloned per tool execution (retains deny patterns).
+    /// Pre-compiled `Yolo` guard retaining native and per-tool denials per execution.
     yolo_approval: ApprovalEngine,
+    /// Last valid per-tool rules and whether a broken live read must fail closed.
+    tool_policy: Mutex<RuntimeToolPolicy>,
     /// Per-session approval engines retaining session-wide approvals (bounded, LRU-evicted).
     session_approvals: Mutex<BoundedSessionMap<ApprovalEngine>>,
     /// Tool names approved for the remainder of each session (bounded, LRU-evicted).
@@ -641,6 +652,11 @@ impl AIAgent {
         // regexes so one session cannot widen another's policy.
         let base_approval = ApprovalEngine::new(config.config.approval.clone())?;
         let yolo_approval = base_approval.with_mode(ApprovalMode::Yolo);
+        let tool_policy = RuntimeToolPolicy {
+            loaded: !base_approval.tools_policy().is_empty(),
+            tools: base_approval.tools_policy().to_vec(),
+            unavailable: false,
+        };
         let nudge_turns = if config.config.memory.enabled {
             config.config.memory.nudge_every_turns.max(1)
         } else {
@@ -675,6 +691,7 @@ impl AIAgent {
                 bg_processes,
                 base_approval,
                 yolo_approval,
+                tool_policy: Mutex::new(tool_policy),
                 session_approvals: Mutex::new(BoundedSessionMap::new(
                     MAX_TRACKED_APPROVAL_SESSIONS,
                 )),
@@ -2497,69 +2514,146 @@ impl AIAgent {
             || name.starts_with("mcp__")
     }
 
+    fn tool_policy_snapshot(&self) -> (Vec<(String, ToolVerb)>, bool) {
+        let policy = match self.tool_policy.lock() {
+            Ok(policy) => policy,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (policy.tools.clone(), policy.unavailable)
+    }
+
+    fn reload_approval_config(&self, path: &std::path::Path) -> HermesResult<()> {
+        let approval = HermesConfig::load(path)?.approval;
+        self.base_approval
+            .reload_persisted_always(approval.allow_patterns)?;
+        let mut policy = match self.tool_policy.lock() {
+            Ok(policy) => policy,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        policy.tools = approval.tools;
+        policy.loaded = true;
+        policy.unavailable = false;
+        Ok(())
+    }
+
+    fn record_tool_policy_reload_failure(&self, path: &std::path::Path) {
+        // Read before locking so filesystem I/O never holds the policy mutex.
+        let mentions_tools = match std::fs::read_to_string(path) {
+            Ok(raw) => config_mentions_tools_key(&raw),
+            Err(_) => true,
+        };
+        let mut policy = match self.tool_policy.lock() {
+            Ok(policy) => policy,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        policy.unavailable = !policy.loaded && mentions_tools;
+    }
+
+    fn clear_tool_policy_unavailable(&self) {
+        let mut policy = match self.tool_policy.lock() {
+            Ok(policy) => policy,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        policy.unavailable = false;
+    }
+
     /// Evaluate a tool against the approval engine scoped to one session.
     ///
-    /// Non-MCP tools are evaluated under [`ToolRegistry::policy_name`] so a
-    /// call made as `execute_code` is screened like `code_execution` when
-    /// aliased, while directly registered tools keep their own policy name.
-    /// Every check first applies a live config reload so removing an `always`
-    /// entry stops the originating chat on its very next decision. While the
-    /// preapproved-only overlay is active, profile YOLO is evaluated as `Ask`;
-    /// explicit grants keep their normal precedence and deny rules still run first.
+    /// The native decision retains its existing MCP evaluation name. The
+    /// per-tool verb is resolved separately under the registry policy name so
+    /// aliases and external tools cannot evade an exact rule. A failed live
+    /// read uses the last valid rules and never clears them.
+    fn evaluate_tool_with_policy_for_session(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+    ) -> (ApprovalDecision, Option<ToolVerb>) {
+        self.refresh_permanent_approvals_if_changed();
+        let (tools, unavailable) = self.tool_policy_snapshot();
+        let engine = {
+            let mut engines = match self.session_approvals.lock() {
+                Ok(engines) => engines,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            engines
+                .get_mut(session_id)
+                .cloned()
+                .unwrap_or_else(|| self.base_approval.clone())
+        }
+        .with_tools_policy(tools);
+        let policy_name = self.tools.policy_name(&call.name);
+        if unavailable {
+            return (
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::Critical,
+                    reason: unavailable_message(policy_name),
+                },
+                None,
+            );
+        }
+
+        let tool_verb = resolve_tool_policy_verb(&engine, &call.name, policy_name);
+        if tool_verb == Some(ToolVerb::Deny) {
+            return (
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::Critical,
+                    reason: deny_message(policy_name),
+                },
+                tool_verb,
+            );
+        }
+
+        let evaluation_name = if self.is_mcp_tool_name(&call.name) {
+            format!("mcp::{}", call.name)
+        } else {
+            policy_name.to_owned()
+        };
+        let native_engine = engine.with_tools_policy(Vec::new());
+        let mode_is_bypass = native_engine.mode() == ApprovalMode::Yolo;
+        let bypass_honoured = self
+            .preapproved
+            .bypass_honoured(session_id.as_str(), mode_is_bypass);
+        let decision =
+            if self.is_preapproved_active(session_id) && mode_is_bypass && !bypass_honoured {
+                native_engine
+                    .with_mode(ApprovalMode::Ask)
+                    .evaluate_tool(&evaluation_name, &call.arguments)
+            } else {
+                native_engine.evaluate_tool(&evaluation_name, &call.arguments)
+            };
+        (decision, tool_verb)
+    }
+
+    #[cfg(test)]
     fn evaluate_tool_for_session(
         &self,
         session_id: &SessionId,
         call: &ToolCall,
     ) -> ApprovalDecision {
-        self.refresh_permanent_approvals_if_changed();
-        let is_mcp_tool = self.is_mcp_tool_name(&call.name);
-        let evaluation_name = if is_mcp_tool {
-            format!("mcp::{}", call.name)
-        } else {
-            self.tools.policy_name(&call.name).to_owned()
-        };
-        let overlay_active = self.is_preapproved_active(session_id);
-        let evaluate = |engine: &ApprovalEngine| {
-            let mode_is_bypass = engine.mode() == ApprovalMode::Yolo;
-            let bypass_honoured = self
-                .preapproved
-                .bypass_honoured(session_id.as_str(), mode_is_bypass);
-            if overlay_active && mode_is_bypass && !bypass_honoured {
-                engine
-                    .with_mode(ApprovalMode::Ask)
-                    .evaluate_tool(&evaluation_name, &call.arguments)
-            } else {
-                engine.evaluate_tool(&evaluation_name, &call.arguments)
-            }
-        };
-        let mut engines = match self.session_approvals.lock() {
-            Ok(engines) => engines,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(engine) = engines.get_mut(session_id) {
-            return evaluate(engine);
-        }
-        drop(engines);
-        evaluate(&self.base_approval)
+        self.evaluate_tool_with_policy_for_session(session_id, call)
+            .0
     }
 
-    /// Reload persisted permanent approvals when the profile config changed.
+    /// Reload permanent approvals and per-tool rules when the config changes.
     ///
-    /// The check is one `stat` per approval decision while the file is
-    /// unchanged. A failed read or parse leaves every current grant in place,
-    /// logs a warning, and records no stamp, so the next decision retries and
-    /// recovers as soon as the operator writes valid config. A relabeled file
-    /// whose modification time is unavailable is reloaded on every decision
-    /// rather than silently serving a stale allowlist.
+    /// Failed reads retain every current grant and the last valid rules, record
+    /// no stamp, and retry on the next decision. With no valid policy ever
+    /// loaded, a readable broken file blocks only when it could declare
+    /// `tools:`; an unreadable existing file fails closed.
     fn refresh_permanent_approvals_if_changed(&self) {
         let path = self.config.home.config_file();
         let stamp = match std::fs::metadata(&path) {
             Ok(metadata) => ConfigStamp::from_metadata(&metadata),
             Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    self.clear_tool_policy_unavailable();
+                } else {
+                    self.record_tool_policy_reload_failure(&path);
+                }
                 tracing::debug!(
                     %error,
                     path = %path.display(),
-                    "cannot stat approval config; keeping current permanent approvals"
+                    "cannot stat approval config; keeping current approval state"
                 );
                 return;
             }
@@ -2573,10 +2667,7 @@ impl AIAgent {
                 return;
             }
         }
-        match self
-            .base_approval
-            .reload_persisted_always_from_config(&path)
-        {
+        match self.reload_approval_config(&path) {
             Ok(()) => {
                 let mut loaded = match self.permanent_approval_stamp.lock() {
                     Ok(loaded) => loaded,
@@ -2585,10 +2676,11 @@ impl AIAgent {
                 *loaded = Some(stamp);
             }
             Err(error) => {
+                self.record_tool_policy_reload_failure(&path);
                 tracing::warn!(
                     %error,
                     path = %path.display(),
-                    "failed to reload permanent approvals; keeping previous grants and retrying on the next decision"
+                    "failed to reload approvals; keeping previous grants and tool rules"
                 );
             }
         }
@@ -2630,10 +2722,10 @@ impl AIAgent {
         audiences.get_mut(session_id).cloned().unwrap_or_default()
     }
 
-    /// Reload persisted permanent approvals from the live profile config.
+    /// Reload permanent approvals and per-tool rules from the live profile config.
     ///
-    /// A malformed read leaves the current grants untouched and is not cached;
-    /// the next call after the operator repairs the file applies its contents.
+    /// A malformed read leaves the current grants and rules untouched and is not
+    /// cached; the next call after the operator repairs the file applies its contents.
     /// Approval checks perform the same reload automatically when the file's
     /// stamp changes, so transports rarely need to call this directly.
     pub fn reload_permanent_approvals(&self) -> HermesResult<()> {
@@ -2643,8 +2735,10 @@ impl AIAgent {
         let stamp = std::fs::metadata(&path)
             .ok()
             .map(|metadata| ConfigStamp::from_metadata(&metadata));
-        self.base_approval
-            .reload_persisted_always_from_config(&path)?;
+        if let Err(error) = self.reload_approval_config(&path) {
+            self.record_tool_policy_reload_failure(&path);
+            return Err(error);
+        }
         let mut loaded = match self.permanent_approval_stamp.lock() {
             Ok(loaded) => loaded,
             Err(poisoned) => poisoned.into_inner(),
@@ -3092,14 +3186,26 @@ impl AIAgent {
         } else {
             None
         };
+
+        let (native_decision, tool_verb) =
+            self.evaluate_tool_with_policy_for_session(session_id, call);
+        let decision = match (native_decision, prepared.is_some()) {
+            (ApprovalDecision::Allow, true) => ApprovalDecision::RequireApproval {
+                reason: "explicit one-shot human approval is required for the prepared invocation"
+                    .to_owned(),
+                risk: RiskLevel::Critical,
+            },
+            (decision, _) => decision,
+        };
         let requires_per_call_approval = is_mcp_tool
             || tool_name_requires_per_call_approval(&call.name)
             || is_browser_evaluate_call(call)
             || is_browser_exec_call(&call.name);
-        let session_grant = prepared.is_none()
+        let session_grant = tool_verb != Some(ToolVerb::Ask)
+            && prepared.is_none()
             && !requires_per_call_approval
             && self.tool_is_session_approved(session_id, &call.name);
-        if session_grant && !self.is_preapproved_active(session_id) {
+        if session_grant && !matches!(&decision, ApprovalDecision::Deny { .. }) {
             return self
                 .run_registered_tool(
                     session_id,
@@ -3112,23 +3218,28 @@ impl AIAgent {
                 .await;
         }
 
-        let decision = self.evaluate_tool_for_session(session_id, call);
-        let decision = match (decision, prepared.is_some()) {
-            (ApprovalDecision::Allow, true) => ApprovalDecision::RequireApproval {
-                reason: "explicit one-shot human approval is required for the prepared invocation"
-                    .to_owned(),
-                risk: RiskLevel::Critical,
-            },
-            (decision, _) => decision,
+        let exact_policy_grant = (tool_verb == Some(ToolVerb::Ask)) && {
+            let pattern_key = policy_pattern_key(policy, &call.arguments);
+            self.tool_is_session_approved(session_id, &pattern_key)
         };
-        if session_grant
-            && self.is_preapproved_active(session_id)
+        if tool_verb == Some(ToolVerb::Ask)
+            && !exact_policy_grant
             && !matches!(&decision, ApprovalDecision::Deny { .. })
         {
+            let risk = match &decision {
+                ApprovalDecision::RequireApproval { risk, .. } => *risk,
+                _ => RiskLevel::Medium,
+            };
+            let pattern_key = policy_pattern_key(policy, &call.arguments);
             return self
-                .run_registered_tool(
+                .execute_tool_policy_approval(
                     session_id,
+                    policy,
                     call,
+                    &pattern_key,
+                    risk,
+                    is_mcp_tool,
+                    prepared.as_ref(),
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
@@ -3154,62 +3265,14 @@ impl AIAgent {
                 call.name
             ))),
             ApprovalDecision::RequireApproval { reason, risk } => {
-                if self.is_preapproved_active(session_id) {
-                    return Ok(self.preapproved_refusal(session_id, call, prepared.as_ref()));
-                }
-                let request = self.emit_approval_request(
+                self.execute_native_approval(
                     session_id,
                     policy,
                     call,
-                    &reason,
+                    reason,
                     risk,
                     is_mcp_tool,
                     prepared.as_ref(),
-                );
-                let allow_always = request.allow_always;
-                let allow_session = request.allow_session;
-                let choice = match self.approval_handler.request_approval(request).await {
-                    Ok(choice) => choice.settled_for(allow_always, allow_session),
-                    Err(error) => {
-                        return Ok(ToolResult::err(format!(
-                            "Approval handler failed for tool '{}': {error}",
-                            call.name
-                        )));
-                    }
-                };
-                match choice {
-                    ApprovalChoice::ApproveOnce => {}
-                    ApprovalChoice::ApproveSession => {
-                        self.record_session_approval(
-                            session_id,
-                            policy,
-                            call,
-                            is_mcp_tool,
-                            prepared.is_some(),
-                        );
-                    }
-                    ApprovalChoice::ApproveAlways => {
-                        self.record_always_approval(
-                            session_id,
-                            policy,
-                            call,
-                            is_mcp_tool,
-                            prepared.is_some(),
-                        );
-                    }
-                    ApprovalChoice::Deny => {
-                        return Ok(ToolResult::err(format!(
-                            "Tool '{}' denied by operator at {risk:?} risk: {reason}",
-                            call.name
-                        )));
-                    }
-                }
-                if let Some(prepared) = prepared.as_ref() {
-                    prepared.grant.issue()?;
-                }
-                self.run_registered_tool(
-                    session_id,
-                    call,
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
@@ -3218,6 +3281,150 @@ impl AIAgent {
                 .await
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_tool_policy_approval(
+        &self,
+        session_id: &SessionId,
+        policy: &str,
+        call: &ToolCall,
+        pattern_key: &str,
+        risk: RiskLevel,
+        is_mcp_tool: bool,
+        prepared: Option<&hermes_tools::PreparedApproval>,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        cancel: &watch::Receiver<bool>,
+        checkpoint_state: &mut TurnCheckpointState<'_>,
+    ) -> HermesResult<ToolResult> {
+        if self.is_preapproved_active(session_id) {
+            return Ok(self.preapproved_refusal(session_id, call, prepared));
+        }
+        if self.approval_handler.is_automated() {
+            return Ok(ToolResult::err(no_human_message(policy)));
+        }
+
+        let reason = format!("approvals.tools: '{policy}' asks before every run");
+        let request = self.emit_approval_request(
+            session_id,
+            policy,
+            call,
+            &reason,
+            risk,
+            is_mcp_tool,
+            prepared,
+            true,
+        );
+        let allow_session = request.allow_session;
+        let choice = match self.approval_handler.request_approval(request).await {
+            Ok(choice) => choice.settled_for(false, allow_session),
+            Err(error) => {
+                return Ok(ToolResult::err(format!(
+                    "Approval handler failed for tool '{}': {error}",
+                    call.name
+                )));
+            }
+        };
+        match choice {
+            ApprovalChoice::ApproveOnce => {}
+            ApprovalChoice::ApproveSession | ApprovalChoice::ApproveAlways => {
+                self.approve_tool_for_session(session_id, pattern_key);
+            }
+            ApprovalChoice::Deny => {
+                return Ok(ToolResult::err(format!(
+                    "BLOCKED: '{policy}' was not approved (approvals.tools: ask)."
+                )));
+            }
+        }
+        if let Some(prepared) = prepared {
+            prepared.grant.issue()?;
+        }
+        self.run_registered_tool(
+            session_id,
+            call,
+            delegation_depth,
+            max_delegation_depth,
+            cancel,
+            checkpoint_state,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_native_approval(
+        &self,
+        session_id: &SessionId,
+        policy: &str,
+        call: &ToolCall,
+        reason: String,
+        risk: RiskLevel,
+        is_mcp_tool: bool,
+        prepared: Option<&hermes_tools::PreparedApproval>,
+        delegation_depth: usize,
+        max_delegation_depth: usize,
+        cancel: &watch::Receiver<bool>,
+        checkpoint_state: &mut TurnCheckpointState<'_>,
+    ) -> HermesResult<ToolResult> {
+        if self.is_preapproved_active(session_id) {
+            return Ok(self.preapproved_refusal(session_id, call, prepared));
+        }
+        let request = self.emit_approval_request(
+            session_id,
+            policy,
+            call,
+            &reason,
+            risk,
+            is_mcp_tool,
+            prepared,
+            false,
+        );
+        let allow_always = request.allow_always;
+        let allow_session = request.allow_session;
+        let choice = match self.approval_handler.request_approval(request).await {
+            Ok(choice) => choice.settled_for(allow_always, allow_session),
+            Err(error) => {
+                return Ok(ToolResult::err(format!(
+                    "Approval handler failed for tool '{}': {error}",
+                    call.name
+                )));
+            }
+        };
+        match choice {
+            ApprovalChoice::ApproveOnce => {}
+            ApprovalChoice::ApproveSession => self.record_session_approval(
+                session_id,
+                policy,
+                call,
+                is_mcp_tool,
+                prepared.is_some(),
+            ),
+            ApprovalChoice::ApproveAlways => self.record_always_approval(
+                session_id,
+                policy,
+                call,
+                is_mcp_tool,
+                prepared.is_some(),
+            ),
+            ApprovalChoice::Deny => {
+                return Ok(ToolResult::err(format!(
+                    "Tool '{}' denied by operator at {risk:?} risk: {reason}",
+                    call.name
+                )));
+            }
+        }
+        if let Some(prepared) = prepared {
+            prepared.grant.issue()?;
+        }
+        self.run_registered_tool(
+            session_id,
+            call,
+            delegation_depth,
+            max_delegation_depth,
+            cancel,
+            checkpoint_state,
+        )
+        .await
     }
 
     fn preapproved_refusal(
@@ -3276,18 +3483,32 @@ impl AIAgent {
         risk: RiskLevel,
         is_mcp_tool: bool,
         prepared: Option<&hermes_tools::PreparedApproval>,
+        is_tool_policy: bool,
     ) -> ApprovalRequest {
         // The operator approves the resolved policy name so an upstream
         // alias like `skills_list` is presented as `skills`.
-        let summary_fields = prepared.map_or_else(serde_json::Map::new, |prepared| {
+        let mut summary_fields = prepared.map_or_else(serde_json::Map::new, |prepared| {
             prepared.summary_fields.clone()
         });
+        let policy_preview = is_tool_policy
+            .then(|| display_invocation(policy, &call.arguments, Some(self.secrets.as_ref())));
+        if let Some(preview) = policy_preview.as_ref() {
+            summary_fields.insert(
+                "tool_policy_preview".to_owned(),
+                serde_json::Value::String(preview.clone()),
+            );
+        }
         let audience = self.approval_audience_for(session_id);
         let (allow_always, allow_session) = approval_grant_tiers(
             call,
             policy,
             is_mcp_tool,
             prepared.is_some(),
+            if is_tool_policy {
+                ApprovalGrantKind::ToolPolicy
+            } else {
+                ApprovalGrantKind::Native
+            },
             &audience,
             self.config.config.approval.shared_chat_always,
         );
@@ -3301,16 +3522,18 @@ impl AIAgent {
         .with_metadata(summary_fields.clone())
         .with_request_id(call.id.clone())
         .with_approval_policy(allow_always, allow_session, audience);
-        let preview_value = if summary_fields.is_empty() {
-            call.arguments.clone()
-        } else {
-            serde_json::json!({
-                "arguments": call.arguments,
-                "approval": summary_fields,
-            })
-        };
-        let preview_limit = if is_mcp_tool { 1024 } else { 240 };
-        let summary = self.redacted_preview(&preview_value.to_string(), preview_limit);
+        let summary = policy_preview.unwrap_or_else(|| {
+            let preview_value = if summary_fields.is_empty() {
+                call.arguments.clone()
+            } else {
+                serde_json::json!({
+                    "arguments": call.arguments,
+                    "approval": summary_fields,
+                })
+            };
+            let preview_limit = if is_mcp_tool { 1024 } else { 240 };
+            self.redacted_preview(&preview_value.to_string(), preview_limit)
+        });
         self.emit_for_session(
             session_id,
             AgentEvent::ApprovalRequested {
@@ -3344,6 +3567,7 @@ impl AIAgent {
             policy,
             is_mcp_tool,
             has_prepared,
+            ApprovalGrantKind::Native,
             &audience,
             self.config.config.approval.shared_chat_always,
         );
@@ -3377,6 +3601,7 @@ impl AIAgent {
             policy,
             is_mcp_tool,
             has_prepared,
+            ApprovalGrantKind::Native,
             &audience,
             self.config.config.approval.shared_chat_always,
         );
@@ -3506,7 +3731,10 @@ impl AIAgent {
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
     ) -> HermesResult<ToolContext> {
-        let approval = self.yolo_approval.clone();
+        let (tools_policy, _) = self.tool_policy_snapshot();
+        let approval = self
+            .yolo_approval
+            .with_tools_policy(alias_expanded_tool_policy(&tools_policy));
         let path_policy = PathPolicy::new(&self.config.workspace_root)?;
         let subagent_runner = if delegation_depth < max_delegation_depth {
             let agent = Arc::new(self.clone());
@@ -3577,8 +3805,11 @@ impl AIAgent {
         }
         // Screen under the registry's policy name (matching `ToolRegistry::execute`).
         let policy = self.tools.policy_name(&call.name);
+        let (tools_policy, _) = self.tool_policy_snapshot();
         if matches!(
-            self.yolo_approval.evaluate_tool(policy, &call.arguments),
+            self.yolo_approval
+                .with_tools_policy(alias_expanded_tool_policy(&tools_policy))
+                .evaluate_tool(policy, &call.arguments),
             ApprovalDecision::Deny { .. }
         ) {
             return;
@@ -3740,6 +3971,92 @@ fn hermes_error_kind(error: &HermesError) -> &'static str {
     }
 }
 
+/// Rank a per-tool verb by strictness for precedence decisions.
+fn tool_verb_rank(verb: ToolVerb) -> u8 {
+    match verb {
+        ToolVerb::Allow => 0,
+        ToolVerb::Ask => 1,
+        ToolVerb::Deny => 2,
+    }
+}
+
+/// Strictest of two optional per-tool verbs (`Deny > Ask > Allow > None`).
+fn strictest_tool_verb(a: Option<ToolVerb>, b: Option<ToolVerb>) -> Option<ToolVerb> {
+    match (a, b) {
+        (Some(a), Some(b)) if tool_verb_rank(b) > tool_verb_rank(a) => Some(b),
+        (Some(a), _) => Some(a),
+        (None, b) => b,
+    }
+}
+
+/// Resolve the configured verb for a call under every spelling that can name it.
+///
+/// The canonical registry name and the model-supplied spelling are both checked,
+/// along with every known registry alias targeting the canonical name, so an
+/// operator rule written as `execute_code` also governs a `code_execution` call
+/// (and the reverse). Conflicting spellings resolve to the strictest verb.
+fn resolve_tool_policy_verb(
+    engine: &ApprovalEngine,
+    call_name: &str,
+    policy_name: &str,
+) -> Option<ToolVerb> {
+    let mut verb = strictest_tool_verb(
+        engine.resolve_tool_verb(policy_name),
+        engine.resolve_tool_verb(call_name),
+    );
+    for (alias, canonical) in hermes_tools::CANONICAL_TOOL_ALIASES {
+        if *canonical == policy_name {
+            verb = strictest_tool_verb(verb, engine.resolve_tool_verb(alias));
+        }
+    }
+    verb
+}
+
+/// Expand exact alias-spelled rules onto their canonical registry names.
+///
+/// Registry-level screening evaluates the canonical name, so an operator rule
+/// written as `execute_code` must also appear as `code_execution` there to keep
+/// the registry from being used as an alias-spelling bypass.
+fn alias_expanded_tool_policy(policy: &[(String, ToolVerb)]) -> Vec<(String, ToolVerb)> {
+    let mut expanded = policy.to_vec();
+    for (key, verb) in policy {
+        let canonical = hermes_tools::canonical_tool_name(key.as_str());
+        if canonical != key.as_str() {
+            expanded.push((canonical.to_owned(), *verb));
+        }
+    }
+    expanded
+}
+
+/// Whether `raw` contains a non-comment `tools` mapping key.
+///
+/// Matches `tools:`, `tools :`, and quoted `"tools":`/`'tools':` spellings, but
+/// not keys such as `toolsets:`, `my-tools:`, or comment-only mentions. Used to
+/// decide whether an unparseable config could have declared `approvals.tools`.
+fn config_mentions_tools_key(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            return false;
+        }
+        let mut rest = trimmed;
+        while let Some(index) = rest.find("tools") {
+            let before = &rest[..index];
+            let after = &rest[index + "tools".len()..];
+            let boundary_ok = before
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_' && ch != '-');
+            let after = after.trim_start_matches(['"', '\'']).trim_start();
+            if boundary_ok && after.starts_with(':') {
+                return true;
+            }
+            rest = &rest[index + "tools".len()..];
+        }
+        false
+    })
+}
+
 /// Whether executing this tool can mutate the workspace or its running processes.
 ///
 /// Upstream aliases are normalized first so `patch` counts as `patch_file`.
@@ -3800,11 +4117,18 @@ fn is_commandless_terminal_call(call: &ToolCall) -> bool {
             .is_none_or(|command| command.trim().is_empty())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApprovalGrantKind {
+    Native,
+    ToolPolicy,
+}
+
 fn approval_grant_tiers(
     call: &ToolCall,
     policy: &str,
     is_mcp_tool: bool,
     has_prepared: bool,
+    grant_kind: ApprovalGrantKind,
     audience: &ApprovalAudience,
     shared_chat_always: bool,
 ) -> (bool, bool) {
@@ -3823,6 +4147,9 @@ fn approval_grant_tiers(
                 | "process_manage"
                 | TOOL_CALL_NAME
         );
+    if grant_kind == ApprovalGrantKind::ToolPolicy {
+        return (false, !downgrade_to_oneshot);
+    }
     if downgrade_to_oneshot {
         (false, false)
     } else if call.name == "terminal" {
@@ -5141,6 +5468,7 @@ mod tests {
                 super::RiskLevel::Medium,
                 is_mcp_tool,
                 None,
+                false,
             );
             (request.allow_always, request.allow_session)
         };
@@ -5179,6 +5507,7 @@ mod tests {
             super::RiskLevel::Medium,
             false,
             None,
+            false,
         );
         assert_eq!(request.audience.approvers, vec!["12345".to_owned()]);
         assert!(request.audience.approvers_only);
@@ -5249,6 +5578,103 @@ mod tests {
             agent.evaluate_tool_for_session(&session, &call),
             ApprovalDecision::RequireApproval { .. }
         ));
+    }
+
+    #[test]
+    fn live_tool_policy_keeps_last_valid_rules_and_applies_a_valid_replacement() {
+        let (agent, _dir, path) = live_approval_agent(Vec::new());
+        let session = SessionId("live-policy-reload".to_owned());
+        let call = ToolCall {
+            id: "live-policy-call".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        let mut config = HermesConfig::load(&path).unwrap();
+        config.approval.tools = vec![("read_file".to_owned(), super::ToolVerb::Deny)];
+        config.save_atomic(&path).unwrap();
+        let expected = ApprovalDecision::Deny {
+            risk: super::RiskLevel::Critical,
+            reason: super::deny_message("read_file"),
+        };
+        assert_eq!(agent.evaluate_tool_for_session(&session, &call), expected);
+
+        std::fs::write(
+            &path,
+            "approval:\n  tools:\n    read_file: allow\n  broken: [unterminated\n",
+        )
+        .unwrap();
+        assert_eq!(agent.evaluate_tool_for_session(&session, &call), expected);
+
+        let mut replacement = HermesConfig::default();
+        replacement.approval.tools = vec![("read_file".to_owned(), super::ToolVerb::Allow)];
+        replacement.save_atomic(&path).unwrap();
+        assert_eq!(
+            agent.evaluate_tool_for_session(&session, &call),
+            ApprovalDecision::Allow
+        );
+    }
+
+    #[test]
+    fn tool_key_detection_handles_quotes_spacing_and_comments() {
+        assert!(super::config_mentions_tools_key(
+            "approval:\n  tools:\n    write_file: deny\n"
+        ));
+        assert!(super::config_mentions_tools_key("approval:\n  tools :\n"));
+        assert!(super::config_mentions_tools_key(
+            "approval:\n  \"tools\":\n"
+        ));
+        assert!(super::config_mentions_tools_key("approval:\n  'tools':\n"));
+        assert!(!super::config_mentions_tools_key(
+            "approval:\n  #   tools:\n"
+        ));
+        assert!(!super::config_mentions_tools_key(
+            "approval:\n  toolsets:\n"
+        ));
+        assert!(!super::config_mentions_tools_key(
+            "approval:\n  my-tools:\n"
+        ));
+    }
+
+    #[tokio::test]
+    async fn unreadable_new_tool_policy_fails_closed_without_overblocking_unrelated_errors() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        let (agent, _directory) = agent_with_tools(config, registry, Vec::new());
+        let path = agent.config.home.config_file();
+        assert!(!path.exists());
+        std::fs::write(
+            &path,
+            "approval:\n  tools:\n    write_file: deny\n  broken: [unterminated\n",
+        )
+        .unwrap();
+        let session = SessionId("unavailable-policy".to_owned());
+        let call = ToolCall {
+            id: "unavailable-policy-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+
+        let blocked = execute_with_approval_for_test(&agent, &session, &call).await;
+        assert!(blocked.is_error);
+        assert!(
+            blocked
+                .output
+                .contains(&super::unavailable_message("write_file")),
+            "{}",
+            blocked.output
+        );
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+
+        std::fs::write(&path, "#   tools:\nmodel: [unterminated\n").unwrap();
+        let allowed = execute_with_approval_for_test(&agent, &session, &call).await;
+        assert!(!allowed.is_error, "{}", allowed.output);
+        assert_eq!(invocations.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -5614,6 +6040,322 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(ToolResult::ok("ok"))
         }
+    }
+
+    struct QueuedHumanApproval {
+        requests: std::sync::Mutex<Vec<super::ApprovalRequest>>,
+        choices: std::sync::Mutex<std::collections::VecDeque<super::ApprovalChoice>>,
+    }
+
+    impl QueuedHumanApproval {
+        fn new(choices: impl IntoIterator<Item = super::ApprovalChoice>) -> Self {
+            Self {
+                requests: std::sync::Mutex::new(Vec::new()),
+                choices: std::sync::Mutex::new(choices.into_iter().collect()),
+            }
+        }
+
+        fn requests(&self) -> Vec<super::ApprovalRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ApprovalHandler for QueuedHumanApproval {
+        async fn request_approval(
+            &self,
+            request: super::ApprovalRequest,
+        ) -> HermesResult<super::ApprovalChoice> {
+            self.requests.lock().unwrap().push(request);
+            Ok(self
+                .choices
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(super::ApprovalChoice::Deny))
+        }
+    }
+
+    fn tool_policy_agent(
+        verb: super::ToolVerb,
+        approval_handler: Arc<dyn ApprovalHandler>,
+        secrets: SecretScope,
+    ) -> (AIAgent, tempfile::TempDir, Arc<AtomicUsize>) {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "write_file",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        config.approval.tools = vec![("write_file".to_owned(), verb)];
+        let (agent, directory) =
+            agent_with_tools_and_handler(config, registry, Vec::new(), approval_handler, secrets);
+        (agent, directory, invocations)
+    }
+
+    #[tokio::test]
+    async fn tool_policy_deny_blocks_yolo_and_a_blanket_session_grant() {
+        let (agent, _directory, invocations) = tool_policy_agent(
+            super::ToolVerb::Deny,
+            Arc::new(AllowAllApprovalHandler),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("policy-deny-grant".to_owned());
+        agent.approve_tool_for_session(&session, "write_file");
+        assert!(agent.tool_is_session_approved(&session, "write_file"));
+        let call = ToolCall {
+            id: "policy-deny-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "result.txt"}),
+        };
+
+        let result = execute_with_approval_for_test(&agent, &session, &call).await;
+
+        assert!(result.is_error);
+        assert!(
+            result.output.contains(&super::deny_message("write_file")),
+            "{}",
+            result.output
+        );
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn tool_policy_alias_deny_blocks_both_spellings_under_yolo() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(NamedCountingTool {
+            name: "code_execution",
+            calls: Arc::clone(&invocations),
+        }));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        config.approval.tools = vec![("execute_code".to_owned(), super::ToolVerb::Deny)];
+        let (agent, _directory) = agent_with_tools(config, registry, Vec::new());
+        let session = SessionId("policy-alias-deny".to_owned());
+
+        for name in ["execute_code", "code_execution"] {
+            let call = ToolCall {
+                id: format!("policy-alias-deny-{name}"),
+                name: name.to_owned(),
+                arguments: serde_json::json!({}),
+            };
+            let result = execute_with_approval_for_test(&agent, &session, &call).await;
+            assert!(result.is_error, "{name}: {}", result.output);
+            assert!(
+                result
+                    .output
+                    .contains(&super::deny_message("code_execution")),
+                "{name}: {}",
+                result.output
+            );
+        }
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn tool_policy_ask_under_yolo_refuses_an_automated_callback() {
+        let (agent, _directory, invocations) = tool_policy_agent(
+            super::ToolVerb::Ask,
+            Arc::new(AllowAllApprovalHandler),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("policy-no-human".to_owned());
+        let call = ToolCall {
+            id: "policy-no-human-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "result.txt"}),
+        };
+
+        let result = execute_with_approval_for_test(&agent, &session, &call).await;
+
+        assert!(result.is_error);
+        assert_eq!(
+            result.output,
+            super::no_human_message("write_file"),
+            "{}",
+            result.output
+        );
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn tool_policy_ask_preapproved_refusal_never_prompts() {
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveOnce,
+        ]));
+        let (agent, _directory, invocations) = tool_policy_agent(
+            super::ToolVerb::Ask,
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("policy-preapproved".to_owned());
+        assert!(agent.enable_preapproved(&session, false).changed);
+        let call = ToolCall {
+            id: "policy-preapproved-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "result.txt"}),
+        };
+
+        let result = execute_with_approval_for_test(&agent, &session, &call).await;
+
+        assert!(result.is_error);
+        assert!(result.output.contains("preapproved actions"));
+        let empty: &[super::ApprovalRequest] = &[];
+        assert_eq!(handler.requests().as_slice(), empty);
+        assert_eq!(invocations.load(Ordering::SeqCst), 0);
+        assert_eq!(agent.preapproved_skipped_report(&session).unwrap().total, 1);
+    }
+
+    #[tokio::test]
+    async fn tool_policy_session_grant_is_bound_to_exact_arguments_and_never_always() {
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveAlways,
+            super::ApprovalChoice::Deny,
+        ]));
+        let (agent, _directory, invocations) = tool_policy_agent(
+            super::ToolVerb::Ask,
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("policy-exact-grant".to_owned());
+        let alice = serde_json::json!({"to": "alice"});
+        let bob = serde_json::json!({"to": "bob"});
+        let call = |id: &str, arguments: serde_json::Value| ToolCall {
+            id: id.to_owned(),
+            name: "write_file".to_owned(),
+            arguments,
+        };
+
+        let first = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call("policy-alice-first", alice.clone()),
+        )
+        .await;
+        let again = execute_with_approval_for_test(
+            &agent,
+            &session,
+            &call("policy-alice-again", alice.clone()),
+        )
+        .await;
+        let other =
+            execute_with_approval_for_test(&agent, &session, &call("policy-bob", bob.clone()))
+                .await;
+
+        assert!(!first.is_error, "{}", first.output);
+        assert!(!again.is_error, "{}", again.output);
+        assert!(other.is_error);
+        assert!(other.output.contains("was not approved"));
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].allow_always);
+        assert!(requests[0].allow_session);
+        assert!(
+            requests[0].metadata["tool_policy_preview"]
+                .as_str()
+                .is_some_and(|preview| preview.contains("alice"))
+        );
+        assert!(
+            agent.tool_is_session_approved(
+                &session,
+                &super::policy_pattern_key("write_file", &alice),
+            )
+        );
+        assert!(!agent.tool_is_session_approved(
+            &session,
+            &super::policy_pattern_key("write_file", &bob),
+        ));
+        assert!(!agent.tool_is_session_approved(&session, "write_file"));
+        assert_eq!(agent.permanent_approval_patterns(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn tool_policy_prepared_ask_downgrades_session_choice_to_one_shot() {
+        let invocations = Arc::new(AtomicUsize::new(0));
+        let issued = Arc::new(AtomicUsize::new(0));
+        let revoked = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(PreparedCountingTool {
+            name: "browser_exec",
+            calls: Arc::clone(&invocations),
+            issued: Arc::clone(&issued),
+            revoked: Arc::clone(&revoked),
+        }));
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveSession,
+            super::ApprovalChoice::ApproveSession,
+        ]));
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Yolo;
+        config.approval.tools = vec![("browser_exec".to_owned(), super::ToolVerb::Ask)];
+        let (agent, _directory) = agent_with_tools_and_handler(
+            config,
+            registry,
+            Vec::new(),
+            handler.clone(),
+            SecretScope::in_memory(),
+        );
+        let session = SessionId("policy-prepared-one-shot".to_owned());
+        let call = ToolCall {
+            id: "policy-prepared-one-shot".to_owned(),
+            name: "browser_exec".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+
+        let first = execute_with_approval_for_test(&agent, &session, &call).await;
+        let second = execute_with_approval_for_test(&agent, &session, &call).await;
+
+        assert!(!first.is_error, "{}", first.output);
+        assert!(!second.is_error, "{}", second.output);
+        assert_eq!(invocations.load(Ordering::SeqCst), 2);
+        assert_eq!(issued.load(Ordering::SeqCst), 2);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].allow_always);
+        assert!(!requests[0].allow_session);
+        assert!(!requests[1].allow_session);
+    }
+
+    #[tokio::test]
+    async fn tool_policy_preview_redacts_scoped_secrets_before_truncation() {
+        let secret = ["opaque-scoped", "-preview-value-", "1234567890"].concat();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("NON_SHAPE_PREVIEW_VALUE", &secret).unwrap();
+        let handler = Arc::new(QueuedHumanApproval::new([
+            super::ApprovalChoice::ApproveOnce,
+        ]));
+        let (agent, _directory, invocations) =
+            tool_policy_agent(super::ToolVerb::Ask, handler.clone(), secrets);
+        let session = SessionId("policy-preview-redaction".to_owned());
+        let call = ToolCall {
+            id: "policy-preview-call".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({
+                "body": secret,
+                "padding": "x".repeat(650),
+            }),
+        };
+
+        let result = execute_with_approval_for_test(&agent, &session, &call).await;
+
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(invocations.load(Ordering::SeqCst), 1);
+        let requests = handler.requests();
+        assert_eq!(requests.len(), 1);
+        let preview = requests[0]
+            .metadata
+            .get("tool_policy_preview")
+            .and_then(serde_json::Value::as_str)
+            .unwrap();
+        assert!(preview.starts_with("write_file {"), "{preview}");
+        assert!(preview.contains("[REDACTED]"), "{preview}");
+        assert!(preview.ends_with("chars)"), "{preview}");
+        assert!(!preview.contains(secret.as_str()), "{preview}");
+        assert!(!preview.contains("opaque-scoped"), "{preview}");
     }
 
     struct RecordingApproval {

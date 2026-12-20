@@ -107,6 +107,12 @@ pub trait ApprovalHandler: Send + Sync {
     async fn approve(&self, _request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
         Ok(ApprovalChoice::Deny)
     }
+
+    /// Whether this callback answers automatically rather than consulting a human.
+    #[must_use]
+    fn is_automated(&self) -> bool {
+        false
+    }
 }
 
 /// Approval handler that allows every gated invocation once.
@@ -117,6 +123,10 @@ pub struct AllowAllApprovalHandler;
 impl ApprovalHandler for AllowAllApprovalHandler {
     async fn request_approval(&self, _request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
         Ok(ApprovalChoice::ApproveOnce)
+    }
+
+    fn is_automated(&self) -> bool {
+        true
     }
 }
 

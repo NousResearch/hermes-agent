@@ -1,7 +1,7 @@
 name: advanced-skill-review
 title: Advanced Skill Review by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "08040e25a654127e401e15efc3d79f4c98b2b413"
+sha: "efbbcafc7c71f2a82dd5326e9c09abcc7cb41c85"
 subdir: advanced-skill-review
 description: "Advanced plugins by catduckgnaf. Advanced Inbox offers Retry and Reject only for a recorded failed approval in the active profile with matching proposal content. Sharing an Inbox does not authorize cross-profile decisions. Brings each staged skill proposal, and with Advanced Inbox in use each staged memory proposal, to its owner once, explained, and applies the owner's decision with the stock approve or reject path. Decide on the Advanced Inbox page in Hermes Desktop (Approve, Reject, Send back to improve) or from the daily digest on Telegram and Kanban, which can be turned off. A decision is final and never re-asked, routine scanning makes no model calls, and its tools live in their own toolset. Discovery and decisions are scoped to the active profile by default; all_profiles enables cross-profile review. The apply script defaults empty. Disclosure: reads pending proposals, writes bookkeeping under plugin-data/advanced-skill-review, sends with the public hermes -p <profile> send CLI, asks through Advanced Clarify's clarify_spool.py and posts notices through Advanced Inbox's inbox_spool.py, and creates its own Kanban cards. An approved memory proposal is written by core's own /memory approve path. An explicitly configured apply script can run commands; optional publishing uses git and gh and can sync managed skills. /skill-review from a chat requires the owner_ids setting; the owner's own CLI, TUI and Desktop are also accepted. Imports private Hermes modules hermes_cli.kanban_db, hermes_cli.write_approval_commands, hermes_cli.plugin_choices, tools.memory_tool and tools.fuzzy_match. See the README for settings and migration details."
 maintainer: catduckgnaf
@@ -10,7 +10,7 @@ category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review#readme
 version: "1.6.1"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/08040e25a654127e401e15efc3d79f4c98b2b413/advanced-skill-review/assets/catalog-banner.png
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/efbbcafc7c71f2a82dd5326e9c09abcc7cb41c85/advanced-skill-review/assets/catalog-banner.png
 readme: true
 platforms: [linux, macos]
 capabilities:

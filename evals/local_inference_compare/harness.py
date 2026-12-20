@@ -48,7 +48,7 @@ import psutil
 
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -279,7 +279,7 @@ class _PeakRss:
 
     @property
     def peak_mb(self) -> float | None:
-        return None if self.failed or self.peak_kb is None else round(self.peak_kb / 1024, 1)
+        return None if self.failed or self.peak_kb is None else self.peak_kb / 1024
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -461,7 +461,7 @@ def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return ip.ipv4_mapped or ip if isinstance(ip, ipaddress.IPv6Address) else ip
 
 
-def _serves(pid: int | None, base_url: str, timeout: float = 2.0, polls: int = 50) -> bool:
+def _serves(pid: int | None, base_url: str, *, deadline: float | None = None) -> bool:
     """Whether ``pid`` itself owns the loopback listener behind ``base_url``; False when not provable.
 
     A PID file or ``server_pid`` is only a claim: an unrelated live process (a sleeping child) would
@@ -475,12 +475,19 @@ def _serves(pid: int | None, base_url: str, timeout: float = 2.0, polls: int = 5
         return False
     url = urllib.parse.urlsplit(base_url)
     port = url.port or (443 if url.scheme == "https" else 80)
-    wait = threading.Event()  # not time.sleep: polls stay real while a caller fakes the clock
+    wait = threading.Event()
+    if deadline is None:
+        deadline = time.monotonic() + 2.0
     try:
         proc = psutil.Process(pid)
-        with socket.create_connection((url.hostname, port), timeout=timeout) as probe:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        with socket.create_connection((url.hostname, port), timeout=min(2.0, left)) as probe:
             ours = (_ip(probe.getsockname()[0]), probe.getsockname()[1])
-            for _ in range(polls):  # the server accepts the probe asynchronously
+            for _ in range(50):  # the server accepts the probe asynchronously
+                if time.monotonic() >= deadline:
+                    return False
                 listening = accepted = False
                 for conn in proc.net_connections(kind="tcp"):
                     if not conn.laddr or conn.laddr.port != port:
@@ -491,8 +498,8 @@ def _serves(pid: int | None, base_url: str, timeout: float = 2.0, polls: int = 5
                     elif conn.raddr and (_ip(conn.raddr.ip), conn.raddr.port) == ours:
                         accepted |= local is not None and local.is_loopback
                 if listening and accepted:
-                    return True
-                wait.wait(0.02)
+                    return time.monotonic() < deadline
+                wait.wait(min(0.02, max(0.0, deadline - time.monotonic())))
     except (psutil.Error, OSError):
         return False
     return False
@@ -565,13 +572,13 @@ def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], pha
         try:
             with _open(req, timeout) as resp:
                 ttft, text, calls = _read_stream(resp, started)
-            row["total_s"] = round(time.perf_counter() - started, 4)
-            row["ttft_s"] = None if ttft is None else round(ttft, 4)
+            row["total_s"] = time.perf_counter() - started
+            row["ttft_s"] = ttft
             row["ok"], reason = score(case, text, calls)
             row["error"] = reason or None
         except (http.client.HTTPException, OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             # One bad reply is a failed row, never a lost run.
-            row["total_s"] = round(time.perf_counter() - started, 4)
+            row["total_s"] = time.perf_counter() - started
             row["error"] = f"{type(exc).__name__}: {exc}"
     # A PID file that moved on mid-request no longer names the process that was sampled.
     row["peak_rss_mb"] = rss.peak_mb if owner is not None and _current_pid(backend) == owner else None
@@ -601,7 +608,10 @@ def _restart(backend: dict, timeout: float) -> tuple[int, float] | None:
     # Let the creation-time clock tick past ``began`` before the command can create anything, so
     # "stamped after began" is provable despite coarse OS stamps (real wait: tests may fake sleep).
     threading.Event().wait(_CREATE_TIME_GRANULARITY_S)
-    subprocess.run(argv, check=True, timeout=max(deadline - time.monotonic(), 0.001), stdin=subprocess.DEVNULL)
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("restart budget exhausted before launch")
+    subprocess.run(argv, check=True, timeout=left, stdin=subprocess.DEVNULL)
     models = backend["base_url"].rstrip("/") + "/models"
     while (left := deadline - time.monotonic()) > 0:
         new_pid = _current_pid(backend)
@@ -615,10 +625,11 @@ def _restart(backend: dict, timeout: float) -> tuple[int, float] | None:
             except (http.client.HTTPException, OSError):
                 pass
             else:
-                if (_serves(new_pid, backend["base_url"], min(2.0, max(left, 0.01)))
-                        and _current_pid(backend) == new_pid and _identity(new_pid) == new):
+                if (_serves(new_pid, backend["base_url"], deadline=deadline)
+                        and _current_pid(backend) == new_pid and _identity(new_pid) == new
+                        and time.monotonic() < deadline):
                     return new
-        time.sleep(0.2)
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
     raise TimeoutError(f"{backend['name']} did not come back as a new process serving its base_url after restart")
 
 
@@ -855,7 +866,7 @@ def _positive(value: Any) -> bool:
 
 
 def _median(values: list[float]) -> float | None:
-    return round(statistics.median(values), 4) if values else None
+    return float(statistics.median(Decimal(str(v)) for v in values)) if values else None
 
 
 def summarize(results: dict) -> dict:

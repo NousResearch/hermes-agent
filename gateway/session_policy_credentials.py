@@ -414,17 +414,19 @@ def _owner_identity(config, path):
 _UNEXPANDED_REF = re.compile(r'\$\{[^}]+\}')
 
 
+def _usable_text(value):
+    """Whether *value* is text that can stand as a credential: present, non-blank and fully
+    expanded (an unresolved ``${VAR}`` would be sent verbatim)."""
+    return isinstance(value, str) and bool(value.strip()) and not _UNEXPANDED_REF.search(value)
+
+
 def _usable(path, value):
-    """Whether *value* can replace a frozen credential. A header block (a mapping) is its own case;
-    any other secret must be present and non-blank, and not an unexpanded ``${VAR}``: a null or
-    placeholder would make the runtime resolve some other credential, or send the placeholder."""
+    """Whether *value* can replace a frozen credential. A header block is checked value by value;
+    any other secret must be usable text: a null, a number or a list is not a key, and a blank or
+    unexpanded value would make the runtime resolve some other credential or send a placeholder."""
     if _is_header_block(path):
-        return True
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip()) and not _UNEXPANDED_REF.search(value)
-    return True
+        return isinstance(value, dict) and all(_usable_text(header) for header in value.values())
+    return _usable_text(value)
 
 
 def _warn_once(reported_as, key, message, *args):

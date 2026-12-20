@@ -126,11 +126,11 @@ def test_a_reordered_provider_entry_is_still_adopted(tmp_path, monkeypatch):
     assert config['custom_providers'][1]['api_key'] == 'second-token'
 
 
-@pytest.mark.parametrize('replacement', [None, '', '   ', '${HERMES_TEST_UNSET_KEY}'])
+@pytest.mark.parametrize('replacement', [None, '', '   ', '${HERMES_TEST_UNSET_KEY}', False, 0, []])
 def test_a_cleared_or_unexpanded_route_key_is_not_adopted(tmp_path, monkeypatch, replacement):
     """A present-but-unusable replacement is treated like a removed key: a null or blank value would
-    let the runtime resolve another credential (a configured key_env's backup account), and an
-    unexpanded reference would be sent verbatim as the bearer."""
+    let the runtime resolve another credential (a configured key_env's backup account), an
+    unexpanded reference would be sent verbatim as the bearer, and a non-text value is not a key."""
     from persistence.core.errors import AuthorityRefusal
     monkeypatch.delenv('HERMES_TEST_UNSET_KEY', raising=False)
     cfg = {'model': {'provider': 'custom', 'api_key': 'launch-token', 'key_env': 'HERMES_TEST_BACKUP_KEY',
@@ -141,3 +141,20 @@ def test_a_cleared_or_unexpanded_route_key_is_not_adopted(tmp_path, monkeypatch,
     with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
         policy.config(owner())
     assert refused.value.field == 'model.api_key'
+
+
+@pytest.mark.parametrize('header', ['', '   ', '${HERMES_TEST_UNSET_KEY}', False])
+def test_a_route_header_block_with_an_unusable_value_is_refused(tmp_path, monkeypatch, header):
+    """Header blocks are validated value by value: a blank header, an unexpanded reference or a
+    non-text value is no more a credential than the same value under api_key."""
+    from persistence.core.errors import AuthorityRefusal
+    monkeypatch.delenv('HERMES_TEST_UNSET_KEY', raising=False)
+    cfg = {'model': {'provider': 'proxy', 'default': 'm'},
+           'providers': {'proxy': {'base_url': 'http://127.0.0.1:1234/v1', 'api_key': 'route-token',
+                                   'extra_headers': {'X-Org': 'org-token'}}}}
+    policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
+    cfg['providers']['proxy']['extra_headers'] = {'X-Org': header}
+    config_path.write_text(json.dumps(cfg))
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
+        policy.config(owner())
+    assert refused.value.field == 'providers.proxy.extra_headers'

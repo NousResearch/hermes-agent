@@ -92,7 +92,7 @@ async def test_a_reference_stamped_by_an_older_gateway_still_runs_its_session(tm
         # ... but a replacement that is not usable is refused by name, like a removed key.
         from persistence.core.errors import AuthorityRefusal
         monkeypatch.delenv('HERMES_TEST_UNSET_KEY', raising=False)
-        (home / 'config.yaml').write_text(CONFIG.replace('route-token', '${HERMES_TEST_UNSET_KEY}'))
+        (home / 'config.yaml').write_text(CONFIG.replace('route-token', '"${HERMES_TEST_UNSET_KEY}"'))
         with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
             _stored_policy(store, sid).config(fresh)
         assert refused.value.field == 'model.api_key'

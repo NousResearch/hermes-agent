@@ -16,7 +16,7 @@ import unicodedata
 from pathlib import Path
 
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
-from hermes_constants import get_hermes_home, named_profile_home
+from hermes_constants import get_hermes_home, get_scratch_dir, named_profile_home
 from tools.builtin.files import state as file_state
 from tools.builtin.files.binary import (
     has_binary_extension,
@@ -594,6 +594,16 @@ _READ_DEDUP_STATUS_MESSAGE = (
 _UNSET = object()
 
 
+def _is_hermes_scratch_path(resolved: str | None) -> bool:
+    if not resolved:
+        return False
+    try:
+        scratch = os.path.realpath(str(get_scratch_dir(prune=False)))
+    except Exception:
+        return False
+    return resolved == scratch or resolved.startswith(scratch.rstrip(os.sep) + os.sep)
+
+
 def _stale_overwrite_blocker(
     filepath: str,
     resolved: str | None,
@@ -619,6 +629,11 @@ def _stale_overwrite_blocker(
         assert isinstance(current_version, str)
         resolved_version = file_state.Version(current_version)
     verdict = file_state.get_ledger().decide(task_id, resolved, resolved_version, whole_file=True)
+    if verdict is not None and verdict[0] is file_state.Refusal.UNSEEN and _is_hermes_scratch_path(resolved):
+        # Scratch files are disposable agent workspace: an overwrite there has
+        # no content to lose, and requiring a full read first cost 545 calls
+        # (Dec 2026) that were simply replacing their own temp output.
+        return None
     return verdict[1] if verdict is not None else None
 
 

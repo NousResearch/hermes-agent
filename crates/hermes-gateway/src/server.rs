@@ -917,6 +917,42 @@ pub(crate) trait GatewayAgent: Send + Sync {
     }
 }
 
+struct PromptSubmitChunkedBackend {
+    chunks: Vec<String>,
+}
+
+#[async_trait]
+impl GatewayAgent for PromptSubmitChunkedBackend {
+    async fn execute_turn(
+        &self,
+        _session_id: &SessionId,
+        _prompt: &str,
+        events: Option<EventSender>,
+        _cancel: watch::Receiver<bool>,
+    ) -> HermesResult<TurnOutput> {
+        if let Some(events) = events {
+            for delta in &self.chunks {
+                events
+                    .send(AgentEvent::TextDelta {
+                        delta: delta.clone(),
+                    })
+                    .await
+                    .map_err(|_| {
+                        HermesError::Cancelled("scripted stream receiver closed".to_owned())
+                    })?;
+            }
+        }
+        Ok(TurnOutput {
+            content: self.chunks.concat(),
+            usage: TokenUsage::default(),
+        })
+    }
+
+    fn streams_events(&self) -> bool {
+        true
+    }
+}
+
 #[async_trait]
 impl GatewayAgent for AIAgent {
     fn workspace_root(&self) -> Option<&std::path::Path> {
@@ -1723,6 +1759,19 @@ async fn emit(
 /// managed-lock home directory is supplied via [`build_router_with_home`].
 pub fn build_router(state: Arc<GatewayState>) -> Router {
     build_router_with_home(state, None)
+}
+
+/// Build a router whose scripted prompt-submit turns emit the supplied chunks.
+#[doc(hidden)]
+pub fn build_router_with_prompt_submit_chunks_for_test(
+    state: &Arc<GatewayState>,
+    chunks: Vec<String>,
+) -> Router {
+    let mut runtime = runtime_from_gateway(state, None, None, false);
+    if let Some(runtime) = Arc::get_mut(&mut runtime) {
+        runtime.agent = Arc::new(PromptSubmitChunkedBackend { chunks });
+    }
+    router_from_runtime(runtime)
 }
 
 /// Construct the gateway routes and mount the opt-in A2A adapter.
@@ -3901,6 +3950,469 @@ async fn send_upstream_ws_event(
     send_bounded(outgoing, ws_text(&notification), shutdown, send_timeout).await
 }
 
+const STREAMING_REDACTION_MIN_CARRY_BYTES: usize = 128;
+const STREAMING_REDACTION_MAX_BUFFER_BYTES: usize = 64 * 1024;
+
+fn clamp_split_outside_pem_blocks(pending: &str, split: usize) -> usize {
+    if pending.len() > STREAMING_REDACTION_MAX_BUFFER_BYTES {
+        return split;
+    }
+    let mut split = split;
+    let mut search_from = 0_usize;
+    while let Some(relative_begin) = pending[search_from..].find("-----BEGIN ") {
+        let begin_idx = search_from + relative_begin;
+        let block_end = if let Some(relative_end) = pending[begin_idx..].find("-----END ") {
+            let end_idx = begin_idx + relative_end;
+            pending
+                .get(end_idx + 9..)
+                .and_then(|after_end| after_end.find("-----"))
+                .map_or(pending.len(), |relative_close| {
+                    end_idx + 9 + relative_close + 5
+                })
+        } else {
+            pending.len()
+        };
+        if split > begin_idx && split < block_end {
+            split = split.min(begin_idx);
+        }
+        search_from = begin_idx + "-----BEGIN ".len();
+    }
+    split
+}
+
+struct StreamingDeltaRedactor {
+    pending: String,
+    carry_bytes: usize,
+}
+
+impl StreamingDeltaRedactor {
+    fn new(secrets: Option<&SecretScope>) -> Self {
+        let longest_secret = secrets.map_or(0, SecretScope::max_secret_len);
+        Self {
+            pending: String::new(),
+            carry_bytes: longest_secret.clamp(
+                STREAMING_REDACTION_MIN_CARRY_BYTES,
+                STREAMING_REDACTION_MAX_BUFFER_BYTES,
+            ),
+        }
+    }
+
+    fn push(&mut self, delta: &str, secrets: Option<&SecretScope>) -> Option<String> {
+        self.pending.push_str(delta);
+        if self.pending.len() <= self.carry_bytes {
+            return None;
+        }
+
+        let mut split = self
+            .pending
+            .floor_char_boundary(self.pending.len() - self.carry_bytes);
+        split = clamp_split_outside_pem_blocks(&self.pending, split);
+
+        while split > 0
+            && !matches!(
+                self.pending.as_bytes()[split - 1],
+                b'\n' | b'\r' | b'\t' | b' '
+            )
+        {
+            split -= 1;
+        }
+
+        let mut lookback_steps = 0_usize;
+        while split > 0 && lookback_steps < 3 {
+            let mut word_end = split;
+            while word_end > 0
+                && matches!(
+                    self.pending.as_bytes()[word_end - 1],
+                    b'\n' | b'\r' | b'\t' | b' '
+                )
+            {
+                word_end -= 1;
+            }
+            let mut word_start = word_end;
+            while word_start > 0
+                && !matches!(
+                    self.pending.as_bytes()[word_start - 1],
+                    b'\n' | b'\r' | b'\t' | b' '
+                )
+            {
+                word_start -= 1;
+            }
+            if word_start == word_end {
+                break;
+            }
+
+            let preceding_word = &self.pending[word_start..word_end];
+            let separator = preceding_word == "=" || preceding_word == ":";
+            let assignment_word = preceding_word.eq_ignore_ascii_case("bearer")
+                || preceding_word.eq_ignore_ascii_case("authorization:")
+                || preceding_word.ends_with(':')
+                || preceding_word.ends_with('=');
+            if !separator && !assignment_word {
+                break;
+            }
+
+            let mut next_split = word_start;
+            if separator {
+                // Keep a spaced assignment key with its separator and value.
+                let mut key_end = word_start;
+                while key_end > 0
+                    && matches!(
+                        self.pending.as_bytes()[key_end - 1],
+                        b'\n' | b'\r' | b'\t' | b' '
+                    )
+                {
+                    key_end -= 1;
+                }
+                let mut key_start = key_end;
+                while key_start > 0
+                    && !matches!(
+                        self.pending.as_bytes()[key_start - 1],
+                        b'\n' | b'\r' | b'\t' | b' '
+                    )
+                {
+                    key_start -= 1;
+                }
+                if key_start < key_end {
+                    next_split = key_start;
+                }
+            }
+
+            if next_split >= split {
+                break;
+            }
+            split = next_split;
+            lookback_steps += 1;
+        }
+
+        split = clamp_split_outside_pem_blocks(&self.pending, split);
+        if let Some(scope) = secrets {
+            split = scope.clamp_split_for_secrets(&self.pending, split);
+            split = clamp_split_outside_pem_blocks(&self.pending, split);
+        }
+
+        if split == 0 && self.pending.len() > STREAMING_REDACTION_MAX_BUFFER_BYTES {
+            split = self
+                .pending
+                .floor_char_boundary(self.pending.len().saturating_sub(self.carry_bytes));
+        }
+        if split == 0 {
+            return None;
+        }
+
+        let tail = self.pending.split_off(split);
+        let head = std::mem::replace(&mut self.pending, tail);
+        let redacted = Redactor::redact_text(&head, secrets);
+        (!redacted.is_empty()).then_some(redacted)
+    }
+
+    fn finish(mut self, secrets: Option<&SecretScope>) -> Option<String> {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            None
+        } else {
+            Some(Redactor::redact_text(&pending, secrets))
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod streaming_delta_redactor_tests {
+    use super::*;
+
+    fn run_stream<'a>(
+        chunks: impl IntoIterator<Item = &'a str>,
+        secrets: Option<&SecretScope>,
+    ) -> (Vec<String>, String) {
+        let mut redactor = StreamingDeltaRedactor::new(secrets);
+        let mut frames = Vec::new();
+        for chunk in chunks {
+            if let Some(frame) = redactor.push(chunk, secrets) {
+                frames.push(frame);
+            }
+        }
+        frames.extend(redactor.finish(secrets));
+        let streamed = frames.concat();
+        (frames, streamed)
+    }
+
+    fn character_chunks(text: &str, characters_per_chunk: usize) -> Vec<String> {
+        text.chars()
+            .collect::<Vec<_>>()
+            .chunks(characters_per_chunk)
+            .map(|chunk| chunk.iter().collect())
+            .collect()
+    }
+
+    fn assert_fragments_absent(frames: &[String], streamed: &str, fragments: &[&str]) {
+        for fragment in fragments {
+            assert!(
+                !streamed.contains(fragment),
+                "streamed text contained a secret fragment"
+            );
+            assert!(
+                frames.iter().all(|frame| !frame.contains(fragment)),
+                "a streamed frame contained a secret fragment"
+            );
+        }
+    }
+
+    #[test]
+    fn pattern_secret_is_not_redacted_until_its_token_is_complete() {
+        let chunks = [
+            "ordinary streaming text ".repeat(12),
+            "sk-test-split-secret".to_owned(),
+            "-value-99".to_owned(),
+            " suffix with more ordinary streaming text.".to_owned(),
+        ];
+        assert!(chunks.concat().len() > 256);
+
+        let (frames, streamed) = run_stream(chunks.iter().map(String::as_str), None);
+        let expected = Redactor::redact_text(&chunks.concat(), None);
+
+        assert!(frames.len() >= 2);
+        assert_eq!(streamed.matches("[REDACTED]").count(), 1);
+        assert_eq!(streamed, expected);
+        for fragment in ["sk-test-split-secret", "-value-99"] {
+            assert!(!streamed.contains(fragment));
+            assert!(frames.iter().all(|frame| !frame.contains(fragment)));
+        }
+    }
+
+    #[test]
+    fn bearer_scheme_stays_with_a_split_token() {
+        let token = "a1".repeat(20);
+        let chunks = [
+            "request metadata ".repeat(16),
+            "Authorization: Bearer ".to_owned(),
+            token[..20].to_owned(),
+            token[20..].to_owned(),
+            " response complete".to_owned(),
+        ];
+
+        let (frames, streamed) = run_stream(chunks.iter().map(String::as_str), None);
+        let expected = Redactor::redact_text(&chunks.concat(), None);
+
+        assert!(frames.len() >= 2);
+        assert!(streamed.contains("Bearer [REDACTED]"));
+        assert_eq!(streamed, expected);
+        for fragment in [&token[..], &token[..20], &token[20..]] {
+            assert!(!streamed.contains(fragment));
+            assert!(frames.iter().all(|frame| !frame.contains(fragment)));
+        }
+    }
+
+    #[test]
+    fn private_key_block_is_held_until_complete() {
+        let body = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo".repeat(50);
+        assert!(body.len() > 1500);
+        let header = "-----BEGIN PRIVATE KEY-----\n";
+        let footer = "\n-----END PRIVATE KEY-----";
+        let prefix = "before key ".repeat(24);
+        let suffix = " after key".repeat(24);
+        let chunks = [
+            prefix,
+            header.to_owned(),
+            body[..body.len() / 2].to_owned(),
+            body[body.len() / 2..].to_owned(),
+            format!("{footer}{suffix}"),
+        ];
+
+        let (frames, streamed) = run_stream(chunks.iter().map(String::as_str), None);
+        let expected = Redactor::redact_text(&chunks.concat(), None);
+
+        assert!(frames.len() >= 2);
+        assert_eq!(streamed.matches("[REDACTED]").count(), 1);
+        assert_eq!(streamed, expected);
+        for fragment in [
+            header,
+            &body[..32],
+            &body[body.len() / 2..body.len() / 2 + 32],
+            footer,
+        ] {
+            assert!(!streamed.contains(fragment));
+            assert!(frames.iter().all(|frame| !frame.contains(fragment)));
+        }
+    }
+
+    #[test]
+    fn registered_secret_sets_the_carry_length() {
+        let secret = format!("registered-{}", "xy".repeat(650));
+        assert!(secret.len() > 1200);
+        let mut scope = SecretScope::in_memory();
+        scope.set("STREAMING_TEST_SECRET", secret.clone()).unwrap();
+        assert_eq!(
+            StreamingDeltaRedactor::new(Some(&scope)).carry_bytes,
+            secret.len()
+        );
+        let chunks = [
+            "registered value follows ".repeat(12),
+            secret[..600].to_owned(),
+            secret[600..1100].to_owned(),
+            format!("{} ordinary suffix", &secret[1100..]),
+        ];
+
+        let (frames, streamed) = run_stream(chunks.iter().map(String::as_str), Some(&scope));
+        let expected = Redactor::redact_text(&chunks.concat(), Some(&scope));
+
+        assert_eq!(streamed.matches("[REDACTED]").count(), 1);
+        assert_eq!(streamed, expected);
+        for fragment in [&secret[..], &secret[..600], &secret[600..1100]] {
+            assert!(!streamed.contains(fragment));
+            assert!(frames.iter().all(|frame| !frame.contains(fragment)));
+        }
+    }
+
+    #[test]
+    fn multibyte_boundaries_preserve_lossless_text() {
+        let text = "préface € 漢字 and café\n".repeat(24);
+        let chunks = character_chunks(&text, 19);
+        assert!(chunks.len() > 4);
+
+        let (frames, streamed) = run_stream(chunks.iter().map(String::as_str), None);
+
+        assert!(frames.len() > 1);
+        assert_eq!(streamed, text);
+        assert_eq!(streamed, Redactor::redact_text(&text, None));
+    }
+
+    #[test]
+    fn unbroken_input_flushes_at_the_buffer_limit() {
+        let input = "x".repeat(STREAMING_REDACTION_MAX_BUFFER_BYTES + 8192);
+        let mut redactor = StreamingDeltaRedactor::new(None);
+        let mut frames = Vec::new();
+        let mut maximum_pending = 0;
+
+        for bytes in input.as_bytes().chunks(4096) {
+            let chunk = std::str::from_utf8(bytes).unwrap();
+            if let Some(frame) = redactor.push(chunk, None) {
+                frames.push(frame);
+            }
+            maximum_pending = maximum_pending.max(redactor.pending.len());
+            assert!(redactor.pending.len() <= STREAMING_REDACTION_MAX_BUFFER_BYTES);
+        }
+
+        assert_ne!(frames.len(), 0);
+        assert!(maximum_pending <= STREAMING_REDACTION_MAX_BUFFER_BYTES);
+        frames.extend(redactor.finish(None));
+        assert!(frames.len() >= 2);
+        assert_eq!(frames.concat(), input);
+    }
+
+    #[test]
+    fn closed_private_key_with_short_suffix_is_never_split() {
+        let line = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo";
+        let body = format!("{line}\n").repeat(30);
+        let header = "-----BEGIN PRIVATE KEY-----\n";
+        let footer = "\n-----END PRIVATE KEY-----";
+        let suffix = " hope this helps";
+        assert!(body.len() > 512);
+        assert!(suffix.len() < STREAMING_REDACTION_MIN_CARRY_BYTES);
+
+        let prefix = "before key ".repeat(24);
+        let chunks = [
+            prefix,
+            header.to_owned(),
+            body[..body.len() / 2].to_owned(),
+            body[body.len() / 2..].to_owned(),
+            format!("{footer}{suffix}"),
+        ];
+        let full = chunks.concat();
+        let (frames, streamed) = run_stream(chunks.iter().map(String::as_str), None);
+        let expected = Redactor::redact_text(&full, None);
+
+        assert!(frames.len() >= 2);
+        assert_eq!(streamed, expected);
+        assert_eq!(streamed.matches("[REDACTED]").count(), 1);
+        assert_fragments_absent(
+            &frames,
+            &streamed,
+            &[header, footer, line, &body[..32], &body[body.len() - 32..]],
+        );
+    }
+
+    fn assert_assignment_value_stays_with_key(key_prefix: &str) {
+        let value = "synthetic-value-1234567890-abcdefghijklmnop";
+        let key_and_value = format!("{key_prefix}{value}");
+        let chunk_len = STREAMING_REDACTION_MIN_CARRY_BYTES + 32;
+        assert!(key_and_value.len() < chunk_len);
+        let suffix = format!(" {}", "z".repeat(chunk_len - key_and_value.len() - 1));
+        let chunk = format!("{key_and_value}{suffix}");
+        assert_eq!(chunk.len(), chunk_len);
+
+        let filler = "x".repeat(STREAMING_REDACTION_MIN_CARRY_BYTES);
+        let full = format!("{filler}{chunk}");
+        let split = full.len() - STREAMING_REDACTION_MIN_CARRY_BYTES;
+        assert!(split > filler.len() + key_prefix.len());
+        assert!(split < filler.len() + key_and_value.len());
+
+        let (frames, streamed) = run_stream([filler.as_str(), chunk.as_str()], None);
+        let expected = Redactor::redact_text(&full, None);
+        let midpoint = value.len() / 2;
+
+        assert_eq!(streamed, expected);
+        assert_eq!(streamed.matches("[REDACTED]").count(), 1);
+        assert_fragments_absent(
+            &frames,
+            &streamed,
+            &[value, &value[..midpoint], &value[midpoint..]],
+        );
+    }
+
+    #[test]
+    fn assignment_key_and_value_are_never_split() {
+        assert_assignment_value_stays_with_key("password: ");
+        assert_assignment_value_stays_with_key("\"api_key\": \"");
+    }
+
+    #[test]
+    fn registered_secret_with_internal_whitespace_is_never_split() {
+        let secret = format!("{}\n beta gamma\ndelta epsilon zeta", "a".repeat(31));
+        assert!(secret.len() > 48);
+        assert!(secret.contains('\n'));
+        assert_eq!(secret.as_bytes().get(31).copied(), Some(b'\n'));
+        assert!(
+            secret
+                .as_bytes()
+                .get(32)
+                .is_some_and(u8::is_ascii_whitespace)
+        );
+
+        let mut scope = SecretScope::in_memory();
+        assert!(scope.set("MULTILINE_TEST_SECRET", secret.as_str()).is_ok());
+        assert_eq!(scope.max_secret_len(), secret.len());
+
+        let chunk_len = STREAMING_REDACTION_MIN_CARRY_BYTES + 32;
+        assert!(secret.len() < chunk_len);
+        let suffix = format!(" {}", "y".repeat(chunk_len - secret.len() - 1));
+        let chunk = format!("{secret}{suffix}");
+        assert_eq!(chunk.len(), chunk_len);
+
+        let filler = "x".repeat(STREAMING_REDACTION_MIN_CARRY_BYTES);
+        let full = format!("{filler}{chunk}");
+        let split = full.len() - STREAMING_REDACTION_MIN_CARRY_BYTES;
+        assert!(split > filler.len());
+        assert!(split < filler.len() + secret.len());
+
+        let (frames, streamed) = run_stream([filler.as_str(), chunk.as_str()], Some(&scope));
+        let expected = Redactor::redact_text(&full, Some(&scope));
+
+        assert_eq!(streamed, expected);
+        assert_eq!(streamed.matches("[REDACTED]").count(), 1);
+        assert_fragments_absent(
+            &frames,
+            &streamed,
+            &[
+                secret.as_str(),
+                &secret[..16],
+                &secret[16..32],
+                &secret[32..48],
+                &secret[48..],
+            ],
+        );
+    }
+}
+
 fn spawn_upstream_ws_event_forwarder(
     mut events: mpsc::Receiver<AgentEvent>,
     outgoing: &SharedSender,
@@ -3913,6 +4425,7 @@ fn spawn_upstream_ws_event_forwarder(
 ) -> tokio::task::JoinHandle<()> {
     let outgoing = outgoing.clone();
     tokio::spawn(async move {
+        let mut redactor = StreamingDeltaRedactor::new(secrets.as_ref());
         while let Some(event) = tokio::select! {
             () = wait_for_optional_shutdown(&mut shutdown), if shutdown.is_some() => None,
             event = events.recv() => event,
@@ -3923,9 +4436,12 @@ fn spawn_upstream_ws_event_forwarder(
                 broker.associate_call_id(call_id.clone(), session_id.as_str());
             }
             let payload = match event {
-                AgentEvent::TextDelta { delta } => json!({
-                    "text": Redactor::redact_text(&delta, secrets.as_ref())
-                }),
+                AgentEvent::TextDelta { delta } => {
+                    let Some(text) = redactor.push(&delta, secrets.as_ref()) else {
+                        continue;
+                    };
+                    json!({ "text": text })
+                }
                 AgentEvent::ReplySegmentSealed { .. } => json!({ "text": Value::Null }),
                 _ => continue,
             };
@@ -3940,8 +4456,19 @@ fn spawn_upstream_ws_event_forwarder(
             .await
             {
                 cancel_turn_target(cancel_target.as_ref());
-                break;
+                return;
             }
+        }
+        if let Some(text) = redactor.finish(secrets.as_ref()) {
+            let _ = send_upstream_ws_event(
+                &outgoing,
+                &session_id,
+                "message.delta",
+                json!({ "text": text }),
+                &mut shutdown,
+                send_timeout,
+            )
+            .await;
         }
     })
 }

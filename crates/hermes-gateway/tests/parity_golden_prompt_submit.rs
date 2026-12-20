@@ -12,6 +12,7 @@ use hermes_core::{GatewayConfig, HermesConfig, HermesHome, SessionId};
 use hermes_cron::{CronScheduler, MissedRunPolicy};
 use hermes_gateway::{
     GatewayState, PROTOCOL_VERSION, SessionTurnCoordinator, TurnControls, build_router,
+    build_router_with_prompt_submit_chunks_for_test,
 };
 use hermes_security::PairingGate;
 use hermes_storage::StateStore;
@@ -47,6 +48,18 @@ impl WsFixture {
     }
 
     async fn connect_with_webhook_secret(responses: &[&str], webhook_secret: Option<&str>) -> Self {
+        Self::connect_inner(responses, webhook_secret, None).await
+    }
+
+    async fn connect_with_streaming_chunks(chunks: &[&str], webhook_secret: &str) -> Self {
+        Self::connect_inner(&[], Some(webhook_secret), Some(chunks)).await
+    }
+
+    async fn connect_inner(
+        responses: &[&str],
+        webhook_secret: Option<&str>,
+        streaming_chunks: Option<&[&str]>,
+    ) -> Self {
         let directory = tempdir().unwrap();
         let home = HermesHome::new(directory.path().join("home"), "default").unwrap();
         let workspace = directory.path().join("workspace");
@@ -89,10 +102,17 @@ impl WsFixture {
             web_dist_dir: None,
             config: GatewayConfig::default(),
         });
+        let router = match streaming_chunks {
+            Some(chunks) => build_router_with_prompt_submit_chunks_for_test(
+                &state,
+                chunks.iter().map(|chunk| (*chunk).to_owned()).collect(),
+            ),
+            None => build_router(state),
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            axum::serve(listener, build_router(state)).await.unwrap();
+            axum::serve(listener, router).await.unwrap();
         });
         let (client, _) = connect_async(format!("ws://{address}/ws")).await.unwrap();
         Self {
@@ -681,6 +701,92 @@ async fn prompt_submit_redacts_secrets_in_delta_and_complete_events() {
         assert!(
             !event.to_string().contains(ECHOED_SECRET),
             "event frames must never contain a registered secret: {event}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn prompt_submit_redacts_registered_and_pattern_secrets_split_across_deltas() {
+    const REGISTERED_SECRET: &str = "registered-split-secret-98765";
+    let prefix = "streaming prefix stays intact. ".repeat(8);
+    let suffix = " streaming suffix stays intact.".repeat(4);
+    let chunks = [
+        format!("{prefix}registered-split-"),
+        "secret-98765 and sk-test-split-secret-part".to_owned(),
+        "-tail-99999".to_owned(),
+        format!(" suffix{suffix}"),
+    ];
+    assert!(chunks.len() >= 4);
+    assert!(chunks.concat().len() > 200);
+    assert_eq!(
+        chunks.concat(),
+        format!(
+            "{prefix}{REGISTERED_SECRET} and sk-test-split-secret-part-tail-99999 suffix{suffix}"
+        )
+    );
+    let chunk_refs = chunks.iter().map(String::as_str).collect::<Vec<_>>();
+
+    let mut fixture =
+        WsFixture::connect_with_streaming_chunks(&chunk_refs, REGISTERED_SECRET).await;
+    let response = fixture
+        .call(
+            1,
+            "prompt.submit",
+            json!({"session_id": "split-redaction-events", "text": "stream split secrets"}),
+        )
+        .await;
+    assert_eq!(response["result"], json!({ "status": "streaming" }));
+
+    let mut events = Vec::new();
+    loop {
+        let event = fixture.next_frame().await;
+        assert_eq!(event["method"], "event", "expected an event frame");
+        let is_complete = event["params"]["type"] == "message.complete";
+        events.push(event);
+        if is_complete {
+            break;
+        }
+    }
+    assert_eq!(events.first().unwrap()["params"]["type"], "message.start");
+    assert_eq!(events.last().unwrap()["params"]["type"], "message.complete");
+
+    let deltas = events
+        .iter()
+        .filter(|event| event["params"]["type"] == "message.delta")
+        .collect::<Vec<_>>();
+    let delta_count = deltas.len();
+    assert!(delta_count >= 2);
+    let streamed = deltas
+        .iter()
+        .filter_map(|event| event["params"]["payload"]["text"].as_str())
+        .collect::<String>();
+    let complete = events.last().unwrap();
+    let complete_text = complete["params"]["payload"]["text"].as_str().unwrap();
+    let expected = format!("{prefix}[REDACTED] and [REDACTED] suffix{suffix}");
+    assert_eq!(streamed, complete_text);
+    assert_eq!(streamed, expected);
+    assert_eq!(complete["params"]["payload"]["status"], "complete");
+    assert!(streamed.starts_with(&prefix));
+    assert!(streamed.ends_with(&suffix));
+    assert_eq!(streamed.matches("[REDACTED]").count(), 2);
+    assert_eq!(complete_text.matches("[REDACTED]").count(), 2);
+
+    for fragment in [
+        REGISTERED_SECRET,
+        "registered-split-",
+        "secret-98765",
+        "sk-test-split-secret-part",
+        "-tail-99999",
+    ] {
+        for event in &events {
+            assert!(
+                !event.to_string().contains(fragment),
+                "event frame contained secret material"
+            );
+        }
+        assert!(
+            !streamed.contains(fragment),
+            "concatenated delta stream contained secret material"
         );
     }
 }

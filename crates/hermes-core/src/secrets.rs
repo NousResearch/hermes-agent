@@ -463,6 +463,70 @@ impl SecretScope {
             .collect()
     }
 
+    /// Return the longest byte length among values this scope may redact.
+    ///
+    /// Process-environment fallback values are included only when this scope
+    /// permits that fallback, and only values long enough for text redaction.
+    #[must_use]
+    pub fn max_secret_len(&self) -> usize {
+        let stored = self
+            .entries
+            .values()
+            .chain(self.file_entries.values())
+            .map(|value| value.len())
+            .fold(0, usize::max);
+        if !self.fallback_process_env {
+            return stored;
+        }
+        let from_process_env = KNOWN_ENV_SECRET_KEYS
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .map(|value| value.len())
+            .filter(|len| *len >= 6)
+            .fold(0, usize::max);
+        stored.max(from_process_env)
+    }
+
+    /// Clamp a streaming split point so no active secret value is bisected.
+    ///
+    /// A split is moved left to the start of a complete occurrence that would
+    /// otherwise cross it, or to the start of a trailing prefix of a value that
+    /// is still arriving. The returned index is always a UTF-8 character
+    /// boundary and never exceeds the requested split point.
+    #[must_use]
+    pub fn clamp_split_for_secrets(&self, text: &str, split: usize) -> usize {
+        let mut split = text.floor_char_boundary(split.min(text.len()));
+        if split == 0 {
+            return 0;
+        }
+
+        let mut values: Vec<&str> = self
+            .entries
+            .values()
+            .chain(self.file_entries.values())
+            .map(|value| value.as_str())
+            .filter(|value| value.len() >= 6)
+            .collect();
+        let env_values: Vec<String> = if self.fallback_process_env {
+            KNOWN_ENV_SECRET_KEYS
+                .iter()
+                .filter_map(|key| std::env::var(key).ok())
+                .filter(|value| value.len() >= 6)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        values.extend(env_values.iter().map(String::as_str));
+
+        for secret in values {
+            clamp_split_for_secret(text, secret, &mut split);
+            if split == 0 {
+                break;
+            }
+        }
+        split
+    }
+
     /// Whether `haystack` contains any non-empty scoped or fallback secret value.
     ///
     /// Every stored entry is checked regardless of length, including values
@@ -587,6 +651,70 @@ impl SecretScope {
             out = out.replace(val, "[REDACTED]");
         }
         out
+    }
+}
+
+/// Move `split` left when `secret` would otherwise be bisected by it.
+///
+/// The scan uses a prefix table so overlapping complete matches are detected,
+/// and it retains the longest prefix of `secret` that is a suffix of `text` to
+/// cover a value that is still arriving.
+fn clamp_split_for_secret(text: &str, secret: &str, split: &mut usize) {
+    let haystack = text.as_bytes();
+    let needle = secret.as_bytes();
+    if needle.is_empty() {
+        return;
+    }
+
+    let mut prefix = vec![0_usize; needle.len()];
+    let mut border = 0_usize;
+    for index in 1..needle.len() {
+        while border > 0 && needle[index] != needle[border] {
+            border = prefix[border - 1];
+        }
+        if needle[index] == needle[border] {
+            border += 1;
+        }
+        prefix[index] = border;
+    }
+
+    let mut matched = 0_usize;
+    for (index, byte) in haystack.iter().copied().enumerate() {
+        while matched > 0 && byte != needle[matched] {
+            matched = prefix[matched - 1];
+        }
+        if byte == needle[matched] {
+            matched += 1;
+        }
+        if matched == needle.len() {
+            let end = index + 1;
+            if let Some(start) = end.checked_sub(needle.len()) {
+                let start = text.floor_char_boundary(start);
+                if start < *split && end > *split {
+                    *split = (*split).min(start);
+                }
+            }
+            if end < haystack.len() {
+                matched = prefix[matched - 1];
+            }
+        }
+    }
+
+    if matched == 0 {
+        return;
+    }
+    let Some(candidate) = haystack.len().checked_sub(matched) else {
+        return;
+    };
+    let candidate = text.floor_char_boundary(candidate);
+    if candidate >= *split {
+        return;
+    }
+    let Some(suffix) = text.get(candidate..) else {
+        return;
+    };
+    if !suffix.is_empty() && suffix.len() <= secret.len() && secret.starts_with(suffix) {
+        *split = (*split).min(candidate);
     }
 }
 

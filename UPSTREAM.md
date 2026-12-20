@@ -2,9 +2,20 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `6f23a2c761571e76a3faeec1c49b9e161ae69914`
+Pinned commit: `c06a83eeedbf81b4bdab6adbb290e570100b1fd0`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `c06a83eeedb`
+
+The interval `6f23a2c761571e76a3faeec1c49b9e161ae69914..c06a83eeedbf81b4bdab6adbb290e570100b1fd0` contains **20 commits** (**20 non-merge commits** and **0 merge commits**). Individual commits: their diffs touch **44 commit-file entries across 18 distinct files**, summing to **`+894/-171`** (**net `+723`**). Net tree delta: **18 files**, **`+813/-90`** (**net `+723`**). All changed paths are confined to Desktop TypeScript thread-scroll sources and Desktop user-guide documentation, plus Python CI, repository check, and code-health scripts with their tests. No `.rs`, `crates/`, `src/`, root `Cargo.toml`, or `Cargo.lock` path changed.
+
+| Upstream group | Commits | Disposition | Rust accounting |
+|---|---:|---|---|
+| Desktop thread-scroll reading-anchor restoration and resize-reflow handling (`00849d7f479..091e37da266` — `apps/desktop/src/`, `apps/docs/content/en/user-guide/desktop.md`) | 7 | N/A | The workspace does not implement the Desktop thread-scroll store or Desktop docs. |
+| Python CI and repository check-script optimizations (`b51fc98619d..c06a83eeedb` — `CONTRIBUTING.md`, `scripts/check*`, `scripts/ci/`, `scripts/code_health/`, `tests/ci/`, `tests/pm/`, `tests/scripts/`) | 13 | N/A | Python type-check baseline caching and repository guard scripts have no Rust runtime counterpart. |
+
+No Rust source or regression coverage changed for this interval.
 
 ## Synchronization through `6f23a2c76157`
 

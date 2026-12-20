@@ -39,6 +39,47 @@ For the underlying contract — *why* background mode matters, the
 no-foreground invariant, click-dispatch internals — see
 **[cua.ai/docs/explanation/the-no-foreground-contract](https://cua.ai/docs/explanation/the-no-foreground-contract)**.
 
+## Working through a sequence
+
+Hermes can group up to 16 ordinary inputs on one captured window with
+`action: "run_steps"`. Each step has an `action` and its normal arguments.
+The device, window and delivery mode belong to the whole call. Hermes checks
+all the steps and requests the usual permissions **before** the first input.
+A refusal or failed input stops the sequence. Earlier inputs are not rolled
+back. Check the screen before continuing; never replay the whole sequence
+just because the last step failed.
+
+On supported installations the built-in driver also offers `action: "program"`.
+This lets the model use JavaScript to search controls, keep small JSON notes
+across calls and prepare a sequence. For example, after capturing the intended
+window, the model can inspect matching controls without clicking:
+
+```json
+{"action":"program","code":"emit(find('Save').map(e => [e.index, e.label]))"}
+```
+
+For an already focused text field it could instead send:
+
+```json
+{"action":"program","code":"key('ctrl+a'); type('Meeting notes')","capture_after":true}
+```
+
+- The program sees the **last window capture**, not a live view. `elements`
+  contains up to 2,000 captured controls; `find` matches labels and roles.
+  Missing controls do not prove a button is absent. The model can still
+  use the screenshot and `click(x,y)` when accessibility is incomplete.
+- `press(index)` uses a captured control as the first input. `key`, `type`,
+  `scroll(direction,amount)`, `drag(x,y,x2,y2)` and `step({action: ...})`
+  queue ordinary actions. No desktop input occurs while the script runs.
+  Separate actions that depend on new screen content with a fresh capture.
+- `emit` returns values to the model. Only the JSON `state` object survives
+  a successful call, not variables or functions. It belongs to this session
+  and device, and is lost when the backend restarts or desktop control changes
+  hands. Do not store passwords or other secrets in it.
+- A script error discards the queue. Programs cannot open files, make network
+  requests or call the driver directly. Existing single actions work without
+  the JavaScript runtime.
+
 ## Which machine it drives
 
 `computer_use` acts on the same machine the agent's screen lives on, never on

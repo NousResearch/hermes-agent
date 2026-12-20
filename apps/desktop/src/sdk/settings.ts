@@ -7,6 +7,7 @@ import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
+import { $turnWorkFold, setTurnWorkFold } from '@/store/turn-work-fold'
 
 export interface DesktopSettingValues {
   'backdrop.v1': boolean
@@ -16,6 +17,7 @@ export interface DesktopSettingValues {
   'reasoning.collapsedByDefault': boolean
   sessionListDensity: SessionListDensity
   tabStripDefault: TabStripDefault
+  'turnWorkFold.v1': boolean
 }
 
 export type DesktopSettingKey = keyof DesktopSettingValues
@@ -62,7 +64,8 @@ const settingBindings = {
   'intro-splash.v1': bindSetting($introSplash, setIntroSplash, isBoolean),
   'reasoning.collapsedByDefault': bindSetting($reasoningCollapsedByDefault, setReasoningCollapsedByDefault, isBoolean),
   sessionListDensity: bindSetting($sessionListDensity, setSessionListDensity, isSessionListDensity),
-  tabStripDefault: bindSetting($tabStripDefault, setTabStripDefault, isTabStripDefault)
+  tabStripDefault: bindSetting($tabStripDefault, setTabStripDefault, isTabStripDefault),
+  'turnWorkFold.v1': bindSetting($turnWorkFold, setTurnWorkFold, isBoolean)
 } satisfies { [Key in DesktopSettingKey]: SettingBinding<DesktopSettingValues[Key]> }
 
 const bindingsByKey = settingBindings as unknown as Record<string, SettingBinding<unknown>>

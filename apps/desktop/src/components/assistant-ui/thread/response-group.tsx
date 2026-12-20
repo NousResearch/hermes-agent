@@ -7,6 +7,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { ImageBubbleContext } from '@/hooks/use-media-image'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
+import { $turnWorkFold } from '@/store/turn-work-fold'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
@@ -376,8 +377,11 @@ function TurnWorkSection({
   // The work log is the tool feed: with `display.tool_progress` off there is no
   // log to fold, and the calls the user still has to see stay where they are.
   const showToolActivity = useStore($showToolActivity)
+  // Whether a settled turn folds at all is the reader's, not the transcript's: off leaves every
+  // turn's rows and the prose between them where the live turn put them (store/turn-work-fold.ts).
+  const foldFinishedTurns = useStore($turnWorkFold)
   const workFolds = useTurnWorkFolds(ids, promptId)
-  const folds = showToolActivity ? workFolds : NO_FOLDS
+  const folds = showToolActivity && foldFinishedTurns ? workFolds : NO_FOLDS
   // An opened fold stays open while the turn is re-read under other ids and
   // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
   // key is the response's lasting identity in the chat's stored session, plus

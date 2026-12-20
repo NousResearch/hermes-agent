@@ -301,14 +301,18 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
         cleaned = cleaned[:177].rstrip() + "..."
     message = generic_failure_notice(job_name, job_id, cleaned)
 
-    # Import-class failures (#95294 part 3): a long-lived gateway whose checkout was updated
-    # underneath it (interrupted `hermes update`, manual git pull) serves MIXED modules and every
-    # agent cron job dies with `cannot import name X`. The error reads like a code bug, so APPEND
-    # cause + fix — never replace the raw error, which carries the failing symbol. Fail-safe: skew
-    # is None on non-git/no-fingerprint; no_agent jobs excluded (a fresh subprocess resolves
-    # imports against disk, so its ImportError is the script's own problem).
+    # Import/attribute-class failures (#95294 part 3): a long-lived gateway whose checkout was
+    # updated underneath it (interrupted `hermes update`, manual git pull) serves MIXED modules and
+    # every agent cron job dies with `cannot import name X` — or with an AttributeError when the
+    # fresh caller wants an attribute the stale cached class never had (field incident:
+    # `AttributeError: 'AIAgent' object has no attribute '_adopted_turn'` after an update whose
+    # gateway restart stayed pending behind live work). The
+    # error reads like a code bug, so APPEND cause + fix — never replace the raw error, which
+    # carries the failing symbol. Fail-safe: skew is None on non-git/no-fingerprint; no_agent jobs
+    # excluded (a fresh subprocess resolves imports against disk, so its ImportError is the
+    # script's own problem).
     if not job.get("no_agent") and re.search(
-        r"cannot import name|modulenotfounderror|importerror", lower
+        r"cannot import name|modulenotfounderror|importerror|attributeerror", lower
     ):
         try:
             skew = _detect_gateway_code_skew()

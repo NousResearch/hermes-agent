@@ -596,6 +596,18 @@ function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId
   }
 }
 
+/** A hidden row draws nothing: transcriptContent() drops its text; its reasoning and tool calls go here. */
+function dropHiddenRowParts(parts: ChatMessagePart[], message: SessionMessage): void {
+  if (message.display_kind === 'hidden') {
+    parts.length = 0
+  }
+}
+
+/** A hidden row's tool results are hidden with the rest of its turn. */
+function isHiddenToolRow(message: SessionMessage): boolean {
+  return message.role === 'tool' && message.display_kind === 'hidden'
+}
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -781,7 +793,9 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   }
 
   // Keep the original index for tool parts and legacy rows with no durable identity.
-  const painted = messages.flatMap((message, index) => (isPainted(message) ? [{ index, message }] : []))
+  const painted = messages.flatMap((message, index) =>
+    isPainted(message) && !isHiddenToolRow(message) ? [{ index, message }] : []
+  )
 
   painted.forEach(({ message, index }) => {
     if (message.role === 'assistant') {
@@ -791,11 +805,6 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     }
 
     if (message.role === 'tool') {
-      // A hidden row's tool results are hidden with the rest of its turn.
-      if (message.display_kind === 'hidden') {
-        return
-      }
-
       if (isTodoToolName(message.tool_name) && !pairedTodoResult(message)) {
         queueTools(message, [storedToolMessagePart(message, index)])
 
@@ -904,9 +913,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // with it (a muted notification turn, a background wake, a host that hides
     // its prompt). transcriptContent() drops its text; drop the rest here so the
     // transcript cannot end in a bare reasoning block.
-    if (message.display_kind === 'hidden') {
-      parts.length = 0
-    }
+    dropHiddenRowParts(parts, message)
 
     stampSourceRow(parts, message, rowId)
 

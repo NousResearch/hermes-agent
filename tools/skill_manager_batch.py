@@ -366,7 +366,14 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
                 results.append(entry)
                 if op["action"] == "create":
-                    owners[create_targets[names[i]].resolve()] = names[i]
+                    # create_dir can change after preflight. Use the writer's
+                    # actual destination, never remove the old planned path.
+                    created = Path(str(parsed["skill_md"])).parent
+                    if created != create_targets[names[i]]:
+                        create_targets[names[i]] = created
+                        # Unknown prior ownership: remove only our own files.
+                        snapshots[names[i]] = (None, None, True, None)
+                    owners[created.resolve()] = names[i]
                 applied.append({**entry, "name": owner})
         finally:
             _smt._skill_gate_bypass.reset(token)

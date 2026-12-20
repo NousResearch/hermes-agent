@@ -76,6 +76,43 @@ class TestSkillManageBatch(unittest.TestCase):
             path = Path(self.home) / "skills" / name / "SKILL.md"
             self.assertEqual(path.read_text(), SK.format(n="same"))
 
+    def test_rollback_uses_actual_create_directory(self):
+        from pathlib import Path
+
+        shared = Path(self.home) / "shared"
+        local = Path(self.home) / "skills"
+        original = self.smt._skill_manage_from
+
+        def change_config(payload, **kwargs):
+            if payload["action"] == "create":
+                (Path(self.home) / "config.yaml").write_text("skills:\n  create_dir: shared\n")
+                (local / "alpha").mkdir()
+                (local / "alpha" / "sentinel").write_text("keep")
+            return original(payload, **kwargs)
+
+        with patch.object(self.smt, "_skill_manage_from", change_config):
+            result = self._call("alpha", [dict(action="create", content=SK.format(n="alpha")),
+                                          dict(action="patch", old_string="missing", new_string="unused")])
+        self.assertEqual(result["failed_index"], 1)
+        self.assertFalse((shared / "alpha" / "SKILL.md").exists())
+        self.assertEqual((local / "alpha" / "sentinel").read_text(), "keep")
+
+    def test_display_name_transfer_cannot_redirect_a_pending_patch(self):
+        from pathlib import Path
+
+        root = Path(self.home) / "skills"
+        for name, alias in (("alpha", "first"), ("beta", "second")):
+            (root / name).mkdir()
+            (root / name / "SKILL.md").write_text(SK.format(n=alias))
+        result = self._call("alpha", [
+            dict(action="patch", old_string="name: first", new_string="name: fresh"),
+            dict(action="patch", name="beta", old_string="name: second", new_string="name: first"),
+            dict(action="patch", name="first", old_string="Step 1", new_string="Step 2"),
+        ])
+        self.assertEqual(result["failed_index"], 2)
+        self.assertEqual((root / "beta" / "SKILL.md").read_text(), SK.format(n="second"))
+        self.assertEqual((root / "alpha" / "SKILL.md").read_text(), SK.format(n="first"))
+
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},

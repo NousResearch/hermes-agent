@@ -92,6 +92,27 @@ describe('one voice conversation at a time (#140954)', () => {
     expect(handle.cancel).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['a', 'b'])('keeps the latest dictation when chat %s opens first', async first => {
+    const a = composer('a')
+    const b = composer('b')
+    const openA = Promise.withResolvers<void>()
+    const openB = Promise.withResolvers<void>()
+    handle.start.mockReturnValueOnce(openA.promise).mockReturnValueOnce(openB.promise)
+
+    act(() => a.result.current.dictate())
+    act(() => b.result.current.dictate())
+    expect(handle.start).toHaveBeenCalledTimes(2)
+
+    const openings = first === 'a' ? [openA, openB] : [openB, openA]
+    for (const opening of openings) {
+      await act(async () => opening.resolve())
+    }
+
+    expect(b.result.current.voiceStatus).toBe('recording')
+    expect(a.result.current.voiceStatus).toBe('idle')
+    expect(handle.cancel).toHaveBeenCalledTimes(1)
+  })
+
   it('moves voice between windows', async () => {
     const otherWindow = new BroadcastChannel('hermes:voice-owner')
     const heard: unknown[] = []
@@ -101,7 +122,16 @@ describe('one voice conversation at a time (#140954)', () => {
     await act(async () => a.result.current.startConversation())
     await vi.waitFor(() => expect(heard).toContainEqual({ claim: expect.objectContaining({ conversation: true }) }))
 
-    await act(async () => otherWindow.postMessage({ claim: { conversation: true, token: 'other-window:1' } }))
+    // An earlier click in the other window can arrive after our own claim.
+    const witness = new BroadcastChannel('hermes:voice-owner')
+    const delivered = Promise.withResolvers<void>()
+    witness.onmessage = () => delivered.resolve()
+    otherWindow.postMessage({ claim: { conversation: false, token: 'other-window:1', startedAt: 1 } })
+    await act(async () => delivered.promise)
+    witness.close()
+    expect(a.result.current.voiceConversationActive).toBe(true)
+
+    await act(async () => otherWindow.postMessage({ claim: { conversation: true, token: 'other-window:2' } }))
     await vi.waitFor(() => expect(a.result.current.voiceConversationActive).toBe(false))
     // The other window's call holds the wake word; this window's warm voice is still its own to release.
     expect(spies.resume).not.toHaveBeenCalled()

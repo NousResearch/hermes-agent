@@ -16,11 +16,18 @@ const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastCh
 const WINDOW_ID = Math.random().toString(36).slice(2, 10)
 let minted = 0
 
+// Claims can cross in flight between windows. Order by the start gesture on
+// the shared performance timeline, even if the newer take has already ended.
+let latestStart = 0
+let latestToken = ''
+
 export const mintVoiceToken = () => `${WINDOW_ID}:${++minted}`
 
 export function claimVoice(token: string, conversation: boolean): void {
+  latestStart = performance.timeOrigin + performance.now()
+  latestToken = token
   $voiceOwner.set({ conversation, token })
-  channel?.postMessage({ claim: { conversation, token } })
+  channel?.postMessage({ claim: { conversation, token, startedAt: latestStart } })
 }
 
 export function releaseVoice(token: string): void {
@@ -39,6 +46,14 @@ export function conversationElsewhere(token: string, sameWindow = false): boolea
 
 channel?.addEventListener('message', ({ data }: MessageEvent) => {
   if (data?.claim) {
+    const startedAt = data.claim.startedAt ?? performance.timeOrigin + performance.now()
+
+    if (startedAt < latestStart || (startedAt === latestStart && data.claim.token <= latestToken)) {
+      return
+    }
+
+    latestStart = startedAt
+    latestToken = data.claim.token
     $voiceOwner.set({ ...data.claim, remote: true })
   } else if (data?.release && $voiceOwner.get()?.token === data.release) {
     $voiceOwner.set(null)

@@ -170,6 +170,7 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
+  const [voiceToken] = useState(mintVoiceToken)
   const {
     cancel: discardTake,
     dictate,
@@ -180,6 +181,15 @@ export function useComposerVoice({
     voiceStatus
   } = useVoiceRecorder({
     focusInput,
+    // Claim on the click, not when permission resolves. A later click cancels
+    // this pending mic generation through the same listener as a call.
+    onDictationChange: active => {
+      if (active) {
+        claimVoice(voiceToken, false)
+      } else {
+        releaseVoice(voiceToken)
+      }
+    },
     onTranscript: insertText,
     onTranscriptAndSend,
     onTranscribeAudio
@@ -190,15 +200,13 @@ export function useComposerVoice({
 
   // Voice input belongs to one composer at a time; while another chat's conversation is live, the
   // wake word (and, in this window, warm voice) are that conversation's to release.
-  const [voiceToken] = useState(mintVoiceToken)
-
   useLayoutEffect(() => {
-    if (capturing) {
-      claimVoice(voiceToken, voiceConversationActive)
-    } else {
+    if (voiceConversationActive) {
+      claimVoice(voiceToken, true)
+    } else if (!hasDictation()) {
       releaseVoice(voiceToken)
     }
-  }, [capturing, voiceConversationActive, voiceToken])
+  }, [hasDictation, voiceConversationActive, voiceToken])
 
   useLayoutEffect(() => () => releaseVoice(voiceToken), [voiceToken])
 

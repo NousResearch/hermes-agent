@@ -286,8 +286,9 @@
   --portal-stroke-divider: var(--portal-raw-ink-10);
   /* The chat sidebar's edge and header rule (Var1 147:7470: light/10). */
   --portal-stroke-edge: var(--portal-raw-ink-10);
-  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 18%, transparent);
-  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 24%, transparent);
+  /* Interactive button/input borders clear WCAG AA non-text contrast (>= 3.0:1) on dark stage/card surfaces. */
+  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 38%, transparent);
+  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 42%, transparent);
   /* Selects, checkbox and radio at rest. */
   --portal-stroke-strong: var(--portal-raw-ink-28);
   --portal-stroke-selected: var(--portal-raw-ink-5);
@@ -457,8 +458,9 @@
   --portal-stroke-hairline: var(--portal-raw-ink-10);
   --portal-surface-elevated: var(--portal-raw-elevated-light);
   --portal-surface-floating: var(--portal-surface-elevated);
-  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 26%, transparent);
-  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 32%, transparent);
+  /* Interactive button/input borders clear WCAG AA non-text contrast (>= 3.0:1) on light stage/card surfaces. */
+  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 48%, transparent);
+  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 52%, transparent);
   --portal-status-online: var(--portal-raw-mint-deep);
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
   --portal-status-attention: var(--portal-raw-badge-amber);
@@ -494,6 +496,18 @@
    theme's own background is a lift on dark and a shade on light, which is how classic paints a skin. */
 :root[data-shell='portal'][data-custom-skin] {
   --portal-surface-tint: transparent;
+  /* A skin's foreground can sit much closer to its canvas than Portal's, so Portal's 38/42%
+     (48/52% light) control strokes fall under WCAG's 3:1 non-text contrast on a shipped skin —
+     Solarized Dark measures 1.80:1 and 1.92:1 on the stage. Carrying the same ink at a higher
+     opacity keeps the edge visible on the stage and the card for every skin; the default Portal
+     palette keeps its own strokes. */
+  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 80%, transparent);
+  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 85%, transparent);
+  /* Muted text under a skin is the ink contrast.ts enforces on its palette (`foreground` is for
+     loud text). The fixed 64% rung is tuned for Portal's navy and drops to 2.76:1 on a canvas
+     close to its ink (Solarized Dark), so the muted role reads the enforced ink instead, as
+     classic's ladder does; Portal itself keeps its own rung. */
+  --portal-text-tertiary: var(--dt-muted-foreground);
   --portal-surface-canvas: var(--portal-skin-window, var(--ui-bg-chrome));
   --portal-surface-stage: var(--theme-background-seed);
   --portal-page-background: var(--theme-background-seed);

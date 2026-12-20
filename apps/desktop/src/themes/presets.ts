@@ -349,7 +349,7 @@ const CLASSIC_DARK_SKIN_COLORS = {
   banner_text: '#FFF8DC',
   ui_accent: '#FFBF00',
   banner_border: '#CD7F32',
-  banner_dim: '#B8860B',
+  banner_dim: '#BE8C1A',
   ui_error: '#ef5350',
   completion_menu_bg: '#1a1a2e'
 }
@@ -359,7 +359,7 @@ const CLASSIC_LIGHT_SKIN_COLORS = {
   banner_text: '#2B2109',
   ui_accent: '#D89B04',
   banner_border: '#CD7F32',
-  banner_dim: '#B8860B',
+  banner_dim: '#8C6400',
   ui_error: '#C62828',
   completion_menu_bg: '#F5F5F5'
 }

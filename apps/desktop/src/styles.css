@@ -392,9 +392,18 @@
       var(--ui-accent) var(--theme-control-active-accent-mix),
       color-mix(in srgb, var(--ui-base) 5%, transparent)
     );
-    --ui-text-primary: color-mix(in srgb, var(--ui-base) 94%, transparent);
+    /* The theme model owns ink. themes/context.tsx paints --dt-foreground /
+       --dt-muted-foreground (and the card/popover pair) from the palette
+       `themes/contrast.ts` audits, so the rungs below are the boot-paint
+       fallbacks for a skin that has not painted yet — and the audited color is
+       the one that renders, not a fixed alpha over --ui-base. */
+    --dt-foreground: color-mix(in srgb, var(--ui-base) 94%, transparent);
+    --dt-card-foreground: var(--dt-foreground);
+    --dt-muted-foreground: color-mix(in srgb, var(--ui-base) 54%, transparent);
+    --dt-popover-foreground: var(--dt-foreground);
+    --ui-text-primary: var(--dt-foreground);
     --ui-text-secondary: color-mix(in srgb, var(--ui-base) 74%, transparent);
-    --ui-text-tertiary: color-mix(in srgb, var(--ui-base) 54%, transparent);
+    --ui-text-tertiary: var(--dt-muted-foreground);
     --ui-text-quaternary: color-mix(in srgb, var(--ui-base) 36%, transparent);
     /* Transcript scaffolding — thinking headers, settled tool runs, the live
        activity ticker. One colour for all of them (see `ScaffoldRow`), pitched
@@ -450,13 +459,9 @@
     --ui-selection-background: color-mix(in srgb, #ffd24a 55%, transparent);
 
     --dt-background: var(--ui-bg-chrome);
-    --dt-foreground: var(--ui-text-primary);
     --dt-card: var(--ui-bg-editor);
-    --dt-card-foreground: var(--ui-text-primary);
     --dt-muted: var(--ui-bg-tertiary);
-    --dt-muted-foreground: var(--ui-text-tertiary);
     --dt-popover: color-mix(in srgb, var(--ui-bg-elevated) 96%, transparent);
-    --dt-popover-foreground: var(--ui-text-primary);
     --dt-primary: var(--theme-primary);
     --dt-primary-foreground: #fcfcfc;
     /* Boot-paint fallbacks. themes/context.tsx replaces --dt-primary-solid with

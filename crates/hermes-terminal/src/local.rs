@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use hermes_core::{HermesResult, SecretScope, TerminalBackendKind};
 use hermes_security::Redactor;
+use hermes_security::boundary::{BoundaryFacts, Knowledge, derive_boundary_facts};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -116,6 +117,17 @@ impl LocalTerminal {
     /// Return the configured fallback working directory.
     pub fn default_cwd(&self) -> &Path {
         &self.default_cwd
+    }
+
+    /// Boundary facts an approval card shows for this backend.
+    ///
+    /// The local backend runs in this process, so it sees the whole host
+    /// filesystem with unrestricted network and availability is verified unless
+    /// the caller explicitly marks a probe unavailable.
+    #[must_use]
+    pub fn boundary_facts(&self, available: Option<bool>) -> BoundaryFacts {
+        let availability = crate::availability_from_probe(available).or(Some(Knowledge::Verified));
+        derive_boundary_facts("local", None, false, availability)
     }
 }
 
@@ -1116,6 +1128,7 @@ mod tests {
     use std::sync::Arc;
 
     use hermes_core::SecretScope;
+    use hermes_security::boundary::{Knowledge, NetworkPolicy};
     use tempfile::tempdir;
 
     use super::{
@@ -1129,6 +1142,32 @@ mod tests {
         let mut scope = SecretScope::in_memory();
         scope.set(key, value).unwrap();
         RedactScopes::new(Some(Arc::new(scope)), None)
+    }
+
+    #[test]
+    fn local_boundary_facts_are_in_process_and_unrestricted() {
+        let terminal = LocalTerminal::new("/host/proj");
+
+        let facts = terminal.boundary_facts(None);
+        assert_eq!(facts.env_type, "local");
+        assert_eq!(facts.availability, Knowledge::Verified);
+        assert_eq!(facts.network, NetworkPolicy::Unrestricted);
+        assert_eq!(facts.mounts.len(), 1);
+        assert_eq!(facts.mounts[0].target, "/");
+        assert!(!facts.host_access);
+
+        assert_eq!(
+            terminal.boundary_facts(Some(true)).availability,
+            Knowledge::Verified
+        );
+        let unavailable = terminal.boundary_facts(Some(false));
+        assert_eq!(unavailable.availability, Knowledge::Unavailable);
+        assert!(
+            unavailable
+                .notes
+                .iter()
+                .any(|note| note.contains("will not run elsewhere"))
+        );
     }
 
     #[test]

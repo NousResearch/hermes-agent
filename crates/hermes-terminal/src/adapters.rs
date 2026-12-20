@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult, TerminalBackendKind, TerminalConfig};
+use hermes_security::boundary::{BoundaryFacts, DockerBoundaryConfig, derive_boundary_facts};
 
 use crate::local::{
     DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal, MAX_TIMEOUT_SECS, RedactScopes,
@@ -194,6 +195,64 @@ impl DockerTerminal {
         argv.push(req.command.clone());
         Ok(argv)
     }
+
+    /// Boundary configuration this backend applies to every container.
+    ///
+    /// The sandbox always runs without network, with a read-only root filesystem,
+    /// and without added arguments or automatic read-only mounts. A configured
+    /// workspace bind is carried as an explicit volume entry unless its source
+    /// carries a volume-spec separator, in which case a valueless `--mount`
+    /// sentinel is carried instead so the boundary listing fails closed rather
+    /// than mis-splitting the host path.
+    #[must_use]
+    pub fn boundary_config(&self) -> DockerBoundaryConfig {
+        let mut docker_volumes = Vec::new();
+        let mut docker_extra_args = Vec::new();
+        if let Some((source, read_only)) = &self.workspace_mount {
+            let spec_safe = source
+                .to_str()
+                .is_some_and(|raw| !contains_forbidden_mount_char(raw));
+            if spec_safe {
+                docker_volumes.push(format!(
+                    "{}:{DEFAULT_DOCKER_MOUNT_TARGET}{}",
+                    source.display(),
+                    if *read_only { ":ro" } else { "" }
+                ));
+            } else {
+                docker_extra_args.push("--mount".to_owned());
+            }
+        }
+        DockerBoundaryConfig {
+            docker_volumes,
+            docker_extra_args,
+            docker_network: false,
+            container_persistent: false,
+            automatic_mounts: false,
+            cwd: String::new(),
+        }
+    }
+
+    /// Boundary facts an approval card shows for this backend.
+    ///
+    /// Availability stays configured unless the caller supplies a live probe
+    /// result. A configured workspace bind is reported at the container mount
+    /// target and marks host access. Any valid image name is accepted without
+    /// inspecting the image's metadata, so the facts also carry a note that
+    /// volumes the image declares itself are not listed.
+    #[must_use]
+    pub fn boundary_facts(&self, available: Option<bool>) -> BoundaryFacts {
+        let mut facts = derive_boundary_facts(
+            "docker",
+            Some(&self.boundary_config()),
+            self.workspace_mount.is_some(),
+            crate::availability_from_probe(available),
+        );
+        facts.notes.push(
+            "The image's declared volumes are not inspected; it may add container mounts."
+                .to_owned(),
+        );
+        facts
+    }
 }
 
 #[async_trait]
@@ -337,6 +396,21 @@ impl SshTerminal {
         argv.push(self.target.clone());
         argv.push(self.remote_command(req)?);
         Ok(argv)
+    }
+
+    /// Boundary facts an approval card shows for this backend.
+    ///
+    /// The SSH host exposes its whole filesystem and its network policy is not
+    /// reported, so network reach stays unknown. Availability stays configured
+    /// unless the caller supplies a live probe result.
+    #[must_use]
+    pub fn boundary_facts(&self, available: Option<bool>) -> BoundaryFacts {
+        derive_boundary_facts(
+            "ssh",
+            None,
+            false,
+            crate::availability_from_probe(available),
+        )
     }
 
     /// Compose the remote command, prefixing a POSIX-escaped `cd` when an
@@ -1005,8 +1079,10 @@ fn is_dns_label(value: &str) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::*;
+    use hermes_security::boundary::{Knowledge, NetworkPolicy, format_boundary_summary};
     use tempfile::tempdir;
+
+    use super::*;
 
     fn request(command: &str) -> ExecRequest {
         ExecRequest {
@@ -1548,6 +1624,201 @@ mod tests {
             .unwrap();
         assert!(defaults.contains(&format!("--memory={DEFAULT_DOCKER_MEMORY_MB}m")));
         assert!(defaults.contains(&format!("--pids-limit={DEFAULT_DOCKER_PIDS_LIMIT}")));
+    }
+
+    #[test]
+    fn docker_boundary_facts_reflect_the_hardened_argv() {
+        let terminal = DockerTerminal::new("alpine:3.20");
+        let config = terminal.boundary_config();
+        assert_eq!(config.docker_volumes, Vec::<String>::new());
+        assert_eq!(config.docker_extra_args, Vec::<String>::new());
+        assert!(!config.docker_network);
+        assert!(!config.container_persistent);
+        assert!(!config.automatic_mounts);
+        assert_eq!(config.cwd, "");
+
+        let facts = terminal.boundary_facts(None);
+        assert_eq!(facts.env_type, "docker");
+        assert_eq!(facts.availability, Knowledge::Configured);
+        assert_eq!(facts.network, NetworkPolicy::Off);
+        assert_eq!(facts.mounts, []);
+        assert!(!facts.host_access);
+        assert!(
+            facts
+                .notes
+                .iter()
+                .any(|note| note.contains("declared volumes"))
+        );
+
+        let verified = terminal.boundary_facts(Some(true));
+        assert_eq!(verified.availability, Knowledge::Verified);
+        let unavailable = terminal.boundary_facts(Some(false));
+        assert_eq!(unavailable.availability, Knowledge::Unavailable);
+        assert!(
+            unavailable
+                .notes
+                .iter()
+                .any(|note| note.contains("will not run elsewhere"))
+        );
+    }
+
+    #[test]
+    fn docker_boundary_facts_note_image_declared_volumes() {
+        // Any valid image name is accepted without inspecting the image's
+        // metadata, so the facts must never imply the container has no mounts
+        // beyond the configured workspace bind.
+        let terminal = DockerTerminal::new("alpine:3.20");
+        let facts = terminal.boundary_facts(None);
+        assert!(
+            facts
+                .notes
+                .iter()
+                .any(|note| note.contains("declared volumes") && note.contains("not inspected"))
+        );
+
+        let workspace = tempdir().unwrap();
+        let project = workspace.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mounted = DockerTerminal::new("alpine:3.20")
+            .with_workspace_mount(&project, true)
+            .unwrap();
+        let facts = mounted.boundary_facts(None);
+        assert_eq!(facts.mounts.len(), 1);
+        assert_eq!(facts.mounts[0].target, DEFAULT_DOCKER_MOUNT_TARGET);
+        assert!(
+            facts
+                .notes
+                .iter()
+                .any(|note| note.contains("declared volumes") && note.contains("not inspected"))
+        );
+        let summary = format_boundary_summary(&facts);
+        assert!(summary.contains("Note: The image's declared volumes"));
+    }
+
+    #[test]
+    fn docker_boundary_facts_fail_closed_when_mount_source_carries_separators() {
+        let workspace = tempdir().unwrap();
+        let project = workspace.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+
+        // Construction validation keeps separators out of every mount source,
+        // so reaching this state requires mutating the field directly: a colon
+        // in the host path would make a `-v` spec split on the wrong boundary.
+        let mut terminal = DockerTerminal::new("alpine:3.20");
+        terminal.workspace_mount = Some((PathBuf::from("/host/proj:etc"), false));
+        let config = terminal.boundary_config();
+        assert_eq!(config.docker_volumes, Vec::<String>::new());
+        assert_eq!(config.docker_extra_args, vec!["--mount".to_owned()]);
+
+        let facts = terminal.boundary_facts(None);
+        assert!(facts.host_access);
+        assert_eq!(facts.mounts, []);
+        assert!(
+            facts
+                .notes
+                .iter()
+                .any(|note| note.contains("cannot be listed"))
+        );
+        let summary = format_boundary_summary(&facts);
+        assert!(!summary.contains("/host/proj"));
+        assert!(!summary.contains(":etc"));
+
+        // A separator-free source still travels as an ordinary volume entry.
+        let clean = DockerTerminal::new("alpine:3.20")
+            .with_workspace_mount(&project, false)
+            .unwrap();
+        let config = clean.boundary_config();
+        assert_eq!(config.docker_extra_args, Vec::<String>::new());
+        assert_eq!(config.docker_volumes.len(), 1);
+        let facts = clean.boundary_facts(None);
+        assert_eq!(facts.mounts.len(), 1);
+        assert_eq!(facts.mounts[0].target, DEFAULT_DOCKER_MOUNT_TARGET);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_boundary_facts_fail_closed_when_mount_source_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut terminal = DockerTerminal::new("alpine:3.20");
+        terminal.workspace_mount =
+            Some((PathBuf::from(OsStr::from_bytes(b"/host/proj/\xff")), false));
+
+        let config = terminal.boundary_config();
+        assert_eq!(config.docker_volumes, Vec::<String>::new());
+        assert_eq!(config.docker_extra_args, vec!["--mount".to_owned()]);
+
+        let facts = terminal.boundary_facts(None);
+        assert!(facts.host_access);
+        assert_eq!(facts.mounts.len(), 0);
+        assert!(
+            facts
+                .notes
+                .iter()
+                .any(|note| note.contains("cannot be listed"))
+        );
+        let summary = format_boundary_summary(&facts);
+        assert!(!summary.contains("/host/proj"));
+    }
+
+    #[test]
+    fn docker_boundary_facts_report_the_workspace_mount_and_host_access() {
+        let workspace = tempdir().unwrap();
+        let project = workspace.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+
+        for read_only in [true, false] {
+            let terminal = DockerTerminal::new("alpine:3.20")
+                .with_workspace_mount(&project, read_only)
+                .unwrap();
+            let config = terminal.boundary_config();
+            assert_eq!(config.docker_volumes.len(), 1);
+            assert_eq!(
+                config.docker_volumes[0],
+                format!(
+                    "{}:{DEFAULT_DOCKER_MOUNT_TARGET}{}",
+                    std::fs::canonicalize(&project).unwrap().display(),
+                    if read_only { ":ro" } else { "" }
+                )
+            );
+
+            let facts = terminal.boundary_facts(None);
+            assert_eq!(facts.network, NetworkPolicy::Off);
+            assert!(facts.host_access);
+            assert_eq!(facts.mounts.len(), 1);
+            assert_eq!(facts.mounts[0].target, DEFAULT_DOCKER_MOUNT_TARGET);
+            assert_eq!(facts.mounts[0].read_only, read_only);
+        }
+    }
+
+    #[test]
+    fn ssh_boundary_facts_report_host_files_and_unknown_network() {
+        let terminal = SshTerminal::new("ssh-host");
+        let facts = terminal.boundary_facts(None);
+        assert_eq!(facts.env_type, "ssh");
+        assert_eq!(facts.availability, Knowledge::Configured);
+        assert_eq!(facts.network, NetworkPolicy::Unknown);
+        assert_eq!(facts.mounts.len(), 1);
+        assert_eq!(facts.mounts[0].target, "/");
+        assert!(!facts.host_access);
+        assert!(
+            facts
+                .notes
+                .iter()
+                .any(|note| note.contains("network policy"))
+        );
+
+        let verified = terminal.boundary_facts(Some(true));
+        assert_eq!(verified.availability, Knowledge::Verified);
+        let unavailable = terminal.boundary_facts(Some(false));
+        assert_eq!(unavailable.availability, Knowledge::Unavailable);
+        assert!(
+            unavailable
+                .notes
+                .iter()
+                .any(|note| note.contains("will not run elsewhere"))
+        );
     }
 
     #[test]

@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+use hermes_security::boundary::Knowledge;
+
 pub mod adapters;
 pub mod background;
 pub mod bounded;
@@ -39,6 +41,20 @@ pub use verify::{
     VerifyError, VerifyPhase, VerifyPhaseResult, VerifyRecipe, compose_ps_recipe,
     parse_compose_ps_output, poll_readiness_with, run_verify_phase, validate_readiness_url,
 };
+
+/// Converts a caller's optional live availability probe into boundary knowledge.
+///
+/// `None` means the backend was not probed, so the backend's own default applies.
+/// `Some(true)` marks availability verified for this call and `Some(false)` marks
+/// the backend unavailable without any fallback.
+#[must_use]
+pub fn availability_from_probe(available: Option<bool>) -> Option<Knowledge> {
+    match available {
+        Some(true) => Some(Knowledge::Verified),
+        Some(false) => Some(Knowledge::Unavailable),
+        None => None,
+    }
+}
 
 /// Crate semantic version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -197,6 +197,8 @@ pub struct DockerBoundaryConfig {
     pub docker_network: bool,
     /// Whether the sandbox keeps `/root` and `/workspace` across commands.
     pub container_persistent: bool,
+    /// Whether the sandbox adds its own read-only skill and cache mounts.
+    pub automatic_mounts: bool,
     /// Host working directory to expose at `/workspace` when non-empty.
     pub cwd: String,
 }
@@ -208,6 +210,7 @@ impl Default for DockerBoundaryConfig {
             docker_extra_args: Vec::new(),
             docker_network: true,
             container_persistent: true,
+            automatic_mounts: true,
             cwd: String::new(),
         }
     }
@@ -393,8 +396,11 @@ fn parse_extra_args(args: &[String]) -> ExtraArgs {
         let attached_short_mount = arg
             .strip_prefix("-v")
             .filter(|value| !value.is_empty() && !value.starts_with('='));
+        let attached_value_flag = attached_short_value(arg);
         let (flag, inline_value) = if let Some(value) = attached_short_mount {
             ("-v", Some(value))
+        } else if let Some((flag, value)) = attached_value_flag {
+            (flag, Some(value))
         } else if let Some((flag, value)) = arg.split_once('=') {
             (flag, Some(value))
         } else {
@@ -403,11 +409,12 @@ fn parse_extra_args(args: &[String]) -> ExtraArgs {
 
         if is_unlisted_access_flag(flag) {
             extra.mounts_known = false;
-            if inline_value.is_none() && flag != "--privileged" && index + 1 < args.len() {
+            if inline_value.is_none()
+                && !is_unlisted_boolean_access_flag(flag)
+                && index + 1 < args.len()
+            {
                 index += 1;
             }
-        } else if is_combined_short_mount(arg) {
-            extra.mounts_known = false;
         } else if is_mount_flag(flag) {
             let value = following_value(args, index, inline_value);
             if inline_value.is_none() && value.is_some() {
@@ -430,16 +437,28 @@ fn parse_extra_args(args: &[String]) -> ExtraArgs {
                 extra.network = None;
             } else {
                 network_seen = true;
-                let mode = value.map(str::trim).filter(|mode| {
-                    !mode.is_empty() && !mode.starts_with('-') && !mode.contains(':')
-                });
-                if let Some(mode) = mode {
-                    extra.network = Some(network_policy_for_mode(mode));
-                } else {
+                let mode = value.filter(|mode| !mode.is_empty() && !mode.starts_with('-'));
+                extra.network = mode.and_then(network_policy_for_mode);
+                if extra.network.is_none() {
                     extra.network_known = false;
-                    extra.network = None;
                 }
             }
+        } else if is_value_taking_flag(flag) {
+            if inline_value.is_none() && index + 1 < args.len() {
+                index += 1;
+            }
+        } else if is_combined_short_mount(arg) {
+            extra.mounts_known = false;
+            extra.network_known = false;
+            extra.network = None;
+        } else if flag.starts_with('-') && !is_known_boolean_flag(flag) {
+            // An unrecognized flag may grant reach or take a value the scanner
+            // cannot see, so stop trusting the remaining arguments for
+            // isolation: neither the mount list nor a later `--network=none`
+            // may report a restricted boundary afterwards.
+            extra.mounts_known = false;
+            extra.network_known = false;
+            extra.network = None;
         }
         index += 1;
     }
@@ -452,6 +471,59 @@ fn following_value<'a>(
     inline_value: Option<&'a str>,
 ) -> Option<&'a str> {
     inline_value.or_else(|| args.get(index + 1).map(String::as_str))
+}
+
+fn attached_short_value(arg: &str) -> Option<(&'static str, &str)> {
+    for flag in ["-e", "-u", "-w", "-l", "-h", "-m", "-p"] {
+        if let Some(value) = arg.strip_prefix(flag)
+            && !value.is_empty()
+            && !value.starts_with('=')
+        {
+            return Some((flag, value));
+        }
+    }
+    None
+}
+
+fn is_value_taking_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-e" | "--env"
+            | "--env-file"
+            | "-u"
+            | "--user"
+            | "-w"
+            | "--workdir"
+            | "-l"
+            | "--label"
+            | "--name"
+            | "-h"
+            | "--hostname"
+            | "--cpus"
+            | "-m"
+            | "--memory"
+            | "--pids-limit"
+            | "--cap-drop"
+            | "--restart"
+            | "--pull"
+            | "--platform"
+            | "--log-driver"
+            | "--log-opt"
+            | "--dns"
+            | "--add-host"
+            | "--ulimit"
+            | "--stop-signal"
+            | "--stop-timeout"
+            | "--health-cmd"
+            | "--shm-size"
+            | "--tmpfs"
+            | "--expose"
+            | "-p"
+            | "--publish"
+            | "--mac-address"
+            | "--group-add"
+            | "--entrypoint"
+    )
 }
 
 fn is_unlisted_access_flag(flag: &str) -> bool {
@@ -467,8 +539,61 @@ fn is_unlisted_access_flag(flag: &str) -> bool {
             | "--ipc"
             | "--uts"
             | "--cgroupns"
+            | "--runtime"
             | "--device-cgroup-rule"
+            | "--use-api-socket"
+            | "--gpus"
     )
+}
+
+/// Unlisted access flags that stand alone and never take a value, so the
+/// following argument must stay visible to the scanner.
+fn is_unlisted_boolean_access_flag(flag: &str) -> bool {
+    matches!(flag, "--privileged" | "--use-api-socket")
+}
+
+/// Known boolean container flags that never consume the following argument.
+///
+/// Any other flag is treated as unrecognized and fails the whole boundary
+/// closed, because the scanner cannot tell whether it takes a value or
+/// grants reach of its own.
+fn is_known_boolean_flag(flag: &str) -> bool {
+    if matches!(
+        flag,
+        "--rm"
+            | "--init"
+            | "--read-only"
+            | "-i"
+            | "--interactive"
+            | "-t"
+            | "--tty"
+            | "-d"
+            | "--detach"
+            | "-P"
+            | "--publish-all"
+            | "--no-healthcheck"
+            | "--oom-kill-disable"
+            | "--sig-proxy"
+            | "--disable-content-trust"
+            | "--help"
+    ) {
+        return true;
+    }
+    // Safe combined short boolean clusters made only of `i`, `t`, `d`, and
+    // `P`, such as `-it` or `-itd`; any other short cluster keeps scanning
+    // as an unrecognized flag.
+    is_short_boolean_cluster(flag)
+}
+
+fn is_short_boolean_cluster(flag: &str) -> bool {
+    let Some(shorts) = flag.strip_prefix('-') else {
+        return false;
+    };
+    shorts.len() > 1
+        && !shorts.starts_with('-')
+        && shorts
+            .chars()
+            .all(|short| matches!(short, 'i' | 't' | 'd' | 'P'))
 }
 
 fn is_combined_short_mount(arg: &str) -> bool {
@@ -487,11 +612,23 @@ fn is_network_flag(flag: &str) -> bool {
     matches!(flag, "--network" | "--net")
 }
 
-fn network_policy_for_mode(mode: &str) -> NetworkPolicy {
+/// Maps a network mode to its policy.
+///
+/// `None` marks advanced syntax — `container:`, key-value pairs, comma
+/// separated lists, or embedded whitespace — whose reach cannot be read, so
+/// the caller fails closed instead of reporting a sandboxed network. Simple
+/// named bridge networks stay `On` because they carry no host reach.
+fn network_policy_for_mode(mode: &str) -> Option<NetworkPolicy> {
+    if mode
+        .chars()
+        .any(|character| character.is_whitespace() || matches!(character, '=' | ',' | ':'))
+    {
+        return None;
+    }
     match mode {
-        "none" => NetworkPolicy::Off,
-        "host" => NetworkPolicy::Unrestricted,
-        _ => NetworkPolicy::On,
+        "none" => Some(NetworkPolicy::Off),
+        "host" => Some(NetworkPolicy::Unrestricted),
+        _ => Some(NetworkPolicy::On),
     }
 }
 
@@ -509,22 +646,57 @@ fn parse_mount_target<'a>(flag: &str, value: Option<&'a str>) -> ParsedMount<'a>
         };
     }
 
+    if value
+        .chars()
+        .any(|character| matches!(character, '"' | '\\' | '\r' | '\n'))
+    {
+        return ParsedMount::Unreadable;
+    }
+
     let mut target = None;
     let mut mount_type = None;
+    let mut source_seen = false;
+    let mut read_only_seen = false;
     let mut read_only = None;
     for field in value.split(',') {
         let (key, field_value) = field.split_once('=').unwrap_or((field, ""));
-        match key {
-            "type" => mount_type = Some(field_value),
-            "target" | "dst" | "destination" => target = Some(field_value),
+        // Normalize each key so a case variant such as `TYPE=` or `RO=` cannot
+        // pose as an unknown field and bypass matching and duplicate detection.
+        let normalized_key = key.to_ascii_lowercase();
+        match normalized_key.as_str() {
+            "type" => {
+                if mount_type.is_some() {
+                    return ParsedMount::Unreadable;
+                }
+                mount_type = Some(field_value);
+            }
+            "target" | "dst" | "destination" => {
+                if target.is_some() {
+                    return ParsedMount::Unreadable;
+                }
+                target = Some(field_value);
+            }
+            "source" | "src" => {
+                if source_seen {
+                    return ParsedMount::Unreadable;
+                }
+                source_seen = true;
+            }
             "readonly" | "ro" => {
+                if read_only_seen {
+                    return ParsedMount::Unreadable;
+                }
+                read_only_seen = true;
                 let Some(parsed) = parse_mount_read_only(field_value) else {
                     return ParsedMount::Unreadable;
                 };
-                if read_only.is_some_and(|previous| previous != parsed) {
-                    return ParsedMount::Unreadable;
-                }
                 read_only = Some(parsed);
+            }
+            "rw" => {
+                // Docker's `--mount` accepts `ro`/`readonly` only; a bare or
+                // valued `rw` key is invalid syntax, so fail closed rather
+                // than guess writability.
+                return ParsedMount::Unreadable;
             }
             _ => {}
         }
@@ -654,7 +826,11 @@ fn docker_mounts(config: &DockerBoundaryConfig, extra: &ExtraArgs) -> Option<Vec
     }
     mounts.extend(extra.mounts.iter().cloned());
 
-    let automatic = automatic_readonly_mounts(config.container_persistent);
+    let automatic = if config.automatic_mounts {
+        automatic_readonly_mounts(config.container_persistent)
+    } else {
+        Vec::new()
+    };
     if config.container_persistent {
         for directory in ["/root", "/workspace"] {
             if !mounts
@@ -911,8 +1087,54 @@ mod tests {
         assert!(ephemeral.mounts[0].is_read_only());
         assert!(ephemeral.mounts[0].is_automatic());
 
+        let no_automatic = derive_boundary_facts(
+            "docker",
+            Some(&DockerBoundaryConfig {
+                container_persistent: false,
+                automatic_mounts: false,
+                ..DockerBoundaryConfig::default()
+            }),
+            false,
+            None,
+        );
+        assert_eq!(no_automatic.mounts, []);
+
         let host = derive_boundary_facts("docker", Some(&default), true, None);
         assert!(host.host_access);
+    }
+
+    #[test]
+    fn persistent_dirs_are_listed_without_automatic_mounts() {
+        let config = DockerBoundaryConfig {
+            container_persistent: true,
+            automatic_mounts: false,
+            ..DockerBoundaryConfig::default()
+        };
+        let facts = derive_boundary_facts("docker", Some(&config), false, None);
+        assert_eq!(targets(&facts), vec!["/root", "/workspace"]);
+        assert!(
+            facts
+                .mounts
+                .iter()
+                .all(|mount| mount.is_automatic() && !mount.is_read_only())
+        );
+        assert!(
+            !facts
+                .mounts
+                .iter()
+                .any(|mount| mount.target.starts_with("/root/.hermes"))
+        );
+        assert_eq!(facts.display_mounts().len(), 2);
+
+        // The reverse pairing still hides the persistent dirs but keeps the
+        // automatic read-only skill mount for an ephemeral container.
+        let ephemeral = DockerBoundaryConfig {
+            container_persistent: false,
+            automatic_mounts: true,
+            ..DockerBoundaryConfig::default()
+        };
+        let facts = derive_boundary_facts("docker", Some(&ephemeral), false, None);
+        assert_eq!(targets(&facts), vec!["/root/.hermes/skills"]);
     }
 
     #[test]
@@ -1080,6 +1302,84 @@ mod tests {
     }
 
     #[test]
+    fn unrecognized_flags_fail_closed_on_files_and_network() {
+        let cases: [&[&str]; 8] = [
+            &["--cidfile", "--network=none"],
+            &["--sysctl", "--network=none"],
+            &["--storage-opt", "--network=none"],
+            &["--annotation", "--network=none"],
+            &["--link", "--network=none"],
+            &["--ip", "--network=none"],
+            &["--cidfile=/tmp/id", "--net=none"],
+            &["--network=none", "--cidfile"],
+        ];
+        for args in cases {
+            let config = config_with_args(args, false);
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.network, NetworkPolicy::Unknown, "args: {args:?}");
+            assert_eq!(facts.mounts.len(), 0, "args: {args:?}");
+            let notes = facts.notes.join(" ");
+            assert!(notes.contains("cannot be listed"), "args: {args:?}");
+            assert!(notes.contains("egress policy"), "args: {args:?}");
+        }
+
+        // Known boolean flags and safe short clusters stay recognized, and a
+        // `--network=none` that follows them still applies.
+        for args in [
+            &["--rm", "--network=none"][..],
+            &["--read-only", "--network=none"][..],
+            &["-i", "--network=none"][..],
+            &["-it", "--network=none"][..],
+            &["-itd", "--network=none"][..],
+            &["--network", "none", "--rm"][..],
+        ] {
+            let config = config_with_args(args, false);
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.network, NetworkPolicy::Off, "args: {args:?}");
+            assert_eq!(facts.mounts.len(), 1, "args: {args:?}");
+            assert!(facts.mounts[0].is_automatic_read_only(), "args: {args:?}");
+            assert!(
+                !facts.notes.join(" ").contains("cannot be listed"),
+                "args: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn api_socket_and_gpu_flags_fail_closed() {
+        for args in [
+            &["--use-api-socket"][..],
+            &["--gpus", "all"][..],
+            &["--gpus=all"][..],
+            &["--use-api-socket", "-v", "/:/host"][..],
+        ] {
+            let config = config_with_args(args, false);
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.mounts.len(), 0, "args: {args:?}");
+            assert!(
+                facts.notes.join(" ").contains("cannot be listed"),
+                "args: {args:?}"
+            );
+        }
+
+        // `--use-api-socket` is boolean, so it must not swallow the network
+        // flag that follows it; the socket keeps the mount listing closed.
+        let config = config_with_args(&["--use-api-socket", "--network=none"], false);
+        let facts = derive_boundary_facts("docker", Some(&config), false, None);
+        assert_eq!(facts.network, NetworkPolicy::Off);
+        assert_eq!(facts.mounts.len(), 0);
+        assert!(facts.notes.join(" ").contains("cannot be listed"));
+
+        // `--gpus` takes a value, so a flag-shaped token after it is consumed
+        // as that value, exactly as the container CLI would consume it.
+        let config = config_with_args(&["--gpus", "--network=none"], false);
+        let facts = derive_boundary_facts("docker", Some(&config), false, None);
+        assert_eq!(facts.network, NetworkPolicy::On);
+        assert_eq!(facts.mounts.len(), 0);
+        assert!(facts.notes.join(" ").contains("cannot be listed"));
+    }
+
+    #[test]
     fn docker_extra_mount_flags_are_parsed_and_graded() {
         let args = [
             "-v",
@@ -1117,6 +1417,165 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_mount_keys_fail_closed_instead_of_overwriting() {
+        for value in [
+            "type=bind,type=bind,src=/host/proj,dst=/proj",
+            "type=bind,src=/host/proj,target=/one,destination=/two",
+            "type=bind,src=/host/one,source=/host/two,target=/proj",
+            "type=bind,src=/host/proj,dst=/proj,ro,readonly",
+            "type=bind,src=/host/proj,dst=/proj,rw,ro",
+            "type=bind,src=/host/proj,dst=/proj,readonly,rw",
+            "type=bind,src=/host/proj,dst=/proj,rw,rw",
+            "type=tmpfs,src=/,dst=/host,TYPE=bind",
+            "type=bind,src=/,dst=/host,ro,RO=false",
+            "type=bind,src=/host/proj,DST=/proj,destination=/other",
+            "type=bind,SRC=/host/one,source=/host/two,target=/proj",
+            "type=bind,src=/host/proj,dst=/proj,ro,RO=true",
+        ] {
+            let config = DockerBoundaryConfig {
+                docker_extra_args: vec!["--mount".to_owned(), value.to_owned()],
+                container_persistent: false,
+                automatic_mounts: false,
+                ..DockerBoundaryConfig::default()
+            };
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.mounts.len(), 0, "value: {value}");
+            assert!(
+                facts.notes.join(" ").contains("cannot be listed"),
+                "value: {value}"
+            );
+        }
+
+        let config = DockerBoundaryConfig {
+            docker_extra_args: vec![
+                "--mount".to_owned(),
+                "type=bind,src=/host/proj,target=/proj,readonly".to_owned(),
+            ],
+            container_persistent: false,
+            automatic_mounts: false,
+            ..DockerBoundaryConfig::default()
+        };
+        let facts = derive_boundary_facts("docker", Some(&config), false, None);
+        assert_eq!(targets(&facts), vec!["/proj"]);
+        assert!(facts.mounts[0].is_read_only());
+
+        // Docker's `--mount` accepts `ro`/`readonly` only, so bare and valued
+        // `rw` keys fail closed rather than report a writable mount.
+        for value in [
+            "type=bind,src=/host/proj,target=/proj,rw",
+            "type=bind,src=/host/proj,target=/proj,rw=false",
+            "type=bind,src=/host/proj,target=/proj,RW",
+        ] {
+            let config = DockerBoundaryConfig {
+                docker_extra_args: vec!["--mount".to_owned(), value.to_owned()],
+                container_persistent: false,
+                automatic_mounts: false,
+                ..DockerBoundaryConfig::default()
+            };
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.mounts.len(), 0, "value: {value}");
+            assert!(
+                facts.notes.join(" ").contains("cannot be listed"),
+                "value: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn quoted_mount_csv_fields_fail_closed() {
+        for value in [
+            r#"type=bind,src=/host/proj,dst=/safe,ro,"ro=false""#,
+            r#""src=/host/a,b",dst=/safe"#,
+        ] {
+            let config = DockerBoundaryConfig {
+                docker_extra_args: vec!["--mount".to_owned(), value.to_owned()],
+                container_persistent: false,
+                automatic_mounts: false,
+                ..DockerBoundaryConfig::default()
+            };
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.mounts.len(), 0, "value: {value}");
+            assert!(
+                facts.notes.join(" ").contains("cannot be listed"),
+                "value: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn value_taking_flags_consume_their_values_before_scanning() {
+        let cases: [&[&str]; 35] = [
+            &["-e", "FOO=--network=host"],
+            &["--env", "FOO=--network=host"],
+            &["--env-file", "--network=host"],
+            &["-u", "--network=host"],
+            &["--user", "--network=host"],
+            &["-w", "--network=host"],
+            &["--workdir", "--network=host"],
+            &["-l", "--network=host"],
+            &["--label", "--network=host"],
+            &["--name", "--network=host"],
+            &["-h", "--network=host"],
+            &["--hostname", "--network=host"],
+            &["--cpus", "--network=host"],
+            &["-m", "--network=host"],
+            &["--memory", "--network=host"],
+            &["--pids-limit", "--network=host"],
+            &["--cap-drop", "--network=host"],
+            &["--restart", "--network=host"],
+            &["--pull", "--network=host"],
+            &["--platform", "--network=host"],
+            &["--log-driver", "--network=host"],
+            &["--log-opt", "--network=host"],
+            &["--dns", "--network=host"],
+            &["--add-host", "--network=host"],
+            &["--ulimit", "--network=host"],
+            &["--stop-signal", "--network=host"],
+            &["--stop-timeout", "--network=host"],
+            &["--health-cmd", "--network=host"],
+            &["--shm-size", "--network=host"],
+            &["--tmpfs", "--network=host"],
+            &["--expose", "--network=host"],
+            &["-p", "--network=host"],
+            &["--publish", "--network=host"],
+            &["--mac-address", "--network=host"],
+            &["--group-add", "--network=host"],
+        ];
+        for args in cases {
+            let config = config_with_args(args, false);
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.network, NetworkPolicy::On, "args: {args:?}");
+            assert!(
+                !facts.notes.join(" ").contains("egress policy"),
+                "args: {args:?}"
+            );
+            assert_eq!(facts.mounts.len(), 1, "args: {args:?}");
+            assert!(facts.mounts[0].is_automatic_read_only());
+        }
+
+        let attached = config_with_args(&["-eFOO=--network=host", "-p8080:80"], false);
+        let facts = derive_boundary_facts("docker", Some(&attached), false, None);
+        assert_eq!(facts.network, NetworkPolicy::On);
+        assert_eq!(facts.mounts.len(), 1);
+
+        let entrypoint = config_with_args(&["--entrypoint", "--privileged"], false);
+        let facts = derive_boundary_facts("docker", Some(&entrypoint), false, None);
+        assert_eq!(facts.network, NetworkPolicy::On);
+        assert_eq!(facts.mounts.len(), 1);
+        assert!(!facts.notes.join(" ").contains("cannot be listed"));
+
+        let cap_add = config_with_args(&["--cap-add", "SYS_ADMIN"], false);
+        let facts = derive_boundary_facts("docker", Some(&cap_add), false, None);
+        assert_eq!(facts.mounts.len(), 0);
+        assert!(facts.notes.join(" ").contains("cannot be listed"));
+
+        let runtime = config_with_args(&["--runtime", "runsc"], false);
+        let facts = derive_boundary_facts("docker", Some(&runtime), false, None);
+        assert_eq!(facts.mounts.len(), 0);
+        assert!(facts.notes.join(" ").contains("cannot be listed"));
+    }
+
+    #[test]
     fn combined_short_mounts_and_option_values_cannot_bypass_parsing() {
         let clusters: [&[&str]; 3] = [&["-dv", "/:/host"], &["-itv", "/:/host"], &["-itv=/:/host"]];
         for args in clusters {
@@ -1144,6 +1603,22 @@ mod tests {
         let facts = derive_boundary_facts("docker", Some(&access_value), false, None);
         assert_eq!(facts.network, NetworkPolicy::On);
         assert_eq!(facts.mounts.len(), 0);
+    }
+
+    #[test]
+    fn combined_short_mounts_poison_a_following_network_none() {
+        for args in [
+            &["-dv", "--network=none"][..],
+            &["-itv", "--network=none"][..],
+        ] {
+            let config = config_with_args(args, false);
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.network, NetworkPolicy::Unknown, "args: {args:?}");
+            assert_eq!(facts.mounts.len(), 0, "args: {args:?}");
+            let notes = facts.notes.join(" ");
+            assert!(notes.contains("cannot be listed"), "args: {args:?}");
+            assert!(notes.contains("egress policy"), "args: {args:?}");
+        }
     }
 
     #[test]
@@ -1294,6 +1769,38 @@ mod tests {
             .network,
             NetworkPolicy::On
         );
+    }
+
+    #[test]
+    fn advanced_network_syntax_fails_closed_instead_of_reporting_on() {
+        let cases: [&[&str]; 9] = [
+            &["--network=name=host"],
+            &["--network", "name=host"],
+            &["--net=name=bridge"],
+            &["--network=bridge,host"],
+            &["--network", "bridge,none"],
+            &["--network=host "],
+            &["--network", " none"],
+            &["--network=mode:host"],
+            &["--network=name:host,endpoint=eth0"],
+        ];
+        for args in cases {
+            let config = config_with_args(args, false);
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.network, NetworkPolicy::Unknown, "args: {args:?}");
+            assert!(
+                facts.notes.join(" ").contains("egress policy"),
+                "args: {args:?}"
+            );
+            assert_eq!(facts.mounts.len(), 1, "args: {args:?}");
+        }
+
+        // Simple named bridge networks without separators stay ordinary.
+        for mode in ["bridge", "default", "mynet", "staging_net"] {
+            let config = config_with_args(&["--network", mode], false);
+            let facts = derive_boundary_facts("docker", Some(&config), false, None);
+            assert_eq!(facts.network, NetworkPolicy::On, "mode: {mode}");
+        }
     }
 
     #[test]
@@ -1475,6 +1982,7 @@ mod tests {
         let config: DockerBoundaryConfig = serde_json::from_str(r#"{"cwd":"/workspace"}"#).unwrap();
         assert!(config.docker_network);
         assert!(config.container_persistent);
+        assert!(config.automatic_mounts);
         assert_eq!(config.cwd, "/workspace");
         let facts = derive_boundary_facts("docker", Some(&config), false, None);
         let encoded = serde_json::to_string(&facts).unwrap();

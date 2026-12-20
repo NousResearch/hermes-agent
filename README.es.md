@@ -18,8 +18,8 @@
 </p>
 
 <p align="center" dir="ltr">
-  <a href="https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627"><img src="assets/app-store-badge.svg" height="40" alt="Download Hermes Agent for iPhone on the App Store"></a>&nbsp;
-  <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="assets/google-play-badge.png" width="134" height="40" alt="Get Hermes Agent for Android on Google Play"></a>
+  <a href="https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627"><img src="assets/app-store-badge.svg" height="40" alt="Descarga Hermes Agent para iPhone en el App Store"></a>&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="assets/google-play-badge.png" width="134" height="40" alt="Descarga Hermes Agent para Android en Google Play"></a>
 </p>
 
 <p align="center" dir="ltr"><a href="README.md">English</a> · <strong>Español</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ur-pk.md">اردو</a></p>

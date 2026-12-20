@@ -383,7 +383,10 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         with _store.lock:
             if _store.servers.get(key) is server:
                 _store.servers.pop(key, None)
-        await server.shutdown()
+        try:
+            await server.shutdown()
+        except Exception:
+            logger.warning("MCP server '%s': shutdown failed during registration rollback", name, exc_info=True)
         raise
     server._registered_tool_names = list(registered_names)
     logger.info("MCP server '%s' (%s): registered %d tool(s): %s", name,

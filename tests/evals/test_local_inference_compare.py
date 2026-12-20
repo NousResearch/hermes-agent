@@ -369,7 +369,7 @@ def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
 
 
 @pytest.mark.parametrize("mutate, reason", [
-    (lambda r: r.__setitem__("schema", 5), "schema"),
+    (lambda r: r.__setitem__("schema", 6), "schema"),
     (lambda r: r.pop("manifest"), "metadata"),
     (lambda r: r["matched"].pop("hardware"), "matched"),
     (lambda r: r["matched"].pop("model"), "matched"),
@@ -487,6 +487,45 @@ def test_tool_args_must_be_a_serialized_object_with_expected_keys():
     assert harness.score(case, "", {0: {"name": "f", "arguments": "{}"}})[0] is False  # key absent, not null
     empty = harness.Case(id="t", kind="tool", prompt="p", tool={"name": "f"}, expect_tool="f", expect_args={})
     assert harness.score(empty, "", {0: {"name": "f", "arguments": ""}}) == (False, "tool arguments were not valid JSON")
+
+
+def test_first_request_mode_pins_pid_through_warm_rounds(tmp_path, servers, monkeypatch):
+    import os
+
+    (fast, _), (slow, _) = servers
+    spec = _spec(tmp_path, fast, slow)
+    path = tmp_path / "instance.pid"
+    path.write_text(str(os.getpid()))
+    spec["backends"][0]["server_pid_file"] = str(path)
+    probe = harness.probe_context
+    monkeypatch.setattr(harness, "_owned_pid", lambda b: None)
+
+    def replace_after_probe(backend, timeout):
+        value = probe(backend, timeout)
+        path.write_text("0")
+        return value
+
+    monkeypatch.setattr(harness, "probe_context", replace_after_probe)
+    results = harness.run(spec, tmp_path, timeout=3)
+    warm = [r for r in results["rows"] if r["phase"] == "warm" and r["backend"] == spec["backends"][0]["name"]]
+    assert warm and all(not r["ok"] and "instance" in r["error"] for r in warm)
+
+
+@pytest.mark.parametrize("actual", [True, False])
+def test_tool_json_types_are_distinct(actual):
+    case = harness.Case(id="t", kind="tool", prompt="p", tool={"name": "f"}, expect_tool="f",
+                        expect_args={"x": [{"value": int(actual)}]})
+    args = json.dumps({"x": [{"value": actual}]})
+    assert not harness.score(case, "", {0: {"name": "f", "arguments": args}})[0]
+
+
+@pytest.mark.parametrize("latency, clears", [(0.9, True), (0.9001, False)])
+def test_inclusive_speed_threshold(latency, clears):
+    results = _results(_APPLE_HOST)
+    for row in results["rows"]:
+        if row["backend"] == "cand":
+            row.update(ttft_s=latency, total_s=latency)
+    assert bool(_cleared(results)["candidate_cleared_bar"]) is clears
 
 
 def test_restart_follows_pid_file(tmp_path):

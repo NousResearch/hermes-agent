@@ -39,14 +39,13 @@ def _resolve_provider_key(env_var: str, provider_id: str) -> str:
 def _resolve_mittwald_key() -> str:
     """mittwald's key under either documented name — the requirement probe must agree with the
     handler, or a user who set only the alias would see the provider gated off."""
-    from tools.tool_backend_helpers import resolve_mittwald_api_key
     return resolve_mittwald_api_key()
 
 
 from speech.command_provider import (
     BUILTIN_TTS_PROVIDERS, _configured_command_tts_output_path, _generate_command_tts,
     _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config)
-from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, resolve_mittwald_api_key
 from utils import is_truthy_value
 from speech.synthesis.delivery import (
     _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,

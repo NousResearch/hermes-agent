@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Dict, Any
 
-from tools.tool_backend_helpers import read_selection
+from tools.tool_backend_helpers import read_selection, resolve_mittwald_api_key
 from utils import is_truthy_value
 from speech.transcription.settings import (
     BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS, DEFAULT_ELEVENLABS_STT_MODEL, DEFAULT_GEMINI_STT_MODEL,
@@ -206,7 +206,6 @@ _has_deepinfra_key = _has_key("DEEPINFRA_API_KEY", "deepinfra", needs_openai=Tru
 # Not _has_key: mittwald accepts a documented second key name, and the availability probe
 # has to agree with the handler or the alias would gate the provider off.
 def _has_mittwald_key() -> bool:
-    from tools.tool_backend_helpers import resolve_mittwald_api_key
     return _HAS_OPENAI and bool(resolve_mittwald_api_key())
 
 # Where a user fixes an unready selection. Reasons stay one short sentence pair: Desktop shows a

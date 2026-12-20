@@ -18,10 +18,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urljoin
 
+from hermes_cli import config as hermes_config
 from hermes_cli.version_info import hermes_user_agent
 from utils import is_truthy_value
 from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
+from tools.tool_backend_helpers import resolve_mittwald_api_key
 from speech.transcription.settings import (
     DEFAULT_GROQ_STT_MODEL, DEFAULT_MITTWALD_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL,
     GEMINI_STT_BASE_URL, GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS,
@@ -418,16 +420,14 @@ def _transcribe_mittwald(
     everything but ``whisper-1``, so no per-provider response-format handling is needed. Per-model
     duration caps live in ``transcription_chunking``.
     """
-    from hermes_cli.config import get_env_value
-    from speech.transcription.transcriber import _load_stt_config
-    from tools.tool_backend_helpers import resolve_mittwald_api_key
+    from speech.transcription.transcriber import _load_stt_config  # health: allow PLC0415 -- transcriber imports this module (facade state)
     api_key = resolve_mittwald_api_key()
     if not api_key:
         return _error_result("MITTWALD_LLM_API_KEY not set")
     section = _get_stt_section(_load_stt_config(), "mittwald")
     base_url = str(
-        section.get("base_url") or get_env_value("MITTWALD_STT_BASE_URL")
-        or get_env_value("MITTWALD_BASE_URL") or MITTWALD_STT_BASE_URL
+        section.get("base_url") or hermes_config.get_env_value("MITTWALD_STT_BASE_URL")
+        or hermes_config.get_env_value("MITTWALD_BASE_URL") or MITTWALD_STT_BASE_URL
     ).strip().rstrip("/")
     return _transcribe_openai(file_path, model_name or DEFAULT_MITTWALD_STT_MODEL, api_key=api_key,
                               base_url=base_url, provider_label="mittwald", language=language, prompt=prompt)

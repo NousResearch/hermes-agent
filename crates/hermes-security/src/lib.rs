@@ -16,8 +16,9 @@
 //! - [`pairing`]: time-limited, attempt-limited HMAC-derived pairing codes for DM
 //!   platforms;
 //! - [`redact`]: secret redaction from text, digests, and constant-time comparison.
-//! - [`tool_policy`]: ordered per-tool allow/ask/deny resolution with exact
-//!   invocation digests and redacted invocation previews.
+//! - [`tool_policy`]: strictest-wins per-tool allow/ask/deny resolution with
+//!   targeted argument rules, a linear-time recipient scanner, exact
+//!   invocation digests, and redacted invocation previews.
 
 #![forbid(unsafe_code)]
 
@@ -62,8 +63,10 @@ pub use redact::Redactor;
 pub use ssrf::SsrfPolicy;
 pub use tls::reqwest_client_builder_with_extra_ca;
 pub use tool_policy::{
-    ToolVerb, deny_message, display_invocation, fnmatch_case, invocation_digest, no_human_message,
-    policy_pattern_key, resolve_tool_policy, unavailable_message,
+    RuleMatch, ToolPolicyDecision, ToolPolicyFault, ToolPolicyPreview, ToolRule, ToolVerb,
+    deny_message, display_invocation, evaluate_tool_policy, fnmatch_case, invocation_digest,
+    no_human_message, policy_pattern_key, preview_tool_call, resolve_tool_policy,
+    unavailable_message,
 };
 
 /// Crate version string.

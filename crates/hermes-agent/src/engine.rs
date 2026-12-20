@@ -26,8 +26,9 @@ use hermes_providers::types::{
 };
 use hermes_security::approval::{PreapprovedEnableOutcome, PreapprovedRegistry, SkippedReport};
 use hermes_security::{
-    ApprovalDecision, ApprovalEngine, PathPolicy, Redactor, RiskLevel, ToolVerb, deny_message,
-    display_invocation, no_human_message, policy_pattern_key, unavailable_message,
+    ApprovalDecision, ApprovalEngine, PathPolicy, Redactor, RiskLevel, ToolPolicyFault, ToolRule,
+    ToolVerb, deny_message, display_invocation, evaluate_tool_policy, fnmatch_case,
+    no_human_message, policy_pattern_key, unavailable_message,
 };
 use hermes_skills::{
     LearningCurator, LearningNudgeConfig, SkillManager, build_user_message_injection,
@@ -2561,8 +2562,10 @@ impl AIAgent {
     ///
     /// The native decision retains its existing MCP evaluation name. The
     /// per-tool verb is resolved separately under the registry policy name so
-    /// aliases and external tools cannot evade an exact rule. A failed live
-    /// read uses the last valid rules and never clears them.
+    /// aliases and external tools cannot evade an exact rule; the resolution
+    /// sees the call's arguments, resolves every alias spelling to the
+    /// strictest verb, and refuses the call when a rule key is malformed. A
+    /// failed live read uses the last valid rules and never clears them.
     fn evaluate_tool_with_policy_for_session(
         &self,
         session_id: &SessionId,
@@ -2592,7 +2595,23 @@ impl AIAgent {
             );
         }
 
-        let tool_verb = resolve_tool_policy_verb(&engine, &call.name, policy_name);
+        let tool_verb =
+            match resolve_tool_policy_verb(&engine, &call.name, policy_name, &call.arguments) {
+                Ok(verb) => verb,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "approvals.tools could not be evaluated; refusing the call"
+                    );
+                    return (
+                        ApprovalDecision::Deny {
+                            risk: RiskLevel::Critical,
+                            reason: unavailable_message(policy_name),
+                        },
+                        None,
+                    );
+                }
+            };
         if tool_verb == Some(ToolVerb::Deny) {
             return (
                 ApprovalDecision::Deny {
@@ -3989,72 +4008,91 @@ fn strictest_tool_verb(a: Option<ToolVerb>, b: Option<ToolVerb>) -> Option<ToolV
     }
 }
 
-/// Resolve the configured verb for a call under every spelling that can name it.
+/// Resolve the configured verb for a call under every spelling that can name
+/// it, the call's arguments included.
 ///
-/// The canonical registry name and the model-supplied spelling are both checked,
-/// along with every known registry alias targeting the canonical name, so an
-/// operator rule written as `execute_code` also governs a `code_execution` call
-/// (and the reverse). Conflicting spellings resolve to the strictest verb.
+/// The canonical registry name and the caller-supplied spelling are both
+/// checked, along with every known registry alias targeting the canonical
+/// name, so an operator rule written as `execute_code` also governs a
+/// `code_execution` call (and the reverse), a glob spelled for an alias
+/// (`execute_*`, `browser_*`) governs the canonical name too, targeted rules
+/// see the final arguments, and conflicting spellings resolve to the
+/// strictest verb, so `deny` is never weakened by another matching rule. A
+/// malformed rule key makes the whole policy unusable and is returned as an
+/// error so the caller refuses the call (fail closed).
 fn resolve_tool_policy_verb(
     engine: &ApprovalEngine,
     call_name: &str,
     policy_name: &str,
-) -> Option<ToolVerb> {
+    args: &serde_json::Value,
+) -> Result<Option<ToolVerb>, ToolPolicyFault> {
+    let policy = engine.tools_policy();
     let mut verb = strictest_tool_verb(
-        engine.resolve_tool_verb(policy_name),
-        engine.resolve_tool_verb(call_name),
+        evaluate_tool_policy(policy, policy_name, args)?.verb,
+        evaluate_tool_policy(policy, call_name, args)?.verb,
     );
     for (alias, canonical) in hermes_tools::CANONICAL_TOOL_ALIASES {
         if *canonical == policy_name {
-            verb = strictest_tool_verb(verb, engine.resolve_tool_verb(alias));
+            verb = strictest_tool_verb(verb, evaluate_tool_policy(policy, alias, args)?.verb);
         }
     }
-    verb
+    Ok(verb)
 }
 
-/// Expand exact alias-spelled rules onto their canonical registry names.
+/// Expand alias-spelled rules onto their canonical registry names.
 ///
 /// Registry-level screening evaluates the canonical name, so an operator rule
 /// written as `execute_code` must also appear as `code_execution` there to keep
-/// the registry from being used as an alias-spelling bypass.
+/// the registry from being used as an alias-spelling bypass. Glob rules expand
+/// the same way: whenever an alias spelling matches the pattern (`execute_*`,
+/// `browser_*`), the canonical name gains the rule with its verb, so an
+/// alias-spelled glob can never screen softer than the dispatch funnel that
+/// resolves alias spellings. A targeted suffix is re-attached so narrowed
+/// rules follow their tool. Keys that are not valid rule shapes are skipped
+/// here; the dispatch funnel fails closed on them.
 fn alias_expanded_tool_policy(policy: &[(String, ToolVerb)]) -> Vec<(String, ToolVerb)> {
     let mut expanded = policy.to_vec();
     for (key, verb) in policy {
-        let canonical = hermes_tools::canonical_tool_name(key.as_str());
-        if canonical != key.as_str() {
-            expanded.push((canonical.to_owned(), *verb));
+        let Ok(rule) = ToolRule::parse(key, *verb) else {
+            continue;
+        };
+        let tool = rule.tool().to_owned();
+        let mut canonicals: Vec<&str> = Vec::new();
+        let exact = hermes_tools::canonical_tool_name(&tool);
+        if exact != tool {
+            canonicals.push(exact);
+        }
+        for (alias, canonical) in hermes_tools::CANONICAL_TOOL_ALIASES {
+            if fnmatch_case(alias, &tool) && !canonicals.contains(canonical) {
+                canonicals.push(canonical);
+            }
+        }
+        for canonical in canonicals {
+            let expanded_key = match (rule.arg(), rule.value()) {
+                (Some(arg), Some(value)) => format!("{canonical}({arg}={value})"),
+                _ => canonical.to_owned(),
+            };
+            expanded.push((expanded_key, *verb));
         }
     }
     expanded
 }
 
-/// Whether `raw` contains a non-comment `tools` mapping key.
+/// Whether `raw` could contain a `tools` mapping key without decoding YAML.
 ///
-/// Matches `tools:`, `tools :`, and quoted `"tools":`/`'tools':` spellings, but
-/// not keys such as `toolsets:`, `my-tools:`, or comment-only mentions. Used to
-/// decide whether an unparseable config could have declared `approvals.tools`.
+/// This is consulted only when the config fails to parse and no prior policy
+/// was loaded. Any spelling that could yield a `tools` key must keep the tool
+/// policy unavailable: overblocking is intended because a false negative would
+/// silently drop deny rules.
 fn config_mentions_tools_key(raw: &str) -> bool {
-    raw.lines().any(|line| {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') {
-            return false;
-        }
-        let mut rest = trimmed;
-        while let Some(index) = rest.find("tools") {
-            let before = &rest[..index];
-            let after = &rest[index + "tools".len()..];
-            let boundary_ok = before
-                .chars()
-                .next_back()
-                .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_' && ch != '-');
-            let after = after.trim_start_matches(['"', '\'']).trim_start();
-            if boundary_ok && after.starts_with(':') {
-                return true;
-            }
-            rest = &rest[index + "tools".len()..];
-        }
-        false
-    })
+    let bytes = raw.as_bytes();
+    bytes
+        .windows(b"tools".len())
+        .any(|window| window.eq_ignore_ascii_case(b"tools"))
+        || bytes
+            .iter()
+            .any(|byte| matches!(byte, b'*' | b'&' | b'!' | b'\\' | b'?' | b'%'))
+        || bytes.windows(2).any(|window| window == b"<<")
 }
 
 /// Whether executing this tool can mutate the workspace or its running processes.
@@ -4413,6 +4451,7 @@ mod tests {
         STEER_DISPLAY_KIND, SecretScope, SessionId, TokenUsage,
     };
     use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
+    use hermes_security::ToolVerb;
     use hermes_skills::SkillManager;
     use hermes_storage::StateStore;
     use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend};
@@ -5615,24 +5654,169 @@ mod tests {
     }
 
     #[test]
-    fn tool_key_detection_handles_quotes_spacing_and_comments() {
-        assert!(super::config_mentions_tools_key(
-            "approval:\n  tools:\n    write_file: deny\n"
+    fn tool_key_detection_matches_possible_tools_spellings() {
+        for raw in [
+            "tools:",
+            "TOOLS:",
+            "toolsets:",
+            "{ tools\n: {} }",
+            "approval:\r  # note\r  tools: {}",
+        ] {
+            assert!(super::config_mentions_tools_key(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn tool_key_detection_fails_closed_on_indirect_yaml_constructs() {
+        for raw in [
+            r#""\x74ools""#,
+            "*k:",
+            "&k x",
+            "? x",
+            "!!str x",
+            "%YAML 1.2",
+            "<<: *k",
+        ] {
+            assert!(super::config_mentions_tools_key(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn tool_key_detection_ignores_configs_without_possible_tool_keys() {
+        for raw in ["model: gpt", "approval: {mode: ask}"] {
+            assert!(!super::config_mentions_tools_key(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn resolve_tool_policy_verb_evaluates_alias_globs_and_targeted_rules() {
+        fn policy_engine(tools: Vec<(&str, ToolVerb)>) -> super::ApprovalEngine {
+            super::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                tools: tools
+                    .into_iter()
+                    .map(|(key, verb)| (key.to_owned(), verb))
+                    .collect(),
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap_or_else(|error| panic!("approval engine must build: {error}"))
+        }
+
+        // An alias-spelled glob still governs the canonical spelling.
+        let alias_glob = policy_engine(vec![("execute_*", ToolVerb::Deny)]);
+        assert_eq!(
+            super::resolve_tool_policy_verb(
+                &alias_glob,
+                "code_execution",
+                "code_execution",
+                &serde_json::json!({})
+            ),
+            Ok(Some(ToolVerb::Deny))
+        );
+        let browser_glob = policy_engine(vec![("browser_*", ToolVerb::Ask)]);
+        assert_eq!(
+            super::resolve_tool_policy_verb(
+                &browser_glob,
+                "browser",
+                "browser",
+                &serde_json::json!({})
+            ),
+            Ok(Some(ToolVerb::Ask))
+        );
+
+        // Conflicting spellings resolve to the strictest verb.
+        let conflicting = policy_engine(vec![
+            ("code_execution", ToolVerb::Allow),
+            ("execute_code", ToolVerb::Ask),
+        ]);
+        assert_eq!(
+            super::resolve_tool_policy_verb(
+                &conflicting,
+                "code_execution",
+                "code_execution",
+                &serde_json::json!({})
+            ),
+            Ok(Some(ToolVerb::Ask))
+        );
+
+        // Targeted rules see the final arguments under every spelling.
+        let targeted = policy_engine(vec![
+            ("code_execution(code=print*)", ToolVerb::Deny),
+            ("code_execution", ToolVerb::Allow),
+        ]);
+        assert_eq!(
+            super::resolve_tool_policy_verb(
+                &targeted,
+                "code_execution",
+                "code_execution",
+                &serde_json::json!({"code": "print_output()"})
+            ),
+            Ok(Some(ToolVerb::Deny))
+        );
+        assert!(matches!(
+            targeted.evaluate_tool(
+                "code_execution",
+                &serde_json::json!({"code": "print_output()"})
+            ),
+            ApprovalDecision::Deny { .. }
         ));
-        assert!(super::config_mentions_tools_key("approval:\n  tools :\n"));
-        assert!(super::config_mentions_tools_key(
-            "approval:\n  \"tools\":\n"
-        ));
-        assert!(super::config_mentions_tools_key("approval:\n  'tools':\n"));
-        assert!(!super::config_mentions_tools_key(
-            "approval:\n  #   tools:\n"
-        ));
-        assert!(!super::config_mentions_tools_key(
-            "approval:\n  toolsets:\n"
-        ));
-        assert!(!super::config_mentions_tools_key(
-            "approval:\n  my-tools:\n"
-        ));
+        assert_eq!(
+            super::resolve_tool_policy_verb(
+                &targeted,
+                "code_execution",
+                "code_execution",
+                &serde_json::json!({"code": "safe_call()"})
+            ),
+            Ok(Some(ToolVerb::Allow))
+        );
+        let alias_targeted = policy_engine(vec![("execute_code(code=print*)", ToolVerb::Deny)]);
+        assert_eq!(
+            super::resolve_tool_policy_verb(
+                &alias_targeted,
+                "code_execution",
+                "code_execution",
+                &serde_json::json!({"code": "print_output()"})
+            ),
+            Ok(Some(ToolVerb::Deny))
+        );
+
+        // A malformed rule key makes the whole policy unusable.
+        let malformed = policy_engine(vec![("zz_probe(", ToolVerb::Allow)]);
+        assert!(
+            super::resolve_tool_policy_verb(
+                &malformed,
+                "code_execution",
+                "code_execution",
+                &serde_json::json!({})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn alias_expanded_policy_covers_exact_glob_and_targeted_rules() {
+        let expanded = super::alias_expanded_tool_policy(&[
+            ("execute_code".to_owned(), ToolVerb::Deny),
+            ("execute_*".to_owned(), ToolVerb::Ask),
+            ("browser_*".to_owned(), ToolVerb::Deny),
+            ("terminal".to_owned(), ToolVerb::Allow),
+            ("execute_code(code=print*)".to_owned(), ToolVerb::Deny),
+            ("zz_probe(".to_owned(), ToolVerb::Allow),
+        ]);
+        assert!(expanded.contains(&("code_execution".to_owned(), ToolVerb::Deny)));
+        assert!(expanded.contains(&("code_execution".to_owned(), ToolVerb::Ask)));
+        assert!(expanded.contains(&("browser".to_owned(), ToolVerb::Deny)));
+        assert!(expanded.contains(&("code_execution(code=print*)".to_owned(), ToolVerb::Deny)));
+        assert_eq!(
+            expanded.iter().filter(|(key, _)| key == "terminal").count(),
+            1
+        );
+        assert_eq!(
+            expanded
+                .iter()
+                .filter(|(key, _)| key == "zz_probe(")
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -5671,7 +5855,7 @@ mod tests {
         );
         assert_eq!(invocations.load(Ordering::SeqCst), 0);
 
-        std::fs::write(&path, "#   tools:\nmodel: [unterminated\n").unwrap();
+        std::fs::write(&path, "model: [unterminated\n").unwrap();
         let allowed = execute_with_approval_for_test(&agent, &session, &call).await;
         assert!(!allowed.is_error, "{}", allowed.output);
         assert_eq!(invocations.load(Ordering::SeqCst), 1);

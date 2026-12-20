@@ -5,12 +5,14 @@
 //!
 //! 1. an explicit per-tool `deny`, producing a `Critical`
 //!    [`ApprovalDecision::Deny`] even in [`ApprovalMode::Yolo`];
-//! 2. user-configured `deny_patterns` with the same fail-closed precedence;
-//! 3. a built-in threat table (filesystem-destroying commands, reverse shells,
+//! 2. a per-tool `ask`, producing [`ApprovalDecision::RequireApproval`] even in
+//!    [`ApprovalMode::Yolo`];
+//! 3. user-configured `deny_patterns` with the same fail-closed precedence;
+//! 4. a built-in threat table (filesystem-destroying commands, reverse shells,
 //!    remote-code-execution pipes, credential reads, privilege escalation, and
 //!    destructive infrastructure operations);
-//! 4. session-approved and user-configured `allow_patterns`;
-//! 5. the active [`ApprovalMode`] applied to a coarse risk classification of the
+//! 5. session-approved and user-configured `allow_patterns`;
+//! 6. the active [`ApprovalMode`] applied to a coarse risk classification of the
 //!    command (read-only, build, write, or network-facing).
 //!
 //! The classifier additionally hardens two bypass vectors: environment-assignment
@@ -34,7 +36,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::redact::Redactor;
-use crate::tool_policy::{ToolVerb, deny_message, resolve_tool_policy};
+use crate::tool_policy::{
+    ToolVerb, deny_message, evaluate_tool_policy, resolve_tool_policy, unavailable_message,
+};
 use crate::{SecurityViolation, is_dangerous_env_key, validate_env_entry};
 
 /// Locale outcome identifier for preapproved-only approval summaries.
@@ -1097,14 +1101,32 @@ impl ApprovalEngine {
     /// `kill`/`close` at medium risk, read-only actions at low risk, and
     /// unknown/malformed actions at high risk; `read_file`, `search_files`, and
     /// `todo` are low risk; every unrecognized tool is medium risk. An explicit
-    /// per-tool `deny` wins before every existing mode or grant. `ask` and `allow`
-    /// deliberately leave this baseline decision intact for the interactive caller.
+    /// per-tool `deny`, including an argument-targeted deny, wins before every
+    /// existing mode or grant and therefore also covers inner dispatch. A
+    /// per-tool `ask`, including fail-closed argument escalation, requires
+    /// interactive approval even in Yolo mode; `allow` leaves the baseline
+    /// decision intact.
     pub fn evaluate_tool(&self, tool_name: &str, args: &serde_json::Value) -> ApprovalDecision {
-        if self.resolve_tool_verb(tool_name) == Some(ToolVerb::Deny) {
-            return ApprovalDecision::Deny {
-                risk: RiskLevel::Critical,
-                reason: deny_message(tool_name),
-            };
+        match evaluate_tool_policy(&self.tools_policy, tool_name, args) {
+            Ok(decision) if decision.verb == Some(ToolVerb::Deny) => {
+                return ApprovalDecision::Deny {
+                    risk: RiskLevel::Critical,
+                    reason: deny_message(tool_name),
+                };
+            }
+            Ok(decision) if decision.verb == Some(ToolVerb::Ask) => {
+                return ApprovalDecision::RequireApproval {
+                    risk: RiskLevel::Medium,
+                    reason: "the per-tool approval policy requires approval".to_owned(),
+                };
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return ApprovalDecision::Deny {
+                    risk: RiskLevel::Critical,
+                    reason: unavailable_message(tool_name),
+                };
+            }
         }
         match tool_name {
             "terminal" => self.evaluate_terminal(args),
@@ -4423,6 +4445,33 @@ mod tests {
             Some(ToolVerb::Ask)
         );
         assert_eq!(engine.resolve_tool_verb("terminal"), Some(ToolVerb::Deny));
+    }
+
+    #[test]
+    fn tool_policy_ask_requires_approval_even_in_yolo_mode() {
+        let unverifiable = format!("\"unclosed {}", ["local", "domain"].join("@"));
+        for (verb, args) in [
+            (ToolVerb::Ask, serde_json::json!({"to": "recipient"})),
+            (ToolVerb::Allow, serde_json::json!({"to": unverifiable})),
+        ] {
+            let engine = ApprovalEngine::new(ApprovalConfig {
+                mode: ApprovalMode::Yolo,
+                tools: vec![("zz_probe(to=*)".to_owned(), verb)],
+                ..ApprovalConfig::default()
+            })
+            .unwrap_or_else(|error| panic!("approval engine must build: {error}"));
+            let decision = engine.evaluate_tool("zz_probe", &args);
+            assert!(
+                matches!(
+                    decision,
+                    ApprovalDecision::RequireApproval {
+                        risk: RiskLevel::Medium,
+                        ..
+                    }
+                ),
+                "policy ask must require approval under yolo: {decision:?}"
+            );
+        }
     }
 
     #[test]

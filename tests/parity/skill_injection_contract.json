@@ -1,6 +1,6 @@
 {
   "family": "skill_injection_contract",
-  "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "upstream_sha": "f9a7fa48559b76f239242c4ec7c66d03a8612bd2",
   "upstream_paths": [
     "agent/skill_commands.py",
     "tools/skills_tool.py",

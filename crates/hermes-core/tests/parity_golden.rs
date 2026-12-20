@@ -10,7 +10,7 @@ use hermes_core::ContinuationReason;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-const UPSTREAM_SHA: &str = "41a682ef336b99a71e80a30ea09641415caa6876";
+const UPSTREAM_SHA: &str = "f9a7fa48559b76f239242c4ec7c66d03a8612bd2";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

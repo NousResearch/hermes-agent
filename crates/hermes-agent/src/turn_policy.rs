@@ -7,6 +7,26 @@ use hermes_core::{Message, Role, STEER_DISPLAY_KIND};
 const RETRY_NOTICE: &str = "The Hermes turn failed safely; please retry.";
 pub(crate) const VERIFY_EFFECTS_NOTICE: &str = "This turn did not complete. Some actions may already have run; verify their effects before resending.";
 
+/// Notice written when a chat turn was lost while Hermes restarted uncleanly. The request is
+/// never re-run; the chat is told so and keeps accepting messages.
+pub const LOST_CHAT_TURN_NOTICE: &str = "Hermes restarted before it finished your last message, so that request was stopped and will not be run again. It may have partly run: check what it did before you send it again. The conversation is not paused, so your next message runs normally.";
+
+/// Display kind of the Hermes-authored assistant row that closes a failed turn.
+pub const FAILED_TURN_DISPLAY_KIND: &str = "failed_turn";
+
+/// Return [`FAILED_TURN_DISPLAY_KIND`] for an untyped failed-turn boundary row persisted before
+/// the closers tagged it, mirroring the upstream read-side helper. The notice comparison trims
+/// surrounding whitespace but is otherwise exact, so a real reply quoting a notice stays a reply.
+#[must_use]
+pub fn untyped_failed_turn_display_kind(role: Role, content: &str) -> Option<&'static str> {
+    (role == Role::Assistant
+        && matches!(
+            content.trim(),
+            RETRY_NOTICE | VERIFY_EFFECTS_NOTICE | LOST_CHAT_TURN_NOTICE
+        ))
+    .then_some(FAILED_TURN_DISPLAY_KIND)
+}
+
 /// Select the message suffix relevant to failed-turn retry guidance.
 ///
 /// A `current_turn_user_idx` that points to a non-steer user message takes precedence
@@ -233,5 +253,37 @@ mod tests {
         );
         messages.truncate(2);
         assert_eq!(failed_turn_notice(&messages, Some(0), 0), RETRY_NOTICE);
+    }
+
+    #[test]
+    fn lost_chat_turn_notice_is_recognized_as_failed_turn_display_kind() {
+        assert_eq!(
+            LOST_CHAT_TURN_NOTICE,
+            "Hermes restarted before it finished your last message, so that request was stopped and will not be run again. It may have partly run: check what it did before you send it again. The conversation is not paused, so your next message runs normally."
+        );
+        for notice in [RETRY_NOTICE, VERIFY_EFFECTS_NOTICE, LOST_CHAT_TURN_NOTICE] {
+            assert_eq!(
+                untyped_failed_turn_display_kind(Role::Assistant, notice),
+                Some(FAILED_TURN_DISPLAY_KIND)
+            );
+        }
+        assert_eq!(
+            untyped_failed_turn_display_kind(
+                Role::Assistant,
+                &format!("\n{LOST_CHAT_TURN_NOTICE}\t")
+            ),
+            Some(FAILED_TURN_DISPLAY_KIND)
+        );
+        assert_eq!(
+            untyped_failed_turn_display_kind(Role::User, LOST_CHAT_TURN_NOTICE),
+            None
+        );
+        assert_eq!(
+            untyped_failed_turn_display_kind(
+                Role::Assistant,
+                &format!("Quoted: {LOST_CHAT_TURN_NOTICE}")
+            ),
+            None
+        );
     }
 }

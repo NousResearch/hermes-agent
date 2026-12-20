@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const UPSTREAM_SHA: &str = "ed4f0e502b7bd81fc336b909868b1aa76098d07b";
+const UPSTREAM_SHA: &str = "f9a7fa48559b76f239242c4ec7c66d03a8612bd2";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

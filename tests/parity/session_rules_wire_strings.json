@@ -1,5 +1,5 @@
 {
-  "upstream_sha": "41a682ef336b99a71e80a30ea09641415caa6876",
+  "upstream_sha": "f9a7fa48559b76f239242c4ec7c66d03a8612bd2",
   "upstream_paths": [
     "agent/subagents/continuation.py",
     "session_rules/turns.py",

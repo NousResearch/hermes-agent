@@ -8,7 +8,7 @@ use std::error::Error;
 use hermes_skills::parse_slash_skill;
 use serde::{Deserialize, Serialize};
 
-const UPSTREAM_SHA: &str = "45b4acabd014fb2f57db0a4d14857d809522617e";
+const UPSTREAM_SHA: &str = "f9a7fa48559b76f239242c4ec7c66d03a8612bd2";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,5 +1,5 @@
 {
-  "upstream_sha": "ed4f0e502b7bd81fc336b909868b1aa76098d07b",
+  "upstream_sha": "f9a7fa48559b76f239242c4ec7c66d03a8612bd2",
   "upstream_paths": [
     "agent/interrupt_control.py",
     "gateway/run_busy.py",

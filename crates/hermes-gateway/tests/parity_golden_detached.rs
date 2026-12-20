@@ -23,7 +23,7 @@ use tempfile::{TempDir, tempdir};
 use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 
-const UPSTREAM_SHA: &str = "98bed1c3bc8191beb32c3b0373f823d86ed593e3";
+const UPSTREAM_SHA: &str = "f9a7fa48559b76f239242c4ec7c66d03a8612bd2";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,5 +1,5 @@
 {
-  "upstream_sha": "a32374f7c1ece2fa0895527fe6bf1fefee31b9ba",
+  "upstream_sha": "f9a7fa48559b76f239242c4ec7c66d03a8612bd2",
   "upstream_paths": [
     "agent/turn_failure_copy.py",
     "agent/turn_retry_state.py",

@@ -10,7 +10,7 @@ use hermes_platforms::delivery::extract_safe_media_markers_with_policy;
 use hermes_security::OutboundSafetyPolicy;
 use serde::{Deserialize, Serialize};
 
-const UPSTREAM_SHA: &str = "6f415df206dd20882f5a15e69e6466a049460d7b";
+const UPSTREAM_SHA: &str = "f9a7fa48559b76f239242c4ec7c66d03a8612bd2";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

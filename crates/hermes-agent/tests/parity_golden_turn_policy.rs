@@ -11,7 +11,7 @@ use hermes_core::{Message, ToolCall};
 use serde::Deserialize;
 use serde_json::json;
 
-const UPSTREAM_SHA: &str = "a32374f7c1ece2fa0895527fe6bf1fefee31b9ba";
+const UPSTREAM_SHA: &str = "f9a7fa48559b76f239242c4ec7c66d03a8612bd2";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

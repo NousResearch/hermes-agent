@@ -12,7 +12,7 @@ use hermes_gateway::slack_socket::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const UPSTREAM_SHA: &str = "2c772fda02709747d85929a7cde7559b9e8b3d20";
+const UPSTREAM_SHA: &str = "f9a7fa48559b76f239242c4ec7c66d03a8612bd2";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

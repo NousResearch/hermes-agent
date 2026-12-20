@@ -1,7 +1,7 @@
 name: moss-live
 title: MOSS Live
 repo: https://github.com/linysky/hermes-moss-live
-sha: 8533dacab76fa627251b76de4a987dc7911c389e
+sha: 0a528f4f6a1e2ecc47002a78879724a13185a687
 description: >-
   Full-duplex MOSS-Live 1.1 voice in Hermes Desktop. One control in the composer: tap to
   speak, hear the model answer in Chinese, and see the live transcript. Audio relays through

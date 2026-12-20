@@ -582,7 +582,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         owner = self._approval_owner
         local_viewer = owner is not None and getattr(ctx.source, "platform", None) == Platform.LOCAL
 
-        def deliver(message: str) -> None:
+        def deliver(message: str, changes=None) -> None:
             if local_viewer and owner is not None:
                 # LocalSessionAdapter.send publishes nothing, so a local viewer only sees the
                 # summary as the in-process TUI's review.summary frame. Not generation-fenced:
@@ -590,7 +590,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 authority, session_id, _generation = owner
                 live = authority.sessions.get(session_id)
                 if live is not None:
-                    live.event_stream.publish(session_id, {"text": str(message)}, event_type="review.summary")
+                    payload = {"text": str(message)}
+                    if changes:
+                        payload["changes"] = changes
+                    live.event_stream.publish(session_id, payload, event_type="review.summary")
                 return
             if self._status_live():
                 self._send_status_text(

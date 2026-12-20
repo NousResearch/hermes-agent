@@ -831,6 +831,85 @@ def summarize_background_review_actions(
     return actions
 
 
+_SKILL_CHANGE_LIMIT = 8
+_SKILL_CHANGE_CHARS = 4000
+
+
+def _clip_skill_change(text: object) -> str:
+    if not isinstance(text, str) or not text:
+        return ""
+    if len(text) <= _SKILL_CHANGE_CHARS:
+        return text
+    return text[:_SKILL_CHANGE_CHARS] + "…"
+
+
+def _skill_change_record(op: dict, fallback_name: str) -> Optional[dict]:
+    """One applied skill write. Batch results omit the text; the call arguments still have it."""
+    action = op.get("action") or ""
+    name = op.get("name") or fallback_name or ""
+    if not name or action not in {"patch", "edit", "write_file", "create"}:
+        return None
+    old = _clip_skill_change(op.get("old_string"))
+    if action == "write_file":
+        new = _clip_skill_change(op.get("file_content"))
+    elif action == "patch":
+        new = _clip_skill_change(op.get("new_string"))
+    else:
+        new = _clip_skill_change(op.get("content"))
+    if action == "patch" and not old and not new:
+        return None
+    if action != "patch" and not new:
+        return None
+    file_path = op.get("file_path") if isinstance(op.get("file_path"), str) else ""
+    return {
+        "name": str(name),
+        "action": str(action),
+        "file": file_path or ("SKILL.md" if action != "write_file" else ""),
+        "old": old,
+        "new": new,
+    }
+
+
+def collect_review_skill_changes(review_messages: list[dict], prior_snapshot: list[dict]) -> list[dict]:
+    """Skill writes from this review pass, for the desktop drawer. Empty when nothing landed."""
+    existing_tool_call_ids, existing_tool_contents = _prior_tool_keys(prior_snapshot)
+    all_tool_call_ids, call_details = _collect_review_call_details(review_messages)
+    changes: list[dict] = []
+    for msg in _tool_messages(review_messages):
+        tcid = msg.get("tool_call_id")
+        if tcid:
+            if tcid in existing_tool_call_ids or (all_tool_call_ids and tcid not in call_details):
+                continue
+        elif isinstance(msg.get("content"), str) and msg["content"] in existing_tool_contents:
+            continue
+        try:
+            data = json.loads(msg.get("content", "{}"))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(data, dict) or not data.get("success"):
+            continue
+        detail = call_details.get(tcid) or {}
+        if detail.get("tool") != "skill_manage":
+            continue
+        ops = detail.get("operations")
+        results = data.get("results")
+        if isinstance(ops, list) and ops and isinstance(results, list):
+            if not data.get("operations_applied"):
+                continue
+            for op, result in zip(ops, results):
+                if isinstance(op, dict) and isinstance(result, dict) and result.get("success") is True:
+                    record = _skill_change_record(op, str(detail.get("name") or ""))
+                    if record:
+                        changes.append(record)
+        else:
+            record = _skill_change_record(detail, str(detail.get("name") or ""))
+            if record:
+                changes.append(record)
+        if len(changes) >= _SKILL_CHANGE_LIMIT:
+            break
+    return changes[:_SKILL_CHANGE_LIMIT]
+
+
 def build_memory_write_metadata(
     agent: Any, *, write_origin: Optional[str] = None, execution_context: Optional[str] = None,
     task_id: Optional[str] = None, tool_call_id: Optional[str] = None,
@@ -1541,12 +1620,21 @@ def _run_review_fork(
     st.review_agent = None
 
 
-def _publish_review_summary(agent: Any, actions: list[str]) -> None:
+def _publish_review_summary(agent: Any, actions: list[str], changes: Optional[list[dict]] = None) -> None:
     summary = " · ".join(dict.fromkeys(actions))
+    text = t("display.review.summary_callback", summary=summary)
     agent._safe_print(t("display.review.summary_cli", summary=summary))
-    if agent.background_review_callback:
-        with suppress(Exception):
-            agent.background_review_callback(t("display.review.summary_callback", summary=summary))
+    callback = getattr(agent, "background_review_callback", None)
+    if not callback:
+        return
+    with suppress(Exception):
+        if changes:
+            try:
+                callback(text, changes=changes)
+                return
+            except TypeError:
+                pass
+        callback(text)
 
 
 def _run_review_in_thread(
@@ -1613,6 +1701,11 @@ def _run_review_in_thread(
                 st.review_messages, messages_snapshot,
                 notification_mode=getattr(agent, "memory_notifications", "on"),
             )
+            try:
+                changes = collect_review_skill_changes(st.review_messages, messages_snapshot)
+            except Exception:
+                logger.debug("collect_review_skill_changes failed", exc_info=True)
+                changes = []
         except Exception as e:
             logger.warning(
                 "summarize_background_review_actions returned partial results "
@@ -1621,9 +1714,10 @@ def _run_review_in_thread(
                 e,
             )
             actions = []
+            changes = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
         if actions:
-            _publish_review_summary(agent, actions)
+            _publish_review_summary(agent, actions, changes)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)
         if st.review_usage:

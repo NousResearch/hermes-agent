@@ -129,7 +129,13 @@ def _wire_session_agent(sid: str, key: str, agent) -> bool:
         load_permanent_allowlist()
     _wire_callbacks(sid)
     with contextlib.suppress(Exception):  # bare agents without the attribute must not break startup
-        agent.background_review_callback = lambda message, _sid=sid: _emit("review.summary", _sid, {"text": str(message)})
+        def _review_summary(message, changes=None, _sid=sid):
+            payload = {"text": str(message)}
+            if changes:
+                payload["changes"] = changes
+            _emit("review.summary", _sid, payload)
+
+        agent.background_review_callback = _review_summary
         agent.memory_notifications = _load_memory_notifications()
     return notify_registered
 

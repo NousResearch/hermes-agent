@@ -79,12 +79,14 @@ type Phase = 'playing' | 'settled'
 interface ReviewNoteProps {
   label: string
   detail: string
+  changes?: Array<{ action: string; file?: string; name: string; new?: string; old?: string }>
 }
 
-export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
+export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail, changes }) => {
   const messageId = useAuiState(s => s.message.id)
   const instant = useDrawerMotionInstant()
   const titleRef = useRef<HTMLSpanElement>(null)
+  const [diffOpen, setDiffOpen] = useState(false)
 
   // Claimed once per mount. The claim is idempotent within the entrance's
   // timeline, so a StrictMode double render or a quick remount resumes the
@@ -135,6 +137,7 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
     : undefined
 
   return (
+    <>
     <MessagePrimitive.Root
       className="review-entrance relative flex w-full min-w-0 max-w-full items-start gap-1.5 self-start py-0.5"
       data-review-entrance={playing ? 'playing' : 'settled'}
@@ -164,8 +167,31 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
           {detail}
         </span>
       )}
+      {changes?.length ? (
+        <button
+          className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0 text-(--ui-text-tertiary)')}
+          onClick={() => setDiffOpen(open => !open)}
+          type="button"
+        >
+          {diffOpen ? 'hide' : 'diff'}
+        </button>
+      ) : null}
       {playing && offset !== null && <ReviewSparkles offset={offset} titleRef={titleRef} />}
     </MessagePrimitive.Root>
+    {diffOpen && changes?.length ? (
+      <pre className="mt-1 max-h-64 w-full overflow-auto whitespace-pre-wrap pl-5 font-mono text-[0.6875rem] leading-5 text-(--ui-text-secondary)">
+        {changes
+          .map(change => {
+            const file = change.file ? ` (${change.file})` : ''
+            const oldText = change.old ? `--- ${change.name}${file}\n${change.old}\n` : ''
+            const newText = change.new ? `+++ ${change.name}${file}\n${change.new}` : ''
+
+            return `${change.action}${file}\n${oldText}${newText}`.trim()
+          })
+          .join('\n\n')}
+      </pre>
+    ) : null}
+    </>
   )
 }
 

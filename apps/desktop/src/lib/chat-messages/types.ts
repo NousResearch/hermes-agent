@@ -72,6 +72,14 @@ export interface FailedTurnRetry {
   attachmentRefs?: string[]
 }
 
+export type ReviewSkillChange = {
+  name: string
+  action: string
+  file?: string
+  old?: string
+  new?: string
+}
+
 export type ChatMessage = {
   id: string
   role: SessionMessage['role']
@@ -80,6 +88,8 @@ export type ChatMessage = {
   scheduledReport?: ScheduledReportContent
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
+  /** Skill writes attached to a self-improvement review row. Absent on older events. */
+  reviewChanges?: ReviewSkillChange[]
   asyncResultKind?: 'process'
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard

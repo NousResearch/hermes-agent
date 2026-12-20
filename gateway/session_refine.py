@@ -63,10 +63,13 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
     checked = concurrent.futures.Future()  # set once the side agent's route accepted ``media`` (or failed)
     loop = asyncio.get_running_loop()
 
-    def publish(message):
+    def publish(message, changes=None):
         current = authority.sessions.get(ref.session_id)
         if current is not None:
-            current.event_stream.publish(ref.session_id, {'text': str(message)}, event_type='review.summary')
+            payload = {'text': str(message)}
+            if changes:
+                payload['changes'] = changes
+            current.event_stream.publish(ref.session_id, payload, event_type='review.summary')
 
     def body():
         try:

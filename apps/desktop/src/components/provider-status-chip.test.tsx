@@ -150,6 +150,73 @@ it('drops a live window at reset without a new catalog or an unrelated render', 
 })
 
 
+it('keeps the tooltip in wire order while the chip shows the tightest window', () => {
+  vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const { container } = render(
+    view({
+      ...provider([]),
+      usage: {
+        windows: [
+          { label: 'Fixture A · short', used_percent: 90, resets_at: null },
+          { label: 'Fixture Z · short', used_percent: 90, resets_at: iso(30) },
+          { label: 'Fixture B · long', used_percent: 85, resets_at: iso(60) },
+          { label: 'Fixture C · expired', used_percent: 100, resets_at: iso(-5) },
+          { label: 'Fixture D · broken', used_percent: Number.NaN, resets_at: iso(30) }
+        ]
+      }
+    })
+  )
+
+  // Equal remaining: the dated reset wins over the undated first row, so the chip names a reset.
+  expect(container.textContent).toMatch(/10% left · resets/)
+  fireEvent.pointerMove(screen.getByText(/10% left/), { pointerType: 'mouse' })
+  act(() => void vi.advanceTimersByTime(1_000))
+  const tip = screen.getByRole('tooltip').textContent ?? ''
+
+  // Tooltip keeps wire order and drops the expired and non-finite rows.
+  expect(tip.indexOf('Fixture A · short')).toBeGreaterThan(-1)
+  expect(tip.indexOf('Fixture A · short')).toBeLessThan(tip.indexOf('Fixture Z · short'))
+  expect(tip.indexOf('Fixture Z · short')).toBeLessThan(tip.indexOf('Fixture B · long'))
+  expect(tip).not.toContain('Fixture C · expired')
+  expect(tip).not.toContain('Fixture D · broken')
+})
+
+it('keeps the last-known tooltip in wire order while the chip shows the tightest window', async () => {
+  const now = Date.now()
+  const row: ModelOptionProvider = {
+    slug: 'fixture',
+    name: 'Fixture',
+    models: ['fixture-model'],
+    usage: {
+      windows: [],
+      last_known: {
+        as_of: new Date(now - 2 * 60_000).toISOString(),
+        expires_at: new Date(now + 6 * 3_600_000).toISOString(),
+        reason: 'throttled',
+        retry_at: new Date(now + 10 * 60_000).toISOString(),
+        windows: [
+          { label: 'Fixture A · long', used_percent: 85, resets_at: new Date(now + 60 * 60_000).toISOString() },
+          { label: 'Fixture B · short', used_percent: 90, resets_at: new Date(now + 30 * 60_000).toISOString() },
+          { label: 'Fixture C · expired', used_percent: 100, resets_at: new Date(now - 60_000).toISOString() },
+          { label: 'Fixture D · broken', used_percent: Number.NaN, resets_at: new Date(now + 30 * 60_000).toISOString() }
+        ]
+      }
+    }
+  }
+
+  const { container } = render(view(row))
+
+  // The wire-first row leaves more, so the chip must come from the tighter second row.
+  expect(container.textContent).toContain('10% left as of')
+  fireEvent.pointerMove(screen.getByText(/10% left as of/), { pointerType: 'mouse' })
+  const tip = (await screen.findByRole('tooltip')).textContent ?? ''
+
+  expect(tip.indexOf('Fixture A · long')).toBeGreaterThan(-1)
+  expect(tip.indexOf('Fixture A · long')).toBeLessThan(tip.indexOf('Fixture B · short'))
+  expect(tip).not.toContain('Fixture C · expired')
+  expect(tip).not.toContain('Fixture D · broken')
+})
+
 it('keeps one wake pending through a monthly reset beyond the browser timeout cap', () => {
   vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const month = 30 * 24 * 60 * 60_000

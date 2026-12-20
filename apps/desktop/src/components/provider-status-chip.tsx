@@ -12,6 +12,7 @@ import {
   type LastKnownUsageView,
   type PoolAccountView,
   poolUsage,
+  tightestUsageWindow,
   USAGE_NOTICE_PERCENT,
   USAGE_WARN_PERCENT,
   usageWindows
@@ -125,7 +126,7 @@ function lastKnownChipState(
   locale: string,
   now: number
 ): ChipState | null {
-  const tightest = last?.windows[0]
+  const tightest = last ? tightestUsageWindow(last.windows) : null
 
   if (!last || !tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
     return null
@@ -188,7 +189,7 @@ function useChipState(provider: ModelOptionProvider): ChipState | null {
   }
 
   const windows = usageWindows(provider, now)
-  const tightest = windows?.[0]
+  const tightest = windows ? tightestUsageWindow(windows) : null
   const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
 
   if (!windows) {

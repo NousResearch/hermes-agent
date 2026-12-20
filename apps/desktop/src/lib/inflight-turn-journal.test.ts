@@ -1054,8 +1054,14 @@ describe('mid-turn redirect corrections', () => {
     // REST has the call/result, but the following prose is still projected.
     const storedCall = { ...assistantWithTool('history-2', '').parts[0], result: 'ok' }
     const split = base.toSpliced(1, 0, { ...durable, parts: [storedCall] })
+    persistInFlightTurnState(journalState({ messages: tail, streamId: second.id }))
+    vi.runAllTimers()
+    const serialized = readInFlightTurnJournal('stored-1')!.messages
+    expect(serialized[1].parts[0]).toMatchObject({ result: {}, completedAt: 42 })
     for (const owner of [base, stored, split]) {
-      for (const saved of [tail.slice(0, 2), tail, toolOnly.slice(0, 2), toolOnly]) {
+      const snapshots = [tail.slice(0, 2), tail, toolOnly.slice(0, 2), toolOnly]
+      if (owner !== base) { snapshots.push(serialized) }
+      for (const saved of snapshots) {
         const result = mergeInFlightMessages(owner, saved, options)
         expect.soft(result.messages.map(chatMessageText)).toEqual(owner.map(chatMessageText))
         expect.soft(result.messages[1]).toMatchObject(owner === base ? { ...owner[1], parts: first.parts } : owner[1])

@@ -1412,9 +1412,15 @@ function overlaySealedInterval(stored: ChatMessage[], segment: ChatMessage, save
   const calls = saved.flatMap(message => message.parts.filter(part => part.type === 'tool-call'))
   const placed = new Set<ChatMessagePart>()
   const prefix = stored.map(message => {
-    const parts = calls.filter(call => message.parts.some(other => sameToolCall(call, other)))
-    for (const call of parts) { placed.add(call) }
-    return mergeProgress(message, { ...message, parts })
+    // Seed the stored slots with journal timing, then restore the server's
+    // arguments and results over the journal's bounded placeholders.
+    const parts = message.parts.map(part => {
+      const call = calls.find(candidate => sameToolCall(candidate, part))
+      if (!call) { return part }
+      placed.add(call)
+      return call
+    })
+    return mergeProgress({ ...message, parts }, message)
   })
   const remainder = withoutCoveredAssistantPrefix(stored, saved)
   const row = { ...saved[0], parts: remainder.flatMap(message => message.parts).filter(part => !placed.has(part)) }

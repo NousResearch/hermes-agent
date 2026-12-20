@@ -26,6 +26,7 @@ import time
 from typing import Any, Callable
 
 SCALE = 8
+_COARSE_CLOCK = time.get_clock_info("thread_time").implementation == "GetThreadTimes()"
 
 
 def _cpu_seconds(fn: Callable[[Any], Any], arg: Any, repeats: int,
@@ -55,7 +56,7 @@ def assert_linear(fn: Callable[[Any], Any], build: Callable[[int], Any], n: int,
     iterations = 1
     while iterations < 4096:
         small, _ = _cpu_seconds(fn, small_arg, repeats, iterations)
-        if small >= 0.125:
+        if small > 0 and (not _COARSE_CLOCK or small >= 0.125):
             break
         iterations *= 2
     else:

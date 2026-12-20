@@ -61,13 +61,26 @@ test('prepared inputs are path-bound and reject changed or missing bytes without
   assert.throws(() => prepared.readPackagingInputs(manifest, inputs.source, 'linux-x64'), /run preparation again/i)
 })
 
-/** @param {NodeJS.ProcessEnv} base @returns {NodeJS.ProcessEnv} */
-function unsignedEnv(base = process.env) {
+/** @param {NodeJS.ProcessEnv} [base] @returns {NodeJS.ProcessEnv} */
+function strippedSigningEnv(base = process.env) {
   const env = { ...base }
   for (const key of Object.keys(env)) {
-    if (key.startsWith('AZURE_SIGN_') || key === 'CSC_LINK' || key === 'WIN_CSC_LINK') delete env[key]
+    if (key.startsWith('AZURE_SIGN_') || key === 'AZURE_CLIENT_ID' || key === 'CSC_LINK' || key === 'WIN_CSC_LINK' || key === 'CSC_IDENTITY_AUTO_DISCOVERY') delete env[key]
   }
   return env
+}
+
+/** @param {NodeJS.ProcessEnv} [base] @returns {NodeJS.ProcessEnv} */
+function unsignedEnv(base = process.env) {
+  return {
+    ...strippedSigningEnv(base),
+    AZURE_SIGN_ENDPOINT: '',
+    AZURE_CLIENT_ID: '',
+    AZURE_SIGN_ACCOUNT: '',
+    AZURE_SIGN_PROFILE: '',
+    WIN_CSC_LINK: '',
+    CSC_LINK: '',
+  }
 }
 
 test('an unpacked build prepares from the lock-pinned install with every release host unreachable', async () => {
@@ -178,6 +191,43 @@ test('source dir preparation with --reuse admits a valid manifest offline and dr
     assert.notEqual(signed.status, 0)
     assert.equal(fs.existsSync(manifest), false)
     await writeManifest()
+
+    const repo = path.resolve(import.meta.dirname, '../../..')
+    const envSource = fs.mkdtempSync(path.join(os.tmpdir(), 'prepared-env-reuse-'))
+    roots.push(envSource)
+    const envOut = path.join(envSource, 'work')
+    const envElectron = path.join(envOut, 'electron')
+    fs.mkdirSync(path.join(envSource, 'apps/desktop'), { recursive: true })
+    fs.mkdirSync(envElectron, { recursive: true })
+    fs.writeFileSync(path.join(envElectron, 'version'), 'v44.12.1')
+    fs.copyFileSync(path.join(repo, 'pnpm-lock.yaml'), path.join(envSource, 'pnpm-lock.yaml'))
+    fs.writeFileSync(path.join(envSource, 'apps/desktop/package.json'), '{}')
+    fs.writeFileSync(path.join(envSource, 'apps/desktop/electron-builder.config.cjs'), 'throw new Error("entered fresh preparation")')
+    fs.symlinkSync(fs.realpathSync(path.join(repo, 'node_modules')), path.join(envSource, 'node_modules'), 'junction')
+    fs.symlinkSync(fs.realpathSync(path.join(repo, 'apps/desktop/node_modules')), path.join(envSource, 'apps/desktop/node_modules'), 'junction')
+    const envManifest = await prepared.publishPackagingInputs({
+      source: envSource, out: envOut, target, formats: ['dir'], electron: envElectron, toolsets: {},
+    })
+    const envFile = path.join(envSource, 'apps/desktop/electron-builder.env')
+    const runEnvPrepare = () => spawnSync(process.execPath, [
+      path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'),
+      '--source', envSource, '--out', envOut, '--cache', path.join(envSource, 'cache'), '--format', 'dir', '--reuse',
+    ], { encoding: 'utf8', env: strippedSigningEnv() })
+    try {
+      fs.writeFileSync(envFile, 'UNRELATED=1\n')
+      const unrelated = runEnvPrepare()
+      assert.equal(unrelated.status, 0, unrelated.stderr)
+      assert.equal(unrelated.stdout.trim(), envManifest)
+
+      fs.writeFileSync(envFile, 'WIN_CSC_LINK=cert.pfx\n')
+      const viaEnvFile = runEnvPrepare()
+      assert.notEqual(viaEnvFile.status, 0)
+      assert.match(viaEnvFile.stderr, /entered fresh preparation/)
+      assert.equal(fs.existsSync(envManifest), false)
+    } finally {
+      fs.rmSync(path.join(envSource, 'apps/desktop/node_modules'), { recursive: true, force: true })
+      fs.rmSync(path.join(envSource, 'node_modules'), { recursive: true, force: true })
+    }
   }
 
   fs.writeFileSync(path.join(electron, 'version'), 'tampered')

@@ -7,6 +7,7 @@ import { afterEach, test } from 'vitest'
 import {
   markIconsToolsetCommonJS,
   requiresWindowsSigningTools,
+  resolveBuilderEnv,
   syncDirectoryTool
 } from './prepare-packaging-tools.mjs'
 import { treeDigest } from './prepared-packaging.mjs'
@@ -72,6 +73,33 @@ test('Windows signing tools are required only for packaged formats or explicit s
   assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: 'cert.pfx', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }), true)
   assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { CSC_LINK: 'cert.pfx', CSC_IDENTITY_AUTO_DISCOVERY: 'false' }), true)
   assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: '', CSC_LINK: 'cert.pfx' }), false)
+})
+
+test('resolveBuilderEnv loads electron-builder.env without mutating input env or overriding own keys', () => {
+  const repo = path.resolve(import.meta.dirname, '../../..')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'packager-env-'))
+  roots.push(root)
+  const emptySource = path.join(root, 'empty')
+  fs.mkdirSync(emptySource)
+  const base = { EMPTY_OVERRIDE: '', CSC_LINK: 'from-env.pfx' }
+  assert.equal(resolveBuilderEnv(emptySource, base, root), base)
+
+  const envFile = path.join(root, 'electron-builder.env')
+  fs.writeFileSync(envFile, 'BASE=cert\nWIN_CSC_LINK=${BASE}.pfx\nEMPTY_OVERRIDE=from-file\nCSC_LINK=from-file.pfx\n')
+  const resolved = resolveBuilderEnv(repo, base, root)
+  assert.equal(resolved.WIN_CSC_LINK, 'cert.pfx')
+  assert.equal(resolved.EMPTY_OVERRIDE, '')
+  assert.equal(resolved.CSC_LINK, 'from-env.pfx')
+  assert.deepEqual(base, { EMPTY_OVERRIDE: '', CSC_LINK: 'from-env.pfx' })
+
+  fs.writeFileSync(envFile, 'WIN_CSC_LINK=\n')
+  const disabled = resolveBuilderEnv(repo, { CSC_LINK: 'from-env.pfx' }, root)
+  assert.equal(disabled.WIN_CSC_LINK, '')
+  assert.equal(requiresWindowsSigningTools(['dir'], 'win32', disabled), false)
+
+  fs.rmSync(envFile)
+  fs.mkdirSync(envFile)
+  assert.throws(() => resolveBuilderEnv(repo, base, root))
 })
 
 test('syncDirectoryTool preserves an identical runtime tree and replaces changed, stale, or linked trees', () => {

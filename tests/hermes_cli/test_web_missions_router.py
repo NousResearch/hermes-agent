@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -87,3 +88,71 @@ def test_post_routes_are_not_registered(client):
     """The read-only branch registers no mutation endpoints (split out per review finding 3)."""
     assert client.post("/api/missions/2026-12-19_0320_web-mission/inbox", json={"text": "x"}).status_code in (404, 405)
     assert client.post("/api/missions/2026-12-19_0320_web-mission/escalation", json={"decision": "approve"}).status_code in (404, 405)
+
+
+# --- round-2 review: end-to-end profile wiring (dynamic proof mirror) ---
+
+
+def _make_tree(root, month_name, mission_name, title):
+    m = root / month_name / mission_name
+    (m / "run").mkdir(parents=True)
+    (m / "goal.md").write_text(f"# Goal: {title}\n", encoding="utf-8")
+    (m / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    (m / "log.md").write_text("## [2026-12-20 10:00] init | start\n", encoding="utf-8")
+    return m
+
+
+def test_profile_query_param_scopes_the_mission_list(tmp_path, monkeypatch):
+    """GET /api/missions?profile=profile-b must list profile-b missions, not the default-home ones."""
+    from hermes_cli import profiles as profiles_mod
+
+    monkeypatch.delenv("HERMES_MISSIONS_ROOT", raising=False)
+    fake_user_home = tmp_path / "userhome"
+    fake_user_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_user_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_user_home))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    default_root = fake_user_home / "plans"
+    _make_tree(default_root, "2026-12", "2026-12-20_1000_default-home", "Default home mission")
+    profile_home = profiles_mod.get_profile_dir("profile-b")
+    profile_home.mkdir(parents=True, exist_ok=True)
+    (profile_home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    _make_tree(profile_home / "plans", "2026-12", "2026-12-20_1001_profile-b", "Profile B mission")
+
+    app = FastAPI()
+    app.include_router(missions_router.router)
+    client = TestClient(app)
+
+    scoped = client.get("/api/missions", params={"profile": "profile-b"})
+    assert scoped.status_code == 200
+    ids = [m["id"] for m in scoped.json()["missions"]]
+    assert ids == ["2026-12-20_1001_profile-b"]
+    assert "2026-12-20_1000_default-home" not in ids
+
+    unscoped = client.get("/api/missions")
+    assert unscoped.status_code == 200
+    assert [m["id"] for m in unscoped.json()["missions"]] == ["2026-12-20_1000_default-home"]
+
+    detail = client.get("/api/missions/2026-12-20_1001_profile-b", params={"profile": "profile-b"})
+    assert detail.status_code == 200
+    assert detail.json()["title"] == "Profile B mission"
+    assert client.get("/api/missions/2026-12-20_1000_default-home", params={"profile": "profile-b"}).status_code == 404
+
+
+def test_profile_scope_honors_missions_root_override(tmp_path, monkeypatch):
+    from hermes_cli import profiles as profiles_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    pb = profiles_mod.get_profile_dir("profile-b")
+    pb.mkdir(parents=True, exist_ok=True)
+    (pb / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    override = tmp_path / "override-plans"
+    _make_tree(override, "2026-12", "2026-12-20_1002_override", "Override mission")
+    monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(override))
+    app = FastAPI()
+    app.include_router(missions_router.router)
+    client = TestClient(app)
+    resp = client.get("/api/missions", params={"profile": "profile-b"})
+    assert resp.status_code == 200
+    assert [m["id"] for m in resp.json()["missions"]] == ["2026-12-20_1002_override"]

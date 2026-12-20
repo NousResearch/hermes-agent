@@ -131,7 +131,7 @@ def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers,
     assert [(r["case"], r["phase"]) for r in results["rows"] if r["backend"] == "mlx"][:2] == [
         ("see", "cold"), ("tool", "warmup")]
     assert fast_hits[0]["seed"] == 1 and fast_hits[0]["max_tokens"] == 64
-    assert {b["context_tokens_reported"] for b in results["backends"]} == {4096}
+    assert [b["context_tokens_reported"] for b in results["backends"]] == [[4096], [4096]]
     assert all(len(b["definition"]) == 16 and "restart_argv" not in b for b in results["backends"])
     assert fast_hits[0]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
@@ -162,6 +162,7 @@ def test_opt_in_run_keeps_failures_and_never_changes_defaults(tmp_path, servers,
     (lambda s: s["runs"].__setitem__("cold", 2), "restart_argv"),
     (lambda s: s["backends"][0].update(restart_argv=["true"], server_pid=123), "server_pid_file"),
     (lambda s: s["backends"][0].update(restart_argv=["true"]), "mixed cold protocols"),
+    (lambda s: [b.update(restart_argv=["true"]) for b in s["backends"]], "server_pid_file"),
     (lambda s: s.__setitem__("baseline", "nope"), "baseline 'nope'"),
 ])
 def test_malformed_specs_are_refused(tmp_path, servers, mutate, reason):
@@ -246,7 +247,7 @@ def _results(host, rss=(100.0, 90.0), context=4096):
             "manifest": {"cases": ["c"], "runs": {"cold": 1, "warm": 2}},
             "matched": {"settings": {"context_tokens": 4096}}, "rows": rows,
             "backends": [{"name": n, "model_id": "m", "definition": n, "cold_kind": "first_request",
-                          "context_tokens_reported": context} for n in ("base", "cand")]}
+                          "context_tokens_reported": [context]} for n in ("base", "cand")]}
 
 
 def _cleared(results):
@@ -264,6 +265,7 @@ def test_verdict_requires_full_evidence_on_apple_silicon():
 
 @pytest.mark.parametrize("index, change", [
     (-1, {"peak_rss_mb": None}),
+    (3, {"ttft_s": None}),  # the candidate's cold first-token time is missing
     (4, {"ok": False, "ttft_s": None}),  # one failed candidate sample, even when the baseline also failed one
     (5, {"ttft_s": 0}),
     (5, {"total_s": -1.0}),
@@ -282,6 +284,9 @@ def test_missing_one_peak_or_failed_timings_cannot_win(index, change):
     (lambda r: r.__setitem__("rows", r["rows"][:-1]), "manifest"),  # one candidate sample missing
     (lambda r: r["rows"][-1].__setitem__("rep", 0), "manifest"),  # duplicated repetition
     (lambda r: r["rows"][-1].pop("rep"), "malformed"),
+    (lambda r: r["backends"][1].__setitem__("cold_kind", "restarted"), "cold protocols"),
+    (lambda r: r["backends"][1].__setitem__("context_tokens_reported", 4096), "context reading"),
+    (lambda r: r["backends"][1].__setitem__("context_tokens_reported", [4096, 4096]), "context reading"),
 ])
 def test_report_validates_even_a_single_file(mutate, reason):
     results = _results(_APPLE_HOST)
@@ -333,9 +338,10 @@ def test_merge_refuses_other_hosts_and_backend_definitions():
     assert len(harness.merge_results([a, _results(_APPLE_HOST)])["rows"]) == 12
 
 
-def test_readiness_survives_http_protocol_errors(monkeypatch):
+def test_readiness_survives_http_protocol_errors(tmp_path, monkeypatch):
     import http.client
     import io
+    import os
 
     calls = []
 
@@ -345,10 +351,12 @@ def test_readiness_survives_http_protocol_errors(monkeypatch):
             raise http.client.BadStatusLine("garbage")
         return io.BytesIO(b"{}")
 
+    pid_file = tmp_path / "pid"
     monkeypatch.setattr(harness, "_open", flaky)
-    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(os.getpid())))
     monkeypatch.setattr(harness.time, "sleep", lambda s: None)
-    backend = {"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["restart"]}
+    backend = {"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["restart"],
+               "server_pid_file": str(pid_file)}
     assert harness._restart(backend, 5) == "restarted" and len(calls) == 2
 
 
@@ -409,10 +417,14 @@ def test_ttft_clock_starts_after_request_construction(tmp_path, monkeypatch):
     assert marks[:2] == ["built", "clock"]
 
 
-def test_restart_shares_one_timeout_budget(monkeypatch):
+def test_restart_shares_one_timeout_budget(tmp_path, monkeypatch):
+    import os
+
     now = [0.0]
+    pid_file = tmp_path / "pid"
     monkeypatch.setattr(harness.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: now.__setitem__(0, now[0] + 4.5))
+    monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: (now.__setitem__(0, now[0] + 4.5),
+                                                                    pid_file.write_text(str(os.getpid()))))
     seen = []
 
     def never_ready(url, timeout):
@@ -423,7 +435,8 @@ def test_restart_shares_one_timeout_budget(monkeypatch):
     monkeypatch.setattr(harness, "_open", never_ready)
     monkeypatch.setattr(harness.time, "sleep", lambda s: None)
     with pytest.raises(TimeoutError):
-        harness._restart({"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"]}, 5)
+        harness._restart({"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"],
+                          "server_pid_file": str(pid_file)}, 5)
     assert seen == [0.5]  # only what the restart command left of the budget
 
 
@@ -438,3 +451,191 @@ def test_peak_rss_is_sampled_in_process_and_fails_closed(monkeypatch):
     with harness._PeakRss(2 ** 22 + 12345) as gone:  # no such process
         pass
     assert gone.peak_mb is None
+
+
+
+def _stream(*chunks):
+    return [f"data: {json.dumps(c)}".encode() for c in chunks] + [b"data: [DONE]"]
+
+
+@pytest.mark.parametrize("trailer", [{"choices": [], "usage": {"total_tokens": 5}},
+                                     {"choices": [], "timings": {"predicted_ms": 1.0}}])
+def test_usage_or_timings_trailer_after_finish_keeps_the_answer(monkeypatch, trailer):
+    import io
+
+    answer = [{"choices": [{"delta": {"content": "Paris"}}]},
+              {"choices": [{"delta": {}, "finish_reason": "stop"}]}]
+    monkeypatch.setattr(harness, "_open", lambda req, timeout: io.BytesIO(b"\n".join(_stream(*answer, trailer))))
+    backend = {"name": "b", "base_url": "http://127.0.0.1:9/v1", "model_id": "m"}
+    case = harness.Case(id="t", kind="text", prompt="p", expect_any=("paris",))
+    row = harness.measure({"settings": {"temperature": 0, "max_tokens": 8}}, backend, case, {}, "warm", 5)
+    assert row["ok"] is True and row["error"] is None and row["ttft_s"] is not None
+    # Before the answer finished, an empty choices list is still malformed.
+    with pytest.raises(ValueError, match="malformed"):
+        harness._read_stream(_stream(answer[0], trailer, answer[1]), time.perf_counter())
+    with pytest.raises(ValueError, match="malformed"):  # a finished stream does not excuse other junk
+        harness._read_stream(_stream(*answer, {"choices": []}), time.perf_counter())
+
+
+def test_restarted_run_turns_processes_over_and_warms_the_last_instance(tmp_path, servers, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    monkeypatch.setattr(harness, "host_info", lambda: dict(_APPLE_HOST))
+    (fast, fast_hits), (slow, slow_hits) = servers
+    spec = _spec(tmp_path, fast, slow)
+    spec["runs"]["cold"] = 2
+    children = {}
+    history = {}
+
+    def restart(argv, **kwargs):
+        # Keep each RSS stand-in a direct child; never signal a PID read from disk.
+        _, name, path = argv
+        if name in children:
+            children[name].terminate()
+            children[name].wait(timeout=5)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        children[name] = child
+        history.setdefault(name, []).append(child.pid)
+        Path(path).write_text(str(child.pid))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(harness.subprocess, "run", restart)
+    for b in spec["backends"]:
+        path = str(tmp_path / f"{b['name']}.pid")
+        b.update(restart_argv=["restart", b["name"], path], server_pid_file=path)
+    try:
+        results = harness.run(spec, tmp_path, timeout=20)
+    finally:
+        for child in children.values():
+            child.terminate()
+            child.wait(timeout=5)
+    for b in results["backends"]:
+        assert b["cold_kind"] == "restarted"
+        assert b["context_tokens_reported"] == [4096] * 4  # one reading per restarted instance
+        pids = history[b["name"]]
+        assert len(pids) == len(set(pids)) == 4
+        rows = [r for r in results["rows"] if r["backend"] == b["name"]]
+        assert [(r["phase"], r["case"], r["rep"]) for r in rows[:6]] == [
+            ("cold", "see", 0), ("cold", "tool", 0), ("cold", "see", 1), ("cold", "tool", 1),
+            ("warmup", "see", 0), ("warmup", "tool", 0)]
+        assert all(r["phase"] != "cold" or r["peak_rss_mb"] for r in rows)
+    assert len(fast_hits) == len(slow_hits) == 2 * 2 + 2 + 2 * 2
+    merged = harness.merge_results([results])  # the restarted manifest validates
+    summary = harness.summarize(merged)
+    assert summary["mlx"]["complete"] and summary["mlx"]["cold_ttft_median_s"] is not None
+
+
+def test_failed_restart_is_a_failed_cold_row_with_unverified_context(tmp_path, servers, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(harness, "host_info", lambda: dict(_APPLE_HOST))
+    (fast, _), (slow, _) = servers
+    spec = _spec(tmp_path, fast, slow)
+    for b in spec["backends"]:
+        b.update(restart_argv=[sys.executable, "-c", "raise SystemExit(1)"],
+                 server_pid_file=str(tmp_path / f"{b['name']}.pid"))
+    results = harness.run(spec, tmp_path, timeout=5)
+    cold = [r for r in results["rows"] if r["phase"] == "cold"]
+    assert len(cold) == 4 and all(not r["ok"] and "restart failed" in r["error"] for r in cold)
+    assert all(b["cold_kind"] == "restarted" and b["context_tokens_reported"] == [None, None]
+               for b in results["backends"])
+    rep = harness.verdict(results, harness.summarize(harness.merge_results([results])))
+    assert rep["candidate_cleared_bar"] == [] and any("insufficient" in n for n in rep["notes"])
+
+
+def test_restart_waits_for_a_new_process_and_for_the_old_one_to_go(tmp_path, monkeypatch):
+    import io
+    import os
+    import subprocess
+
+    real_sleep = time.sleep
+    pid_file, dead = tmp_path / "pid", 2 ** 22 + 12345
+    pid_file.write_text(str(dead))
+    seen = []
+    polls = [0]
+
+    def late_pid_file(*a, **k):  # the command returns before the PID file is updated
+        pass
+
+    def sleep(_):
+        polls[0] += 1
+        if polls[0] == 3:
+            pid_file.write_text(str(os.getpid()))
+
+    monkeypatch.setattr(harness.subprocess, "run", late_pid_file)
+    monkeypatch.setattr(harness.time, "sleep", sleep)
+    monkeypatch.setattr(harness, "_open", lambda url, timeout: seen.append(pid_file.read_text()) or io.BytesIO(b"{}"))
+    backend = {"name": "b", "base_url": "http://127.0.0.1:1/v1", "restart_argv": ["r"], "server_pid_file": str(pid_file)}
+    assert harness._restart(backend, 5) == "restarted"
+    assert seen == [str(os.getpid())]  # /models was never taken as readiness for the old PID
+
+    # A new PID while the old process still runs is not a restart: fail closed.
+    import sys
+    new = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        pid_file.write_text(str(os.getpid()))
+        monkeypatch.setattr(harness.subprocess, "run", lambda *a, **k: pid_file.write_text(str(new.pid)))
+        monkeypatch.setattr(harness.time, "sleep", lambda s: real_sleep(0.01))  # health: allow HX013 -- real clock budget
+        with pytest.raises(TimeoutError, match="new process"):
+            harness._restart(backend, 0.2)
+    finally:
+        new.kill()
+        new.wait()
+
+
+def test_context_is_verified_on_every_restarted_instance(tmp_path, servers, monkeypatch):
+    monkeypatch.setattr(harness, "host_info", lambda: dict(_APPLE_HOST))
+    (fast, _), (slow, _) = servers
+    spec = _spec(tmp_path, fast, slow)
+    spec["runs"]["cold"] = 2
+    for b in spec["backends"]:
+        b.update(restart_argv=["r"], server_pid_file=str(tmp_path / f"{b['name']}.pid"))
+
+    def fake_measure(spec, b, case, images, phase, timeout, rep=0):
+        row = harness._row(b, case, phase, rep)
+        t = 0.1 if b["name"] == "mlx" else 1.0
+        row.update(ok=True, ttft_s=t, total_s=t, peak_rss_mb=10.0)
+        return row
+
+    monkeypatch.setattr(harness, "_restart", lambda b, t: "restarted")
+    monkeypatch.setattr(harness, "measure", fake_measure)
+
+    def run_with(readings):
+        it = {name: iter(v) for name, v in readings.items()}
+        monkeypatch.setattr(harness, "probe_context", lambda b, t: next(it[b["name"]]))
+        results = harness.merge_results([harness.run(spec, tmp_path, timeout=5)])
+        return harness.verdict(results, harness.summarize(results))
+
+    assert run_with({"llama-server": [4096] * 4, "mlx": [4096] * 4})["candidate_cleared_bar"] == ["mlx"]
+    # The first instance came up with a smaller window; the last one matched.
+    skewed = run_with({"llama-server": [4096] * 4, "mlx": [2048, 4096, 4096, 4096]})
+    assert skewed["candidate_cleared_bar"] == [] and any("context window" in n for n in skewed["notes"])
+
+
+def test_warmup_rows_count_toward_neither_median():
+    results = _results(_APPLE_HOST)
+    before = harness.summarize(results)
+    for name in ("base", "cand"):
+        results["rows"].append({"backend": name, "case": "c", "kind": "text", "phase": "warmup", "rep": 0,
+                                "ok": True, "ttft_s": 99.0, "total_s": 99.0, "peak_rss_mb": 1.0, "error": None})
+    after = harness.summarize(results)
+    for name in ("base", "cand"):
+        for key in ("cold_ttft_median_s", "warm_ttft_median_s"):
+            assert after[name][key] == before[name][key]
+
+
+def test_fast_wrong_answers_cannot_trade_one_kind_for_another():
+    rows = []
+    for name, good in (("base", "vision"), ("cand", "text")):
+        for kind in ("text", "vision"):
+            for phase, rep in (("cold", 0), ("warm", 0), ("warm", 1)):
+                ok = kind == good
+                t = 1.0 if ok else 0.1  # wrong answers come back fast
+                rows.append({"backend": name, "case": kind, "kind": kind, "phase": phase, "rep": rep, "ok": ok,
+                             "ttft_s": t, "total_s": t, "peak_rss_mb": 10.0, "error": None if ok else "miss"})
+    results = {**_results(_APPLE_HOST), "rows": rows}
+    summary = harness.summarize(results)
+    assert summary["base"]["passed"] == summary["cand"]["passed"]
+    assert harness.verdict(results, summary)["candidate_cleared_bar"] == []

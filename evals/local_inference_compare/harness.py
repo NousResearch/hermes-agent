@@ -41,9 +41,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import psutil
+
 from hermes_platform.host import facts as host_facts
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 CASE_KINDS = ("text", "vision", "tool")
 # Keys every backend must agree on for the comparison to be "matched".
 MATCHED_KEYS = ("hardware", "model", "settings")
@@ -190,6 +192,9 @@ def validate_spec(spec: dict) -> None:
         view = _backend_view(spec, backend)
         errors.extend(_check_required(view, name))
         views.append((name, view))
+    baseline = spec.get("baseline")
+    if baseline is not None and baseline not in names:
+        errors.append(f"baseline {baseline!r} is not one of the backends")
     for key in MATCHED_KEYS:
         prints = {name: _fingerprint(view.get(key)) for name, view in views}
         if len(set(prints.values())) > 1:
@@ -207,7 +212,9 @@ def validate_spec(spec: dict) -> None:
     runs: dict = raw_runs if isinstance(raw_runs, dict) else {}
     if not (_int_at_least(runs.get("cold"), 1) and _int_at_least(runs.get("warm"), 2)):
         errors.append("runs must include at least 1 cold and 2 warm repetitions")
-    elif runs["cold"] > 1 and any(not b.get("restart_argv") for b in backends):
+    if len({bool(b.get("restart_argv")) for b in backends}) > 1:
+        errors.append("either every backend or none sets 'restart_argv'; mixed cold protocols are not comparable")
+    if runs.get("cold", 0) > 1 and any(not b.get("restart_argv") for b in backends):
         errors.append("more than 1 cold repetition needs 'restart_argv' on every backend; "
                       "without a restart later requests are warm")
     if errors:
@@ -220,41 +227,45 @@ def validate_spec(spec: dict) -> None:
 
 
 class _PeakRss:
-    """Sample a process's resident memory while a request runs (``ps``: Linux and macOS)."""
+    """Sample a process's resident memory in-process with psutil while a request runs.
+
+    Any failed sample (process gone, access denied) voids the peak: a partial reading is not evidence.
+    """
 
     def __init__(self, pid: int | None, interval: float = 0.05):
-        self.pid, self.interval, self.peak_kb = pid, interval, None
+        self.pid, self.interval, self.peak_kb, self.failed = pid, interval, None, False
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
-
-    def _sample(self) -> int | None:
-        try:
-            out = subprocess.run(["ps", "-o", "rss=", "-p", str(self.pid)], capture_output=True, check=False,
-                                 text=True, encoding="utf-8", timeout=2, stdin=subprocess.DEVNULL)
-            return int(out.stdout.strip()) if out.stdout.strip() else None
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
+        self._proc: Any = None
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            kb = self._sample()
-            if kb is not None:
-                self.peak_kb = max(self.peak_kb or 0, kb)
+            try:
+                kb = self._proc.memory_info().rss // 1024
+            except (psutil.Error, OSError):
+                self.failed = True
+                return
+            self.peak_kb = max(self.peak_kb or 0, kb)
             self._stop.wait(self.interval)
 
     def __enter__(self):
         if self.pid:
+            try:
+                self._proc = psutil.Process(self.pid)
+            except (psutil.Error, OSError):
+                self.failed = True
+                return self
             self._thread.start()
         return self
 
     def __exit__(self, *exc):
         self._stop.set()
-        if self.pid:
+        if self._thread.is_alive():
             self._thread.join(timeout=3)
 
     @property
     def peak_mb(self) -> float | None:
-        return None if self.peak_kb is None else round(self.peak_kb / 1024, 1)
+        return None if self.failed or self.peak_kb is None else round(self.peak_kb / 1024, 1)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -273,22 +284,44 @@ def _open(req: urllib.request.Request | str, timeout: float):
     return _OPENER.open(req, timeout=timeout)
 
 
-def _image_bytes(case: Case, spec_dir: Path) -> bytes:
-    return (spec_dir / case.image_path).read_bytes()
+_IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+                (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
 
 
-def _user_content(case: Case, spec_dir: Path) -> Any:
+def image_mime(data: bytes) -> str:
+    """The MIME type the image bytes actually are; unknown formats are refused, never mislabelled."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    for magic, mime in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return mime
+    raise InvalidComparison("vision image is not PNG, JPEG, GIF or WebP")
+
+
+def load_images(cases: list[Case], spec_dir: Path) -> dict[str, bytes]:
+    """Read every vision image once; the same bytes are sent and fingerprinted."""
+    try:
+        images = {c.id: (spec_dir / c.image_path).read_bytes() for c in cases if c.kind == "vision"}
+    except OSError as exc:
+        raise InvalidComparison(f"cannot read a vision image: {exc}") from exc
+    for data in images.values():
+        image_mime(data)
+    return images
+
+
+def _user_content(case: Case, images: dict[str, bytes]) -> Any:
     if case.kind != "vision":
         return case.prompt
-    url = "data:image/png;base64," + base64.b64encode(_image_bytes(case, spec_dir)).decode("ascii")
+    data = images[case.id]
+    url = f"data:{image_mime(data)};base64," + base64.b64encode(data).decode("ascii")
     return [{"type": "text", "text": case.prompt}, {"type": "image_url", "image_url": {"url": url}}]
 
 
-def build_request(spec: dict, backend: dict, case: Case, spec_dir: Path) -> dict:
+def build_request(spec: dict, backend: dict, case: Case, images: dict[str, bytes]) -> dict:
     settings = _backend_view(spec, backend)["settings"]
     body = {
         "model": backend["model_id"],
-        "messages": [{"role": "user", "content": _user_content(case, spec_dir)}],
+        "messages": [{"role": "user", "content": _user_content(case, images)}],
         "stream": True,
     }
     body.update({k: settings[k] for k in SAMPLING_SETTINGS if settings.get(k) is not None})
@@ -319,7 +352,9 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
         if not isinstance(delta, dict):
             raise ValueError("malformed stream delta")
         content = delta.get("content")
-        if isinstance(content, str) and content:
+        if content is not None and not isinstance(content, str):
+            raise ValueError("malformed content delta")
+        if content:
             text.append(content)
         tool_calls = delta.get("tool_calls") or []
         if not isinstance(tool_calls, list):
@@ -329,8 +364,11 @@ def _read_stream(resp, started: float) -> tuple[float | None, str, dict]:
                 raise ValueError("malformed tool call delta")
             slot = calls.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
             fn = tc.get("function") or {}
-            slot["name"] += str(fn.get("name") or "")
-            slot["arguments"] += str(fn.get("arguments") or "")
+            name, arguments = (fn.get("name"), fn.get("arguments")) if isinstance(fn, dict) else (0, 0)
+            if not all(v is None or isinstance(v, str) for v in (name, arguments)):
+                raise ValueError("malformed tool call function delta")
+            slot["name"] += name or ""
+            slot["arguments"] += arguments or ""
         if ttft is None and (content or tool_calls):
             ttft = time.perf_counter() - started
         if choices[0].get("finish_reason"):
@@ -350,17 +388,17 @@ def score(case: Case, text: str, calls: dict) -> tuple[bool, str]:
     if call["name"] != case.expect_tool:
         return False, f"called {call['name']!r}, expected {case.expect_tool!r}"
     try:
-        args = json.loads(call["arguments"] or "{}")
+        args = json.loads(call["arguments"])  # an empty string is not a serialized object
     except json.JSONDecodeError:
         return False, "tool arguments were not valid JSON"
     if not isinstance(args, dict):
         return False, f"tool arguments were {type(args).__name__}, expected an object"
-    wrong = {k: v for k, v in case.expect_args.items() if args.get(k) != v}
+    wrong = {k for k, v in case.expect_args.items() if k not in args or args[k] != v}
     return (not wrong), "" if not wrong else f"argument mismatch: {sorted(wrong)}"
 
 
-def _row(backend: dict, case: Case, phase: str, error: str | None = None) -> dict:
-    return {"backend": backend["name"], "case": case.id, "kind": case.kind, "phase": phase,
+def _row(backend: dict, case: Case, phase: str, rep: int, error: str | None = None) -> dict:
+    return {"backend": backend["name"], "case": case.id, "kind": case.kind, "phase": phase, "rep": rep,
             "ok": False, "ttft_s": None, "total_s": None, "peak_rss_mb": None, "error": error}
 
 
@@ -376,14 +414,19 @@ def _current_pid(backend: dict) -> int | None:
     return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
 
 
-def measure(spec: dict, backend: dict, case: Case, spec_dir: Path, phase: str, timeout: float) -> dict:
-    row = _row(backend, case, phase)
+def measure(spec: dict, backend: dict, case: Case, images: dict[str, bytes], phase: str, timeout: float,
+            rep: int = 0) -> dict:
+    row = _row(backend, case, phase, rep)
     url = backend["base_url"].rstrip("/") + "/chat/completions"
+    try:
+        data = json.dumps(build_request(spec, backend, case, images)).encode("utf-8")
+    except (ValueError, TypeError, KeyError) as exc:
+        row["error"] = f"{type(exc).__name__}: {exc}"
+        return row
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with _PeakRss(_current_pid(backend)) as rss:
-        started = time.perf_counter()
+        started = time.perf_counter()  # after the body is built: encoding time is not server latency
         try:
-            data = json.dumps(build_request(spec, backend, case, spec_dir)).encode("utf-8")
-            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
             with _open(req, timeout) as resp:
                 ttft, text, calls = _read_stream(resp, started)
             row["total_s"] = round(time.perf_counter() - started, 4)
@@ -399,60 +442,56 @@ def measure(spec: dict, backend: dict, case: Case, spec_dir: Path, phase: str, t
 
 
 def _restart(backend: dict, timeout: float) -> str:
-    """Run the backend's optional restart command, then wait until /models answers."""
+    """Run the backend's short-lived restart command, then wait until /models answers.
+
+    ``restart_argv`` must exit once the server has been (re)launched in the background; the
+    command and the readiness wait share one ``timeout`` budget.
+    """
     argv = backend.get("restart_argv")
     if not argv:
         return "first_request"
-    subprocess.run(argv, check=True, timeout=timeout, stdin=subprocess.DEVNULL)
     deadline = time.monotonic() + timeout
+    subprocess.run(argv, check=True, timeout=timeout, stdin=subprocess.DEVNULL)
     models = backend["base_url"].rstrip("/") + "/models"
-    while time.monotonic() < deadline:
+    while (left := deadline - time.monotonic()) > 0:
         try:
-            with _open(models, 2):
+            with _open(models, min(2.0, left)):
                 return "restarted"
-        except (urllib.error.URLError, OSError):
+        except (http.client.HTTPException, OSError):
             time.sleep(0.2)
     raise TimeoutError(f"{backend['name']} did not come back after restart")
 
 
-def _find_context(payload: Any) -> int | None:
-    """First context-window size a llama.cpp/MLX/vLLM style payload reports."""
-    if isinstance(payload, dict):
-        for key in ("n_ctx", "context_length", "max_model_len", "max_context_length"):
-            value = payload.get(key)
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                return value
-        values = payload.values()
-    elif isinstance(payload, list):
-        values = payload
-    else:
-        return None
-    for value in values:
-        found = _find_context(value)
-        if found is not None:
-            return found
-    return None
+def _positive_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _context_reports(url: str, payload: Any, model_id: str) -> list[int]:
+    """Direct, model-identified context sizes only: nothing found by searching nested data."""
+    if not isinstance(payload, dict):
+        return []
+    if url.endswith("/props"):  # llama.cpp: trust it only when it names the selected model
+        names = {payload.get("model_alias"), Path(str(payload.get("model_path") or "")).name}
+        settings = payload.get("default_generation_settings")
+        found = _positive_int(settings.get("n_ctx")) if isinstance(settings, dict) else None
+        return [found] if model_id in names and found else []
+    models = payload.get("data")
+    entries = [m for m in models if isinstance(m, dict) and m.get("id") == model_id] if isinstance(models, list) else []
+    return [v for m in entries for k in ("context_length", "max_model_len") if (v := _positive_int(m.get(k)))]
 
 
 def probe_context(backend: dict, timeout: float) -> int | None:
-    """Ask the server for its loaded context window (``/props`` then ``/models``); None when unknown."""
+    """The selected model's loaded context window; None when unknown or reports conflict."""
     base = backend["base_url"].rstrip("/")
-    root = base.removesuffix("/v1")
-    for url in (root + "/props", base + "/models"):
+    reports: list[int] = []
+    for url in (base.removesuffix("/v1") + "/props", base + "/models"):
         try:
             with _open(url, min(timeout, 5)) as resp:
                 payload = json.loads(resp.read(1 << 20).decode("utf-8", "replace"))
-            if url.endswith("/models"):
-                models = payload.get("data") if isinstance(payload, dict) else None
-                if not isinstance(models, list):
-                    continue
-                payload = next((m for m in models if isinstance(m, dict) and m.get("id") == backend["model_id"]), None)
-            found = _find_context(payload)
         except (http.client.HTTPException, OSError, ValueError):
             continue
-        if found is not None:
-            return found
-    return None
+        reports.extend(_context_reports(url, payload, backend["model_id"]))
+    return reports[0] if reports and len(set(reports)) == 1 else None
 
 
 def host_info() -> dict:
@@ -464,54 +503,71 @@ def host_info() -> dict:
             "apple_silicon": system == "darwin" and arch == "arm64"}
 
 
-def cases_fingerprint(cases: list[Case], spec_dir: Path) -> str:
+def cases_fingerprint(cases: list[Case], images: dict[str, bytes]) -> str:
     """Case identity including each image's bytes, so a swapped image never looks identical."""
     ident = []
     for case in cases:
-        entry = {k: v for k, v in case.__dict__.items()}
+        entry = dict(case.__dict__)
         if case.kind == "vision":
-            entry["image_sha256"] = hashlib.sha256(_image_bytes(case, spec_dir)).hexdigest()
+            entry["image_sha256"] = hashlib.sha256(images[case.id]).hexdigest()
         ident.append(entry)
     return _fingerprint(ident)
+
+
+def backend_definition(spec: dict, backend: dict) -> str:
+    """Stable hash of everything that defines a backend; raw commands and paths are never written out."""
+    keys = ("base_url", "model_id", "restart_argv", "server_pid_file", "server_pid")
+    return _fingerprint({**{k: backend.get(k) for k in keys}, **_backend_view(spec, backend)})
+
+
+def expected_matrix(manifest: dict, cold_kind: str) -> list[list]:
+    """Every (phase, case, repetition) a backend must have measured exactly once."""
+    cases, runs = manifest["cases"], manifest["runs"]
+    if cold_kind == "first_request":
+        cells = [["cold" if i == 0 else "warmup", c, 0] for i, c in enumerate(cases)]
+    else:
+        cells = [["cold", c, r] for r in range(runs["cold"]) for c in cases]
+    return sorted(cells + [["warm", c, r] for r in range(runs["warm"]) for c in cases])
 
 
 def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
     validate_spec(spec)
     cases = [parse_case(c, i) for i, c in enumerate(spec["cases"])]
-    try:
-        fingerprint = cases_fingerprint(cases, spec_dir)
-    except OSError as exc:
-        raise InvalidComparison(f"cannot read a vision image: {exc}") from exc
-    rows, cold_kind, context = [], {}, {}
+    images = load_images(cases, spec_dir)
+    restarts = bool(spec["backends"][0].get("restart_argv"))
+    rows, context = [], {}
     for backend in spec["backends"]:
-        if not backend.get("restart_argv"):
+        if not restarts:
             # Only the very first request to a server that has not been hit yet is cold;
             # the rest of that pass is warm-up and counts towards neither median.
-            cold_kind[backend["name"]] = "first_request"
-            rows.extend(measure(spec, backend, case, spec_dir, "cold" if i == 0 else "warmup", timeout)
+            rows.extend(measure(spec, backend, case, images, "cold" if i == 0 else "warmup", timeout)
                         for i, case in enumerate(cases))
             continue
-        for _ in range(spec["runs"]["cold"]):
+        for rep in range(spec["runs"]["cold"]):
             for case in cases:  # restart before every request labelled cold
                 try:
-                    cold_kind[backend["name"]] = _restart(backend, timeout)
+                    _restart(backend, timeout)
                 except (OSError, subprocess.SubprocessError, TimeoutError, InvalidComparison) as exc:
-                    rows.append(_row(backend, case, "cold", f"restart failed: {exc}"))
+                    rows.append(_row(backend, case, "cold", rep, f"restart failed: {exc}"))
                     continue
-                rows.append(measure(spec, backend, case, spec_dir, "cold", timeout))
+                rows.append(measure(spec, backend, case, images, "cold", timeout, rep))
     for backend in spec["backends"]:
         context[backend["name"]] = probe_context(backend, timeout)
     # Warm rounds alternate backends so slow drift (thermal, background load) hits each side.
-    for _ in range(spec["runs"]["warm"]):
-        for backend in spec["backends"]:
-            rows.extend(measure(spec, backend, case, spec_dir, "warm", timeout) for case in cases)
+    # Rotate the starting backend each round so no side always runs first.
+    for rep in range(spec["runs"]["warm"]):
+        shift = rep % len(spec["backends"])
+        for backend in spec["backends"][shift:] + spec["backends"][:shift]:
+            rows.extend(measure(spec, backend, case, images, "warm", timeout, rep) for case in cases)
     return {
         "schema": SCHEMA_VERSION,
         "label": spec.get("label", ""),
         "host": host_info(),
         "matched": {key: _backend_view(spec, spec["backends"][0])[key] for key in MATCHED_KEYS},
-        "cases_fingerprint": fingerprint,
-        "backends": [{"name": b["name"], "model_id": b["model_id"], "cold_kind": cold_kind.get(b["name"], "not_run"),
+        "cases_fingerprint": cases_fingerprint(cases, images),
+        "manifest": {"cases": [c.id for c in cases], "runs": {"cold": spec["runs"]["cold"], "warm": spec["runs"]["warm"]}},
+        "backends": [{"name": b["name"], "model_id": b["model_id"], "definition": backend_definition(spec, b),
+                      "cold_kind": "restarted" if restarts else "first_request",
                       "context_tokens_reported": context.get(b["name"])}
                      for b in spec["backends"]],
         "baseline": spec.get("baseline") or spec["backends"][0]["name"],
@@ -524,15 +580,39 @@ def run(spec: dict, spec_dir: Path, timeout: float = 120.0) -> dict:
 # ---------------------------------------------------------------------------
 
 
+RESULT_KEYS = ("host", "matched", "cases_fingerprint", "manifest", "backends", "baseline", "rows")
+
+
+def validate_results(results: Any) -> None:
+    """Refuse a results file that is from another schema, lacks metadata, or misses any sample."""
+    if not isinstance(results, dict) or results.get("schema") != SCHEMA_VERSION:
+        raise InvalidComparison(f"results must use schema {SCHEMA_VERSION}; re-run with this harness version")
+    missing = [k for k in RESULT_KEYS if not results.get(k)]
+    if missing or not results["host"].get("host_id"):
+        raise InvalidComparison(f"results lack required metadata: {missing or ['host.host_id']}")
+    try:
+        names = [b["name"] for b in results["backends"]]
+        if results["baseline"] not in names or any(not b.get("definition") for b in results["backends"]):
+            raise InvalidComparison("results lack a baseline or backend definitions")
+        for backend in results["backends"]:
+            got = sorted([r["phase"], r["case"], r["rep"]] for r in results["rows"] if r["backend"] == backend["name"])
+            if got != expected_matrix(results["manifest"], backend["cold_kind"]):
+                raise InvalidComparison(f"{backend['name']}: samples do not match the run manifest")
+        if any(r["backend"] not in names for r in results["rows"]):
+            raise InvalidComparison("results contain rows for an undeclared backend")
+    except (KeyError, TypeError) as exc:
+        raise InvalidComparison(f"malformed results: {exc!r}") from exc
+
+
 def merge_results(results: list[dict]) -> dict:
     """Combine result files only when they measured the same thing on the same hardware."""
     if not results:
         raise InvalidComparison("no results to report")
+    for one in results:
+        validate_results(one)
     first = results[0]
-    if not (first.get("host") or {}).get("host_id"):
-        raise InvalidComparison("results lack a host_id; re-run with this harness version")
     for other in results[1:]:
-        for key in ("schema", "matched", "cases_fingerprint", "baseline", "backends"):
+        for key in ("matched", "cases_fingerprint", "manifest", "baseline", "backends"):
             if _fingerprint(other.get(key)) != _fingerprint(first.get(key)):
                 raise InvalidComparison(f"results differ on '{key}'; they are not a matched comparison")
         if _fingerprint(other.get("host")) != _fingerprint(first.get("host")):
@@ -540,6 +620,10 @@ def merge_results(results: list[dict]) -> dict:
     merged = dict(first)
     merged["rows"] = [row for r in results for row in r.get("rows", [])]
     return merged
+
+
+def _positive(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
 def _median(values: list[float]) -> float | None:
@@ -561,6 +645,8 @@ def summarize(results: dict) -> dict:
         rss = [r["peak_rss_mb"] for r in rows if r["peak_rss_mb"] is not None]
         summary[name] = {
             "requests": len(rows),
+            # Every sample succeeded with a usable timing: the only evidence a verdict may rest on.
+            "complete": all(r["ok"] and _positive(r["ttft_s"]) and _positive(r["total_s"]) for r in rows),
             "passed": sum(r["ok"] for r in rows),
             "pass_by_kind": by_kind,
             "cold_ttft_median_s": _median([r["ttft_s"] for r in rows if r["phase"] == "cold" and r["ttft_s"] is not None]),
@@ -584,14 +670,8 @@ def verdict(results: dict, summary: dict) -> dict:
     for name, cand in summary.items():
         if name == baseline:
             continue
-        if not base["passed"] or base["requests"] != cand["requests"]:
-            notes.append(f"{name}: insufficient successful baseline or unequal request counts")
-            continue
-        if cand["passed"] < base["passed"]:
-            notes.append(f"{name} passed fewer cases than {baseline}")
-            continue
-        if not (cand["warm_ttft_median_s"] and base["warm_ttft_median_s"]):
-            notes.append(f"{name}: warm first-token time missing on one side")
+        if not (base["complete"] and cand["complete"]):
+            notes.append(f"{name}: a request failed or lacks a positive timing on one side; insufficient evidence")
             continue
         gain = 1 - cand["warm_ttft_median_s"] / base["warm_ttft_median_s"]
         if gain < MIN_SPEEDUP:
@@ -603,9 +683,6 @@ def verdict(results: dict, summary: dict) -> dict:
             continue
         if cand["peak_rss_mb"] > base["peak_rss_mb"]:
             notes.append(f"{name} is faster but used more peak memory than {baseline}")
-            continue
-        if cand["cold_ttft_median_s"] is None or base["cold_ttft_median_s"] is None:
-            notes.append(f"{name}: cold first-token time missing on one side; insufficient evidence")
             continue
         winners.append(name)
     want = (results.get("matched") or {}).get("settings", {}).get("context_tokens")

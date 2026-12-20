@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import Platform, PlatformConfig
+from gateway.platforms.base_auto_tts import play_tts_file
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from plugins.platforms.telegram import adapter as telegram_mod
@@ -86,8 +87,8 @@ async def test_auto_tts_caption_gate_counts_code_points(monkeypatch, tmp_path, r
         text="(voice)", message_type=MessageType.VOICE)
     receipts = []
 
-    caption_carried_text = await adapter._play_tts_file(
-        event, reply, str(_write_ogg(tmp_path)), True, {}, receipts.append)
+    caption_carried_text = await play_tts_file(
+        adapter, event, reply, str(_write_ogg(tmp_path)), True, {}, receipts.append)
 
     assert caption_carried_text is rides_as_caption
     assert receipts and receipts[0].success is True

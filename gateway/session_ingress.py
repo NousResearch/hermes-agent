@@ -165,6 +165,9 @@ def _hand_back_delivery_choice(event, adopter):
     if event.voice_reply_consumed:
         adopter.voice_reply_consumed = True
         adopter.voice_text_mirror = event.voice_text_mirror
+    if getattr(event, 'audio_first_runner_attempted', False):
+        adopter.audio_first_runner_attempted = True  # don't start a second speech budget on the delivery event
+        adopter.audio_first_error = event.audio_first_error
 
 
 def _move_marker(source, target):
@@ -652,7 +655,10 @@ async def deliver_settled(authority, admission_id):
 async def deliver_response(adapter, event, session_key, response):
     """Send a turn's reply; whether it was delivered (``_process_message_background``'s verdict:
     nothing to send, or at least one send that succeeded)."""
-    from gateway.platforms.base import _thread_metadata_for_event, _mark_notify_metadata
+    from gateway.config import Platform
+    from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata, _thread_metadata_for_event
+    from gateway.platforms.base_auto_tts import deliver_auto_tts, uses_telegram_audio_first
+    from gateway.platforms.base_post_delivery import turn_run_generation
     from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
@@ -664,6 +670,13 @@ async def deliver_response(adapter, event, session_key, response):
     async with prefetched_delivery_scopes(adapter, event), AsyncExitStack() as cleanup:
         extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0, cleanup=cleanup)
         metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
+        # A durable busy/recovered turn has no Base background task. Apply the same opt-in
+        # voice-note narration here, using the event that actually produced this reply.
+        if (event.source.platform == Platform.TELEGRAM and isinstance(adapter, BasePlatformAdapter)
+                and adapter._wants_auto_tts(event, session_key, turn_run_generation(event),
+                                            extracted.text_content, extracted.media_files)
+                and uses_telegram_audio_first(adapter, event.source)):
+            await deliver_auto_tts(adapter, event, extracted.text_content, metadata, results.append, audio_first=True)
         if extracted.text_content and not voice_only:
             await adapter._send_final_text(event, session_key, extracted.text_content,
                                            metadata, ttl > 0, ttl, results.append)

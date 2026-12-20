@@ -2957,6 +2957,7 @@ voice:
   max_recording_seconds: 120    # Hard stop for long recordings (CLI, TUI, Desktop); 0 = no limit
   auto_tts: false               # Enable automatic spoken replies in gateway chats
   auto_tts_mode: "all"          # "all" (legacy default) | "voice_only"
+  reply_layout: "default"      # Telegram auto-TTS only: "default" | "audio_first"
   concise_responses: true       # Brief, speakable replies on turns whose reply is heard
   instructions: ""              # Your own words for every voice conversation (spoken turns + GPT-Live)
   beep_enabled: true            # Play record start/stop beeps in CLI voice mode
@@ -2976,6 +2977,17 @@ default, `all`, preserves the existing behavior: replies to both text and voice
 input include audio. Set it to `voice_only` to include audio only when the
 triggering message is voice input. Explicit `/voice off`, `/voice on`, and
 `/voice tts` choices still override the global default for that chat.
+
+Set `voice.reply_layout: audio_first` to change automatic replies on Telegram.
+Hermes waits for the completed answer instead of showing streamed answer text,
+then sends a captionless voice note replying to the request, followed by the
+full formatted answer in separate text. Hermes gives outgoing speech synthesis
+and upload a shared 25-second budget. If speech takes too long or otherwise
+can't be made or sent, Hermes still sends the full written answer. The budget
+does not include processing the incoming voice message, generating the answer,
+or playing the recording; it does not limit recording length. This setting does
+not enable auto-TTS by itself or change streaming for chats where the turn won't
+be spoken. The default layout and other platforms are unchanged.
 
 ## Streaming
 

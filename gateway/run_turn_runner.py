@@ -27,6 +27,7 @@ from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
+from gateway.platforms.base_auto_tts import telegram_audio_first
 from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnContext
@@ -409,13 +410,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # stream, never the projected block). getattr: a partial test runner has no resolver → stream.
         _resolve_reasoning = getattr(self._runner, "_show_reasoning_for_source", None)
         _reasoning_leads = bool(_resolve_reasoning(ctx.source)) if callable(_resolve_reasoning) else False
-        want_stream_deltas = (not held and not ctx.scheduled_heartbeat and not _reasoning_leads
+        audio_first = (
+            ctx.source.platform == Platform.TELEGRAM
+            and telegram_audio_first(ctx.user_config)
+            and self._runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text")
+        )
+        # An edit/draft consumer also sends on finish. Leave the answer to ordinary final
+        # delivery instead, after whole-file TTS. Do not change the speech delta sink.
+        want_stream_deltas = (not held and not audio_first and not ctx.scheduled_heartbeat and not _reasoning_leads
                               and scfg.enabled_for(plat_streaming))
         # A finite (`-z`, `chat -q`) viewer prints only the terminal reply, like the classic quiet
         # CLI that never wired commentary. Commentary it cannot see must not be recorded as a
         # delivery, or a final that arrives as commentary (codex app-server) suppresses the reply.
         want_interim_messages = (bool(ctx.interim_assistant_messages_enabled) and not ctx.scheduled_heartbeat
-                                 and not held and not _finite_viewer_turn())
+                                 and not (held or audio_first) and not _finite_viewer_turn())
         if want_stream_deltas or want_interim_messages:
             try:
                 from gateway.stream_consumer import GatewayStreamConsumer

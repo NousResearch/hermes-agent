@@ -1729,6 +1729,7 @@ platform_toolsets:
 # voice:
 #   auto_tts: false
 #   auto_tts_mode: "all"  # "all" (default) | "voice_only"
+#   reply_layout: "default"  # Telegram: "audio_first" sends the voice note, then the text
 #
 # TTS defaults to Edge TTS unless changed in ~/.hermes/config.yaml.
 # Gemini TTS supports persona/director prompt files, and Gemini 3.1 Flash TTS

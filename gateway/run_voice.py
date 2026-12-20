@@ -21,7 +21,9 @@ from typing import Any, Dict, List, Optional
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
-from gateway.platforms.base_auto_tts import report_voice_reply
+from gateway.platforms.base_auto_tts import (
+    deliver_audio_first, play_audio_first_voice, report_voice_reply, telegram_audio_first, telegram_audio_first_anchor,
+)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.voice_realtime.calls import GrokVoiceCalls
@@ -633,6 +635,13 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             tts_text = _strip_markdown_for_tts(text)
             if not tts_text:
                 return
+            if event.source.platform == Platform.TELEGRAM:
+                from gateway.run import _load_gateway_config
+
+                if telegram_audio_first(_load_gateway_config()):
+                    event.audio_first_runner_attempted = True
+                    await self._send_audio_first_voice_reply(event, tts_text)
+                    return
             # Platforms whose native voice bubbles require Ogg/Opus (OPUS_VOICE_PLATFORMS) get an
             # explicit .ogg path; the TTS tool's container repair guarantees real Ogg/Opus bytes.
             audio_path = build_auto_tts_output_path(event.source.platform)
@@ -664,6 +673,24 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             for p in ({audio_path, *actual_paths} - {None}):
                 with suppress(OSError):
                     os.unlink(p)
+
+    async def _send_audio_first_voice_reply(self, event: MessageEvent, text: str) -> None:
+        adapter = self._delivery_adapter_for(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if adapter is None:
+            return
+
+        anchor = telegram_audio_first_anchor(event)
+        if not anchor:
+            return
+
+        async def synthesize(output):
+            return await output.synthesize(adapter, text, build_auto_tts_output_path(event.source.platform))
+
+        async def play(paths, record):
+            metadata = self._thread_metadata_for_source(event.source, anchor)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            await play_audio_first_voice(adapter, event, paths, metadata, record, anchor=anchor)
+
+        await deliver_audio_first(adapter, event, synthesize, play)
 
     async def _deliver_voice_reply(self, event: MessageEvent, audio_paths: list[str]) -> None:
         """Play the files in the connected voice channel, else send them as voice messages."""

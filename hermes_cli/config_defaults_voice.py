@@ -92,6 +92,7 @@ VOICE_DEFAULTS = {
     "output_device": None,
     "auto_tts": False,
     "auto_tts_mode": "all",  # all (legacy) | voice_only (audio only after voice input)
+    "reply_layout": "default",  # Telegram auto-TTS only: default | audio_first
     # Desktop remote clients call STT/TTS providers DIRECTLY (config + key fetched over
     # authenticated REST at session start) instead of relaying via the gateway.
     "client_direct": True,

@@ -18,11 +18,15 @@ import re
 import shutil
 import tempfile
 from contextvars import ContextVar
-from typing import Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, cast
 
 from gateway.platforms.base import SendResult
+from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id
 from plugins.platforms.telegram.telegram_media_budget import media_sources, scaled_budgets
 from plugins.platforms.telegram.telegram_media_retry import send_media_retrying, unconfirmed_media_result
+
+if TYPE_CHECKING:
+    from plugins.platforms.telegram.adapter import TelegramAdapter
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
@@ -98,6 +102,20 @@ class TelegramMediaFloodMixin:
     """Native local-file upload shell + flood recovery shared by every media sender."""
 
     media_caption_limit = 1024  # a photo's caption cap: the runtime footer may ride it (gateway.runtime_footer)
+
+    def _media_send_kwargs(
+        self, chat_id: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]],
+    ) -> tuple[Optional[int], dict[str, Any]]:
+        """Return ``(reply_to_id, base_kwargs)`` shared by every native media send."""
+        from plugins.platforms.telegram.adapter import _MEDIA_SEND_READ_TIMEOUT
+
+        adapter = cast("TelegramAdapter", self)
+        reply_to_id = adapter._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=adapter._reply_to_mode)
+        thread_kwargs = adapter._thread_kwargs_for_send(
+            chat_id, adapter._metadata_thread_id(metadata), metadata, reply_to_message_id=reply_to_id, reply_to_mode=adapter._reply_to_mode)
+        return reply_to_id, {
+            "chat_id": normalize_telegram_chat_id(chat_id), "reply_to_message_id": reply_to_id,
+            "read_timeout": _MEDIA_SEND_READ_TIMEOUT, **thread_kwargs, **adapter._notification_kwargs(metadata)}
 
     async def _send_media(
         self, send_fn: Any, chat_id: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]], media_label: str,

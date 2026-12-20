@@ -91,7 +91,12 @@ owns the loopback listener serving `base_url`, proven as for peak memory
 (`cold_kind: restarted`). A PID file naming any other live process (a shell,
 a launcher, an unrelated sleeper) never certifies a restart: the wait times out
 and the cold request is a failed row. Write the server's own PID, not its
-wrapper's. After the last restart it runs one `warmup` pass over every case, so warm rounds
+wrapper's. The process must have started after the restart began. Cold requests,
+context probes and subsequent warm measurements check the certified PID and
+creation time before and after each operation. Restart errors record the failure
+type and exit status, not the command arguments.
+
+After the last restart the harness runs one `warmup` pass over every case, so warm rounds
 start from the same state as without restarts.
 `restart_argv` is a **short-lived restart command** (an argv list): it must
 relaunch the server in the background, write the new PID to

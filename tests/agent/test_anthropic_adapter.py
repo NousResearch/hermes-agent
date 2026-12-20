@@ -1785,6 +1785,27 @@ class TestFinalPayloadHasNoBlankTextBlocks:
             {"type": "tool_use", "id": "call_2", "name": "web_search", "input": {"query": "y"}}
         ]
 
+    @pytest.mark.parametrize("arguments", ['"oops"', "[1, 2]", "null", "7", "{not json"])
+    def test_non_object_tool_arguments_replay_as_empty_input(self, arguments):
+        """tool_use.input must be an object; a stored call whose arguments are valid JSON but not
+        an object would otherwise be replayed verbatim and poison every later turn."""
+        messages = [
+            {"role": "user", "content": "do it"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "call_9", "function": {"name": "read_file", "arguments": arguments}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_9", "content": "Invalid tool arguments"},
+        ]
+        _, result = convert_messages_to_anthropic(messages)
+        assistant_msg = next(m for m in result if m["role"] == "assistant")
+        assert assistant_msg["content"] == [
+            {"type": "tool_use", "id": "call_9", "name": "read_file", "input": {}}
+        ]
+
     def test_leading_synthesized_user_turn_is_non_blank(self):
         """_ensure_leading_user_turn's synthesized filler must itself be
         non-whitespace -- regression for the literal " " placeholder bug."""

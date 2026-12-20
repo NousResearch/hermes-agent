@@ -248,6 +248,27 @@ class TestConvertMessagesToConverse:
         assert msgs[0]["role"] == "user"
 
 
+    @pytest.mark.parametrize("arguments", ['"oops"', "[1, 2]", "null", "7", "{not json"])
+    def test_non_object_tool_arguments_replay_as_empty_input(self, arguments):
+        """toolUse.input must be an object; a stored call whose arguments are valid JSON but not
+        an object would otherwise be replayed verbatim and poison every later turn."""
+        from agent.bedrock_adapter import convert_messages_to_converse
+        messages = [
+            {"role": "user", "content": "Read the file"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_9",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": arguments},
+                }],
+            },
+        ]
+        _system, msgs = convert_messages_to_converse(messages)
+        tool_use = [b["toolUse"] for b in msgs[1]["content"] if "toolUse" in b]
+        assert [tu["input"] for tu in tool_use] == [{}]
+
     def test_assistant_with_tool_calls(self):
         from agent.bedrock_adapter import convert_messages_to_converse
         messages = [

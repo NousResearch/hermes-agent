@@ -902,11 +902,13 @@ def _replay_ordered_blocks(ordered_blocks: list) -> list[dict]:
 
 
 def _parse_tool_args(args) -> Any:
-    """JSON-decode a tool-call argument string; {} on failure; non-str passes through."""
+    """JSON-decode a tool-call argument string; {} on failure or when the value is not a JSON object
+    (``toolUse.input`` must be an object, and a stored ``"oops"``/``[1]``/``null`` would be replayed on every later turn)."""
     try:
-        return json.loads(args) if isinstance(args, str) else args
+        parsed = json.loads(args) if isinstance(args, str) else args
     except (json.JSONDecodeError, TypeError):
         return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _redacted_reasoning_block(encoded) -> Optional[dict]:

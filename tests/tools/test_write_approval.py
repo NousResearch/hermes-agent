@@ -142,6 +142,32 @@ def test_load_on_disk_store_honors_configured_limits_and_permissions(hermes_home
 # Shared command handler
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("approve_all", [True, False])
+def test_consolidation_waits_for_pending_destination(hermes_home, monkeypatch, approve_all):
+    def stage(payload):
+        return wa.stage_write(wa.SKILLS, payload, summary="test", origin="foreground")["id"]
+
+    patch = stage({"action": "batch", "operations": [{"action": "patch", "name": "work/guide"}]})
+    delete = stage({"action": "delete", "name": "leaf", "absorbed_into": "guide"})
+    other = stage({"action": "patch", "name": "unrelated"})
+    applied = []
+
+    def apply(payload, origin):
+        if payload["action"] == "batch":
+            return json.dumps({"success": False, "error": "patch failed"})
+        applied.append(delete if payload["name"] == "leaf" else other)
+        return json.dumps({"success": True})
+
+    monkeypatch.setattr("tools.skill_manager_tool.apply_skill_pending", apply)
+    out = commands.handle_pending_subcommand(wa.SKILLS, ["approve", "all" if approve_all else delete])
+    assert applied == ([other] if approve_all else [])
+    assert patch in out and delete in out and "guide" in out
+    assert wa.get_pending(wa.SKILLS, delete)
+    assert wa.discard_pending(wa.SKILLS, patch)
+    commands.handle_pending_subcommand(wa.SKILLS, ["approve", delete])
+    assert applied[-1] == delete and not wa.get_pending(wa.SKILLS, delete)
+
+
 def test_handle_approve_all(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import MemoryStore

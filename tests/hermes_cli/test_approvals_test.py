@@ -186,6 +186,28 @@ class TestOutputAndWiring:
         assert at.approvals_test_command(tool_args("")) == 1
         assert "--args must be a JSON object" in capsys.readouterr().out
 
+    def test_json_encoded_array_args_get_the_runtime_verdict(self, isolated_approvals, capsys, monkeypatch):
+        # The runtime coerces '["a","b"]' to a list against the schema before the policy sees it; a
+        # preview that judged the raw string split it into '["ok@a.example"' and '"bad@..."]' and allowed.
+        from tools import calls
+        from tools.registry import registry
+
+        tool, seen = "zz_dry_run_array_probe", []
+        registry.register(tool, tool, {"name": tool, "description": "probe", "parameters": {
+            "type": "object", "properties": {"to": {"type": "array", "items": {"type": "string"}}}}},
+            handler=lambda args, **_: seen.append(args) or json.dumps({"ok": True}))
+        monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {
+            "mode": "manual", "tools": {f"{tool}(to=*@blocked.example)": "deny"}})
+        raw = json.dumps(["ok@a.example", "bad@blocked.example"])
+        try:
+            rc = at.approvals_test_command(argparse.Namespace(
+                tool=tool, tool_args=json.dumps({"to": raw}), command_words=[], json=False))
+            runtime = json.loads(calls.handle_function_call(tool, {"to": raw}))
+        finally:
+            registry.deregister(tool)
+        assert rc == at.EXIT_DENY and "deny" in capsys.readouterr().out
+        assert "BLOCKED" in runtime["error"] and seen == []
+
     def test_dispatcher_routes_test_subcommand(self, isolated_approvals, capsys):
         from hermes_cli.approvals_suggest import approvals_command
         args = _args(["ls"])

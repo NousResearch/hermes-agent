@@ -1,12 +1,13 @@
 name: dada-page
 title: Dada Page
 repo: https://github.com/Hint3rland/dada-page
-sha: a7d1cc6cd120977396cc824c5e65e0f78c3b9a90
+sha: 0a54eb205cce8a591bc73c4bdc98be7e7bb32a0f
 subdir: stores/dada-page
-description: Publish the pages, decks, documents, boards and sheets you make with Hermes to your team's Dada Page, with share links, comments and versions.
+description: Publish the pages, decks, documents, boards and sheets you make with Hermes to your team's Dada Page, with share links, comments and versions. The tools are served by the remote MCP server (mcp.dadapage.com or your own install), outside the pinned commit.
 maintainer: Hint3rland
 tier: community
 category: tools
+requires_hermes: ">=1.0.0"
 version: "1.0.0"
 docs_url: https://dadapage.com/docs/
 readme: true

@@ -1,22 +1,33 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Hermes Agent" width="100%">
+  <a href="https://hermesagent.com/"><img src="assets/banner.png" alt="Hermes Agent" width="100%"></a>
 </p>
 
-# Hermes Agent ☤
+<h1 align="center">Hermes Agent ☤</h1>
+
 <p align="center">
-  <a href="https://hermesagent.com/">Hermes Agent</a> | <a href="https://hermesagent.com/desktop">Hermes Desktop</a>
-</p>
-<p align="center">
-  <a href="https://hermesagent.com/docs/"><img src="https://img.shields.io/badge/Docs-hermesagent.com-FFD700?style=for-the-badge" alt="Documentación"></a>
-  <a href="https://discord.gg/NousResearch"><img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
-  <a href="https://github.com/NousResearch/hermes-agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/Licencia-MIT-green?style=for-the-badge" alt="Licencia: MIT"></a>
-  <a href="https://nousresearch.com"><img src="https://img.shields.io/badge/Creado%20por-Nous%20Research-blueviolet?style=for-the-badge" alt="Creado por Nous Research"></a>
-  <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-blue?style=for-the-badge" alt="English"></a>
-  <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-中文-red?style=for-the-badge" alt="中文"></a>
-  <a href="README.ur-pk.md"><img src="https://img.shields.io/badge/Lang-اردو-green?style=for-the-badge" alt="اردو"></a>
+  <strong>El agente de IA que aprende contigo, de <a href="https://nousresearch.com">Nous Research</a></strong>
 </p>
 
-**El agente de IA con mejora continua creado por [Nous Research](https://nousresearch.com).** Es el único agente con un bucle de aprendizaje integrado: crea habilidades a partir de la experiencia, las mejora durante el uso, se impulsa a sí mismo a persistir el conocimiento, busca en sus propias conversaciones pasadas y construye un modelo cada vez más profundo de quién eres a lo largo de las sesiones. Ejecútalo en un VPS de $5, un clúster de GPUs o infraestructura sin servidor que cuesta casi nada cuando está inactivo. No está atado a tu laptop — habla con él desde Telegram mientras trabaja en una VM en la nube.
+<p align="center">
+  <a href="https://hermesagent.com/">hermesagent.com</a> ·
+  <a href="https://hermesagent.com/desktop">Escritorio</a> ·
+  <a href="https://hermesagent.com/mobile">Móvil</a> ·
+  <a href="https://hermesagent.com/docs/">Documentación</a> ·
+  <a href="https://discord.gg/NousResearch">Discord</a> ·
+  <a href="LICENSE">MIT</a>
+</p>
+
+<p align="center" dir="ltr">
+  <a href="https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627"><img src="assets/app-store-badge.svg" height="40" alt="Download Hermes Agent for iPhone on the App Store"></a>&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="assets/google-play-badge.png" width="134" height="40" alt="Get Hermes Agent for Android on Google Play"></a>
+</p>
+
+<p align="center" dir="ltr"><a href="README.md">English</a> · <strong>Español</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ur-pk.md">اردو</a></p>
+
+Hermes recuerda tus preferencias, busca en conversaciones anteriores y convierte tareas complejas en habilidades reutilizables. Ejecútalo en tu equipo o en un servidor y continúa la conversación desde el móvil.
+
+<details>
+<summary><strong>¿Qué puede hacer Hermes?</strong></summary>
 
 Usa cualquier modelo que quieras — [Nous Portal](https://portal.nousresearch.com), [OpenRouter](https://openrouter.ai) (más de 200 modelos), [NovitaAI](https://novita.ai), [NVIDIA NIM](https://build.nvidia.com) (Nemotron), [Xiaomi MiMo](https://platform.xiaomimimo.com), [z.ai/GLM](https://z.ai), [Kimi/Moonshot](https://platform.moonshot.ai), [MiniMax](https://www.minimax.io), [Hugging Face](https://huggingface.co), OpenAI, o tu propio endpoint. Cambia con `hermes model` — sin cambios de código, sin dependencias.
 
@@ -30,7 +41,7 @@ Usa cualquier modelo que quieras — [Nous Portal](https://portal.nousresearch.c
 <tr><td><b>Listo para investigación</b></td><td>Generación de trayectorias en lote, compresión de trayectorias para entrenar la próxima generación de modelos de llamadas a herramientas.</td></tr>
 </table>
 
----
+</details>
 
 ## Instalación rápida
 

@@ -1,12 +1,12 @@
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
+import type { SessionInfo } from '@hermes/shared/gateway-types'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { SessionPanel } from '../components/branding.js'
 import { DEFAULT_THEME } from '../theme.js'
-import type { SessionInfo } from '../types.js'
 
 // Invariant under test: the TUI banner shows the carried checkout's distance from upstream, which
 // `hermes_cli/source_check.py::_resolve_channel` reports as `update_behind` even when a forward-only
@@ -45,9 +45,9 @@ async function renderFooter(info: SessionInfo): Promise<string> {
 
   const instance = renderSync(React.createElement(SessionPanel, { info, sid: 'test', t: DEFAULT_THEME }), {
     patchConsole: false,
-    stderr: streams.stderr as NodeJS.WriteStream,
-    stdin: streams.stdin as NodeJS.ReadStream,
-    stdout: streams.stdout as NodeJS.WriteStream
+    stderr: streams.stderr as unknown as NodeJS.WriteStream,
+    stdin: streams.stdin as unknown as NodeJS.ReadStream,
+    stdout: streams.stdout as unknown as NodeJS.WriteStream
   })
 
   try {
@@ -86,6 +86,13 @@ describe('branding update-behind line', () => {
     expect(frame).toContain('up to date')
     expect(frame).toContain('13bed071')
     expect(frame).toContain('2026-12-04 04:14')
+  })
+
+  it('renders a generic update-available notice when the count is unknown', async () => {
+    const frame = await renderFooter(baseInfo(-1))
+
+    expect(frame).toContain('update available')
+    expect(frame).not.toContain('up to date')
   })
 })
 

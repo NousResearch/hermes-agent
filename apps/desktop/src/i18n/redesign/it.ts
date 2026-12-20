@@ -202,17 +202,15 @@ export const itRedesign: RedesignOverlay = {
       },
     },
     backup: {
+      pitchPoints: [
+        'Sempre attivo: i tuoi agenti continuano a lavorare, rispondere ed eseguire le routine anche quando questo computer è in sospensione o spento.',
+        'Senza interruzioni nell’app mobile: chatta con gli stessi agenti, cronologia compresa, dal telefono.',
+        'Gli stessi agenti ovunque: desktop, web e mobile parlano con un unico posto.',
+        'Il tuo computer resta com’è: gli agenti vengono copiati, non spostati.'
+      ],
+      botNote: (agent) =>
+        `I bot di messaggistica (Telegram, Discord…) arrivano disattivati su ${agent} e le routine arrivano in pausa, così questo computer continua a rispondere. Gli accessi restano qui: lì andrà rifatto l’accesso.`,
       backupHelp: 'Un solo file con tutto: agenti, impostazioni, memoria, skill, routine, cronologia delle chat e chiavi. Conservalo al sicuro.',
-      replaces: [
-    'Memoria',
-    'Persona',
-    'Skill',
-    'Conversazioni',
-    'Routine',
-    'Impostazioni',
-    'Chiavi API e accessi'
-  ],
-      gatewayDown: (agent) => `I file sono arrivati, ma ${agent} non si è riavviato: i suoi bot e le sue routine non sono in esecuzione. Riavvialo dal portale Hermes Cloud, oppure esegui \`hermes gateway start\` su di esso.`,
       routinesPaused: (count, agent) =>
         `${count} ${count === 1 ? 'routine è arrivata in pausa' : 'routine sono arrivate in pausa'} su ${agent}, quindi ciascuna viene ancora eseguita solo qui. Quando vuoi, spostale dalla pagina Routine: mettile in pausa qui e riprendile lì.`,
     },
@@ -900,6 +898,7 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
     sessionExported: 'Chat esportata',
     sessionExportFailed: 'Impossibile esportare la chat',
     sessionOpenFailed: 'Impossibile aprire questa chat',
+    sessionReconnectFailed: 'Impossibile riconnettersi a questa chat',
   },
   tips: {
     items: {

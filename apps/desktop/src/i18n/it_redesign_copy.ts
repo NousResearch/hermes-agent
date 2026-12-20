@@ -712,6 +712,12 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'classicNames.profiles': 'Profili',
     'classicNames.sessions': 'Sessioni',
     formerlyLine: 'In precedenza {0}',
+    'mobileApp.action': 'Scarica l’app',
+    'mobileApp.cloudAction': 'Trasferisci i tuoi agenti su Hermes Cloud',
+    'mobileApp.cloudDescription':
+      'Chatta con i tuoi agenti dal telefono. Il tuo piano include Hermes Cloud: copia lì i tuoi agenti e saranno sempre attivi, pronti nell’app.',
+    'mobileApp.description': 'Chatta con i tuoi agenti dal telefono, su iOS e Android.',
+    'mobileApp.title': 'È arrivata l’app Hermes Mobile!',
     'newVersion.description': 'Si carica quando inizi una nuova chat. Niente di ciò che stai facendo va perso.',
     'newVersion.eyebrow': 'Aggiornamento pronto',
     'newVersion.later': 'Più tardi',
@@ -1304,7 +1310,8 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'dialog.intro': 'Condividi statistiche d’uso così possiamo trovare bug e capire cosa funziona. Le tue chat e i tuoi file non vengono mai condivisi.',
     'dialog.notNow': 'Non ora',
     'dialog.seeShared': 'Vedi cosa viene condiviso',
-    'dialog.sending': 'Inviate una volta al giorno con un ID casuale. Disattivalo quando vuoi in Impostazioni.',
+    'dialog.sending':
+      'Include il layout del desktop, lo stile della barra laterale e la spaziatura, anche quelli predefiniti. Inviate una volta al giorno con un ID casuale. Disattivalo quando vuoi in Impostazioni.',
     'dialog.share': 'Condividi statistiche',
     'dialog.title': 'Aiuta a migliorare Hermes',
     'tray.action': 'Rivedi',

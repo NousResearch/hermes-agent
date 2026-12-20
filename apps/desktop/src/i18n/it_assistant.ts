@@ -625,7 +625,12 @@ export const itAssistant = {
       youSaid: 'Hai detto:',
       errorRateLimitQuotaTitle: provider => `Limite di utilizzo di ${provider} raggiunto`,
       errorRateLimitQuotaResetBody: provider => `Il limite di utilizzo di ${provider} si è azzerato. Riprova per inviarlo di nuovo.`,
-      errorResolvedNote: title => `${title} · Risolto, una risposta successiva è andata a buon fine.`
+      errorResolvedNote: title => `${title} · Risolto, una risposta successiva è andata a buon fine.`,
+      reply: 'Rispondi',
+      replyingTo: (author: string) => `Risposta a ${author}`,
+      replyTargetUser: 'Tu',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'Annulla risposta'
     },
     approval: {
       gatewayDisconnected:

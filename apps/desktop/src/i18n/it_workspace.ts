@@ -492,7 +492,19 @@ export const itWorkspace = {
       lowDiskNeeded: 'Necessario',
       lowDiskRepo: 'Repository',
       lowDiskCreateAnyway: 'Crea comunque',
-      lowDiskCreating: 'Creazione…'
+      lowDiskCreating: 'Creazione…',
+      shareAgents: 'Condividi con gli agenti…',
+      shareAgentsTitle: (name: string) => `Condividi «${name}»`,
+      shareAgentsHint: 'Scegli quali agenti qui possono vedere questo progetto.',
+      shareAgentsRequired: 'Lascia collegato almeno un agente.',
+      shareAgentsSave: 'Salva',
+      sharedWith: (agents: string) => `Condiviso con ${agents}`,
+      deleteSharedTitle: (name: string) => `Eliminare «${name}»?`,
+      deleteSharedBody: 'Questo progetto è condiviso con più di un agente. Rimuovilo solo da questo agente, oppure eliminalo per tutti gli agenti.',
+      removeFromAgent: (agent: string) => `Rimuovi da ${agent}`,
+      deleteForAllAgents: 'Elimina per tutti gli agenti',
+      createShareAgents: 'Condividi con gli agenti',
+      createShareHint: 'Facoltativo: anche gli agenti selezionati vedranno questo progetto.'
     },
     newSessionIn: label => `Nuova sessione in ${label}`,
     showMoreIn: (count, label) => `Mostra altri ${count} in ${label}`,
@@ -904,7 +916,16 @@ export const itWorkspace = {
     voiceAccessStepApiKey: vendor => `la tua chiave API di ${vendor}`,
     voiceAccessStepNous: 'i tuoi crediti Nous',
     voiceAccessNextNous: 'Prossima chiamata: i tuoi crediti Nous (a pagamento al secondo)',
-    turnOffDictation: 'Disattiva la dettatura'
+    turnOffDictation: 'Disattiva la dettatura',
+    workerChecking: 'Controllo dell’esecuzione precedente',
+    workerPaused: 'Chat in pausa. L’esecuzione precedente potrebbe essere ancora in corso.',
+    workerStillPaused: 'Ancora in pausa. L’esecuzione precedente potrebbe essere ancora in corso.',
+    workerCheckAgain: 'Controlla di nuovo',
+    workerInspect: 'Vedi i progressi',
+    workerLeavePaused: 'Lascia in pausa',
+    workerCheckFailed: 'Impossibile controllare l’esecuzione precedente. Questa chat resta in pausa.',
+    workerNoProgress: 'Nessun progresso ancora salvato.',
+    workerReadFailed: 'Impossibile leggere i progressi salvati.'
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',
@@ -1015,7 +1036,10 @@ export const itWorkspace = {
       continueGoal: turns => `Continua per altri ${turns} turni`,
       dismissGoal: 'Ignora l’obiettivo',
       goalIdleHours: hours => `inattivo da ${hours} h`,
-      goalIdleDays: days => `inattivo da ${days} g`
+      goalIdleDays: days => `inattivo da ${days} g`,
+      copyGoal: 'Copia obiettivo',
+      editGoal: 'Modifica obiettivo',
+      stopGoal: 'Interrompi obiettivo'
     },
     coding: {
       title: 'Albero di lavoro',
@@ -1697,7 +1721,11 @@ export const itWorkspace = {
     branchHistoryUnreadable: 'Non è stato possibile leggere la cronologia salvata della chat, quindi il branch di questo turno non è stato creato. Riprova.',
     previousImage: 'Immagine precedente',
     nextImage: 'Immagine successiva',
-    sttCheckFailed: 'Impossibile verificare se la trascrizione vocale è attiva per questo agente. Riprova.'
+    sttCheckFailed: 'Impossibile verificare se la trascrizione vocale è attiva per questo agente. Riprova.',
+    stopHoldNotStored: 'Fermato, ma non è stato possibile salvare la pausa della coda: riavviando Hermes i messaggi in coda verrebbero eseguiti.',
+    machineUnreachable: (machine: string) => (machine ? `${machine} non è raggiungibile` : 'Macchina non raggiungibile'),
+    chatUpdatesPaused: 'Aggiornamenti e invio in pausa',
+    sessionReconnectFailed: 'Impossibile riconnettersi a questa sessione'
   },
   gatewayGroupOpen: {
     lookupFailed: 'Impossibile cercare questo gruppo sul gateway. Riprova.',

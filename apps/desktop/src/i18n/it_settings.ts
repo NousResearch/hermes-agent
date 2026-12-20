@@ -251,7 +251,7 @@ export const itSettings = {
         lockedDesc:
           'Rilevato. L’agente ti chiederà di sbloccarlo quando avrà bisogno di un accesso, oppure puoi sbloccarlo ora.',
         unlockedDesc:
-          'Sbloccato per questa sessione. Si blocca automaticamente dopo 30 minuti di inattività o alla chiusura di Hermes.',
+          'Resta sbloccato finché non selezioni Blocca o Hermes smette di funzionare, così attività pianificate e chat mantengono l’accesso. Le sessioni interattive di 1Password possono scadere prima.',
         statusLocked: 'Bloccato',
         statusNotDetected: 'Non rilevato',
         statusOff: 'Disattivato',

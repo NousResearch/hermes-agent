@@ -10,7 +10,7 @@ export const itApp = {
     whatIsCollected: 'Cosa viene raccolto',
     collectedActivity: 'Attività, durata delle sessioni, risultati e classi di errore',
     collectedModels: 'Modelli, totali di token, percorsi Welcome o Portal, nuovi tentativi e fallback. Inoltre: cosa ha avviato le installazioni, attività interrotte e stato di invio delle metriche',
-    collectedNames: 'Funzioni: strumenti integrati, comandi e aree dell’app usati, impostazioni cambiate o disattivate',
+    collectedNames: 'Funzioni: strumenti integrati, comandi e aree dell’app usati, impostazioni cambiate o disattivate. Layout quotidiano: interfaccia classica o ridisegnata, stile salvato della barra laterale, densità dell’interfaccia e dell’elenco delle chat (anche quelle predefinite)',
     collectedMilestones: 'Conteggi di configurazione raggruppati',
     collectedReliability:
       'Stato dell’app: arresti anomali, velocità di avvio e di risposta, aggiornamenti, connessioni di messaggistica, quanti gateway di ogni tipo colleghi, come accedono e si avviano, e se la connessione funziona',
@@ -831,7 +831,7 @@ export const itApp = {
       'conversation.scrollPageDown': 'Scorri la conversazione di una pagina in giù',
       'view.toggleSidebar': 'Mostra/Nascondi barra laterale delle sessioni',
       'view.cycleSidebarGrouping': 'Cambia il raggruppamento delle sessioni',
-      'view.toggleRightSidebar': 'Mostra/Nascondi esploratore di file',
+      'view.toggleRightSidebar': 'Mostra/Nascondi barra laterale destra',
       'view.toggleReview': 'Mostra/Nascondi pannello di revisione',
       'view.toggleStatusbar': 'Mostra/Nascondi barra di stato',
       'view.toggleTabStrip': 'Mostra o nascondi le schede',

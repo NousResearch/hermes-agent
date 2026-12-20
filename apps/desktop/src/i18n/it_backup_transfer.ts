@@ -2,7 +2,7 @@ import type { BackupTransferTranslations } from './types_backup_transfer'
 
 // Impostazioni ▸ Backup e trasferimento, composta da it.ts come `settings.backup`.
 export const itBackupTransfer: BackupTransferTranslations = {
-  intro: 'Salva questo agente in un file, oppure portalo su un agente Hermes Cloud.',
+  intro: 'Salva questo agente in un file, oppure copia i tuoi agenti sulla tua macchina Hermes Cloud.',
   backupCommand: 'Fai il backup di questo agente',
   transferCommand: 'Trasferisci su Hermes Cloud',
   backupTitle: 'Fai il backup di questo agente',
@@ -16,52 +16,66 @@ export const itBackupTransfer: BackupTransferTranslations = {
   backupKept: path => `Conservato sull’agente in ${path}`,
   backupFailed: 'Il backup non è stato completato',
   transferTitle: 'Trasferisci su Hermes Cloud',
-  transferHelp: 'Sostituisce un agente Hermes Cloud con questo. Nulla cambia su questo computer.',
+  transferHelp:
+    'Copia i tuoi agenti sulla tua macchina Hermes Cloud. Si aggiungono agli agenti già presenti: lì non viene sostituito nulla e nulla cambia su questo computer.',
   signInTitle: 'Accedi a Hermes Cloud',
   signInHelp: 'Usa l’account Nous a cui appartengono i tuoi agenti cloud.',
   signIn: 'Accedi',
+  allowAccessTitle: 'Consenti l’accesso alle tue macchine Hermes Cloud',
+  allowAccessHelp:
+    'Hai effettuato l’accesso a Nous Portal. Consenti una volta a questo Hermes di aprire le tue macchine Hermes Cloud e compariranno qui.',
+  allowAccess: 'Consenti l’accesso alle tue macchine Hermes Cloud',
   signInWebappHelp: 'Accedi a Nous Portal da Impostazioni ▸ Provider, poi torna qui.',
   openProviders: 'Apri Provider',
   pickOrg: 'Scegli un team',
-  chooseAgent: 'Scegli l’agente cloud da sostituire',
+  chooseAgent: 'Scegli la macchina cloud',
   provisioning: 'Configurazione…',
   down: 'Offline',
-  noAgentsTitle: 'Ancora nessun agente cloud',
-  noAgentsHelp: 'Creane uno nel Nous Portal, poi torna qui.',
+  noAgentsTitle: 'Ancora nessuna macchina cloud',
+  noAgentsHelp: 'Creane una nel Nous Portal, poi torna qui.',
   openPortal: 'Apri portale',
-  newAgentTitle: 'Nuovo agente cloud',
-  newAgentHelp: 'Creane uno nel Nous Portal, poi torna qui.',
-  confirmTitle: agent => `Sostituire ${agent} con questo agente?`,
-  replacesTitle: 'Sostituiti sull’agente cloud',
-  replaces: ['Memoria', 'Persona', 'Skill', 'Conversazioni', 'Attività pianificate', 'Impostazioni', 'Chiavi API e accessi'],
-  keepsTitle: 'L’agente cloud conserva',
-  keeps: ['L’accesso a Nous Portal', 'Il suo modello e provider', 'Gli strumenti di Hermes Cloud', 'Le impostazioni del suo pianificatore'],
+  newAgentTitle: 'Nuova macchina cloud',
+  machinesNotListed: 'Non è ancora stato possibile elencare le tue macchine cloud.',
+  newAgentHelp: 'Creane una nel Nous Portal, poi torna qui.',
+  pitchTitle: 'Perché passare a Hermes Cloud?',
+  pitchPoints: [
+    'Sempre attivo: i tuoi agenti continuano a lavorare, rispondere ed eseguire le attività pianificate anche quando questo computer è in sospensione o spento.',
+    'Senza interruzioni nell’app mobile: chatta con gli stessi agenti, cronologia compresa, dal telefono.',
+    'Gli stessi agenti ovunque: desktop, web e mobile parlano con un unico posto.',
+    'Il tuo computer resta com’è: gli agenti vengono copiati, non spostati.'
+  ],
+  agentsTitle: 'Agenti da copiare',
+  collision: (cloud, name) => `${cloud} ha già un agente chiamato ${name}. Scegli un nuovo nome per questo.`,
+  invalidName: 'Usa lettere minuscole, cifre, - e _ (non «default»).',
+  duplicateName: 'Un altro agente qui ha già questo nome.',
+  renameLabel: agent => `Nuovo nome per ${agent}`,
+  copyAgents: (count, cloud) => `Copia ${count} ${count === 1 ? 'agente' : 'agenti'} su ${cloud}`,
   botNote: agent =>
-    `I bot di messaggistica (Telegram, Discord…) arrivano disattivati su ${agent}, così questo computer continua a rispondere. Quando vuoi, attivali lì dalla pagina Messaggistica.`,
-  undoNote: agent => `Prima viene fatto un backup di ${agent}, così puoi annullare.`,
-  acknowledge: agent => `Ho capito: questo sostituisce ${agent}`,
-  replace: agent => `Sostituisci ${agent}`,
+    `I bot di messaggistica (Telegram, Discord…) arrivano disattivati su ${agent} e le attività pianificate arrivano in pausa, così questo computer continua a rispondere. Gli accessi restano qui: lì andrà rifatto l’accesso.`,
   cancel: 'Annulla',
-  stepBackup: 'Backup di questo agente',
+  stepBackup: 'Preparazione dei tuoi agenti',
   stepUpload: 'Caricamento',
-  stepRestore: agent => `Ripristino su ${agent}`,
-  doneTitle: 'Trasferito',
-  doneHelp: agent => `${agent} ora è questo agente.`,
+  stepRestore: agent => `Aggiunta su ${agent}`,
+  doneTitle: 'Copiati',
+  doneAgents: (count, cloud) =>
+    count === 1
+      ? `1 agente ora è su ${cloud}, accanto a quelli già presenti.`
+      : `${count} agenti ora sono su ${cloud}, accanto a quelli già presenti.`,
+  signInsAgain: (providers, cloud) =>
+    `Rifai l’accesso a ${providers} su ${cloud}: gli accessi non lasciano mai questo computer.`,
+  notAdded: (name, error) => `Non aggiunto: ${name}. ${error}`,
   botsOff: (bots, agent) =>
     `${bots} sono arrivati disattivati su ${agent}. Quando vuoi, spostali dalla pagina Messaggistica: spenti qui, attivi lì.`,
   routinesPaused: (count, agent) =>
     `${count} ${count === 1 ? 'attività pianificata è arrivata in pausa' : 'attività pianificate sono arrivate in pausa'} su ${agent}, quindi ognuna viene ancora eseguita solo qui. Quando vuoi, spostale dalla pagina Attività pianificate: in pausa qui, riprese lì.`,
-  gatewayDown: agent =>
-    `I file sono arrivati, ma ${agent} non si è riavviato: i suoi bot e le sue attività pianificate non sono in esecuzione. Riavvialo dal portale Hermes Cloud, oppure esegui \`hermes gateway start\` su di esso.`,
   undo: 'Annulla',
   undoing: 'Annullamento…',
   openAgent: 'Apri agente',
   undoneTitle: 'Annullato',
-  undoneHelp: agent => `${agent} è tornato com’era.`,
+  undoneHelp: agent => `Gli agenti aggiunti a ${agent} da questo trasferimento sono stati rimossi. Nient’altro è cambiato lì.`,
   startAgain: 'Ricomincia',
   errorTitle: 'Il trasferimento si è interrotto',
-  partialHelp: agent => `${agent} potrebbe essere sostituito solo in parte. Annulla lo riporta com’era prima del trasferimento.`,
-  retry: 'Riprova',
-  restoreUnknown: 'Non siamo riusciti a verificare se il ripristino è terminato. L’agente resta riservato. Seleziona «Controlla di nuovo» per verificarne lo stato senza riavviare il ripristino.',
-  sourceChanged: 'L’indirizzo di origine è cambiato o non è stato possibile verificarlo. Ricomincia per confermare l’origine prima del trasferimento.'
+  sourceChanged: 'L’indirizzo di origine è cambiato o non è stato possibile verificarlo. Ricomincia per confermare l’origine prima del trasferimento.',
+  partialHelp: agent => `Alcuni agenti potrebbero essere già su ${agent}. Annulla rimuove quelli aggiunti da questo trasferimento.`,
+  retry: 'Riprova'
 }

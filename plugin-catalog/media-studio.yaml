@@ -1,0 +1,30 @@
+name: media-studio
+repo: https://github.com/themacbeth/media-studio
+sha: b920e410540c87e8c8c14ceb9efb4bcff1f6a4d9
+title: Media Studio
+description: >-
+  Generative media workspace for Hermes Desktop (community submission by
+  themacbeth; based on SHL0MS's Hermes Media Studio — not an official Nous
+  Research product). Create panel, durable job queue, and library for
+  image/video generation billed through the user's own Nous subscription on
+  the managed fal gateway, with optional Krea BYOK. Disclosure — network:
+  fal-queue-gateway.nousresearch.com and optional api.krea.ai; shell: best-effort
+  ffmpeg for video thumbnails; file access: plugin data dir +
+  $HERMES_HOME/cache/{images,videos,media_thumbs} via the plugin's own
+  /uploads and /file routes (no private Desktop bridge); agent tool
+  media_studio_generate can queue paid jobs from chat; post_tool_call hook
+  materializes chat-generated media into the library; optional krea_api_key
+  is stored in scoped plugin settings (never process os.environ).
+maintainer: themacbeth
+tier: community
+category: desktop
+version: "0.6.1"
+platforms: []
+capabilities:
+  provides_tools:
+    - media_studio_generate
+  provides_hooks:
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.20.0"

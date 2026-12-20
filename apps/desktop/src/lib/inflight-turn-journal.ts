@@ -7,6 +7,7 @@ import {
   textFromUnknown
 } from '@/lib/chat-messages'
 import {
+  matchSnapshotParts,
   mergeProgress,
   overlayProjectionRow,
   sameToolCall,
@@ -1393,52 +1394,54 @@ function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: n
   return [...base.slice(0, start + 1), ...run.reverse(), ...base.slice(anchor)]
 }
 
-// Durable tool rounds can replace the projected row before the next journal
-// write. Equal prose alone is not an occurrence anchor for a stored row.
-function matchesSealedSegment(segment: ChatMessage, saved: ChatMessage[], row: ChatMessage) {
-  if (!sameReplySnapshot(segment, row)) { return false }
-  if (segment.interim && segment.id.startsWith('inflight-assistant-segment-')) { return true }
-  return segment.durableComplete === false && (
-    saved.some(message => message.rowId !== undefined && message.rowId === segment.rowId) ||
-    segment.parts.some(part => row.parts.some(other => sameToolCall(part, other)))
-  )
+// A legacy gateway can omit correction offsets. For two text-only projections
+// of the same submission, compare the underlying wire string, not its slices.
+function projectedSnapshotTarget(base: ChatMessage[], tail: ChatMessage[]) {
+  const id = promptSubmissionId(tail[0])
+  if (!id || !promptHoldsSubmission(base[0], id)) { return }
+  const corrections = (rows: ChatMessage[]) => rows.slice(1).filter(row => row.role === 'user')
+  const current = corrections(base)
+  const saved = corrections(tail)
+  if (!saved.length || !current.every(row => row.id.startsWith('user-inflight-correction-'))) { return }
+  if (!saved.every((row, i) => current[i]?.id === row.id && chatMessageText(current[i]) === chatMessageText(row))) { return }
+
+  const live = base.filter(row => row.role === 'assistant')
+  const journal = tail.filter(row => row.role === 'assistant')
+  const target = live.at(-1)
+  if (!target?.pending || target.id !== journal.at(-1)?.id) { return }
+  if (![...live, ...journal].every(row => isLiveTailReplyId(row.id) && !row.error &&
+    row.parts.every(part => part.type === 'text'))) { return }
+  const flat = (rows: ChatMessage[]): ChatMessage => ({
+    ...target, parts: [{ type: 'text', text: rows.map(chatMessageText).join('') }]
+  })
+  return matchSnapshotParts([flat(live)], [flat(journal)]).complete ? target.id : undefined
 }
 
-// Hydration can split one interval into stored tool rounds and a final
-// projection. Keep each stored call in server order, even if its preceding
-// prose is still projected. Only the uncovered parts go on the last row.
-function overlaySealedInterval(stored: ChatMessage[], segment: ChatMessage, saved: ChatMessage[]) {
-  if (!stored.every(message => message.durableComplete === false)) { return null }
-  const calls = saved.flatMap(message => message.parts.filter(part => part.type === 'tool-call'))
-  const placed = new Set<ChatMessagePart>()
-  const prefix = stored.map(message => {
-    // Seed the stored slots with journal timing, then restore the server's
-    // arguments and results over the journal's bounded placeholders.
-    const parts = message.parts.map(part => {
-      const call = calls.find(candidate => sameToolCall(candidate, part))
-      if (!call) { return part }
-      placed.add(call)
-      return call
-    })
-    return mergeProgress({ ...message, parts }, message)
-  })
-  const remainder = withoutCoveredAssistantPrefix(stored, saved)
-  const row = { ...saved[0], parts: remainder.flatMap(message => message.parts).filter(part => !placed.has(part)) }
-  if (!matchesSealedSegment(segment, saved, row)) { return null }
+function overlayInterval(rows: ChatMessage[], saved: ChatMessage[]) {
+  const segment = rows.at(-1)!
+  if (!rows.slice(0, -1).every(message => message.durableComplete === false)) { return null }
+  const { stored, complete, remainder } = matchSnapshotParts(rows, saved)
+  const projected = segment.pending || (segment.interim && segment.id.startsWith('inflight-assistant-segment-'))
+  const durable = segment.durableComplete === false && (
+    saved.some(message => message.rowId !== undefined && message.rowId === segment.rowId) ||
+    segment.parts.some(part => remainder.some(other => sameToolCall(part, other)))
+  )
+  if (!projected && !durable) { return null }
+  if (complete) { return stored }
 
-  // Owner prose after a correction offset is answer text even when the
-  // journal only recorded tools. Prefer durable part order and provenance.
+  // Only overlay progress not already placed on an earlier stored row.
+  const row = { ...saved[0], parts: remainder }
+  if (!sameReplySnapshot(segment, row)) { return null }
   const overlay = overlayProjectionRow(segment, row, !chatMessageText(row).trim())
   const merged = mergeProgress(overlay, segment)
-  const last = segment.durableComplete === false && chatMessageText(segment) === chatMessageText(merged)
+  return stored.with(-1, durable && chatMessageText(segment) === chatMessageText(merged)
     ? mergeProgress({ ...merged, parts: segment.parts }, merged)
-    : merged
-  return [...prefix, last]
+    : merged)
 }
 
 // A correction can seal the journal's last reply while the renderer is away.
 // Pair intervals from the opener, never by prose alone across a user boundary.
-function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMessage[]) {
+function overlaySnapshotSegments(base: ChatMessage[], start: number, tail: ChatMessage[]) {
   let messages = base
   let saved = 1
   for (let i = start + 1; i < base.length && saved < tail.length; i++) {
@@ -1449,12 +1452,13 @@ function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMes
     }
     const first = i
     while (base[i + 1]?.role === 'assistant') { i++ }
-    if (base[i + 1]?.role !== 'user') { break }
+    if (base[i + 1]?.role !== 'user' && !base[i].pending) { break }
 
     const from = saved
     while (saved < tail.length && tail[saved].role === 'assistant') { saved++ }
     if (from === saved) { break }
-    const interval = overlaySealedInterval(base.slice(first, i), base[i], tail.slice(from, saved))
+    if (base[i].pending && saved < tail.length) { break }
+    const interval = overlayInterval(base.slice(first, i + 1), tail.slice(from, saved))
     if (!interval) { break }
     if (messages === base) { messages = [...base] }
     interval.forEach((row, index) => { messages[first + index] = row })
@@ -1462,7 +1466,7 @@ function overlaySealedSegments(base: ChatMessage[], start: number, tail: ChatMes
     // The owner has advanced beyond this snapshot. Only its open reply, not
     // the matched interim row, may receive the next delta or completion.
     if (saved === tail.length) {
-      const rest = base.slice(i + 1).filter(row => !queuedPromptAwaitsNextTurn([row]))
+      const rest = base.slice(i).filter(row => !queuedPromptAwaitsNextTurn([row]))
       const reply = rest.at(-1)
       const open = reply?.role === 'assistant' && reply.pending && rest.slice(0, -1).every(continuesPromptRun)
       return { messages, streamId: open ? reply.id : null }
@@ -1546,13 +1550,18 @@ export function mergeInFlightMessages(
     )
   }
 
+  if (options.keepPending && turnStart >= 0) {
+    const streamId = projectedSnapshotTarget(baseMessages.slice(turnStart), tail.slice(firstUserIndex))
+    if (streamId) { return { ...noop, applied: true, streamId } }
+  }
+
   if (options.sameActiveTurn && options.keepPending && firstUserIndex >= 0) {
     const start = turnStart < 0 ? matchingUserIndex : turnStart
-    const sealed = overlaySealedSegments(baseMessages, start, tail.slice(turnStart < 0 ? tailUserIndex : firstUserIndex))
-    if (sealed.streamId !== undefined) {
-      return { ...noop, ...sealed, applied: true }
+    const snapshot = overlaySnapshotSegments(baseMessages, start, tail.slice(turnStart < 0 ? tailUserIndex : firstUserIndex))
+    if (snapshot.streamId !== undefined) {
+      return { ...noop, ...snapshot, applied: true }
     }
-    baseMessages = sealed.messages
+    baseMessages = snapshot.messages
   }
 
   const nextUserIndex = baseMessages.findIndex((message, index) => index > matchingUserIndex && message.role === 'user')

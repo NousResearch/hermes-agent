@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import { appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import {
   clearInFlightTurnJournal,
@@ -1005,6 +1007,64 @@ describe('mergeInFlightMessages', () => {
 })
 
 describe('mid-turn redirect corrections', () => {
+  it('renders every stored part once at every journal cut, including mid-thought and mid-answer', () => {
+    const view = renderHook((rows: ChatMessage[]) => useRuntimeMessageRepository(rows), { initialProps: [] as ChatMessage[] })
+    for (let corrections = 0; corrections <= 3; corrections++) {
+      for (const tools of ['before', 'after', 'both', 'none']) {
+        const stored = [user('prompt', 'Look')]
+        const saved = [stored[0]]
+        const cuts = [saved.slice()]
+        for (let i = 0; i <= corrections; i++) {
+          if (i) {
+            stored.push(user(`user-inflight-correction-${i}-rt`, `Change${i}`))
+            saved.push(stored.at(-1)!)
+            cuts.push(saved.slice())
+          }
+          const sealed = i < corrections
+          const row = assistant(`saved-${i}`, '', { parts: [] })
+          const parts: ChatMessage['parts'] = [{ type: 'reasoning', text: `Thinking${i}` }]
+          if (tools === 'both' || tools === (sealed ? 'before' : 'after')) {
+            parts.push({ type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' })
+            stored.push(assistant(`history-${i}`, '', { rowId: i + 1, durableComplete: false, parts: [...parts] }))
+          }
+          const reply = assistant(sealed ? `inflight-assistant-segment-${i}-rt` : 'assistant-stream-rt', `Answer${i}`, {
+            interim: sealed, pending: !sealed
+          })
+          if (parts.length === 1) { reply.parts.unshift(parts[0]) }
+          stored.push(reply)
+          parts.push(reply.parts.at(-1)!)
+          for (const part of parts) {
+            if (part.type === 'text' || part.type === 'reasoning') {
+              cuts.push([...saved, { ...row, parts: [...row.parts, { ...part, text: part.text.slice(0, 4) }] }])
+            }
+            row.parts.push(part)
+            cuts.push([...saved, { ...row, parts: [...row.parts] }])
+          }
+          saved.push(row)
+        }
+        for (const cut of cuts) {
+          const { messages } = mergeInFlightMessages(stored, cut, { sameActiveTurn: true, keepPending: true })
+          expect(messages).toEqual(stored)
+          view.rerender(messages)
+          const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
+            p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
+          expect(rendered).toEqual(stored.flatMap(row => row.parts.map(p =>
+            p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type)))
+          const last = cut.at(-1)!
+          if (last.role === 'assistant') {
+            const progress = assistantWithTool('extra', '').parts[0]
+            const live = cut.with(-1, { ...last, parts: [...last.parts, progress] })
+            const merged = mergeInFlightMessages(stored, live, { sameActiveTurn: true, keepPending: true })
+            expect(merged.messages.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
+              ...stored.flatMap(row => row.parts), progress
+            ]))
+          }
+        }
+      }
+    }
+    view.unmount()
+  })
+
   it('only overlays matching sealed intervals and never targets a closed reply', () => {
     const prompt = user('prompt', 'Look')
     const sealed = assistant('inflight-assistant-segment-0-runtime', 'First. Second.', { interim: true })

@@ -427,38 +427,55 @@ def _recall_operators(raw: Any) -> set[str]:
     return {str(item).strip() for item in items if str(item).strip()}
 
 
-def _sender_recall_scope(persistence, current_session_id: str | None) -> Optional[SenderScope]:
+def _sender_recall_enabled(config: dict) -> bool:
+    """``group_sessions.recall_scope: sender`` (default ``shared``)."""
+    return str(cfg_get(config, "group_sessions", "recall_scope") or "shared").strip().lower() == "sender"
+
+
+def _caller_origin(meta: Optional[SessionRecord]) -> tuple[Optional[str], Optional[str], Optional[str], str]:
+    """``(platform, chat_id, chat_type, sender)`` of the turn asking.
+
+    The live gateway context comes first: a thread or shared group session is one stored row for
+    every participant, so its stored ``user_id`` names the session's first sender, not who asks now.
+    When that context binds a chat, the sender is its ``ACTOR_ID`` alone (empty when several
+    senders' input joined the turn, which admits nothing). The caller's stored row answers only
+    when no live chat is bound, and a row with no ``chat_type`` (a delegated subagent's, a legacy
+    row) never hides a live chat: it has no origin of its own to judge.
+    """
+    live_chat_type = get_session_env("HERMES_SESSION_CHAT_TYPE") or None
+    if live_chat_type:
+        return (get_session_env("HERMES_SESSION_PLATFORM") or None, get_session_env("HERMES_SESSION_CHAT_ID") or None,
+                live_chat_type, get_session_env("HERMES_SESSION_ACTOR_ID"))
+    if meta is None or not meta.chat_type:
+        return None, None, None, ""
+    return meta.source, meta.chat_id, meta.chat_type, get_session_env("HERMES_SESSION_ACTOR_ID") or meta.user_id or ""
+
+
+def _sender_recall_scope(config: dict, persistence, current_session_id: str | None) -> Optional[SenderScope]:
     """The recall limit for this caller, or None when recall is unlimited.
 
-    Off unless ``group_sessions.recall_scope: sender`` (default ``shared``). Then a caller whose
-    session is a messaging group/channel/thread chat (stored ``chat_type`` set and not ``dm``) recalls
-    only sessions stored with its own platform, chat and sender ``user_id``; a sender listed in
+    Called only under ``group_sessions.recall_scope: sender`` (:func:`_sender_recall_enabled`). A caller
+    in a messaging group/channel/thread chat (:func:`_caller_origin`; ``chat_type`` set and not ``dm``)
+    recalls only sessions stored with its own platform, chat and sender ``user_id``; a sender listed in
     ``group_sessions.recall_operators`` (``"<platform>:<user id>"``) also recalls their DMs on that
-    platform. The identity is the caller's stored session row (the live gateway context when the row
-    is not written yet); a group caller with no sender id gets a scope that admits nothing.
+    platform. A group caller with no sender id gets a scope that admits nothing.
     """
-    config = read_raw_config_readonly() or {}
-    if str(cfg_get(config, "group_sessions", "recall_scope") or "shared").strip().lower() != "sender":
-        return None
     meta = _get_session_meta(persistence, current_session_id) if current_session_id else None
-    if meta is not None:
-        source, chat_id, chat_type, user_id = meta.source, meta.chat_id, meta.chat_type, meta.user_id
-    else:
-        source, chat_id, chat_type, user_id = (get_session_env(f"HERMES_SESSION_{name}") or None for name in (
-            "PLATFORM", "CHAT_ID", "CHAT_TYPE", "USER_ID"))
+    source, chat_id, chat_type, user_id = _caller_origin(meta)
     if not chat_type or chat_type == "dm":
         return None  # CLI, Desktop, cron and direct messages keep today's recall
-    user_id = str(user_id or "")
     operator = bool(user_id) and f"{source}:{user_id}" in _recall_operators(
         cfg_get(config, "group_sessions", "recall_operators"))
     return SenderScope(source=str(source or ""), user_id=user_id, chat_id=str(chat_id or ""), include_dms=operator)
 
 
-def _in_scope(persistence, scope: Optional[SenderScope], session_id: Optional[str]) -> bool:
-    """True when *session_id*'s stored row is inside *scope* (always True without one)."""
+def _in_scope(persistence, scope: Optional[SenderScope], session_id: Optional[str],
+              meta: Optional[SessionRecord] = None) -> bool:
+    """True when *session_id*'s stored row (*meta* when already read) is inside *scope* (always True without one)."""
     if scope is None:
         return True
-    meta = _get_session_meta(persistence, session_id) if session_id else None
+    if meta is None and session_id:
+        meta = _get_session_meta(persistence, session_id)
     return meta is not None and scope.admits(meta.source, meta.user_id, meta.chat_id, meta.chat_type)
 
 
@@ -745,7 +762,7 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
     result demoted at compaction), selected in SQL so live rows can't fill the scan;
     those lead, then the other lineage sessions under the scroll guard's live-context rule.
     """
-    if not _get_session_meta(persistence, session_id) or not _in_scope(persistence, recall_scope, session_id):
+    if not (meta := _get_session_meta(persistence, session_id)) or not _in_scope(persistence, recall_scope, session_id, meta):
         return _read_scoped(persistence, session_id, profile, recall_scope)  # same not-found error + cross-profile hint
     scope = list(_quiet(lambda: persistence.lineage.lineage(session_id), (),
                         "compression lineage lookup failed for %s", session_id)) or [session_id]
@@ -971,7 +988,7 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
     if current_session_id and _anchor_in_live_context(persistence, anchor_state, owning or session_id, current_session_id):
         return tool_error("scroll rejected: anchor lives in the current session lineage (already in your active context)", success=False)
     session_meta = _get_session_meta(persistence, session_id)
-    if not session_meta or not _in_scope(persistence, scope, session_id):
+    if not session_meta or not _in_scope(persistence, scope, session_id, session_meta):
         return tool_error(f"session_id not found: {session_id}", success=False)
     view, err = _loud(lambda: persistence.messages.read_around(session_id, around_message_id, window=window),
                       "get_messages_around failed: %s", "failed to load messages")
@@ -1066,7 +1083,28 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             if emb_profile and (profile is None or not str(profile).strip()):
                 profile = emb_profile
     handles = ExitStack()
+
+    # No handle: recall reads the store file ``db`` holds through its own read-only handle, or the home's
+    # store when ``db`` has no file (a managed worker's RuntimeSessionStore, whose every read is an owner
+    # RPC without the FTS read API, #141705).
+    def _open_own():
+        db_path = getattr(db, "db_path", None)
+        reader = handles.enter_context(open_persistence_reader(
+            Path(db_path) if isinstance(db_path, (str, Path)) else get_hermes_home()))
+        reader.ready()
+        return reader
     try:
+        # The sender scope is the caller's, judged in the caller's own store before any profile swap.
+        config = read_raw_config_readonly() or {}
+        scope = None
+        if _sender_recall_enabled(config):
+            if persistence is None:
+                persistence = _quiet(_open_own, None, "session store unavailable for session_search")
+                if persistence is None:
+                    return tool_error(format_session_db_unavailable(), success=False)
+            scope = _sender_recall_scope(config, persistence, current_session_id)
+        if scope is not None and profile and str(profile).strip():
+            return tool_error(f"profile '{profile}': not available from this chat", success=False)
         # Cross-profile: swap in the named profile's store (read-only) for every shape;
         # current-lineage guards key off ids that won't collide, so they stay inert.
         try:
@@ -1074,26 +1112,12 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         except Exception as e:
             logging.debug("session_search: cannot open profile %r", profile, exc_info=True)
             return tool_error(f"profile '{profile}': {e}", success=False)
-        caller_session_id = current_session_id if profile_store is None else None
         if profile_store is not None:
             persistence, current_session_id = profile_store, None
-        # No handle: recall reads the store file ``db`` holds through its own read-only handle, or the home's
-        # store when ``db`` has no file (a managed worker's RuntimeSessionStore, whose every read is an owner
-        # RPC without the FTS read API, #141705).
         if persistence is None:
-            db_path = getattr(db, "db_path", None)
-            target = Path(db_path) if isinstance(db_path, (str, Path)) else get_hermes_home()
-
-            def _open_own():
-                reader = handles.enter_context(open_persistence_reader(target))
-                reader.ready()
-                return reader
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
-        scope = _sender_recall_scope(persistence, caller_session_id)
-        if scope is not None and profile_store is not None:
-            return tool_error(f"profile '{profile}': not available from this chat", success=False)
         return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
                          around_message_id, window, sort, profile, detail,
                          after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)

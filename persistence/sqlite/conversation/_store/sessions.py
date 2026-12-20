@@ -15,6 +15,7 @@ from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
+from persistence.conversation.search import SenderScope
 from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
@@ -1142,7 +1143,7 @@ def list_recent_sessions_bounded(
     exclude_sources: list[str] | None = None,
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
-    lineage_limit: int | None = None, sender_scope: Any = None,
+    lineage_limit: int | None = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1171,7 +1172,7 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
-    # A sender scope holds on each candidate and on the tip row the browse shows.
+    # A sender scope holds on each candidate and the shown tip; an out-of-scope root lends neither title nor start.
     (scope_sql, scope_params), (tip_scope_sql, tip_scope_params) = (sender_scope_sql(sender_scope, a) for a in ("s", "tip"))
     candidate_clauses.append(scope_sql)
     candidate_params.extend(scope_params)
@@ -1256,8 +1257,8 @@ def list_recent_sessions_bounded(
                 tip.id,
                 tip.source,
                 tip.model,
-                COALESCE(tip.title, s.title) AS title,
-                s.started_at AS started_at,
+                CASE WHEN {scope_sql} THEN COALESCE(tip.title, s.title) ELSE tip.title END AS title,
+                CASE WHEN {scope_sql} THEN s.started_at ELSE tip.started_at END AS started_at,
                 tip.ended_at,
                 tip.end_reason,
                 tip.message_count,
@@ -1280,7 +1281,7 @@ def list_recent_sessions_bounded(
     params = candidate_params + [
         candidate_limit,
         lineage_limit,
-        lineage_limit, *tip_scope_params,
+        lineage_limit, *scope_params, *scope_params, *tip_scope_params,
         limit,
     ]
     deadline = time.monotonic() + timeout_seconds

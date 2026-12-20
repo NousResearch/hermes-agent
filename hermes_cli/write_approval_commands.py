@@ -127,8 +127,13 @@ def _matched_entries(payload) -> list[str]:
 
 def _pending_destination_write(destination: str, current_id: str) -> Optional[str]:
     """Check the live queue: earlier approvals may have succeeded or rolled back."""
+    from agent.skill_utils import parse_frontmatter
     from tools.skill_manager_tool import _find_skill
 
+    def normalize(name):
+        return name.strip().replace("\\", "/").rstrip("/")
+
+    destination = normalize(destination)
     target = _find_skill(destination)
     for record in wa.list_pending(wa.SKILLS):
         if record["id"] == current_id:
@@ -140,11 +145,21 @@ def _pending_destination_write(destination: str, current_id: str) -> Optional[st
                 continue
             # Resolve display-name aliases and distinguish same-named skills
             # in different categories. A pending create may not resolve yet.
+            name = normalize(name)
+            if op.get("action") == "create":
+                if category := op.get("category"):
+                    name = f"{normalize(category)}/{name}"
+                if parse_frontmatter((op.get("content") or "")[:4000])[0].get("name") == destination:
+                    return record["id"]
+            if name == destination:
+                return record["id"]
             found = _find_skill(name)
-            if name == destination or (target and found and target["path"].resolve() == found["path"].resolve()):
-                return record["id"]
-            if not (target and found) and name.rsplit("/", 1)[-1] == destination.rsplit("/", 1)[-1]:
-                return record["id"]
+            if target and found:
+                if target["path"].resolve() == found["path"].resolve():
+                    return record["id"]
+            elif "/" not in name or "/" not in destination:
+                if name.rsplit("/", 1)[-1] == destination.rsplit("/", 1)[-1]:
+                    return record["id"]
     return None
 
 

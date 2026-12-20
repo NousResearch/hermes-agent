@@ -168,6 +168,24 @@ def test_consolidation_waits_for_pending_destination(hermes_home, monkeypatch, a
     assert applied[-1] == delete and not wa.get_pending(wa.SKILLS, delete)
 
 
+def test_pending_destination_names(hermes_home):
+    from pathlib import Path
+
+    skill = Path(hermes_home) / "skills" / "personal" / "guide"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: handbook\n---\nBody", encoding="utf-8")
+    for name, dest, match in [("personal/guide", "handbook", True),
+                              ("work/guide", "personal/guide", False),
+                              (" personal\\guide/ ", "handbook", True)]:
+        record = wa.stage_write(wa.SKILLS, {"action": "patch", "name": name},
+                                summary="test", origin="foreground")
+        assert commands._pending_destination_write(dest, "other") == (record["id"] if match else None)
+        assert wa.discard_pending(wa.SKILLS, record["id"])
+    create = {"action": "create", "name": "new-guide", "content": "---\nname: guide\n---\nBody"}
+    record = wa.stage_write(wa.SKILLS, create, summary="test", origin="foreground")
+    assert commands._pending_destination_write("guide", "other") == record["id"]
+
+
 def test_handle_approve_all(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import MemoryStore

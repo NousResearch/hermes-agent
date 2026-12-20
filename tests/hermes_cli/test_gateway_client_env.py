@@ -161,13 +161,22 @@ def test_append_system_prompt_flags_reach_this_launchs_client_env(monkeypatch, t
     monkeypatch.setenv('HERMES_SAFE_MODE', '1')  # shell_client_env: no profile read
     extra = tmp_path / 'ci.md'
     extra.write_text('Never push.\n', encoding='utf-8')
-    _apply_append_system_prompt(SimpleNamespace(append_system_prompt='Be terse.',
-                                                append_system_prompt_file=str(extra)))
+    from hermes_cli._parser import build_top_level_parser
+    parser, _, _ = build_top_level_parser()
+    args = parser.parse_args(['--append-system-prompt', 'Be terse.', 'chat',
+                              '--append-system-prompt-file', str(extra)])
+    _apply_append_system_prompt(args)
     assert shell_client_env()['HERMES_APPEND_SYSTEM_PROMPT'] == 'Be terse.\n\nNever push.'
     assert 'HERMES_APPEND_SYSTEM_PROMPT' in DAEMON_STRIPPED_ENV
-    with pytest.raises(SystemExit):
-        _apply_append_system_prompt(SimpleNamespace(append_system_prompt=None,
-                                                    append_system_prompt_file=str(tmp_path / 'missing.md')))
+    for content in (None, 'bad\x00text', 'x' * 204800):
+        if content is None:
+            extra.unlink()
+        else:
+            extra.write_text(content, encoding='utf-8')
+        with pytest.raises(SystemExit) as error:
+            _apply_append_system_prompt(parser.parse_args([
+                'chat', '-c', 'new', '--create-if-missing', '--append-system-prompt-file', str(extra)]))
+        assert error.value.code == 2
 
 
 def test_resuming_does_not_read_unneeded_append_prompt_file(monkeypatch, tmp_path, capsys):

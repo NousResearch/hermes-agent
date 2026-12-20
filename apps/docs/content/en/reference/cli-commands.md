@@ -33,7 +33,7 @@ hermes [global-options] <command> [subcommand/options]
 | `--yolo` | Bypass dangerous-command approval prompts. |
 | `--pass-session-id` | Include the session ID in the agent's system prompt. |
 | `--append-system-prompt <text>` | Add `<text>` to the system prompt of the session this launch creates, after any personality / `agent.system_prompt` overlay and `--skills`. Applies to that session only (never the shared gateway's other sessions), lasts its whole life, and is never written to history. A resumed session keeps the prompt it was created with. |
-| `--append-system-prompt-file <path>` | Same, read from a file. Both flags may be given; the text comes first. Example: `hermes -z "fix the failing test" --append-system-prompt-file ci-rules.md`. |
+| `--append-system-prompt-file <path>` | Same, read from a file. Both flags may be given; the text comes first. Keep the combined instructions under 128 KiB including the environment entry name and, in the TUI, the rest of the JSON-encoded client environment. Example: `hermes -z "fix the failing test" --append-system-prompt-file ci-rules.md`. |
 | `--ignore-user-config` | Ignore `~/.hermes/config.yaml` and fall back to built-in defaults. Credentials in `.env` are still loaded. |
 | `--ignore-rules` | Skip auto-injection of `AGENTS.md`, `SOUL.md`, `.cursorrules`, memory, and preloaded skills. |
 | `--tui` | Launch the [TUI](../user-guide/tui.mdx) instead of the classic CLI. Equivalent to `HERMES_TUI=1`. Always wins over `display.interface`. |

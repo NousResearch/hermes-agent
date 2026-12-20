@@ -107,8 +107,15 @@ _DATA_MEDIA_URL_RE = re.compile(
 )
 
 
-def _is_inline_media_data_url(value: str) -> bool:
-    return bool(value) and value.lower().startswith("data:") and _DATA_MEDIA_URL_RE.fullmatch(value) is not None
+def _inline_media_payload_start(value: str) -> int:
+    """Index where a base64 media data URL's payload begins, or -1 when ``value`` is not one.
+
+    Only the encoded payload is exempt from scrubbing: the header before it carries free-text MIME
+    parameters (``data:image/png;note=<anything>;base64,...``) and is scrubbed like any other text.
+    """
+    if not value.lower().startswith("data:") or _DATA_MEDIA_URL_RE.fullmatch(value) is None:
+        return -1
+    return value.lower().index(";base64,") + len(";base64,")
 
 
 def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
@@ -126,7 +133,13 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
 
     def walk(value: Any, fix) -> Any:
         if isinstance(value, str):
-            return value if not value or _is_inline_media_data_url(value) else fix(value)
+            if not value:
+                return value
+            cut = _inline_media_payload_start(value)
+            if cut < 0:
+                return fix(value)
+            header = fix(value[:cut])
+            return value if header == value[:cut] else header + value[cut:]
         if isinstance(value, dict):
             out = {k: walk(v, fix) for k, v in value.items()}
             return value if all(out[k] is value[k] for k in value) else out

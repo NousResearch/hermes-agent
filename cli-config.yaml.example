@@ -1856,6 +1856,8 @@ stt:
 # Guide → Features → Voice Mode.
 # voice:
 #   voice_chat_mode: grok-live   # /voice on in the CLI talks to Grok Voice
+#   # For Desktop with the local-realtime plugin enabled, use "plugin:local-realtime".
+#   # The gateway connects to 127.0.0.1 on plugins.entries.local-realtime.settings.port (default 8765).
 #                                # (auto stays on the chained pipeline in the CLI)
 #   grok_live:
 #     voice: ara                 # ara | eve | rex | sal | leo

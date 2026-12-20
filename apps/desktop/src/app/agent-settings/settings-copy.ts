@@ -57,7 +57,7 @@ const copy = {
     sttNotEntitled: 'Your Nous plan doesn’t include speech-to-text. Change your plan, or pick another provider.',
     sttViewPlans: 'View plans',
     voiceModeDescription:
-      'There are two kinds of voice call. Live voice (GPT-Live, Grok Voice, Gemini Live) talks with you in real time and hands real tasks to the agent; it needs a ChatGPT or xAI sign-in, or an API key from OpenAI, xAI or Gemini (an OpenAI API key bills $0.05 per minute for the voice layer). Voice Chat (not live) hears you, lets the agent answer, then reads the reply aloud, using the speech-to-text and text-to-speech settings below.',
+      'Live voice lets you talk while the agent works. Choose a hosted engine or an enabled plugin. Auto only tries hosted engines. GPT-Live with an OpenAI API key costs $0.05 per minute for voice. Voice Chat uses the speech-to-text and text-to-speech settings below.',
     descriptions: {
       general: 'Name, color, and where this agent runs.',
       instructions: 'The system prompt and persona for this agent. Every new chat starts from it.',

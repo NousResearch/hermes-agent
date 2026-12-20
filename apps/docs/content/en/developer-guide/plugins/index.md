@@ -31,6 +31,7 @@ Hermes has several distinct pluggable interfaces — some use Python `register_*
 | A **Webapp / dashboard OIDC/auth provider** | [Webapp Authentication — custom providers](../../user-guide/features/webapp-auth.md#custom-providers) — `ctx.register_dashboard_auth_provider()` |
 | A **TTS backend** (any CLI — Piper, VoxCPM, Kokoro, voice cloning, …) | [TTS custom command providers](../../user-guide/features/tts.md#custom-command-providers) — config-driven, no Python needed |
 | An **STT backend** (custom whisper / ASR CLI) | [Voice Message Transcription](../../user-guide/features/tts.md#voice-message-transcription-stt) — set `HERMES_LOCAL_STT_COMMAND` to an argv-tokenized template |
+| A **live voice engine** | [Register a live voice engine](#register-a-live-voice-engine) for full-duplex Desktop calls |
 | **External tools via MCP** (filesystem, GitHub, Linear, any MCP server) | [MCP](../../user-guide/features/mcp.md) — declare `mcp_servers.<name>` in `config.yaml` |
 | **Gateway event hooks** (fire on startup, session events, commands) | [Event Hooks](../../user-guide/features/hooks.md#gateway-event-hooks) — drop `HOOK.yaml` + `handler.py` into `~/.hermes/hooks/<name>/` |
 | **Shell hooks** (run a shell command on events) | [Shell Hooks](../../user-guide/features/hooks.md#shell-hooks) — declare under `hooks:` in `config.yaml` |
@@ -55,6 +56,17 @@ Hermes already ships these for plugin authors:
 - **Ask for privileged host surfaces:** declare them under `capabilities:` so users get a single consent screen. See [Declaring capabilities](#declaring-capabilities).
 - **Make LLM calls:** use `ctx.llm`, which comes with host-owned credentials and a fail-closed trust gate. See [Plugin LLM Access](../plugin-llm-access.md).
 :::
+
+## Register a live voice engine
+
+Use `ctx.register_realtime_voice_provider(provider)` in `register(ctx)` and subclass `agent.realtime_voice.provider.RealtimeVoiceProvider`. Use the plugin's lowercase ID for `name` (letters, digits, dots, underscores and hyphens, starting with a letter or digit, up to 64 characters). One plugin supplies one engine. Hermes lists it as `plugin:<id>` only in its profile. Unloading removes its registration. Select it explicitly to start a call.
+
+- `is_available()` checks configuration without connecting. Return a boolean. Keep secrets on the gateway.
+- `open_session()` returns an async context manager for one call. Its session implements `await send(json_text)` and `await recv() -> str`. Allow one concurrent reader and writer. Raise `EOFError` on normal end and release resources on context exit, including cancellation. Live streams require in-process execution. The isolated plugin host refuses this registration.
+- The gateway sends an OpenAI Realtime-style `session.update` with audio format, instructions, recent chat context and the `ask_hermes`, `steer_hermes` and `cancel_hermes` tools. Acknowledge with `session.updated`, optionally preceded by `session.created`. Adapt other protocols inside the provider. Keep tool execution in Hermes.
+- The `realtime-v1` transport uses base64 PCM16 mono at 24 kHz. Handle `input_audio_buffer.append`, `conversation.item.create` (text and tool results), `conversation.item.truncate` and `response.create`. Emit server speech boundaries, completed input transcripts, `response.created`, output audio and transcript deltas, completed function calls with stable call IDs and `response.done` with the final status.
+
+See [Local Realtime setup](../../user-guide/features/voice-mode.md#local-realtime) and the implementation in `plugins/local-realtime/`. The gateway owns authentication and opens the stream under the caller's profile. Desktop never needs the speech server's URL or credentials.
 
 ## Portable Agent Plugins v1 packages
 

@@ -6,8 +6,10 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { type Translations, useI18n } from '@/i18n'
 import {
+  type BuiltinLiveMode,
   engineKeyRoute,
   fetchVoiceLiveStatus,
+  isPluginLiveMode,
   LIVE_AUTH_MODES,
   LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
@@ -60,7 +62,7 @@ function liveCredentialChain(auth: LiveAuthMode, held: HeldCredentials): LiveCre
 }
 
 /** Whose API key each engine reads, as the Keys page names it. */
-const KEY_NAME: Record<LiveEngineMode, string> = {
+const KEY_NAME: Record<BuiltinLiveMode, string> = {
   'elevenlabs-live': 'ElevenLabs',
   'gemini-live': 'Gemini',
   'gpt-live': 'OpenAI',
@@ -82,6 +84,10 @@ export function callButtonSummary(
 ): string {
   if (status.mode === 'chained') {
     return kinds.callChat
+  }
+
+  if (!status.available && isPluginLiveMode(status.mode)) {
+    return status.reason ?? kinds.notReady
   }
 
   return status.available ? kinds.callLive(engineName(status.mode)) : kinds.callNotReady(engineName(status.mode))
@@ -125,7 +131,9 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
   // A backend from before the choice reports no `credentials`: it has nothing to show here.
   const engines = LIVE_ENGINE_MODES.filter(mode => status.engines[mode]?.credentials)
 
-  if (engines.length === 0) {
+  const plugins = Object.keys(status.engines).filter(isPluginLiveMode)
+
+  if (engines.length === 0 && plugins.length === 0) {
     return null
   }
 
@@ -139,10 +147,21 @@ export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAcc
       <p className="text-sm font-medium" data-testid="voice-call-summary">
         {callButtonSummary(status, kinds, mode => engineShortName(c, mode))}
       </p>
-      {engines.some(mode => status.engines[mode]?.available) ? null : (
+      {plugins.map(mode => (
+        <div className="grid gap-1 rounded-md border px-3 py-2 text-sm" data-engine={mode} key={mode}>
+          <span className="flex items-center gap-2 font-medium">
+            {engineShortName(c, mode)}
+            <StatusLabel tone={status.engines[mode]?.available ? 'ok' : 'neutral'}>
+              {status.engines[mode]?.available ? kinds.ready : kinds.notReady}
+            </StatusLabel>
+          </span>
+          <span className="text-muted-foreground text-xs">{status.engines[mode]?.reason ?? mode}</span>
+        </div>
+      ))}
+      {plugins.length || engines.some(mode => status.engines[mode]?.available) ? null : (
         <p className="text-muted-foreground text-xs">{kinds.howToLive}</p>
       )}
-      <p className="text-muted-foreground text-xs">{c.voiceAccessDescription}</p>
+      {plugins.length === 0 ? <p className="text-muted-foreground text-xs">{c.voiceAccessDescription}</p> : null}
       {engines.map(mode => (
         <EngineAccessRow
           authFor={authFor}
@@ -171,7 +190,7 @@ interface EngineAccessRowProps {
   nousRefresh: boolean
   held: HeldCredentials
   keysEditable: boolean
-  mode: LiveEngineMode
+  mode: BuiltinLiveMode
   onAuthChange: (key: string, value: LiveAuthMode) => void
   ready: boolean
   scope?: ProfileScope

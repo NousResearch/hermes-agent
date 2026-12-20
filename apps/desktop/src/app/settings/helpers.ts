@@ -177,7 +177,7 @@ export function clearsEnabledToolsets(prev: HermesConfigRecord, next: HermesConf
 
 // Voice renders only fields for the selected TTS/STT provider. Search and the
 // page share this rule so every indexed field can actually mount when opened.
-const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).map(signIn => signIn.authKey))
+const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).flatMap(signIn => (signIn ? [signIn.authKey] : [])))
 
 export function voiceFieldVisible(key: string, config: HermesConfigRecord): boolean {
   // `voice.<engine>.auth` is drawn by the live voice accounts panel under the engine picker.
@@ -482,6 +482,10 @@ export function enumOptionsFor(
     }
 
     opts = withSchemaProviders(opts, schemaOptions, asText(value))
+  }
+
+  if (opts && key === 'voice.voice_chat_mode') {
+    opts = withSchemaProviders(opts, schemaOptions)
   }
 
   // Narrow OpenAI voice suggestions to what the selected model actually

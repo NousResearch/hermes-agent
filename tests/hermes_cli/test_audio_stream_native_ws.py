@@ -85,10 +85,50 @@ def test_dictation_runs_in_the_grant_profile(daemon, scopes):
     assert scopes == [(stage, daemon.beta, "beta") for stage in ("stt.open", "stt.finalize")]
 
 
+def test_live_voice_runs_in_the_grant_profile(daemon, scopes):
+    from contextlib import asynccontextmanager
+
+    from agent.realtime_voice import registry
+    from agent.realtime_voice.provider import RealtimeVoiceProvider
+    from agent.secret_scope import get_secret
+    from hermes_constants import get_hermes_home
+
+    class Voice(RealtimeVoiceProvider):
+        name = "studio"
+
+        @asynccontextmanager
+        async def open_session(self):
+            scopes.append(("open", get_hermes_home(), get_secret("VOICE_KEY")))
+            yield self
+
+        async def send(self, frame):
+            scopes.append(("update", get_hermes_home(), get_secret("VOICE_KEY")))
+
+        async def recv(self):
+            if len(scopes) > 2:
+                raise EOFError
+            scopes.append(("receive", get_hermes_home(), get_secret("VOICE_KEY")))
+            return '{"type":"session.updated"}'
+
+    (daemon.beta / "config.yaml").write_text("voice:\n  voice_chat_mode: plugin:studio\n")
+    plugin = Voice()
+    registry.register_provider(plugin, scope=str(daemon.beta))
+    try:
+        with daemon.client.websocket_connect("/api/audio/voice-live-stream", subprotocols=_dial(daemon.beta)) as ws:
+            assert ws.accepted_subprotocol == "hermes-gateway-v1"
+            ws.send_json({"engine": "plugin:studio"})
+            assert ws.receive_json() == {"type": "session.updated"}
+            assert ws.receive()["code"] == 1000
+        assert scopes == [(stage, daemon.beta, "beta") for stage in ("open", "update", "receive")]
+    finally:
+        registry.restore_registration("studio", plugin, None, scope=str(daemon.beta))
+
+
+@pytest.mark.parametrize("stream", [TRANSCRIBE, "/api/audio/voice-live-stream"])
 @pytest.mark.parametrize("case", ["no_credential", "other_profile", "browser_origin", "wrong_purpose"])
-def test_other_upgrades_are_still_refused(daemon, scopes, case):
+def test_other_upgrades_are_still_refused(daemon, scopes, stream, case):
     (daemon.launch / "profiles" / "gamma").mkdir()
-    path = TRANSCRIBE
+    path = stream
     kwargs: dict = {"subprotocols": _dial(daemon.beta)}
     if case == "no_credential":
         kwargs = {}

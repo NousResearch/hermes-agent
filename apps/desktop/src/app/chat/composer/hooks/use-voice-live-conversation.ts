@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/i18n'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
+  isPluginLiveMode,
   type LiveAuthFallback,
   type LiveEngineMode,
   type LiveHistoryMessage,
@@ -13,7 +14,7 @@ import {
   type VoiceLiveTransport,
   wrapUpLine
 } from '@/lib/voice-live'
-import { LIVE_ENGINES } from '@/lib/voice-live-engines'
+import { LIVE_ENGINES, pluginLiveEngine } from '@/lib/voice-live-engines'
 import { ProgressCadence, VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
@@ -791,7 +792,8 @@ export function useVoiceLiveConversation({
     }
 
     const sessionMode = modeRef.current
-    const session = LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
+    const engine = isPluginLiveMode(sessionMode) ? pluginLiveEngine(sessionMode) : LIVE_ENGINES[sessionMode]
+    const session = engine.create(handlers, ownerRef.current)
 
     sessionRef.current = session
     startingRef.current = false

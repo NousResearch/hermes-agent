@@ -5,7 +5,7 @@ import { heardPrefix, RealtimeSocketLiveSession } from './realtime-socket-live'
 import { openRealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
 import type { RealtimeSocketEngine } from './realtime-socket-vendors'
-import type { VoiceLiveHandlers } from './voice-live'
+import { parseVoiceLiveStatus, type VoiceLiveHandlers } from './voice-live'
 import { clearLiveGrants } from './voice-live-grant'
 
 // What the realtime-socket adapter (Grok Voice, ElevenLabs) puts on the wire: the
@@ -270,6 +270,71 @@ afterEach(() => {
   vi.unstubAllGlobals()
   Reflect.deleteProperty(window, 'hermesDesktop')
   Reflect.deleteProperty(window.navigator, 'mediaDevices')
+})
+
+describe('RealtimeSocketLiveSession (plugin)', () => {
+  const engine = 'plugin:local-realtime'
+  const path = '/api/audio/voice-live-stream'
+
+  function bridge(transport = 'realtime-v1') {
+    const getAudioWsUrl = vi.fn(async () => `ws://gateway.test${path}?ticket=once`)
+    const api = vi.fn(async () => ({ engine, ok: true, transport, url: 'ws://untrusted.invalid' }))
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { api, getAudioWsUrl, getConnection: vi.fn() }
+    })
+
+    return getAudioWsUrl
+  }
+
+  it('only offers valid plugin names and a supported transport', () => {
+    const status = parseVoiceLiveStatus({
+      available: true,
+      engines: {
+        [engine]: { available: true, transport: 'unknown' },
+        'plugin:../bad': { available: true, transport: 'realtime-v1' },
+        'plugin:studio': { available: true, transport: 'realtime-v1' }
+      },
+      mode: engine
+    })
+
+    expect(status.mode).toBe(engine)
+    expect(status.available).toBe(false)
+    expect(Object.keys(status.engines)).toEqual([engine, 'plugin:studio'])
+    expect(status.engines['plugin:studio']?.available).toBe(true)
+  })
+
+  it('uses a fresh gateway ticket and waits for setup before handing off work', async () => {
+    const mint = bridge()
+    const h = handlers()
+    const session = new RealtimeSocketLiveSession(engine, h)
+    const started = session.start([])
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+    const socket = FakeSocket.instances[0]
+    expect(mint).toHaveBeenCalledWith({ connectionId: null, path, profile: null })
+    expect(new URL(socket.url).host).toBe('gateway.test')
+    socket.open()
+    expect(socket.sent).toEqual([{ engine, history: [] }])
+    expect(session.connected).toBe(false)
+    socket.receive({ type: 'session.updated' })
+    await started
+    expect(session.connected).toBe(true)
+
+    const call = { args: { request: 'Check the time' }, callId: 'task', name: 'ask_hermes' }
+    finishCall(socket, call)
+    finishCall(socket, call)
+    expect(h.onDelegation).toHaveBeenCalledTimes(1)
+    session.close()
+    expect(socket.readyState).toBe(3)
+  })
+
+  it('fails closed on an unknown transport, even when a URL is returned', async () => {
+    const mint = bridge('unknown')
+    const session = new RealtimeSocketLiveSession(engine, handlers())
+    await expect(session.start([])).rejects.toThrow('Unsupported voice plugin transport')
+    expect(mint).not.toHaveBeenCalled()
+    expect(FakeSocket.instances).toHaveLength(0)
+  })
 })
 
 describe('RealtimeSocketLiveSession (Grok Voice)', () => {

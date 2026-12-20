@@ -4,6 +4,7 @@ VOICE_DEFAULTS = {
     # How the Desktop voice conversation is wired (speech/voice/live_engines.py):
     #   auto        — the first live engine below whose key resolves for this profile
     #                 (gpt-live, then grok-live, then gemini-live), else chained
+    #   plugin:<id> — explicitly selected live voice plugin for this profile, never picked by auto
     #   chained     — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
     #   gpt-live    — OpenAI GPT-Live speech-to-speech over WebRTC; a ChatGPT sign-in (the plan's
     #                 voice allowance), an OpenAI API key ($0.05/min voice layer billing), or a

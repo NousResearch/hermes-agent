@@ -1,3 +1,4 @@
+import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { OwnerScope } from '@/api/client'
 
 import { base64FromBytes, float32ToPcm16 } from './live-pcm'
@@ -7,21 +8,26 @@ import { CompletedToolCalls, type FunctionCallItem, parseArgs, TOOL_ACTIONS } fr
 import { ResponseTurns, type TurnKind } from './realtime-socket-turns'
 import {
   closeReason,
+  pluginSocketVendor,
   REALTIME_SOCKET_VENDORS,
   type RealtimeSocketEngine,
   type RealtimeSocketVendor
 } from './realtime-socket-vendors'
+import { resolveSiblingWsUrl } from './sibling-ws-url'
 import {
   chunkForCommentary,
+  isPluginLiveMode,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   parseAuthFallback,
+  type PluginLiveMode,
   progressInstruction,
   transcriptWindow,
   type VoiceLiveHandlers,
   type VoiceLiveTransport,
   wrapUpInstruction
 } from './voice-live'
+import { pluginVoiceName } from './voice-live-copy'
 import { takeLiveGrant } from './voice-live-grant'
 
 /**
@@ -55,6 +61,7 @@ interface RealtimeGrant extends Record<string, unknown> {
   greeting?: string
   session_update?: Record<string, unknown>
   token?: string
+  transport?: string
   url?: string
 }
 
@@ -125,7 +132,7 @@ function errorText(event: RealtimeServerEvent, label: string): string {
 }
 
 export class RealtimeSocketLiveSession implements VoiceLiveTransport {
-  private readonly engine: RealtimeSocketEngine
+  private readonly engine: RealtimeSocketEngine | PluginLiveMode
   private readonly vendor: RealtimeSocketVendor
   private readonly handlers: VoiceLiveHandlers
   private readonly owner: null | OwnerScope
@@ -154,9 +161,15 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   sessionId: null | string = null
   activeDelegationId: null | string = null
 
-  constructor(engine: RealtimeSocketEngine, handlers: VoiceLiveHandlers, owner: null | OwnerScope = null) {
+  constructor(
+    engine: RealtimeSocketEngine | PluginLiveMode,
+    handlers: VoiceLiveHandlers,
+    owner: null | OwnerScope = null
+  ) {
     this.engine = engine
-    this.vendor = REALTIME_SOCKET_VENDORS[engine]
+    this.vendor = isPluginLiveMode(engine)
+      ? pluginSocketVendor(pluginVoiceName(engine))
+      : REALTIME_SOCKET_VENDORS[engine]
     this.handlers = handlers
     this.owner = owner
     this.playback = new RealtimePlayback(speaking => this.handlers.onSpeakingChange?.(speaking))
@@ -209,10 +222,6 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
       this.handlers.onMicStream?.(this.mic.stream)
 
-      if (!minted.token || !minted.url || !minted.session_update) {
-        throw new Error(`${this.vendor.label} session creation failed`)
-      }
-
       this.greeting = typeof minted.greeting === 'string' ? minted.greeting.trim() : ''
       this.sessionId = `${this.engine}_${this.startedAt}`
       const fallback = parseAuthFallback(minted.auth_fallback)
@@ -221,7 +230,29 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
         this.handlers.onAuthFallback?.(fallback)
       }
 
-      await this.openSocket(minted.url, minted.token, minted.session_update)
+      if (isPluginLiveMode(this.engine)) {
+        if (minted.transport !== 'realtime-v1' || minted.engine !== this.engine) {
+          throw new Error('Unsupported voice plugin transport')
+        }
+
+        const url = new URL(await resolveSiblingWsUrl(this.owner ?? {}, '/api/audio/voice-live-stream'))
+
+        if (this.owner?.profile && !url.searchParams.has('profile')) {
+          url.searchParams.set('profile', this.owner.profile)
+        }
+
+        if (!this.finalized) {
+          await this.openSocket(openGatewaySocket(url.toString()), { engine: this.engine, history }, true)
+        }
+
+        return
+      }
+
+      if (!minted.token || !minted.url || !minted.session_update) {
+        throw new Error(`${this.vendor.label} session creation failed`)
+      }
+
+      await this.openSocket(new WebSocket(minted.url, this.vendor.protocols(minted.token)), minted.session_update)
     } catch (error) {
       this.teardown()
 
@@ -234,9 +265,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
   }
 
-  private openSocket(url: string, token: string, sessionUpdate: Record<string, unknown>): Promise<void> {
+  private openSocket(socket: WebSocket, sessionUpdate: Record<string, unknown>, waitForSetup = false): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(url, this.vendor.protocols(token))
       this.socket = socket
       let opened = false
 
@@ -252,13 +282,10 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
         reject(new Error(`${this.vendor.label} call closed while connecting.`))
       }
 
-      // Attached before open: the server can send events during the handshake.
-      socket.onmessage = event => this.handleRaw(event.data)
-      socket.onopen = () => {
+      const ready = () => {
         opened = true
         this.abortHandshake = null
         globalThis.clearTimeout(timer)
-        this.send(sessionUpdate)
         this.startKeepAlive()
 
         for (const frame of this.pendingFrames) {
@@ -267,6 +294,20 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
         this.pendingFrames = []
         resolve()
+      }
+      // A plugin socket opening means only that we reached Hermes. Hold mic frames until the
+      // upstream server has accepted our audio format, policy and delegation tools.
+      socket.onmessage = event => {
+        this.handleRaw(event.data)
+        if (waitForSetup && !opened && this.configured) {
+          ready()
+        }
+      }
+      socket.onopen = () => {
+        this.send(sessionUpdate)
+        if (!waitForSetup) {
+          ready()
+        }
       }
       socket.onerror = () => {
         if (!opened) {
@@ -553,7 +594,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     const pcm = float32ToPcm16(frame)
     const b64 = base64FromBytes(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength))
 
-    if (this.socket?.readyState === WS_OPEN) {
+    if (this.socket?.readyState === WS_OPEN && (!isPluginLiveMode(this.engine) || this.configured)) {
       this.send({ audio: b64, type: 'input_audio_buffer.append' })
     } else if (this.pendingFrames.length < PENDING_FRAME_LIMIT) {
       this.pendingFrames.push(b64)
@@ -617,6 +658,10 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
   setMuted(muted: boolean): void {
     this.muted = muted
+    if (muted) {
+      this.pendingFrames = []
+    }
+
     this.mic?.setMuted(muted)
   }
 
@@ -640,6 +685,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     this.socket = null
 
     if (socket) {
+      socket.onmessage = null
+      socket.onopen = null
       socket.onclose = null
 
       try {

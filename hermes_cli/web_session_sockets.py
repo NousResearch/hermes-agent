@@ -45,7 +45,8 @@ HOST_TERMINAL_SOCKET = "host-terminal"
 #: The voice streams beside ``/api/ws``, each named for its route ``/api/audio/<name>``.
 SPEAK_STREAM_SOCKET = "speak-stream"
 TRANSCRIBE_STREAM_SOCKET = "transcribe-stream"
-AUDIO_SOCKETS = frozenset({SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET})
+VOICE_LIVE_SOCKET = "voice-live-stream"
+AUDIO_SOCKETS = frozenset({SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET, VOICE_LIVE_SOCKET})
 #: A socket the Webapp's proxy opens to a saved gateway connection (``web_routers.webapp_relay_proxy``).
 RELAY_SOCKET = "relay"
 #: A browser plugin WebSocket under ``/api/plugins/<name>/...`` (``PluginApiWebSocketGate``).

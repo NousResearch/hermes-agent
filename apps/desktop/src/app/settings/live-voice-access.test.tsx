@@ -204,6 +204,22 @@ const nousOnly: VoiceLiveStatus = {
 }
 
 describe('LiveVoiceAccess: live voice vs Voice Chat', () => {
+  it('lists an enabled plugin without vendor credentials or a sign-in action', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce({
+      ...nousOnly,
+      available: true,
+      mode: 'plugin:local-realtime',
+      selected: 'plugin:local-realtime',
+      engines: { 'plugin:local-realtime': { available: true, model: '', reason: null, source: null, voice: '' } }
+    })
+    renderPanel({})
+
+    expect((await screen.findByTestId('voice-call-summary')).textContent).toContain('live voice with Local Realtime')
+    expect(screen.getByText('Local Realtime')).toBeTruthy()
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByText(/API key/)).toBeNull()
+  })
+
   it('says the call button starts Voice Chat and what each live engine needs when none is ready', async () => {
     vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(nousOnly)
     renderPanel({})

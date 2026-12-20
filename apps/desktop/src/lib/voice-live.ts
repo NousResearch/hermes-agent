@@ -34,7 +34,13 @@ import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-tal
 /** The live (speech-to-speech) engines — `speech/voice/live_engines.py::LIVE_ENGINES`. */
 export const LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'] as const
 
-export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
+export type BuiltinLiveMode = (typeof LIVE_ENGINE_MODES)[number]
+export type PluginLiveMode = `plugin:${string}`
+export type LiveEngineMode = BuiltinLiveMode | PluginLiveMode
+
+export function isPluginLiveMode(mode: unknown): mode is PluginLiveMode {
+  return typeof mode === 'string' && /^plugin:[a-z0-9][a-z0-9._-]{0,63}$/.test(mode)
+}
 
 /** The subscription sign-in that also runs an engine (GPT-Live on ChatGPT, Grok Voice on a
  *  SuperGrok / X Premium+ account). Gemini Live has none: no Google plan covers Live. */
@@ -54,7 +60,7 @@ export const LIVE_ENGINE_SIGN_IN: Partial<
 
 /** The env key each live engine reads; a missing-key row opens Providers → API keys on that
  *  vendor's card (GPT-Live's Nous-credits route needs no key of the user's). */
-const ENGINE_KEY: Record<LiveEngineMode, string> = {
+const ENGINE_KEY: Record<BuiltinLiveMode, string> = {
   'elevenlabs-live': 'ELEVENLABS_API_KEY',
   'gemini-live': 'GEMINI_API_KEY',
   'gpt-live': 'OPENAI_API_KEY',
@@ -62,7 +68,7 @@ const ENGINE_KEY: Record<LiveEngineMode, string> = {
 }
 
 /** Settings → Providers → API keys, scrolled to and expanding `mode`'s vendor key. */
-export function engineKeyRoute(mode: LiveEngineMode): string {
+export function engineKeyRoute(mode: BuiltinLiveMode): string {
   return `/settings?${new URLSearchParams({ key: ENGINE_KEY[mode], pview: 'keys', tab: 'providers' })}`
 }
 
@@ -70,7 +76,7 @@ export function engineKeyRoute(mode: LiveEngineMode): string {
 export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
 
 /** Whose account each live engine runs on (brand names, not translated). */
-export const LIVE_ENGINE_VENDOR: Record<LiveEngineMode, string> = {
+export const LIVE_ENGINE_VENDOR: Record<BuiltinLiveMode, string> = {
   'elevenlabs-live': 'ElevenLabs',
   'gemini-live': 'Google',
   'gpt-live': 'OpenAI',
@@ -78,7 +84,7 @@ export const LIVE_ENGINE_VENDOR: Record<LiveEngineMode, string> = {
 }
 
 export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
-  return typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode)
+  return isPluginLiveMode(mode) || (typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode))
 }
 
 /** `voice.<engine>.auth`: which credential a live engine runs on (`speech/voice/live_auth.py`);
@@ -306,8 +312,16 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
   const rawEngines = response.engines && typeof response.engines === 'object' ? response.engines : {}
   const engines: VoiceLiveStatus['engines'] = {}
 
-  for (const engine of LIVE_ENGINE_MODES) {
-    const parsed = parseEngineStatus((rawEngines as Record<string, unknown>)[engine])
+  for (const [engine, entry] of Object.entries(rawEngines)) {
+    if (!isLiveEngineMode(engine)) {
+      continue
+    }
+
+    const parsed = parseEngineStatus(entry)
+
+    if (parsed && isPluginLiveMode(engine) && entry?.transport !== 'realtime-v1') {
+      parsed.available = false
+    }
 
     if (parsed) {
       engines[engine] = parsed
@@ -322,6 +336,7 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
 
   return {
     ...top,
+    ...(isPluginLiveMode(mode) && { available: engines[mode]?.available === true }),
     engines,
     greeting: response.greeting === true,
     mode,

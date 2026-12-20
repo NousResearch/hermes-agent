@@ -58,6 +58,12 @@ describe('CallKindStatus (voice options tray)', () => {
     expect(screen.getByTestId('voice-call-kind').textContent).toContain('Calls use Voice Chat (not live)')
   })
 
+  it('never recommends vendor billing or a fallback for an unavailable plugin', () => {
+    $voiceLiveStatus.set({ ...status('plugin:studio', false), reason: 'Enable studio' })
+    renderNote()
+    expect(screen.getByTestId('voice-call-kind').textContent).toBe('Enable studio')
+  })
+
   it('shows nothing until the backend has answered', () => {
     renderNote()
 

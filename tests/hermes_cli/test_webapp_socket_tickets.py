@@ -206,6 +206,18 @@ def test_each_voice_stream_opens_once_with_a_ticket_minted_for_it(webapp, voice)
     _refused(client, f"ws://localhost{_TRANSCRIBE}?ticket={transcribe}")
 
 
+def test_live_voice_ticket_is_single_use_and_socket_specific(webapp):
+    client = webapp.client
+    url = "ws://localhost/api/audio/voice-live-stream"
+    _refused(client, f"{url}?ticket={_mint(client, 'transcribe-stream')}")
+    _refused(client, f"ws://localhost{_SPEAK}?ticket={_mint(client, 'voice-live-stream')}")
+    ticket = _mint(client, "voice-live-stream")
+    with client.websocket_connect(f"{url}?ticket={ticket}") as ws:
+        ws.send_json({"engine": "plugin:missing"})
+        assert ws.receive()["code"] == 1011
+    _refused(client, f"{url}?ticket={ticket}")
+
+
 def test_a_voice_stream_refuses_a_ticket_minted_for_another_socket(webapp, voice):
     """The chat socket's ticket, the host terminal's and the other voice stream's open neither voice
     stream; a voice stream's ticket opens no chat socket and no host shell."""

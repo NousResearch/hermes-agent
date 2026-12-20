@@ -34,6 +34,28 @@ def test_engine_choice_reaches_the_config_file_and_round_trips(config_home):
     assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "chained"
 
 
+def test_live_plugin_choice_tracks_the_profile_registry(config_home, monkeypatch):
+    from agent.realtime_voice import registry
+    from agent.realtime_voice.provider import RealtimeVoiceProvider
+
+    class Studio(RealtimeVoiceProvider):
+        name = "studio"
+
+        def open_session(self):
+            raise AssertionError("Saving a setting must not open a call")
+
+    monkeypatch.setenv("HERMES_HOME", str(config_home.parent))
+    provider = Studio()
+    scope = str(config_home.parent)
+    registry.register_provider(provider, scope=scope)
+    try:
+        assert _set("plugin:studio")["result"]["value"] == "plugin:studio"
+        assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "plugin:studio"
+    finally:
+        registry.restore_registration(provider.name, provider, None, scope=scope)
+    assert _set("plugin:studio")["error"]["code"] == 4002
+
+
 def test_unknown_engine_is_refused_rather_than_written(config_home):
     answer = _set("realtime")
 

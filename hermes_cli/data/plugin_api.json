@@ -27,6 +27,7 @@
         "agent.image_gen_provider",
         "agent.memory_manager",
         "agent.memory_provider",
+        "agent.realtime_voice.provider",
         "agent.secret_scope",
         "agent.secret_sources.base",
         "agent.subagent_lifecycle",

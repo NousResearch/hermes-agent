@@ -293,6 +293,7 @@ The chained loop above is one way to wire the desktop voice chat. The others rep
 | xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | a SuperGrok / X Premium+ sign-in (`hermes auth add xai-oauth`), `XAI_API_KEY`, or `voice.grok_live.api_key` | spoken word for word as it streams |
 | Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `voice.gemini_live.api_key` | said by the voice, which is told to say it word for word |
 | ElevenLabs Realtime (`wss://api.elevenlabs.io/v1/convai/realtime`, OpenAI Realtime protocol) | `elevenlabs-live` | `ELEVENLABS_API_KEY` (the key ElevenLabs TTS/STT use) or `voice.elevenlabs_live.api_key` | the voice is asked to say each sentence word for word; $0.08 per minute plus model tokens, paid from the ElevenLabs plan's credits; a call ends at ElevenLabs' 10-minute session cap and the notice offers **Call again** |
+| Local Realtime | `plugin:local-realtime` | An enabled plugin and a compatible server on the gateway machine | The local speech server reads the result |
 
 ```yaml
 voice:
@@ -323,6 +324,18 @@ voice:
 `auto` mounts the first engine whose key resolves **for the profile you are talking to**, in the order GPT-Live, Grok Voice, Gemini Live, and falls back to chained when none does. Signing in to a Nous account with paid access makes GPT-Live ready, so `auto` mounts it on your Nous credits when you have no ChatGPT sign-in or OpenAI key (or they cannot take the call), the same way signing in to Nous makes Nous the speech-to-text and text-to-speech default. ElevenLabs Realtime is never picked by `auto` (many profiles hold an ElevenLabs key for speech alone); select it explicitly. New installs default to `auto`; an existing config that never picked an engine is pinned to `chained` on upgrade, so nothing starts billing a live voice model unasked. The composer's voice menu lists every engine with the one `auto` would pick, and greys out the ones without a key; Settings → Voice → *Voice Chat Mode* is the same switch. An engine selected explicitly without its key falls back to chained with a notice. A key being present is not proof the vendor accepts it: when `auto`'s engine refuses the session (a rejected key, an account without access, a vendor outage), that call moves on to the next engine with a key, then to chained, and one notice says which engine it used and why. An engine you chose explicitly is never swapped: its failure is reported with the vendor's reason.
 
 Grok Voice, Gemini Live and ElevenLabs Realtime run on your own xAI, Google or ElevenLabs account. GPT-Live runs on your own ChatGPT sign-in or OpenAI key, or on a paid Nous account's credits (see [GPT-Live on Nous credits](#gpt-live-on-nous-credits)). The chained loop works with Nous alone (Nous-managed speech-to-text and text-to-speech). In the voice menu, an engine without a credential has a row that opens **Settings → Providers → API keys** on that vendor's key, and GPT-Live and Grok Voice also get a sign-in row.
+
+#### Local Realtime
+
+For a self-hosted call, run a compatible Realtime speech server **on the gateway machine**. The bundled `local-realtime` plugin connects only to `ws://127.0.0.1:8765/v1/realtime` by default. It needs no vendor account. The server supplies the speech models. Hermes still runs delegated tasks with the chat's selected model and tools. Choose a local chat model and local speech backends if you want the entire conversation to stay on your machine.
+
+1. Start a trusted server with speech detection and function calling. For example, follow the [speech-to-speech server guide](https://github.com/huggingface/speech-to-speech/blob/b64b1f20639fe166929abad09bd8eaf644f1604d/src/speech_to_speech/api/openai_realtime/README.md) and run `speech-to-speech serve`. Pick a model that supports tools.
+2. Run `hermes plugins enable local-realtime` for the profile you want to call, then restart its gateway.
+3. In Desktop, open **Agents → your agent → Voice → Call Type**, select **Local Realtime**, and press **Talk to Hermes** in chat. You can also set `voice.voice_chat_mode` to `plugin:local-realtime` in that profile's `config.yaml`.
+
+If your server listens on a different port, set `plugins.entries.local-realtime.settings.port` to its port number. **Ready** means the plugin is enabled and its configuration is valid. Hermes connects when you call. If the plugin or server is unavailable, check the port and server logs. The call stops without sending your microphone to another engine. Auto never picks a plugin.
+
+Only enable providers you trust with microphone audio, recent chat context and spoken results. The gateway sends these to the selected provider. Desktop needs a matching gateway version. This setting covers live calls in Desktop and its web app. It leaves voice notes, dictation and CLI voice mode unchanged.
 
 #### Subscription or API key
 

@@ -1,0 +1,8 @@
+name: local-realtime
+version: 1.0.0
+description: "Talk to a local Realtime speech server on the gateway machine with the Desktop call button."
+config_schema:
+  port:
+    type: int
+    default: 8765
+    description: "Port of the Realtime WebSocket server on 127.0.0.1 (/v1/realtime)."

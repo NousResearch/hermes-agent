@@ -65,7 +65,13 @@ describe('subtreeGone', () => {
 
   it('collapses a zone of docked side panes that are main only by placement', () => {
     disposers.push(
-      registry.register({ area: 'panes', data: { placement: 'main' }, id: 'preview-tile:a', render: () => null, title: 'Browser' })
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main' },
+        id: 'preview-tile:a',
+        render: () => null,
+        title: 'Browser'
+      })
     )
     const browser = group(['preview-tile:a'], { id: 'grp-browser' })
     const docked = { ...ctx(['preview-tile:a']), dockedSide: (id: string) => id.startsWith('preview-tile:') }

@@ -818,24 +818,15 @@ def _quotes_mcp_boundary(text: str) -> bool:
     # A genuine trailer ends on its closing tag. No JSON document ends
     # that way, so even deeply nested or large-number JSON needs no parse.
     lines = text.splitlines()
-    # Wrapping can introduce a blank line before a quoted opener. Match
-    # the terminal block even in that case, before the view is wrapped.
-    # Match the writer's object header, not arbitrary brace-delimited XML
-    # content. Check every opener: field strings can themselves quote tags.
-    if lines[-1] != _ENVELOPE_METADATA_CLOSING_TAG:
-        return False
-    for i in range(len(lines) - 2):
-        if lines[i] != _ENVELOPE_METADATA_TAG:
-            continue
-        if lines[i + 1] == "{}" and i + 3 == len(lines):
-            return True
-        if (lines[i + 1] == "{" and lines[-2] == "}"
-                and lines[i + 2].startswith((' "_meta": ', ' "structuredContent": '))):
-            return True
-    return False
+    # The writer always separates fields from a nonempty report with a
+    # blank line. A root XML element on its own is not a trailer.
+    return lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG and any(
+        lines[i - 1] == "" and lines[i] == _ENVELOPE_METADATA_TAG
+        for i in range(2, len(lines) - 2)
+    )
 
 
-def _pageable_text(content: str) -> _Pageable:
+def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     """Split a JSON tool result into the text it wraps and its metadata, else keep *content* whole.
 
     Persisting a JSON result verbatim put the whole document on ONE line with escaped newlines,
@@ -873,6 +864,11 @@ def _pageable_text(content: str) -> _Pageable:
     # with its actual fields (even {}), so the last standalone opening tag
     # identifies the boundary. JSON strings escape embedded line breaks.
     quoted = _quotes_mcp_boundary(text)
+    if not quoted and archive_width and _ENVELOPE_METADATA_TAG in text:
+        # A virtual line break can complete the boundary. Test the reader's
+        # projection without changing the underlying text or plain spills.
+        wrapped, changed = _wrap_archive_lines(text, archive_width)
+        quoted = changed and _quotes_mcp_boundary(wrapped)
     if not extras and not quoted:
         return _Pageable(text)
     try:
@@ -893,7 +889,7 @@ def is_pruned_archive(path: str) -> bool:
     return isinstance(path, str) and _PRUNED_ARCHIVE_RE.search(path) is not None
 
 
-def _json_archive_text(raw: str) -> str:
+def _json_archive_text(raw: str, width: int) -> str:
     """A JSON archive pages by the text it wraps; a top-level array is printed one item per line."""
     if raw.lstrip().startswith("["):
         try:
@@ -902,7 +898,7 @@ def _json_archive_text(raw: str) -> str:
             payload = None
         if isinstance(payload, list):
             return json.dumps(payload, ensure_ascii=False, indent=2)
-    page = _pageable_text(raw)
+    page = _pageable_text(raw, archive_width=width)
     # Only this virtual view uses splitlines() and wraps expanded rows.
     # Plain spills must not grow past the reader's line cap. JSON already
     # escapes C0 controls; escape the three other separators in fields only.
@@ -918,8 +914,12 @@ def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[st
     A JSON archive pages by the text it wraps (the spill files' own rendering). Any line still longer than
     *max_line_length* is split into consecutive lines of that width, so ``offset``/``limit`` reach every
     character: the per-line cap otherwise cut a one-line 300K-char archive at its first 2,000."""
-    text = _json_archive_text(raw) if path.endswith(".json") else raw
     width = max(1, max_line_length)
+    text = _json_archive_text(raw, width) if path.endswith(".json") else raw
+    return _wrap_archive_lines(text, width)
+
+
+def _wrap_archive_lines(text: str, width: int) -> tuple[str, bool]:
     lines = text.split("\n")
     if all(len(line) <= width for line in lines):
         return text, False

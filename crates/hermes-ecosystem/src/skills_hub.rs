@@ -10,11 +10,10 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use hermes_core::{HermesError, HermesResult, ensure_private_dir};
+use hermes_core::{HermesError, HermesResult, ensure_private_dir, reject_yaml_aliases};
 use hermes_security::{PathPolicy, Redactor};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use serde_yaml_ng::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -32,7 +31,7 @@ pub const DEFAULT_MAX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 pub const DEFAULT_MAX_SKILL_BYTES: usize = 1024 * 1024;
 
 /// Maximum number of companion files accepted in a single skill bundle.
-pub const MAX_EXTRA_FILES: usize = 64;
+pub const MAX_EXTRA_FILES: usize = 128;
 
 /// Maximum cumulative bytes buffered for `SKILL.md` and all companion files (8 MiB).
 pub const MAX_TOTAL_BUNDLE_BYTES: usize = 8 * 1024 * 1024;
@@ -80,6 +79,24 @@ const OFFICIAL_LOCAL_DOWNLOAD_PREFIX: &str = "official://";
 
 /// Maximum number of characters retained from an optional skill's description.
 const MAX_OPTIONAL_SKILL_DESCRIPTION_CHARS: usize = 512;
+
+/// Maximum bytes accepted for optional skill frontmatter before parsing (16 KiB).
+const MAX_FRONTMATTER_BYTES: usize = 16 * 1024;
+
+/// Maximum number of tags retained from optional skill frontmatter.
+const MAX_OPTIONAL_SKILL_TAGS: usize = 64;
+
+/// Maximum characters retained from each optional skill tag.
+const MAX_OPTIONAL_SKILL_TAG_CHARS: usize = 64;
+
+/// Maximum characters retained from an optional skill version.
+const MAX_OPTIONAL_SKILL_VERSION_CHARS: usize = 64;
+
+/// Maximum number of entries retained from a sequence-valued optional skill author.
+const MAX_OPTIONAL_SKILL_AUTHOR_ENTRIES: usize = 16;
+
+/// Maximum number of keys scanned in a `metadata.hermes.upstream` mapping.
+const MAX_OPTIONAL_SKILL_UPSTREAM_KEYS: usize = 16;
 
 /// Remote Skills Hub index source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1226,7 +1243,6 @@ impl SkillsHubClient {
         lock_path: &Path,
     ) -> HermesResult<InstalledSkill> {
         validate_slug(&entry.name, "skill")?;
-        let category = hub_category(entry)?;
         let records = self.optional_skill_records()?;
         let mut matching = records
             .into_iter()
@@ -1243,8 +1259,57 @@ impl SkillsHubClient {
                 entry.name
             )));
         }
+        if !entry.download_url.is_empty() && entry.download_url != record.entry.download_url {
+            return Err(HermesError::Security(format!(
+                "official optional skill '{}' download URL does not match the discovered skill",
+                entry.name
+            )));
+        }
+        if record.upstream_stub {
+            return Err(HermesError::Validation(format!(
+                "official optional skill '{}' declares an upstream pointer; remote fetch is required and local directory install is not supported",
+                entry.name
+            )));
+        }
 
-        let audit_report = self.scanner.scan_directory(&record.directory)?;
+        let discovered_sha = normalize_sha256_hex(&record.entry.sha256).map_err(|error| {
+            HermesError::Security(format!(
+                "official optional skill '{}' has an invalid discovered digest: {error}",
+                entry.name
+            ))
+        })?;
+        let claimed_sha = entry.sha256.trim();
+        let expected_sha = if claimed_sha.is_empty() {
+            discovered_sha
+        } else {
+            let claimed_sha = normalize_sha256_hex(claimed_sha).map_err(|error| {
+                HermesError::Security(format!(
+                    "official optional skill '{}' has an invalid digest: {error}",
+                    entry.name
+                ))
+            })?;
+            if claimed_sha != discovered_sha {
+                return Err(HermesError::Security(format!(
+                    "official optional skill '{}' digest does not match the discovered skill",
+                    entry.name
+                )));
+            }
+            discovered_sha
+        };
+
+        let category = hub_category(&record.entry)?;
+        let root_policy = PathPolicy::new(&record.canonical_root)?;
+        let bundle = local_skill_bundle(&root_policy, &record.directory)?;
+        if bundle.verified_sha != expected_sha {
+            return Err(HermesError::Security(format!(
+                "official optional skill '{}' changed on disk after discovery",
+                entry.name
+            )));
+        }
+
+        let audit_report = self
+            .scanner
+            .scan_bundle_bytes(bundle.skill_markdown.as_bytes(), &bundle.downloaded_extras);
         if audit_report.is_blocked() {
             let rules: Vec<&str> = audit_report
                 .findings
@@ -1259,9 +1324,8 @@ impl SkillsHubClient {
             )));
         }
 
-        let bundle = local_skill_bundle(&record.directory)?;
         let (lock_entry, installed_dir) = stage_and_commit_install(
-            entry,
+            &record.entry,
             &category,
             bundle,
             target_skills_dir,
@@ -1270,7 +1334,7 @@ impl SkillsHubClient {
         )
         .await?;
         Ok(InstalledSkill {
-            entry: entry.clone(),
+            entry: record.entry,
             lock_entry,
             audit_report,
             installed_dir,
@@ -1864,18 +1928,18 @@ fn hub_category(entry: &SkillHubEntry) -> HermesResult<String> {
 struct OptionalSkillRecord {
     entry: SkillHubEntry,
     directory: PathBuf,
+    canonical_root: PathBuf,
+    upstream_stub: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct OptionalSkillFrontmatter {
     name: Option<String>,
     description: Option<String>,
-    #[serde(default)]
-    version: Option<Value>,
-    author: Option<String>,
+    version: Option<OptionalSkillVersion>,
+    author: Option<OptionalSkillAuthor>,
     category: Option<String>,
-    #[serde(default)]
-    tags: Option<Value>,
+    tags: Option<OptionalSkillTags>,
     metadata: Option<OptionalSkillMetadata>,
 }
 
@@ -1887,8 +1951,303 @@ struct OptionalSkillMetadata {
 #[derive(Debug, Default, Deserialize)]
 struct OptionalSkillHermesMetadata {
     category: Option<String>,
+    tags: Option<OptionalSkillTags>,
     #[serde(default)]
-    tags: Option<Value>,
+    upstream: OptionalSkillUpstream,
+}
+
+/// Typed view of a `metadata.hermes.upstream` value.
+///
+/// A scalar string documents where a locally vendored skill was ported from, so the
+/// skill stays locally installable. A mapping carrying a non-empty `repo` string is a
+/// catalog stub whose real content lives in the upstream repository and can only be
+/// satisfied by a remote fetch.
+#[derive(Debug, Default)]
+struct OptionalSkillUpstream {
+    catalog_stub: bool,
+}
+
+impl OptionalSkillUpstream {
+    const fn is_catalog_stub(&self) -> bool {
+        self.catalog_stub
+    }
+}
+
+/// Tolerant view of an upstream mapping's `repo` value: a plain string when the stub
+/// names an upstream repository, and any other shape when it does not.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OptionalSkillUpstreamRepo {
+    String(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl<'de> Deserialize<'de> for OptionalSkillUpstream {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct UpstreamVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for UpstreamVisitor {
+            type Value = OptionalSkillUpstream;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a provenance string or upstream mapping")
+            }
+
+            fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
+                Ok(OptionalSkillUpstream {
+                    catalog_stub: false,
+                })
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(OptionalSkillUpstream {
+                    catalog_stub: false,
+                })
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(OptionalSkillUpstream {
+                    catalog_stub: false,
+                })
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut catalog_stub = false;
+                let mut keys = 0_usize;
+                while let Some(key) = map.next_key::<String>()? {
+                    keys += 1;
+                    if keys > MAX_OPTIONAL_SKILL_UPSTREAM_KEYS {
+                        return Err(serde::de::Error::custom(
+                            "upstream mapping exceeds the supported key count",
+                        ));
+                    }
+                    if key == "repo" {
+                        let repo = map.next_value::<OptionalSkillUpstreamRepo>()?;
+                        catalog_stub |= matches!(
+                            repo,
+                            OptionalSkillUpstreamRepo::String(repo) if !repo.trim().is_empty()
+                        );
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(OptionalSkillUpstream { catalog_stub })
+            }
+        }
+
+        deserializer.deserialize_any(UpstreamVisitor)
+    }
+}
+
+#[derive(Debug)]
+enum OptionalSkillVersion {
+    String(String),
+    Integer(i64),
+    Float(f64),
+    Bool(bool),
+}
+
+impl OptionalSkillVersion {
+    fn render(&self) -> String {
+        match self {
+            Self::String(value) => value.clone(),
+            Self::Integer(value) => value.to_string(),
+            Self::Float(value) => value.to_string(),
+            Self::Bool(value) => value.to_string(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OptionalSkillVersion {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct VersionVisitor;
+
+        impl serde::de::Visitor<'_> for VersionVisitor {
+            type Value = OptionalSkillVersion;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a scalar string, integer, float, or boolean")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(OptionalSkillVersion::String(value.to_owned()))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(OptionalSkillVersion::Integer(value))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match i64::try_from(value) {
+                    Ok(value) => Ok(OptionalSkillVersion::Integer(value)),
+                    Err(_) => Err(E::custom(
+                        "optional skill version integer exceeds the supported range",
+                    )),
+                }
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(OptionalSkillVersion::Float(value))
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(OptionalSkillVersion::Bool(value))
+            }
+        }
+
+        deserializer.deserialize_any(VersionVisitor)
+    }
+}
+
+#[derive(Debug)]
+enum OptionalSkillTags {
+    String(String),
+    List(Vec<String>),
+}
+
+impl<'de> Deserialize<'de> for OptionalSkillTags {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TagsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TagsVisitor {
+            type Value = OptionalSkillTags;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a string or sequence of strings")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(OptionalSkillTags::String(value.to_owned()))
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut tags = Vec::new();
+                while let Some(tag) = sequence.next_element::<String>()? {
+                    if tags.len() < MAX_OPTIONAL_SKILL_TAGS {
+                        tags.push(tag);
+                    }
+                }
+                Ok(OptionalSkillTags::List(tags))
+            }
+        }
+
+        deserializer.deserialize_any(TagsVisitor)
+    }
+}
+
+#[derive(Debug)]
+enum OptionalSkillAuthor {
+    String(String),
+    List(Vec<String>),
+}
+
+impl OptionalSkillAuthor {
+    /// Render the author as one trimmed string, joining sequences with `", "` and
+    /// returning `None` when nothing remains.
+    fn render(&self) -> Option<String> {
+        match self {
+            Self::String(value) => {
+                let value = value.trim();
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_owned())
+                }
+            }
+            Self::List(items) => {
+                let joined = items
+                    .iter()
+                    .map(|item| item.trim())
+                    .filter(|item| !item.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if joined.is_empty() {
+                    None
+                } else {
+                    Some(joined)
+                }
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OptionalSkillAuthor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct AuthorVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for AuthorVisitor {
+            type Value = OptionalSkillAuthor;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a string or sequence of strings")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(OptionalSkillAuthor::String(value.to_owned()))
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut authors = Vec::new();
+                for _ in 0..MAX_OPTIONAL_SKILL_AUTHOR_ENTRIES {
+                    let Some(author) = sequence.next_element::<String>()? else {
+                        return Ok(OptionalSkillAuthor::List(authors));
+                    };
+                    authors.push(author);
+                }
+                while sequence.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OptionalSkillAuthor::List(authors))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(OptionalSkillAuthor::String(String::new()))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(OptionalSkillAuthor::String(String::new()))
+            }
+        }
+
+        deserializer.deserialize_any(AuthorVisitor)
+    }
 }
 
 fn optional_skill_record(
@@ -1897,7 +2256,7 @@ fn optional_skill_record(
     bytes: &[u8],
 ) -> Option<OptionalSkillRecord> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let frontmatter = parse_optional_skill_frontmatter(text);
+    let frontmatter = parse_optional_skill_frontmatter(text)?;
     let directory = skill_markdown_path.parent()?;
     let relative_dir = directory.strip_prefix(root).ok()?;
     let relative_id = relative_slash_path(relative_dir)?;
@@ -1931,12 +2290,15 @@ fn optional_skill_record(
     tags.extend(frontmatter_tags(metadata_tags));
     tags.sort();
     tags.dedup();
+    let upstream_stub = frontmatter
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.hermes.as_ref())
+        .is_some_and(|hermes| hermes.upstream.is_catalog_stub());
     let author = frontmatter
         .author
-        .as_deref()
-        .map(str::trim)
-        .filter(|author| !author.is_empty())
-        .map(str::to_owned);
+        .as_ref()
+        .and_then(OptionalSkillAuthor::render);
 
     Some(OptionalSkillRecord {
         entry: SkillHubEntry {
@@ -1952,6 +2314,8 @@ fn optional_skill_record(
             extra_files: Vec::new(),
         },
         directory: directory.to_path_buf(),
+        canonical_root: root.to_path_buf(),
+        upstream_stub,
     })
 }
 
@@ -1981,54 +2345,70 @@ fn optional_skill_category(frontmatter: &OptionalSkillFrontmatter, relative_dir:
     DEFAULT_HUB_CATEGORY.to_owned()
 }
 
-fn frontmatter_tags(value: Option<&Value>) -> Vec<String> {
+fn frontmatter_tags(value: Option<&OptionalSkillTags>) -> Vec<String> {
     let Some(value) = value else {
         return Vec::new();
     };
     let mut tags = Vec::new();
     match value {
-        Value::Sequence(items) => {
-            for item in items {
-                if let Some(tag) = item.as_str() {
-                    let tag = tag.trim();
-                    if !tag.is_empty() {
-                        tags.push(tag.to_owned());
-                    }
-                }
+        OptionalSkillTags::List(items) => {
+            for item in items.iter().take(MAX_OPTIONAL_SKILL_TAGS) {
+                push_bounded_tag(&mut tags, item);
             }
         }
-        Value::String(raw) => {
-            for tag in raw.split(',') {
-                let tag = tag.trim();
-                if !tag.is_empty() {
-                    tags.push(tag.to_owned());
-                }
+        OptionalSkillTags::String(raw) => {
+            for item in raw.split(',').take(MAX_OPTIONAL_SKILL_TAGS) {
+                push_bounded_tag(&mut tags, item);
             }
         }
-        _ => {}
     }
     tags
 }
 
-fn frontmatter_version(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(version)) if !version.trim().is_empty() => version.trim().to_owned(),
-        Some(Value::Number(number)) => serde_yaml_ng::to_string(number)
-            .map_or_else(|_| "0.0.0".to_owned(), |text| text.trim().to_owned()),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        _ => "0.0.0".to_owned(),
+fn push_bounded_tag(tags: &mut Vec<String>, raw: &str) {
+    let tag = raw.trim();
+    if tag.is_empty() {
+        return;
     }
+    tags.push(tag.chars().take(MAX_OPTIONAL_SKILL_TAG_CHARS).collect());
 }
 
-fn parse_optional_skill_frontmatter(text: &str) -> OptionalSkillFrontmatter {
-    let Some(yaml) = split_frontmatter(text) else {
-        return OptionalSkillFrontmatter::default();
+fn frontmatter_version(value: Option<&OptionalSkillVersion>) -> String {
+    let Some(version) = value else {
+        return "0.0.0".to_owned();
     };
+    let version = version.render();
+    let version = version.trim();
+    if version.is_empty() {
+        return "0.0.0".to_owned();
+    }
+    version
+        .chars()
+        .take(MAX_OPTIONAL_SKILL_VERSION_CHARS)
+        .collect()
+}
+
+fn parse_optional_skill_frontmatter(text: &str) -> Option<OptionalSkillFrontmatter> {
+    let Some(yaml) = split_frontmatter(text) else {
+        return Some(OptionalSkillFrontmatter::default());
+    };
+    if yaml.len() > MAX_FRONTMATTER_BYTES {
+        tracing::warn!(
+            bytes = yaml.len(),
+            limit = MAX_FRONTMATTER_BYTES,
+            "skipping oversized optional skill frontmatter"
+        );
+        return None;
+    }
+    if let Err(error) = reject_yaml_aliases(yaml) {
+        tracing::warn!(%error, "skipping optional skill frontmatter with forbidden YAML syntax");
+        return None;
+    }
     match serde_yaml_ng::from_str(yaml) {
-        Ok(frontmatter) => frontmatter,
+        Ok(frontmatter) => Some(frontmatter),
         Err(error) => {
             tracing::warn!(%error, "skipping unreadable optional skill frontmatter");
-            OptionalSkillFrontmatter::default()
+            None
         }
     }
 }
@@ -2068,9 +2448,19 @@ fn relative_slash_path(path: &Path) -> Option<String> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn local_skill_bundle(skill_dir: &Path) -> HermesResult<VerifiedSkillBundle> {
-    reject_symlink(skill_dir)?;
-    let policy = PathPolicy::new(skill_dir)?;
+fn local_skill_bundle(
+    root_policy: &PathPolicy,
+    skill_dir: &Path,
+) -> HermesResult<VerifiedSkillBundle> {
+    let canonical_root = root_policy.root();
+    let relative_dir = skill_dir.strip_prefix(canonical_root).map_err(|_| {
+        HermesError::Security(format!(
+            "skill directory '{}' escapes optional skills root '{}'",
+            skill_dir.display(),
+            canonical_root.display()
+        ))
+    })?;
+    ensure_no_symlinked_ancestors(canonical_root, relative_dir)?;
     let mut skill_bytes = None;
     let mut downloaded_extras = Vec::new();
     let mut verified_extra_files_sha256 = BTreeMap::new();
@@ -2142,7 +2532,8 @@ fn local_skill_bundle(skill_dir: &Path) -> HermesResult<VerifiedSkillBundle> {
             ))
         })?;
         validate_safe_relative_path(&relative_text, "skill bundle file")?;
-        let confined = policy.check_read(relative)?;
+        let root_relative = relative_dir.join(relative);
+        let confined = root_policy.check_read(&root_relative)?;
         let remaining = MAX_TOTAL_BUNDLE_BYTES
             .saturating_sub(total_bytes)
             .min(MAX_SKILL_SCAN_FILE_BYTES);
@@ -2201,6 +2592,33 @@ fn local_skill_bundle(skill_dir: &Path) -> HermesResult<VerifiedSkillBundle> {
         downloaded_extras,
         verified_extra_files_sha256,
     })
+}
+
+fn ensure_no_symlinked_ancestors(root: &Path, relative_dir: &Path) -> HermesResult<()> {
+    let mut current = root.to_path_buf();
+    for component in relative_dir.components() {
+        let Component::Normal(name) = component else {
+            return Err(HermesError::Security(format!(
+                "optional skill directory '{}' contains a forbidden path component",
+                relative_dir.display()
+            )));
+        };
+        current.push(name);
+        let metadata = std::fs::symlink_metadata(&current)?;
+        if metadata.file_type().is_symlink() {
+            return Err(HermesError::Security(format!(
+                "refusing symlinked optional skill directory '{}'",
+                current.display()
+            )));
+        }
+        if !metadata.is_dir() {
+            return Err(HermesError::Security(format!(
+                "optional skill path '{}' is not a directory",
+                current.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn entry_matches_query(entry: &SkillHubEntry, needle: &str) -> bool {

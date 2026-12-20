@@ -3199,22 +3199,36 @@ async fn ws_session_is_stored(state: &RuntimeState, session_id: &SessionId) -> H
 
 async fn handle_session_steer(
     state: &RuntimeState,
+    conn_control_permits: &Arc<tokio::sync::Semaphore>,
     session_id: &SessionId,
     text: &str,
 ) -> Result<Value, (i64, String)> {
-    let stored = ws_session_is_stored(state, session_id)
-        .await
-        .map_err(|error| (-32603, sanitize_hermes_error_message(&error)))?;
+    let Ok(_conn_permit) = Arc::clone(conn_control_permits).try_acquire_owned() else {
+        return Err((
+            -32029,
+            "Too many concurrent control commands on this connection".to_owned(),
+        ));
+    };
     let active = state.controls.has_active_turn(session_id);
-    if !stored && !active {
-        return Err((-32004, "Session not found".to_owned()));
+    if !active {
+        let stored = ws_session_is_stored(state, session_id)
+            .await
+            .map_err(|error| (-32603, sanitize_hermes_error_message(&error)))?;
+        if !stored {
+            return Err((-32004, "Session not found".to_owned()));
+        }
     }
-    if shutdown_requested(state.shutdown.as_ref()) || !active {
-        return Ok(json!({ "status": "rejected", "text": text }));
+    let oversized = text.len() > MAX_STEERING_BYTES;
+    let rejected_text = if oversized { "" } else { text };
+    let shutdown = shutdown_requested(state.shutdown.as_ref());
+    if shutdown || !active || oversized {
+        return Ok(json!({ "status": "rejected", "text": rejected_text }));
     }
     match queue_ws_steering(state, session_id, text) {
         Ok(()) => Ok(json!({ "status": "queued", "text": text })),
-        Err(HermesError::Validation(_)) => Ok(json!({ "status": "rejected", "text": text })),
+        Err(HermesError::Validation(_)) => {
+            Ok(json!({ "status": "rejected", "text": rejected_text }))
+        }
         Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
     }
 }
@@ -3378,7 +3392,9 @@ async fn handle_ws_request(
         },
         "session.steer" => {
             match parse_upstream_text_params(&params, "session.steer", SESSION_STEER_PARAM_KEYS) {
-                Ok((session_id, text)) => handle_session_steer(state, &session_id, &text).await,
+                Ok((session_id, text)) => {
+                    handle_session_steer(state, conn_control_permits, &session_id, &text).await
+                }
                 Err(error) => Err(error),
             }
         }
@@ -3394,10 +3410,16 @@ async fn handle_ws_request(
             "session.interrupt",
             SESSION_INTERRUPT_PARAM_KEYS,
         ) {
-            Ok(session_id) => match cancel_ws_turn(state, &session_id).await {
-                Ok(true) => Ok(json!({ "status": "interrupted" })),
-                Ok(false) => Ok(json!({ "status": "not_interrupted" })),
-                Err(error) => Err(error),
+            Ok(session_id) => match Arc::clone(conn_control_permits).try_acquire_owned() {
+                Ok(_conn_permit) => match cancel_ws_turn(state, &session_id).await {
+                    Ok(true) => Ok(json!({ "status": "interrupted" })),
+                    Ok(false) => Ok(json!({ "status": "not_interrupted" })),
+                    Err(error) => Err(error),
+                },
+                Err(_) => Err((
+                    -32029,
+                    "Too many concurrent control commands on this connection".to_owned(),
+                )),
             },
             Err(error) => Err(error),
         },
@@ -3616,10 +3638,11 @@ async fn spawn_ws_turn(
     response_id: Value,
     mode: WsTurnMode,
 ) -> Option<Value> {
-    let immediate_control = matches!(
-        control_action(&prompt),
-        ControlAction::Stop | ControlAction::Approve(_)
-    );
+    let immediate_control = mode == WsTurnMode::Native
+        && matches!(
+            control_action(&prompt),
+            ControlAction::Stop | ControlAction::Approve(_)
+        );
     let permits = if immediate_control {
         let Ok(conn_permit) = Arc::clone(conn_control_permits).try_acquire_owned() else {
             return Some(ws_rpc_error(
@@ -3683,6 +3706,8 @@ async fn spawn_ws_turn(
                 let code = if mode == WsTurnMode::PromptSubmit
                     && matches!(&error, HermesError::Validation(_))
                 {
+                    // `prompt.submit` intentionally refuses concurrent turns on
+                    // one session instead of claiming `queued`; no turn queue exists.
                     -32029
                 } else {
                     -32603
@@ -3722,6 +3747,7 @@ async fn spawn_ws_turn(
                 state.shutdown.clone(),
                 state.stream_send_timeout,
                 cancel_target.clone(),
+                state.secrets().cloned(),
             ),
         };
         let mut guard = WsTurnGuard {
@@ -3787,7 +3813,7 @@ async fn spawn_ws_turn(
         if mode == WsTurnMode::PromptSubmit {
             let payload = match result {
                 Ok(output) => json!({
-                    "text": output.content,
+                    "text": Redactor::redact_text(&output.content, state.secrets()),
                     "usage": upstream_usage(output.usage),
                     "status": "complete"
                 }),
@@ -3883,6 +3909,7 @@ fn spawn_upstream_ws_event_forwarder(
     mut shutdown: Option<watch::Receiver<bool>>,
     send_timeout: Duration,
     cancel_target: Option<TurnCancelTarget>,
+    secrets: Option<SecretScope>,
 ) -> tokio::task::JoinHandle<()> {
     let outgoing = outgoing.clone();
     tokio::spawn(async move {
@@ -3896,7 +3923,9 @@ fn spawn_upstream_ws_event_forwarder(
                 broker.associate_call_id(call_id.clone(), session_id.as_str());
             }
             let payload = match event {
-                AgentEvent::TextDelta { delta } => json!({ "text": delta }),
+                AgentEvent::TextDelta { delta } => json!({
+                    "text": Redactor::redact_text(&delta, secrets.as_ref())
+                }),
                 AgentEvent::ReplySegmentSealed { .. } => json!({ "text": Value::Null }),
                 _ => continue,
             };

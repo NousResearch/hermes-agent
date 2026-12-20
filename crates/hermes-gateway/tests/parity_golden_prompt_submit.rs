@@ -476,7 +476,7 @@ async fn session_steer_returns_upstream_result_shape() {
         .await;
     assert_eq!(
         rejected["result"],
-        json!({"status": "rejected", "text": oversized})
+        json!({"status": "rejected", "text": ""})
     );
     assert_eq!(fixture.agent.drain_steers_for(&session), [] as [String; 0]);
 
@@ -577,6 +577,42 @@ async fn prompt_submit_rejects_concurrent_turn_as_busy() {
     assert_eq!(events[1]["params"]["payload"]["status"], "complete");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prompt_submit_does_not_shortcut_control_commands_for_active_turn() {
+    let mut fixture = WsFixture::connect(&["original completion"]).await;
+    let session = SessionId("prompt-control-session".to_owned());
+    let (release_tx, mut started_rx) = install_blocking_observer(&fixture);
+    start_blocked_prompt(&mut fixture, &mut started_rx, 1, session.as_str()).await;
+
+    for (id, command) in [(2, "/stop"), (3, "/approve once")] {
+        let response = fixture
+            .call(
+                id,
+                "prompt.submit",
+                json!({ "session_id": session.as_str(), "text": command }),
+            )
+            .await;
+        assert_eq!(response["error"]["code"], -32029, "{command}: {response}");
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("running turn"),
+            "prompt.submit {command} must not bypass turn admission: {response}"
+        );
+    }
+
+    release_tx.send(()).unwrap();
+    let events = fixture.read_events(2).await;
+    assert_eq!(events[0]["params"]["type"], "message.delta");
+    assert_eq!(
+        events[0]["params"]["payload"]["text"],
+        "original completion"
+    );
+    assert_eq!(events[1]["params"]["type"], "message.complete");
+    assert_eq!(events[1]["params"]["payload"]["status"], "complete");
+}
+
 #[tokio::test]
 async fn prompt_submit_error_event_redacts_secrets() {
     // No scripted reply remains, so the turn fails with a Provider error whose
@@ -611,6 +647,40 @@ async fn prompt_submit_error_event_redacts_secrets() {
         assert!(
             !frame.to_string().contains(PROVIDER_FAILURE_SECRET),
             "frames must never contain a registered secret: {frame}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn prompt_submit_redacts_secrets_in_delta_and_complete_events() {
+    const ECHOED_SECRET: &str = "zq7pLm2Vn8Xc4Bt6";
+    let reply = format!("reply echoes {ECHOED_SECRET} here");
+    let mut fixture =
+        WsFixture::connect_with_webhook_secret(&[reply.as_str()], Some(ECHOED_SECRET)).await;
+    let response = fixture
+        .call(
+            1,
+            "prompt.submit",
+            json!({"session_id": "redaction-events", "text": "echo the registered secret"}),
+        )
+        .await;
+    assert_eq!(response["result"], json!({ "status": "streaming" }));
+    let events = fixture.read_events(3).await;
+    assert_eq!(events[0]["params"]["type"], "message.start");
+    assert_eq!(events[1]["params"]["type"], "message.delta");
+    assert_eq!(
+        events[1]["params"]["payload"]["text"],
+        "reply echoes [REDACTED] here"
+    );
+    assert_eq!(events[2]["params"]["type"], "message.complete");
+    assert_eq!(
+        events[2]["params"]["payload"]["text"],
+        "reply echoes [REDACTED] here"
+    );
+    for event in &events {
+        assert!(
+            !event.to_string().contains(ECHOED_SECRET),
+            "event frames must never contain a registered secret: {event}"
         );
     }
 }

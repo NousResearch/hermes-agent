@@ -27,6 +27,7 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import { markSelectionRestore } from '@/store/session-states'
 import {
   isBrowserWindow,
   isHudWindow,
@@ -122,6 +123,9 @@ function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, 
   setSessionOwnerHint(chat.id, ownerRoute)
   requestSessionResume(chat.id, ownerRoute)
   announceNewSessionDraftKey(resolveComposerSessionKey(chat.id, sessions))
+  // A boot restore re-attaches the remembered chat; it is not a click, so the
+  // persisted active tab must not be homed back to the workspace.
+  markSelectionRestore(chat.id)
   navigate(sessionRoute(chat.id), { replace: true })
 
   return true
@@ -148,6 +152,9 @@ function tryRestoreRememberedRoute(
     }
 
     announceNewSessionDraftKey(routeSession && resolveComposerSessionKey(routeSession, sessions))
+    if (routeSession) {
+      markSelectionRestore(routeSession)
+    }
     navigate(route, { replace: true })
 
     return true
@@ -182,6 +189,7 @@ function restoreRememberedSession(
   ) {
     repairOwnerHintsForRestore(sessions, last)
     announceNewSessionDraftKey(resolveComposerSessionKey(last, sessions))
+    markSelectionRestore(last)
     navigate(sessionRoute(last), { replace: true })
 
     return
@@ -215,6 +223,7 @@ function restoreRememberedSession(
       repairOwnerHintsForRestore(sessions, remembered)
       announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions))
       setRememberedSessionId(remembered, activeProfile)
+      markSelectionRestore(remembered)
       navigate(sessionRoute(remembered), { replace: true })
     })
     .catch(() => undefined)

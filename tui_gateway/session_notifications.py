@@ -459,7 +459,14 @@ _KANBAN_EVENT_FORMATTERS = {
     "blocked": ("⏸", lambda t, p, title: " blocked" + (f": {str(p.get('reason'))[:160]}" if p.get("reason") else "")),
     "gave_up": ("✖", lambda t, p, title: " gave up after repeated spawn failures"
                 + (f"\n{str(p.get('error'))[:200]}" if p.get("error") else "")),
-    "crashed": ("✖", lambda t, p, title: " worker crashed (pid gone); dispatcher will retry"),
+    # "crashed" notifications need to reconcile with current task state:
+    # - blocked/gave_up means NO further retries
+    # - ready/todo means retries ARE pending
+    # The formatter receives the live task object, so we can check status.
+    "crashed": ("✖", lambda t, p, title: (
+        " worker crashed (pid gone)" +
+        ("; dispatcher will retry" if t and getattr(t, "status", "") in ("ready", "todo") else "")
+    )),
     "timed_out": ("⏱", _kb_timed_out),
     "status": ("🔄", lambda t, p, title: f" → {p.get('status') or ''}"),
 }

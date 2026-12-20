@@ -11,12 +11,20 @@ TRANSIENT_PROVIDER_REASONS = frozenset({
 TERMINAL_PROVIDER_REASONS = frozenset({
     "auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked",
 })
+# Content policy blocks are deterministic for unchanged input.
+# Unlike rate limits (transient) or auth failures (terminal/operator fix),
+# these are semi-terminal: valid for potential retry with modified prompt,
+# but should NOT burn the full failure_limit budget.
+CONTENT_POLICY_REASONS = frozenset({
+    "content_policy_blocked",
+})
 
 
 def turn_exit_code(
     result, *, kanban_worker: bool, credentials_rate_limited: bool = False,
     credentials_terminal: bool = False,
     transient_reasons=TRANSIENT_PROVIDER_REASONS, terminal_reasons=TERMINAL_PROVIDER_REASONS,
+    content_policy_reasons=CONTENT_POLICY_REASONS,
 ) -> int:
     """Preserve completion, interruption and retryable/terminal provider outcomes."""
     if not isinstance(result, dict):
@@ -39,6 +47,9 @@ def turn_exit_code(
         if reason in terminal_reasons:
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+        if reason in content_policy_reasons:
+            from hermes_cli.kanban_db import KANBAN_CONTENT_POLICY_EXIT_CODE
+            return KANBAN_CONTENT_POLICY_EXIT_CODE
     return 1
 
 

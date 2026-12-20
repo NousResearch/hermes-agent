@@ -219,6 +219,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("rate_limited", code)
     if code == _kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE:
         return ("terminal_provider", code)
+    if code == _kb.KANBAN_CONTENT_POLICY_EXIT_CODE:
+        return ("content_policy", code)
     return ("nonzero_exit", code)
 
 
@@ -1015,8 +1017,10 @@ class _DeadWorker:
     protocol_violation: bool = False
     rate_limited: bool = False
     terminal_provider: bool = False
-    """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
-    credential/model — trips the breaker on this first occurrence."""
+    content_policy: bool = False
+    """``KANBAN_CONTENT_POLICY_EXIT_CODE``: the provider rejected this request.
+    Like terminal_provider, trips the breaker on first occurrence — retrying
+    unchanged input would yield the same refusal. Owner hint: prompt change."""
 
     @property
     def run_outcome(self) -> str:
@@ -1101,6 +1105,19 @@ def _classify_dead_worker_exit(
             "crashed",
             {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "terminal_provider": True},
             terminal_provider=True,
+        )
+    if kind == "content_policy":
+        # Content policy blocks are deterministic for identical input. The same
+        # prompt will yield the same refusal, so retrying unchanged is pointless.
+        # Like terminal_provider, trip the breaker immediately, but the owner hint
+        # is different: modify the prompt, don't change config.
+        return _DeadWorker(
+            kind, code,
+            f"pid {pid} exited on content-policy refusal (exit {code}): the provider rejected "
+            "this specific request — rephrase and retry, no config change needed.",
+            "crashed",
+            {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "content_policy": True},
+            content_policy=True,
         )
     if kind == "nonzero_exit":
         error_text = f"pid {pid} exited with code {code}"
@@ -1266,6 +1283,19 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 release_claim=False,
                 end_run=False,
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
+            )
+        elif dead.content_policy:
+            # Content-policy refusals are deterministic for identical input.
+            # Retry would yield the same result, so trip immediately like
+            # terminal_provider, but the owner hint is different (prompt change).
+            tripped = _record_task_failure(
+                conn, tid,
+                error=error_text,
+                outcome="crashed",
+                force_trip=True,
+                release_claim=False,
+                end_run=False,
+                event_payload_extra={"pid": pid, "claimer": claimer, "content_policy": True},
             )
         else:
             is_systemic = fp_counts.get(_error_fingerprint(error_text), 0) >= 3

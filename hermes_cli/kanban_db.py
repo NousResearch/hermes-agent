@@ -314,6 +314,12 @@ KANBAN_RATE_LIMIT_EXIT_CODE = 75
 # the FIRST occurrence instead of spending ``failure_limit`` identical spawns. 78 == BSD EX_CONFIG.
 KANBAN_TERMINAL_PROVIDER_EXIT_CODE = 78
 
+# Worker exit "provider rejected this request" (content policy, safety filter).
+# Unlike terminal_provider (broken config), retry with modified prompt MAY succeed.
+# The dispatcher still parks the card on first occurrence (no retry budget spent),
+# but blocks with a different owner hint: prompt change, not config change.
+KANBAN_CONTENT_POLICY_EXIT_CODE = 79  # BSD EX_UNAVAILABLE
+
 
 def _resolve_crash_grace_seconds() -> int:
     """``HERMES_KANBAN_CRASH_GRACE_SECONDS`` (0 = immediate, for tests) else default."""

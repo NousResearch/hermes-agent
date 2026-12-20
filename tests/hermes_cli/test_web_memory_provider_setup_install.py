@@ -152,3 +152,67 @@ def test_setup_lists_the_requirements_pm_would_install(tmp_path, monkeypatch, ma
     from hermes_cli.web_server_memory import _memory_provider_setup_info
 
     assert _memory_provider_setup_info("provider")["pip_dependencies"] == ["provider_dep>=1,<2"]
+
+
+_EXTERNAL_TOOL_PROVIDER = '''
+from agent.memory_provider import MemoryProvider
+
+
+class Provider(MemoryProvider):
+    @property
+    def name(self):
+        return {name!r}
+
+    def is_available(self):
+        return {available!r}
+
+    def get_config_schema(self):
+        return [{{"key": "endpoint", "description": "Optional endpoint"}}]
+
+    def initialize(self, *args, **kwargs):
+        pass
+
+    def get_tool_schemas(self):
+        return []
+
+
+def register(ctx):
+    ctx.register_memory_provider(Provider())
+'''
+
+
+@pytest.mark.parametrize(("available", "python_current", "status"), [
+    (True, True, "ready"),  # the provider runs without the tool, so the tool is optional (#167025)
+    (False, True, "unavailable"),  # the provider needs the tool it lacks: unavailable, not needs-setup
+    (True, False, "unavailable"),  # PM's Python environment check still gates on its own
+])
+def test_failed_external_check_follows_the_providers_own_availability(
+    tmp_path, monkeypatch, available, python_current, status
+):
+    import shlex
+    import uuid
+    from fastapi import HTTPException
+    from hermes_cli.web_server_memory import _discover_memory_provider_statuses, _require_memory_provider_ready
+
+    name = f"external_{uuid.uuid4().hex[:8]}"
+    plugin_dir = tmp_path / "plugins" / name
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text(json.dumps({
+        "name": name, "extra": "mem0", "external_dependencies": [{
+            "name": "missing-tool", "install": "npm install -g missing-tool",
+            "check": f'{shlex.quote(sys.executable)} -c "raise SystemExit(1)"',
+        }],
+    }))
+    (plugin_dir / "__init__.py").write_text(_EXTERNAL_TOOL_PROVIDER.format(name=name, available=available))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("pm.venv_is_current", lambda **inputs: python_current)
+
+    row = next(row for row in _discover_memory_provider_statuses() if row["name"] == name)
+    assert (row["available"], row["status"]) == (available, status)
+    # The tool is still missing, so setup keeps offering its install step.
+    assert row["setup"]["dependencies_installed"] is False
+    if status == "ready":
+        _require_memory_provider_ready(name)
+    else:
+        with pytest.raises(HTTPException):
+            _require_memory_provider_ready(name)

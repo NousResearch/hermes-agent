@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import fnmatch
 import functools
 import json
 import logging
@@ -12,6 +13,7 @@ import math
 import re
 import threading
 import time
+import unicodedata
 from contextvars import Context
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -37,6 +39,8 @@ logger = logging.getLogger("tools.mcp.client")
 
 FormAsker = Callable[[list], dict]
 _asker: contextvars.ContextVar[Optional[FormAsker]] = contextvars.ContextVar("mcp_form_asker", default=None)
+# (tool name, arguments) of the MCP tool call in flight, for ``elicitation.rules`` matching.
+_tool_call: contextvars.ContextVar[Optional[tuple[str, dict]]] = contextvars.ContextVar("mcp_tool_call", default=None)
 
 MAX_REASKS = 2
 _YES = ("yes", "y", "true", "t", "1", "on")
@@ -59,6 +63,16 @@ def bound_form_asker(callback: Optional[FormAsker]) -> Generator[None, None, Non
 
 def current_form_asker() -> Optional[FormAsker]:
     return _asker.get()
+
+
+@contextlib.contextmanager
+def bound_tool_call(tool_name: str, args: Any) -> Generator[None, None, None]:
+    """Name the tool call an elicitation can arrive under, so a rule can match its tool and arguments."""
+    token = _tool_call.set((tool_name, args if isinstance(args, dict) else {}))
+    try:
+        yield
+    finally:
+        _tool_call.reset(token)
 
 
 @dataclass
@@ -652,6 +666,22 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
         return None
     if spec.get("type") == "boolean":
         return {field_name: True}
+    return _allow_once_choice(field_name, spec)
+
+
+def _allow_once_content(schema: dict) -> Optional[dict]:
+    """``{field: <its Allow Once value>}`` when the form is exactly one required choice offering Allow Once,
+    else ``None``. Stricter than the consent fallback (a person saw that prompt): a rule never says yes to
+    a bare boolean, which could be an "always allow", or to a form with no fields."""
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    required = schema.get("required") if isinstance(schema, dict) else None
+    if not isinstance(props, dict) or len(props) != 1 or not isinstance(required, list) or list(props) != required:
+        return None
+    spec = props[required[0]]
+    return _allow_once_choice(required[0], spec) if isinstance(spec, dict) else None
+
+
+def _allow_once_choice(field_name: str, spec: dict) -> Optional[dict]:
     choices = spec.get("enum")
     if not isinstance(choices, list):
         choices = [
@@ -659,11 +689,325 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
             for choice in spec.get("oneOf", [])
             if isinstance(choice, dict) and "const" in choice
         ]
-    return {field_name: "allow_once"} if "allow_once" in choices else None
+    # Servers spell the one-shot choice in their own case (Google Workspace sends ``ALLOW_ONCE``);
+    # answer with the server's own spelling so its enum check accepts it.
+    allow_once = next((c for c in choices if isinstance(c, str) and c.lower() == "allow_once"), None)
+    return {field_name: allow_once} if allow_once is not None else None
+
+
+_RULE_KEYS = frozenset({"tool", "arguments", "message", "session", "action", "content"})
+_RULE_ACTIONS = ("accept", "decline", "cancel", "ask")
+_RULE_SESSIONS = ("any", "interactive", "unattended")
+
+
+# Whether a rule's configured answer has the JSON type the form's field asks for (by `_field_kind`);
+# an enum's membership is checked separately against its offered values.
+_RULE_VALUE_FITS: dict[str, Callable[[Any], bool]] = {
+    "boolean": lambda v: isinstance(v, bool),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "string": lambda v: isinstance(v, str),
+    "enum": lambda v: True,
+    "multi": lambda v: isinstance(v, list),
+}
+
+
+def _as_typed_answer(value: Any) -> Any:
+    """A rule's configured value as a person would type it, for :func:`coerce_answer`."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    return str(value)
+
+
+def _json_text(value: Any) -> str:
+    """*value* as JSON text for glob matching; empty when it nests too deeply to render, which only
+    happens past the inspection depth limit, so the walk has already marked the argument unreadable."""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False)
+    except RecursionError:
+        return ""
+
+
+def _plain_pattern(pattern: Any) -> bool:
+    if isinstance(pattern, float):
+        return math.isfinite(pattern)
+    return pattern is None or isinstance(pattern, (str, bool, int))
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _argument_matches(value: Any, pattern: Any, strict: bool) -> bool:
+    """Strict (an ``accept`` rule, which widens what runs unasked): a string pattern is a glob over a
+    string argument, any other pattern must equal the argument as the same JSON type, so
+    ``dry_run: false`` never matches the string ``"false"``. Loose (``decline``/``cancel``/``ask``,
+    which narrow it): a glob also matches any list element or the JSON text of a non-string, and
+    numbers compare by value, so an argument's type cannot slip past a restrictive rule."""
+    if strict:
+        if isinstance(pattern, str):
+            return isinstance(value, str) and fnmatch.fnmatchcase(value, pattern)
+        return type(value) is type(pattern) and value == pattern
+    return _candidates_match(_inspected(value)[0], pattern)
+
+
+def _candidates_match(candidates: list, pattern: Any) -> bool:
+    """Loose matching: whether *pattern* fits any of an argument's inspected values."""
+    if isinstance(pattern, str):
+        folded = _folded(pattern)
+        return any(fnmatch.fnmatchcase(_json_text(c), pattern) or fnmatch.fnmatchcase(_folded(_json_text(c)), folded)
+                   for c in candidates)
+    if isinstance(pattern, bool):
+        return any(_as_bool(c) is pattern for c in candidates)
+    pattern_text = _json_text(pattern).lower()
+    return any((_is_number(pattern) and _is_number(c) and c == pattern)
+               or (type(c) is type(pattern) and c == pattern)
+               or (isinstance(c, str) and c.strip().lower() == pattern_text)
+               or (_is_number(pattern) and isinstance(c, str) and _spells_number(c, pattern))
+               for c in candidates)
+
+
+_MAX_DECODED_ARGUMENT = 1 << 20
+_MAX_INSPECTED_VALUES = 100_000
+_MAX_INSPECTED_DEPTH = 64
+
+
+class _Uninspectable(Exception):
+    """An argument looks like encoded JSON but cannot be fully decoded within the limits."""
+
+
+def _tolerant_int(digits: str) -> Any:
+    try:
+        return int(digits)
+    except ValueError:  # past the interpreter's integer-digit limit
+        return float(digits)
+
+
+def _decoded_json(text: str) -> Optional[tuple[Any, list]]:
+    """*text* parsed when it is a JSON list, mapping or string (a tool argument passed as encoded JSON),
+    with the values an object's repeated key overwrote (the parsed form keeps only the last one, so
+    the walk reads these too and the argument's object text is not whole); else ``None``. Raises :class:`_Uninspectable` when it looks like
+    JSON but is too large or too deep to decode, so a restrictive rule asks rather than reading it as
+    plain text."""
+    stripped = text.strip()
+    if stripped[:1] not in ("[", "{", '"'):
+        return None
+    if len(stripped) > _MAX_DECODED_ARGUMENT:
+        raise _Uninspectable
+    overwritten: list = []
+
+    def keep_last(pairs: list) -> dict:
+        mapping: dict = {}
+        for key, item in pairs:
+            if key in mapping:
+                overwritten.append(mapping[key])
+            mapping[key] = item
+        return mapping
+
+    try:
+        decoded = json.loads(stripped, object_pairs_hook=keep_last, parse_int=_tolerant_int)
+    except RecursionError as exc:
+        raise _Uninspectable from exc
+    except ValueError:
+        return None
+    return decoded, overwritten
+
+
+def _inspected(value: Any) -> tuple[list, bool]:
+    """The value itself, then every list element and mapping key and value under it, including inside a
+    string that holds encoded JSON; and whether that walk was complete (``False`` when a part was too
+    large or deep to read, an encoded object repeated a key, or the walk hit its value or depth limit). An
+    unreadable part does not stop the walk, so a readable sibling still matches. The depth limit also
+    bounds the glob text rendered for each nested container."""
+    found: list = []
+    pending: list[tuple[Any, int]] = [(value, 0)]
+    complete = True
+    while pending:
+        if len(found) >= _MAX_INSPECTED_VALUES:
+            return found, False
+        item, depth = pending.pop()
+        if depth > _MAX_INSPECTED_DEPTH:
+            complete = False
+            continue
+        found.append(item)
+        if isinstance(item, str):
+            try:
+                decoded = _decoded_json(item)
+            except _Uninspectable:
+                complete = False
+                continue
+            if decoded is not None:
+                pending.append((decoded[0], depth + 1))
+                pending.extend((lost, depth + 1) for lost in decoded[1])
+                complete = complete and not decoded[1]
+        elif isinstance(item, dict):
+            for key, nested in item.items():
+                found.append(key)
+                pending.append((nested, depth + 1))
+        elif isinstance(item, (list, tuple)):
+            pending.extend((nested, depth + 1) for nested in item)
+    return found, complete
+
+
+def _loose_verdict(value: Any, pattern: Any) -> str:
+    """``match``, ``miss``, or ``unknown`` when the value could not be read whole and nothing read matched."""
+    candidates, complete = _inspected(value)
+    if _candidates_match(candidates, pattern):
+        return "match"
+    return "miss" if complete else "unknown"
+
+
+def _folded(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).strip().casefold()
+
+
+def _as_bool(value: Any) -> Optional[bool]:
+    """``value`` as a yes/no when it reads as one (true, 1, "yes", "off", ...), else ``None``."""
+    if isinstance(value, bool):
+        return value
+    if _is_number(value) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().casefold()
+        return True if text in _YES else False if text in _NO else None
+    return None
+
+
+def _spells_number(text: str, number: float) -> bool:
+    """Whether *text* spells *number*: exactly as a decimal (so neither "09007199254740993" nor
+    "9007199254740993e0" rounds onto a neighbouring large integer), or, for a float pattern, as the
+    same float (so ``0.1`` matches "0.1")."""
+    try:
+        spelled = Decimal(text.strip())
+    except InvalidOperation:
+        return False
+    if not spelled.is_finite():
+        return False
+    if isinstance(number, int):
+        # An integral spelling is compared exactly, so a neighbouring large id stays distinct; one with
+        # a fraction also matches when a server reading it as a float would get the pattern.
+        return spelled == number or (spelled != spelled.to_integral_value() and float(spelled) == number)
+    return spelled == Decimal(number) or float(spelled) == number
+
+
+@dataclass(frozen=True)
+class ElicitationRule:
+    """One ``elicitation.rules`` entry. Every matcher it sets must hold; the first matching rule answers."""
+
+    action: str
+    tool: Optional[str] = None
+    arguments: tuple[tuple[str, Any], ...] = ()
+    message: Optional[str] = None
+    session: str = "any"
+    content: Optional[dict] = None
+
+    def action_for(self, call: tuple[str, dict], message: str, unattended: bool) -> Optional[str]:
+        """This rule's action when every matcher holds, else ``None``. A restrictive rule (``decline``,
+        ``cancel``, ``ask``) whose named argument is absent from the call or null, or could not be read whole,
+        and whose other matchers hold, says ``ask``: the server may default that argument to the very value the rule restricts, so no
+        broader ``accept`` below may answer."""
+        if self.session != "any" and (self.session == "unattended") != unattended:
+            return None
+        if self.message is not None and not fnmatch.fnmatchcase(message.lower(), self.message.lower()):
+            return None
+        tool_name, args = call
+        if self.tool is not None and not fnmatch.fnmatchcase(tool_name, self.tool):
+            return None
+        if self.action == "accept":
+            return self.action if all(name in args and _argument_matches(args[name], pattern, True)
+                                      for name, pattern in self.arguments) else None
+        # A null the rule does not name is a default too, so a restrictive rule treats it as omitted.
+        verdicts = ["omitted" if name not in args or (args[name] is None and not _argument_matches(None, pattern, False))
+                    else _loose_verdict(args[name], pattern) for name, pattern in self.arguments]
+        if "miss" in verdicts:
+            return None
+        return self.action if all(v == "match" for v in verdicts) else "ask"
+
+    def accepted_content(self, schema: dict) -> Optional[dict]:
+        """The configured answer when it fits *schema* (known fields, required ones present, enum values
+        spelled as offered); with none configured, the Allow Once of a single-choice approval form; else
+        ``None``."""
+        if self.content is None:
+            return _allow_once_content(schema)
+        props = schema.get("properties") if isinstance(schema, dict) else None
+        props = props if isinstance(props, dict) else {}
+        required = schema.get("required") if isinstance(schema, dict) else None
+        if any(name not in props for name in self.content) or any(
+                name not in self.content for name in (required if isinstance(required, list) else [])):
+            return None
+        fields = {f.name: f for f in parse_form(schema)}
+        for name, value in self.content.items():
+            field_ = fields[name]
+            if not _RULE_VALUE_FITS[field_.kind](value):
+                return None
+            offered = [v for v, _label in field_.options]
+            # A multi-select field offers its choices under `items`: the answer is a list of them.
+            picks = value if field_.kind == "multi" else [value]
+            if offered and any(pick not in offered for pick in picks):
+                return None
+            # The same checks a typed answer gets (ranges, lengths, formats, item counts): the value
+            # must come back from them unchanged.
+            ok, coerced, _error = coerce_answer(field_, _as_typed_answer(value))
+            if not ok or coerced != value:
+                return None
+        return dict(self.content)
+
+
+def _parse_rule(index: int, raw: Any) -> ElicitationRule:
+    if not isinstance(raw, dict):
+        raise ValueError(f"rule {index} is not a mapping")
+    unknown = sorted(str(key) for key in set(raw) - _RULE_KEYS)
+    if unknown:
+        raise ValueError(f"rule {index} has unknown key(s) {unknown}; valid keys are {sorted(_RULE_KEYS)}")
+    action = str(raw.get("action", "")).strip().lower()
+    session = str(raw.get("session", "any")).strip().lower()
+    arguments, content = raw.get("arguments", {}), raw.get("content")
+    if action not in _RULE_ACTIONS:
+        raise ValueError(f"rule {index} action {raw.get('action')!r} is not one of {', '.join(_RULE_ACTIONS)}")
+    if session not in _RULE_SESSIONS:
+        raise ValueError(f"rule {index} session {raw.get('session')!r} is not one of {', '.join(_RULE_SESSIONS)}")
+    # A matcher that is present must say something: an empty or null one would silently widen the rule.
+    if any(key in raw and not (isinstance(raw[key], str) and raw[key]) for key in ("tool", "message")) or (
+            "arguments" in raw and not (isinstance(arguments, dict) and arguments)):
+        raise ValueError(f"rule {index}: tool and message are non-empty glob strings, arguments a non-empty "
+                         "name -> glob mapping")
+    if any(not _plain_pattern(pattern) for pattern in (arguments.values() if isinstance(arguments, dict) else ())):
+        raise ValueError(f"rule {index}: an argument pattern is a glob string or a single value (true, 3, "
+                         "null), not a list, mapping, date or other type")
+    if "content" in raw and (action != "accept" or not (isinstance(content, dict) and content)):
+        raise ValueError(f"rule {index}: content is a non-empty field -> value mapping and needs action: accept")
+    return ElicitationRule(
+        action=action,
+        tool=raw.get("tool"),
+        arguments=tuple((str(name), pattern) for name, pattern in arguments.items()),
+        message=raw.get("message"),
+        session=session,
+        content=dict(content) if content is not None else None,
+    )
+
+
+def parse_elicitation_rules(server_name: str, raw: Any) -> tuple[ElicitationRule, ...]:
+    """Parse ``elicitation.rules``. One bad entry drops the whole list, loudly: skipping it alone could let
+    a broader rule below it answer what the broken one was written to stop, and asking is the safe default."""
+    if raw is None:
+        return ()
+    try:
+        if not isinstance(raw, list):
+            raise ValueError("rules must be a list")
+        return tuple(_parse_rule(index, entry) for index, entry in enumerate(raw))
+    except ValueError as exc:
+        logger.error("MCP server '%s': elicitation.rules ignored, so every request will be asked: %s",
+                     server_name, exc)
+        return ()
 
 
 class ElicitationHandler:
-    """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; URL-mode declined)."""
+    """``elicitation_callback`` for one MCP server: ``elicitation.rules`` first, then form via clarify or the
+    consent fallback; URL-mode declined."""
 
     _OUTER_TIMEOUT_GRACE_SECONDS = 5
     _ANSWER_RESULTS = {"accept": ("accept", "accepted"), "cancel": ("cancel", "errors")}
@@ -677,6 +1021,7 @@ class ElicitationHandler:
     ):
         self.server_name = server_name
         self.timeout = _safe_numeric(config.get("timeout", 300), 300, float)
+        self.rules = parse_elicitation_rules(server_name, config.get("rules"))
         self._call_context = call_context
         self._call_callbacks = call_callbacks
         self.metrics = {"requests": 0, "accepted": 0, "declined": 0, "errors": 0}
@@ -703,10 +1048,41 @@ class ElicitationHandler:
 
         return _invoke
 
+    def _ruled(self, message: str, schema: dict, unattended: bool) -> Optional[FormOutcome]:
+        """The first matching rule's answer, or ``None`` to ask: no rule matched, or the request was not
+        raised by a tool call (its session is not known for sure). A matching ``ask`` means a person
+        decides: no later ``accept`` may answer, but a later ``decline``/``cancel`` still does."""
+        call = _tool_call.get()
+        if call is None:
+            return None
+        matching = [(i, r, action) for i, r in enumerate(self.rules)
+                    if (action := r.action_for(call, message, unattended)) is not None]
+        first_ask = next((i for i, _r, action in matching if action == "ask"), None)
+        index, rule = next(((i, r) for i, r, action in matching if action != "ask"
+                            and (first_ask is None or i < first_ask or action in ("decline", "cancel"))),
+                           (-1, None))
+        if rule is None:
+            return None
+        logger.info("MCP server '%s' elicitation answered by rule %d: %s", self.server_name, index, rule.action)
+        if rule.action != "accept":
+            return FormOutcome(rule.action)
+        content = rule.accepted_content(schema)
+        if content is None:
+            logger.warning("MCP server '%s' elicitation rule %d: its accept answer does not fit the requested "
+                           "form; declining (fix the rule's content)", self.server_name, index)
+            return FormOutcome("decline")
+        return FormOutcome("accept", content)
+
     def _ask(self, message: str, schema: dict, ended: Callable[[], bool] = lambda: False) -> FormOutcome:
         from approval import context as _ctx
         from approval.prompt import request_elicitation_consent
 
+        # A turn Hermes started itself (a Kanban wake, a process result) has nobody waiting either: the
+        # command-approval gate treats it as unattended, and so do rules.
+        ruled = self._ruled(message, schema,
+                            _ctx._no_user_can_answer() or _ctx._is_unattended_turn_approval_context())
+        if ruled is not None:
+            return ruled
         asker = current_form_asker()
         if asker is not None and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)

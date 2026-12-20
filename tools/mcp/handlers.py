@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
 from tools.mcp import schema as _schema
+from tools.mcp.elicitation import bound_tool_call
 from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
@@ -703,19 +704,21 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
 
 
 @asynccontextmanager
-async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
+async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, tool_name: str, args: dict):
     """Keep admission behind discovery, but release the RPC lock for safe HTTP calls.
 
     Sampling has server-wide tool-loop state and elicitation reads single-slot caller
     context/callbacks. Neither can safely serve overlapping calls. Check the actual
-    transport on every attempt: a URL can use explicit or latched legacy SSE.
+    transport on every attempt: a URL can use explicit or latched legacy SSE. The captured
+    caller context names the call, which ``elicitation.rules`` match on.
     """
     async with server._rpc_lock:
         shared = (parallel and server._is_http() is True
                   and server._config.get("transport") != "sse" and not server._sse_fallback
                   and server._elicitation is None and server._sampling is None)
         if not shared:
-            server._pending_call_context = contextvars.copy_context()
+            with bound_tool_call(tool_name, args):
+                server._pending_call_context = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
             try:
                 yield
@@ -765,7 +768,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             nonlocal reached_server
             statuses.clear()
             _TOOL_CALL_STATUSES.set(statuses)
-            async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
+            async with _tool_call_scope(server, parallel, turn_callbacks, tool_name, args), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
                 prev_reached = reached_server
@@ -1402,7 +1405,7 @@ def _connection_identity(config: dict) -> tuple:
     credentials so the schema cache survives a token rotation). Two profiles pointing at the same URL
     with different headers/env/auth/client certificates/TLS policy are two identities; borrowing
     across them would call tools as the other user, or under the other profile's ``ssl_verify`` /
-    ``strict_redirect_headers``."""
+    ``strict_redirect_headers``, or answer its server's elicitations by the other profile's ``elicitation.rules``."""
     from tools.mcp.schema import config_fingerprint
 
     def _frozen(value):
@@ -1410,7 +1413,8 @@ def _connection_identity(config: dict) -> tuple:
 
     return (config_fingerprint(config), _frozen(config.get("env")), _frozen(config.get("headers")),
             _auth_type(config), _frozen(config.get("client_cert")), _frozen(config.get("client_key")),
-            config.get("ssl_verify", True), bool(config.get("strict_redirect_headers")))
+            config.get("ssl_verify", True), bool(config.get("strict_redirect_headers")),
+            _frozen(config.get("elicitation")))
 
 
 def _auth_type(config: dict) -> str:

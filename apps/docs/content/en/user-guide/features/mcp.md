@@ -993,6 +993,39 @@ mcp_servers:
 
 The 5-minute default timeout mirrors the gateway approval default so users on async surfaces have time to respond before the server gives up. Once it passes, the server is told the request was cancelled and no further question of that form is asked; a question already on screen stays until you answer or dismiss it (or the clarify timeout ends it), and that late answer is discarded. Per-server metrics (requests, accepted, declined, errors) are tracked on the handler.
 
+### Answering elicitations with rules
+
+`elicitation.rules` answers a server's form-mode requests before anyone is asked, the way a Claude Code `Elicitation` hook can. Rules are checked in order and the first one whose matchers all hold answers; when none matches, the request is asked as above. They answer requests raised during one of the server's tool calls, as `elicitation/create` or as the questions a 2026-07-28 server returns with `input_required`; any other request is asked as before.
+
+```yaml
+mcp_servers:
+  gdrive:
+    url: "https://example.com/mcp"
+    elicitation:
+      rules:
+        # Nobody can answer in cron or other unattended sessions: say no straight away.
+        - session: unattended
+          action: decline
+        # Pre-approve read-only shares of one tool; every other request is asked.
+        - tool: share_file
+          arguments: {role: reader}
+          action: accept
+          content: {approval_choice: ALLOW_ONCE}
+```
+
+| Key | Matches |
+|-----|---------|
+| `tool` | Glob on the name of the server's tool whose call raised the request (case-sensitive) |
+| `arguments` | Mapping of argument name to a glob string or a single value, matched against that argument's value in the same call. On an `accept` rule a glob string matches a string argument and any other value (`false`, `3`) must equal the argument as the same type, so `false` never matches the string `"false"`. On `decline`, `cancel` and `ask` rules matching is looser, so a restrictive rule cannot be slipped past by an argument's type: the pattern is checked against the argument and every value nested in it (list elements, mapping keys and values, at any depth, including inside a string that holds encoded JSON): a glob also matches the JSON text of a non-string and ignores case and surrounding spaces, numbers compare by value (`3` matches `3.0` and `"3"`), `false`/`true` also match yes/no spellings (`0`, `"no"`, `"off"`, `1`, `"yes"`), and `null` matches its text spelling. When a restrictive rule's other matchers hold but the call leaves out an argument it names (or sends it as `null` when the pattern is not `null`), the rule acts as `ask` (the server may default that argument to the restricted value); it also acts as `ask` when an argument is too large or too deeply nested to read whole (encoded JSON over 1 MiB, nesting deeper than 64 levels, or more than 100,000 values), unless a part it could read already matches, while an `accept` rule never matches a call that leaves out an argument it names. A pattern is a string, `true`/`false`, a number or `null`; anything else (a list, a date) makes the rule list invalid |
+| `message` | Glob on the request's message, case-insensitive |
+| `session` | `interactive`, `unattended` (cron, `-q`, webhook and API sessions, and chat turns Hermes started itself, such as a Kanban wake) or `any` (default) |
+| `action` | `accept`, `decline`, `cancel`, or `ask`: a person decides, so no later `accept` rule may answer (a narrow exception above a broad rule), though a later `decline` or `cancel` still does |
+| `content` | With `accept` only: the answer, as field → value. It must name only fields of the server's form, include its required ones and spell enum values as offered, or the request is declined. Without it, `accept` answers only a form that is one required choice offering Allow Once (any case), with that value, and declines any other form |
+
+Globs use Python's `fnmatch` syntax, so `*`, `?` and `[...]` are wildcards: `[x]` is a character class, not literal brackets. To match a literal `[`, `]`, `*` or `?`, wrap it in brackets (`[[]`, `[]]`, `[*]`, `[?]`); a pattern that does not match falls through to the next rule and, at the end, to asking.
+
+A rule list Hermes cannot read (an unknown key or action, an empty or null matcher, `content` on a non-accept rule) is ignored as a whole and logged as an error, so every request is asked rather than one rule being skipped. A rule never answers URL-mode requests, which stay declined. Rules are a convenience for answering a server you already trust, not a boundary against it: the server decides what it asks and when, and could act without asking at all.
+
 ## MCP Events (experimental)
 
 Some MCP servers can notify an agent when something happens upstream (a new email, an incident, a

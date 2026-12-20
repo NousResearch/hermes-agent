@@ -286,6 +286,8 @@ _BLOCKED = f"    \"{_TOOL}(to=*@blocked.example)\": deny\n"
     ["ok@a.example", {"email": "Bob <bad@blocked.example>"}],  # nor nesting
     {"primary": "ok@a.example", "cc": ["bad@blocked.example"]},
     "  bad@blocked.example \n",                         # nor surrounding whitespace
+    '"Bob, Jr" <bad@blocked.example>',                 # nor a separator inside a quoted name
+    'ok@a.example, "Bob, Jr" <bad@blocked.example>',
 ])
 def test_denied_recipient_matches_in_any_form_it_is_passed(probe, to):
     from approval.tool_policy import explain_tool_call

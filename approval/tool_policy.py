@@ -37,7 +37,7 @@ import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from typing import Any
 
 from agent.redact import redact_approval_display
@@ -52,6 +52,7 @@ _STRICTNESS = {"allow": 0, "ask": 1, "deny": 2}
 _DISPLAY_ARGS_CHARS = 600
 _TARGETED = re.compile(r"(?P<tool>[^()=]+)\((?P<arg>[A-Za-z_]\w*)=(?P<value>.*)\)")
 _RECIPIENT_SEPARATORS = re.compile(r"[,;]")
+_ADDRESS_PARSE_LIMIT = 8192  # getaddresses is regex-driven: bound the text it parses
 
 
 class ToolPolicyUnavailable(Exception):
@@ -118,6 +119,12 @@ def _nested_texts(value: Any) -> Iterator[str]:
 def _string_texts(text: str) -> Iterator[str]:
     yield text
     yield text.strip()
+    if ("<" in text or "(" in text) and len(text) <= _ADDRESS_PARSE_LIMIT:
+        # A quoted display name may hold a separator ("Bob, Jr" <bad@x>), which the naive split below
+        # cuts apart, so the RFC 5322 parser reads the whole list first.
+        for _name, address in getaddresses([text]):
+            if address.strip():
+                yield address.strip()
     pieces = _RECIPIENT_SEPARATORS.split(text) if _RECIPIENT_SEPARATORS.search(text) else (text,)
     for item in pieces:
         item = item.strip()

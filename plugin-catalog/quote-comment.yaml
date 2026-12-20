@@ -1,7 +1,7 @@
 name: quote-comment
 title: Quote & Comment
 repo: https://github.com/pwwang/hermes-quote-comment
-sha: 40aa09b4a678c889466bf5d65d5ce9622654df88
+sha: cdee971a97a48ca84d7eda342a0591e4843c72a0
 description: >-
   Quote a selected passage in Hermes Desktop and attach a comment: a small "Comment" button appears
   beside the selection (a chat.overlay toolbar), or use the "Quote & Comment: comment on selection" /

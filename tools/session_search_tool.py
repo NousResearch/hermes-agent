@@ -30,7 +30,8 @@ from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
 from gateway.session_context import get_session_env
-from hermes_cli.config import cfg_get, read_raw_config_readonly
+from hermes_cli.config import cfg_get
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -425,6 +426,23 @@ def _recall_operators(raw: Any) -> set[str]:
     """``group_sessions.recall_operators`` as ``{"<platform>:<user id>"}`` (a list, or one string)."""
     items = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else []
     return {str(item).strip() for item in items if str(item).strip()}
+
+
+_UNREADABLE_CONFIG_RECALL = {"group_sessions": {"recall_scope": "sender"}}
+
+
+def _recall_config() -> dict:
+    """The effective config (managed overlay, ``${VAR}`` expansion) that decides recall scope.
+
+    An absent ``config.yaml`` is an empty user layer (``shared``). An unreadable or unparseable one
+    must not silently drop an established ``recall_scope: sender``: it reads as ``sender`` with no
+    operators, which still leaves CLI, Desktop, cron and DM callers unlimited.
+    """
+    try:
+        return ConfigStore.active().read(ConfigLayer.EFFECTIVE, on_error=OnReadError.RAISE, backup=False)
+    except Exception:
+        logging.warning("session_search: config.yaml unreadable; scoping group recall to the sender", exc_info=True)
+        return _UNREADABLE_CONFIG_RECALL
 
 
 def _sender_recall_enabled(config: dict) -> bool:
@@ -1095,7 +1113,7 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         return reader
     try:
         # The sender scope is the caller's, judged in the caller's own store before any profile swap.
-        config = read_raw_config_readonly() or {}
+        config = _recall_config()
         scope = None
         if _sender_recall_enabled(config):
             if persistence is None:

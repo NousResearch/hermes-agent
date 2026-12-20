@@ -1,7 +1,7 @@
 ---
 name: minecraft-modpack-server
 description: "Host modded Minecraft servers (CurseForge, Modrinth)."
-version: 1.1.1
+version: 1.2.0
 author: MadLlama25, Teknium (teknium1), Hermes Agent
 license: MIT
 tags: [minecraft, gaming, server, neoforge, forge, modpack]
@@ -11,12 +11,18 @@ platforms: [linux, macos, windows]
 # Minecraft Modpack Server Setup
 
 Works on Linux/macOS (bash) and Windows (PowerShell / cmd). Windows-specific
-commands and caveats are called out per step.
+commands and caveats are called out per step. On a Windows host where the
+terminal tool runs through git-bash, call PowerShell explicitly:
+`powershell -NoProfile -Command '<script>'` — wrap the script in single quotes
+so bash doesn't expand `$vars` (a double-quoted `$ws = ...` fails with
+`= : The term '=' is not recognized`).
 
 ## When to use
 - User wants to set up a modded Minecraft server from a server pack zip
+- User already has a modded server and asks to check, tune, or fix it
 - User needs help with NeoForge/Forge server configuration
 - User asks about Minecraft server performance tuning or backups
+- User wants the server to auto-restart (crash/scheduled) or start automatically at boot / sign-in
 
 ## Gather User Preferences First
 Before starting setup, ask the user for:
@@ -34,10 +40,37 @@ Before starting setup, ask the user for:
 
 Use sensible defaults if the user doesn't care, but always ask before generating the config.
 
+## Audit an Existing Server First
+If the user already has a server, never assume the paths in Steps below (`~/minecraft-server/server`). Locate it and read its state first; propose changes, don't apply them until the user confirms.
+
+**Is it running?**
+```powershell
+Get-Process java -ErrorAction SilentlyContinue | Select-Object Id, Path
+Get-NetTCPConnection -State Listen -LocalPort 25565 -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process | Where-Object Name -eq 'java.exe' | Select-Object ProcessId, CommandLine | Format-List
+```
+The last command is double-quoted so the inner single quotes survive; do not nest single quotes inside a bash single-quoted `-Command '...'` argument — bash strips them and PowerShell answers `Invalid query`.
+
+**Where is it installed?** Search the home dir, Desktop and short roots (`C:\mc`) for folders holding `server.properties`, `eula.txt`, `mods/` and `libraries/net/neoforged/neoforge/<ver>/win_args.txt`. Resolve any desktop `.lnk` that targets a `run.bat` (`(New-Object -ComObject WScript.Shell).CreateShortcut(path).TargetPath`) — the target is usually the live server. Stale duplicate copies of the same server are common: the newest `logs/latest.log` / world-file mtime and the shortcut decide which copy is live.
+
+**Record what the later steps depend on:** loader + version (from `libraries/net/neoforged/neoforge/`), mod count, installed Java runtimes, actual `level-name` in `server.properties`, free RAM and disk, backup setup (`simplebackups/` folder and `config/simplebackups-*.toml`), firewall rule (`Get-NetFirewallRule`) and scheduled tasks.
+
+**Audit the usual breakages:**
+- Launch `.bat` omits `nogui` → the server opens its Swing GUI (`MinecraftServerGui`); the tick watchdog hangs in `awt.dll`/`Window.dispose` and HotSpot can later die with `EXCEPTION_ACCESS_VIOLATION` in `awt.dll`. Add `nogui`.
+- Launch `.bat` has a `:loop` / `goto loop` restart wrapper → by default replace it with a clean one-shot `java ... nogui` script and tell the user the server stays down after stop/crash. Keep a loop only when the user wants auto-restart, and then make it sequential and status-file guarded (Step 10). Overlapping JVMs (double-click during a stop, or relaunching before the last JVM exited) fail with `Failed to start the minecraft server ... another process has locked a portion of the file (session.lock)` — the loop construct itself is safe, overlap is not.
+- `java` on PATH may be newer than the pack targets (e.g. a JDK 25 running an MC 1.21.1 / NeoForge 21.1.x pack that expects Java 21); AWT crashes cluster around the wrong runtime. Install the matching JRE and point the script at its `bin\java.exe`.
+- Hardcoded `-Xms`/`-Xmx` on the java line overrides `user_jvm_args.txt`; the file only takes effect when the script passes `@user_jvm_args.txt`.
+- Read the newest `hs_err_pid*.log` and `crash-reports/*.txt` before theorising — the failing frame and thread are named in the first lines.
+- Backups: compare the newest backup's mtime with the newest file under `<level-name>/` (stale backups mean the timer never ran); check free disk against `backupsToKeep` × zip size (hourly full zips of a multi-GB world fill a drive); watch for a leftover `world/` folder sitting beside the real `<level-name>/` folder. SimpleBackups with `noPlayerBackups = false` makes no backup while nobody is online, so a server started but never played keeps showing a stale newest zip.
+- `config/` can hold orphan files for mods that are not installed. Match a config to its mod through the jar (`unzip -p mods/<jar> META-INF/neoforge.mods.toml`, older mods `META-INF/mods.toml`) before trusting it — notably restart mods: check whether the installed mod's own config actually enables restarts before you remove the launch script's restart loop, then tell the user the server will stay down after a stop/crash until relaunched (or wire auto-restart as in Step 10).
+- Before editing any existing server file keep a copy (`cp -p file file.bak-YYYYMMDD`) and diff afterwards; the server rewrites `server.properties` on shutdown, so confirm the edited values survived a run.
+
+Report the findings and the fixes you propose; wait for the user's go-ahead.
+
 ## Steps
 
 ### 0. Check the Host First
-Before picking a port, check for an already-running server:
+Before picking a port for a fresh setup, check for an already-running server:
 Linux/macOS: `ss -ltnp | grep 25565` and `pgrep -fa java`
 Windows: `Get-NetTCPConnection -State Listen -LocalPort 25565 -ErrorAction SilentlyContinue` and `Get-Process java -ErrorAction SilentlyContinue`
 If 25565 is taken, choose an unused `server-port` (e.g. 25566) or stop the other server — booting on an occupied port fails.
@@ -72,7 +105,14 @@ On Windows, keep the install path short (e.g. `C:\mc`) to avoid the 260-char `MA
 - Minecraft 1.16 and below → Java 8: `sudo apt install openjdk-8-jre-headless` (Linux) / `winget install EclipseAdoptium.Temurin.8.JRE` (Windows)
 - Verify: `java -version` (on Windows, reopen the terminal after installing so PATH refreshes)
 - If the pack ships its own `runtime\` folder or names a Java path in its start script, use that instead.
-- Windows: `winget` triggers a UAC prompt. From a non-interactive shell add `--silent --accept-package-agreements --accept-source-agreements --disable-interactivity` and allow extra time — the command may time out while the prompt is up even though the MSI finishes afterwards. Without admin rights, download the Adoptium JRE `.zip`, extract it, and point the launch script at its absolute `bin\java.exe`. Already-open shells keep the old PATH — reopen them, or pin the absolute `java.exe` path in the launch `.bat`.
+- Windows: `winget` triggers a UAC prompt. From a non-interactive shell add `--silent --accept-package-agreements --accept-source-agreements --disable-interactivity` and allow extra time — the command may time out while the prompt is up even though the MSI finishes afterwards. Already-open shells keep the old PATH — reopen them, or pin the absolute `java.exe` path in the launch `.bat`.
+- Windows without admin rights: the `winget` MSI needs elevation (UAC), so install the matching JRE portably instead and pin its absolute `bin\java.exe` in the launch script. Read the zip link from the Adoptium API (swap `21` for the needed major), download it, unzip, and move the single extracted `jdk-*-jre/` folder to a stable short dir such as `$USERPROFILE/jre21` — the inner folder name is not stable, list after unzipping instead of hardcoding it:
+```bash
+curl -sS 'https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse' | grep -o 'https[^"]*\.zip'
+curl -sSL -o jre.zip '<zip-url>'
+unzip -q jre.zip && mv jdk-*-jre "$USERPROFILE/jre21"
+"$USERPROFILE/jre21/bin/java.exe" -version
+```
 
 ### 3. Install the Mod Loader
 Most server packs include an install script. Use the INSTALL_ONLY env var to install without launching:
@@ -189,10 +229,16 @@ cd /d "%USERPROFILE%\minecraft-server\server"
 java @user_jvm_args.txt @libraries\net\neoforged\neoforge\<VERSION>\win_args.txt nogui
 pause
 ```
-Double-click to run; `pause` keeps the window open if Java exits with an error.
-Notes: use `win_args.txt` with backslashes (Forge's path differs — check `startserver.bat`). If multiple Java versions are installed, replace `java` with the quoted absolute path to the wanted `java.exe` — already-open shells don't pick up PATH changes from `winget`. If invoking `java` directly from PowerShell instead of a `.bat`, quote the args-file arguments (`"@user_jvm_args.txt"`) because `@` is special syntax in PowerShell.
+`write_file` emits LF, so if the file is created that way build it with bash `printf` instead:
+```bash
+printf '%s\r\n' '@echo off' 'cd /d "C:\Users\<you>\minecraft-server\server"' '"C:\Users\<you>\jre21\bin\java.exe" @user_jvm_args.txt @libraries\net\neoforged\neoforge\<VERSION>\win_args.txt nogui' 'pause' > "$USERPROFILE/start-minecraft.bat"
+```
+Verify with `cat -A` (`^M$` at every line end) and `head -c 16 file | od -c` (no BOM). Double-click to run; `pause` keeps the window open if Java exits with an error.
+Notes: use `win_args.txt` with backslashes (Forge's path differs — check `startserver.bat`). Point `java` at the pinned runtime from Step 2 when the machine's default Java is not the pack's version; if the `.bat` lives inside the server folder, `cd /d "%~dp0"` is enough. If invoking `java` directly from PowerShell instead of a `.bat`, quote the args-file arguments (`"@user_jvm_args.txt"`) because `@` is special syntax in PowerShell.
 
 ### 9. Set Up Automated Backups
+Use the server's real `level-name` from `server.properties` in place of `world` below (custom names may contain spaces or apostrophes — keep them quoted) and the real install path instead of `~/minecraft-server/server`.
+
 Linux/macOS — create the backup script with `write_file` `~/minecraft-server/backup.sh`:
 ```bash
 #!/usr/bin/env bash
@@ -282,13 +328,28 @@ Register-ScheduledTask -TaskName "Minecraft Backup" -Action $Action -Trigger $Tr
 Confirm it runs: `Start-ScheduledTask -TaskName "Minecraft Backup"` then `Get-ScheduledTaskInfo -TaskName "Minecraft Backup"` (LastTaskResult `0`) and check `backup.log`. The task registers non-elevated as Interactive/Limited, so it only fires while the user is logged on; backups while logged out need an elevated task (SYSTEM / at boot).
 Note: backing up a live world can produce an inconsistent snapshot — run `save-off` + `save-all` in the server console first, or use a backup mod (Simple Backups, FTB Backups Revisited).
 
+Existing servers often already run a backup mod — tune its config instead of adding the scripts above: SimpleBackups keeps its settings in `config/simplebackups-common.toml` (`enabled`, `backupType`, timer in minutes, `backupsToKeep`, `maxDiskSize`, `outputPath`) and writes zips under `simplebackups/<level-name>/`. Size the cap as `backupsToKeep` × one zip (a FULL_BACKUPS zip is roughly the world folder size), keep `maxDiskSize` comfortably below the free disk space, and remember `noPlayerBackups = false` suppresses backups while nobody is online.
+
+### 10. Auto-Restart and Boot Autostart
+When the user wants auto-restart and/or start-at-boot (concrete templates and verification recipe in `references/auto-restart-and-autostart.md`):
+
+- **Restarts need both halves wired.** The launcher loops (sequential `:loop`) and/or an installed restart mod triggers the stop. With the AutoRestart mod (`mods/AutoRestart-*.jar`, modid `auto_restart`, `config/auto_restart-server.toml`): set `restart.use_external_restart_script = true` so the mod only writes the status file `auto_restart/restart` and the loop relaunches; enable `auto_restart.enabled`, `times = ["HH:MM", ...]`, `on_crash = true`, `warning_times`. Status values: `-1` running/crashed, `0` clean stop (loop exits), `1` mod-requested restart.
+- **Seed the status file before every launch** (`>"auto_restart\restart" echo -1`): the mod logs `Restart File could not be created` when the `auto_restart` folder exists but the file does not (its `file.exists() || mkdirs() && createNewFile()` short-circuits on the existing folder), so no `0` is ever written and an intentional `/stop` relaunches.
+- **Boot/sign-in autostart — decide by asking, not by timing:** an at-logon task for the current user (`New-ScheduledTaskTrigger -AtLogOn -User ...`, `cmd.exe /c run.bat` with `-WorkingDirectory`, `ExecutionTimeLimit` zero, `MultipleInstances IgnoreNew`, `LogonType Interactive`) starts the server with its console window usable (stop in it ends the loop cleanly), but it fires at boot only if Windows signs the user in automatically — boot-vs-logon timestamps are not proof; ask the user. When the server must come up with nobody logged on, register a SYSTEM boot task instead (`BootTrigger` with `PT30S` delay, `S-1-5-18`, `Highest`, `PT0S`, `IgnoreNew`, `AllowStartOnDemand`; needs the elevated helper of the `windows-scheduled-tasks` skill) and say it has no console: the loop wait becomes `ping -n 11 127.0.0.1 >nul` (not `timeout`, which needs a console), and offer RCON (`enable-rcon=true` + password) or another command endpoint for manual control.
+- **Verify live, then restore the config:** temporarily set `times` to a minute 2-3 ahead, `Start-ScheduledTask`, watch for the mod's warning lines → `Auto restarting Server on auto restarting time` → `All chunks are saved` → new java PID ~10 s later → second `Done (Xs)!`; then put the real times back and leave the verifiably running server up as the end state.
+
 ## Pitfalls
 - ALWAYS set `allow-flight=true` for modded — mods with jetpacks/flight will kick players otherwise
 - `max-tick-time=180000` or higher — modded servers often have long ticks during worldgen
 - First startup is SLOW (several minutes for big packs) — don't panic
 - "Can't keep up!" warnings on first launch are normal, settles after initial chunk gen
 - If online-mode=false, set enforce-secure-profile=false too or clients get rejected
-- The pack's startserver.sh/startserver.bat often has an auto-restart loop — make a clean launch script without it
+- The pack's startserver.sh/startserver.bat usually bundles an auto-restart loop — start from a clean one-shot launch script; add a status-file-guarded loop back only when the user asks for auto-restart (Step 10)
+- `nogui` is not optional on Windows: without it the server opens its Swing GUI, the watchdog hangs inside `MinecraftServerGui`, and HotSpot can crash with `EXCEPTION_ACCESS_VIOLATION` in `awt.dll`
+- Never run two JVMs against the same server folder (double-click while stopping, or relaunching before the previous JVM exited): the second dies with `another process has locked a portion of the file` on `session.lock`. A sequential `:loop` that waits for java to exit before relaunching is safe
+- The backup scripts above hardcode `world` and `~/minecraft-server/server` — substitute the real `level-name` and install path or they archive the wrong (often stale) folder
+- `logs/latest.log` keeps the previous session's content until the new JVM writes: grepping it right after launch can match an old `Done (...)!` or `Failed to start`. Touch a marker file before starting and require `logs/latest.log -nt marker`, or check the timestamp prefix on the matching line
+- A `.bat` written with `write_file` gets LF endings — generate Windows scripts with `printf '%s\r\n' ...` and verify with `cat -A` (Step 8)
 - Delete the world/ folder to regenerate with a new seed
 - Some packs have env vars to control behavior (e.g., ATM10 uses ATM10_JAVA, ATM10_RESTART, ATM10_INSTALL_ONLY)
 - Windows: use `win_args.txt` with backslashes (the installer also writes `unix_args.txt`; ignore it)
@@ -304,6 +365,8 @@ Note: backing up a live world can produce an inconsistent snapshot — run `save
 - Windows: `Get-Process java -ErrorAction SilentlyContinue`, or inspect the command line: `Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Select-Object ProcessId, CommandLine`
 - Windows: `CommandLine` can be blank for a java process owned by another user/session — then find the listener's owner: `Get-NetTCPConnection -LocalPort 25565 -State Listen | Select-Object -ExpandProperty OwningProcess`, then `Get-Process -Id <pid>`
 - Check logs: `tail -f ~/minecraft-server/server/logs/latest.log` (Linux/macOS) or `Get-Content "$env:USERPROFILE\minecraft-server\server\logs\latest.log" -Tail 50 -Wait` (Windows)
-- Look for "Done (Xs)!" in the log = server is ready
+- Look for "Done (Xs)!" in the log = server is ready; confirm the line's timestamp is from this launch (see the stale-log pitfall)
+- Dry-run the JVM flags before booting: `"<java>" @user_jvm_args.txt -XX:+PrintFlagsFinal -version | grep -E 'MaxHeapSize|UseG1GC'` — validates the flags parse and prints the effective heap
+- Boot-test the edited launch command end to end: cd into the server folder, start the same java line the `.bat` runs as a PTY background terminal (`terminal(background=true, pty=true)`), wait for a fresh `Done (Xs)!`, confirm `Test-NetConnection localhost -Port 25565`, then stop gracefully with `process_manage(action="submit", data="stop", session_id="<id>")` and require `All chunks are saved` in the log plus the port closed. Driving the java line directly from bash avoids cmd.exe quoting trouble with folder paths that contain spaces
 - Windows: confirm the listener with `(Test-NetConnection localhost -Port 25565).TcpTestSucceeded` (expect `True`)
 - Test connection: player adds server IP in Multiplayer

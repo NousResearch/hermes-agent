@@ -25,6 +25,7 @@ from typing import Any, Callable, NamedTuple, Optional
 # Several of these look unused here but are resolved BARE by split-module bodies rebound onto this
 # namespace (method_ctx.bind_module) — deleting one breaks a handler at call time, not import time.
 from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+from approval.slash_confirm import Choice, mcp_reload_opt_out
 from hermes_constants import (
     get_hermes_home, get_hermes_home_override, get_process_hermes_home, profile_name_for_home,
     reset_hermes_home_override, set_hermes_home_override)
@@ -41,7 +42,7 @@ from agent.replay_cleanup import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
 from agent.voice_turn_route import session_runtime_view
 from agent.compaction_display import project_compaction_message_for_display
-from session_rules.turns import describe_skill_invocation
+from session_rules.turns import describe_skill_invocation, stamp_message_uid
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from tui_gateway import git_probe, stream_segments, user_device_sidecar  # user_device_sidecar: for the method modules
 from tui_gateway.checkpoints import (_load_checkpoints_enabled, _resolve_checkpoint_hash,
@@ -200,8 +201,8 @@ _LONG_HANDLERS = frozenset({
     "projects.record_repos", "projects.for_cwd", "projects.tree", "projects.project_sessions",
     "setup.runtime_check", "setup.status", "free_tier.provision", "voice.toggle", "voice.record", "voice.tts", "wake.start",
     "wake.status", "session.active_list", "session.branch", "session.compress", "session.list",
-    "session.resume", "session.save", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
-    "subagent.list", "subagent.tail",
+    "session.resume", "session.save", "session.undo", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+    "subagent.list", "subagent.tail", "subagent.interrupt",
     "onboarding.start", "onboarding.state", "onboarding.set_run", "subagent.roster",
     "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader
     "shared_metrics.set",  # consent reconcile waits on the metrics store's write lock
@@ -1195,7 +1196,6 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
                 # The in-memory strip above keeps one marker; the durable rows need the same invariant or N
                 # switches leave N active rows that all replay on resume (#65891 kept it in memory only).
                 persistence.messages.deactivate_messages_by_display_kind(target, "model_switch")
-                from agent.message_metadata import stamp_message_uid
                 entry["_row_id"] = persistence.messages.append(target, NewMessage(
                     role="user", content=marker, display_kind="model_switch", message_uid=stamp_message_uid(entry)))
                 entry[_DB_PERSISTED_MARKER] = True
@@ -1890,15 +1890,17 @@ def _compute_mcp_rev() -> str:
     return ""
 
 
-def _finish_reload(rid, params: dict, *, coalesced: bool) -> dict:
-    """Shared tail for both reload paths: honor ``always`` (persist the confirm opt-out) and return the ok payload."""
-    if bool(params.get("always", False)):
-        try:
-            from cli import save_config_value
-            save_config_value("approvals.mcp_reload_confirm", False)
-        except Exception as _exc:
-            logger.warning("Failed to persist mcp_reload_confirm=false: %s", _exc)
-    return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {})})
+def _finish_reload(rid, consent: Choice | None, *, coalesced: bool) -> dict:
+    """Shared tail for both reload paths (inside the caller's profile scope): honor ``always`` (persist the
+    confirm opt-out) and return the ok payload with what did not connect. Discovery logs a failed connect
+    instead of raising, so the summary is the only place a reload that reached no server says so."""
+    from tools.mcp.manager import mcp_reload_notes, mcp_reload_outcome  # health: allow PLC0415 -- keep mcp lazy on startup
+    ready, failed = mcp_reload_outcome()
+    opted_out, line = mcp_reload_opt_out(consent)  # a saved opt-out is the client's own opted_out line
+    message = "\n".join(mcp_reload_notes(bool(ready), failed, "" if opted_out else line))
+    return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {}),
+                     **({"message": message} if message else {}), **({"unavailable": failed} if failed else {}),
+                     **({"opted_out": True} if opted_out else {})})
 
 
 # Commands that queue onto _pending_input in the CLI; the slash worker has no reader for that queue, so

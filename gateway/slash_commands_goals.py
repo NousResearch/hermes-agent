@@ -3,6 +3,7 @@ Bound onto ``GatewayRunner`` through ``GatewaySlashCommandsMixin``."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from agent.i18n import t
@@ -117,6 +118,43 @@ class GatewayGoalCommandsMixin:
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)
 
+    async def _command_agent_text(self, event: MessageEvent, quick_key, args: str, *, native_images: bool,
+                                  native_media: bool = False):
+        """The text a command's own agent (/review's reviewer, /refine's fork) reads for ``args`` plus the
+        files the command carried: ``(text, images, carried, refusal)``. A local session's ``@`` references
+        are expanded inline in its workspace, as its turns are (the fork has no file tools to read a path).
+        Images go to ``images`` when the agent takes them natively, else, like audio and video, ride the
+        text as the agent-readable path notes a text-mode turn gets (``steer_media_text``). ``carried``:
+        the text holds content beyond ``args`` (media or expanded references). ``native_media`` (/refine,
+        whose fork has no vision or transcription tools): every image, audio file and video goes to
+        ``images`` as ``(path, mime)`` pairs for native parts; only other files become path notes."""
+        media = list(zip(event.media_urls or [], (str(m or "").lower() for m in event.media_types or [])))
+        if native_media:
+            images = [(url, mime) for url, mime in media if mime.split("/", 1)[0] in ("image", "audio", "video")]
+            native = {url for url, _m in images}
+        else:
+            images = [url for url, mime in media if native_images and mime.startswith("image/")]
+            native = set(images)
+        noted = [(url, mime) for url, mime in media if url not in native]
+        text = args
+        from gateway.config import Platform
+        if "@" in args and getattr(event.source, "platform", None) == Platform.LOCAL:
+            from gateway.session_context_refs import inbound_references
+            text, refusal = await inbound_references(self, event.source, quick_key, args)
+            if refusal is not None:
+                return args, [], False, refusal
+        if noted:
+            from gateway.session_busy_controls import steer_media_text
+            text = steer_media_text(text, [url for url, _m in noted], [mime for _u, mime in noted])
+        return text, images, bool(media) or text != args, None
+
+    @staticmethod
+    def _mark_attachments_used(carried: bool) -> None:
+        """Tell a local ``slash.exec`` that the command's agent took what it carried (``attachments_used``)."""
+        from gateway.session_command_sink import active_sink
+        if carried and (sink := active_sink()) is not None:
+            sink.attachments_used = True
+
     def _idle_cached_agent_or_error(self, event: MessageEvent, verb: str):
         """``(session_key, cached_agent, None)`` for /refine and /review, or ``(_, _, error_text)``:
         both need a cached agent from a completed turn and refuse while a run is in flight.
@@ -138,11 +176,19 @@ class GatewayGoalCommandsMixin:
         quick_key, agent, error = self._idle_cached_agent_or_error(event, "refine")
         snapshot = list(getattr(agent, "_session_messages", None) or [])
         session_id = None
+        # The fork has no vision/transcription tools: images, audio and video ride its request natively,
+        # and a route that cannot take them refuses before anything starts (the files stay attached).
+        focus, evidence, carried, refusal = await self._command_agent_text(
+            event, quick_key, args, native_images=False, native_media=True)
+        if refusal is not None:
+            return refusal
+        from agent.background_review import prepare_review_media
         if not snapshot and quick_key and quick_key not in self._running_agents:
             # A local session's conversation is its stored transcript, not the cached agent: /moa
             # (and its settle) drop that agent, so /refine reads the session itself (T7).
             from gateway.session_refine import refine_local_session
-            local = await refine_local_session(self, event.source, args)
+            local = await refine_local_session(self, event.source, args, focus_text=focus, media=evidence,
+                                               on_start=lambda: self._mark_attachments_used(carried))
             if local is not None:
                 return local
             # A released cached agent (idle TTL, pressure, /moa), or one holding no messages, is not
@@ -162,14 +208,21 @@ class GatewayGoalCommandsMixin:
         try:
             if agent is None:
                 from gateway.session_cold_review import start_cold_refine
-                await start_cold_refine(self, event.source, quick_key, session_id, snapshot, args)
+                await start_cold_refine(self, event.source, quick_key, session_id, snapshot, focus, media=evidence)
+                from tools.context import host_feature_enabled
+                self._mark_attachments_used(carried and host_feature_enabled("background_review"))
             else:
+                if evidence:  # every part built before the reply says the files were used
+                    evidence = await asyncio.to_thread(prepare_review_media, agent, evidence)
+                running = getattr(agent, "_background_review_run", None)
                 agent._spawn_background_review(
                     messages_snapshot=snapshot, review_memory=True,
-                    review_skills="skill_manage" in getattr(agent, "valid_tool_names", set()), focus=args or None,
-                    explicit=True,
+                    review_skills="skill_manage" in getattr(agent, "valid_tool_names", set()), focus=focus or None,
+                    explicit=True, **({"media": evidence} if evidence else {}),
                 )
-        except Exception as exc:
+                # A review already in flight is joined, not restarted: this focus reached no agent.
+                self._mark_attachments_used(carried and getattr(agent, "_background_review_run", None) is not running)
+        except Exception as exc:  # ReviewMediaUnsupported names the route and the refused kinds
             return t("gateway.refine.start_failed", error=exc)
         tail = t("gateway.refine.focus_suffix", focus=args) if args else ""
         return t("gateway.refine.started", focus_suffix=tail)
@@ -194,6 +247,11 @@ class GatewayGoalCommandsMixin:
             error = None
         if error:
             return error
+        # Images go to the reviewer natively (delegate_task ``images``); audio/video as path notes.
+        instructions, images, carried, refusal = await self._command_agent_text(
+            event, quick_key, args, native_images=True)
+        if refusal is not None:
+            return refusal
         from approval.context import reset_current_session_key, set_current_session_key
 
         def _dispatch():
@@ -202,9 +260,9 @@ class GatewayGoalCommandsMixin:
             token = set_current_session_key(quick_key)
             try:
                 if cold_session_id is None:
-                    return start_review(agent, snapshot, args)
+                    return start_review(agent, snapshot, instructions, images=images)
                 with cold_review_parent(self, event.source, quick_key, cold_session_id) as parent:
-                    return start_review(parent, snapshot, args)
+                    return start_review(parent, snapshot, instructions, images=images)
             finally:
                 reset_current_session_key(token)
 
@@ -216,6 +274,7 @@ class GatewayGoalCommandsMixin:
             return str(exc)
         except Exception as exc:
             return t("gateway.review.start_failed", error=exc)
+        self._mark_attachments_used(carried)
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
 

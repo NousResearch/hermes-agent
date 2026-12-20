@@ -44,8 +44,8 @@ class CLIProcessNotificationsMixin:
         from terminal_backends.process_registry import process_registry
         from agent.subagents.background import claim_event_delivery, complete_event_delivery
         from agent.completion_notices.rendering import (
-            HEARTBEAT_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification, group_process_notifications,
-            heartbeat_display_text)
+            HEARTBEAT_DISPLAY_KIND, OPT_IN_WAKE_TYPES, ProcessNotificationBatch, TimelineNotification,
+            WAKE_NOTICE_KINDS, group_process_notifications, heartbeat_display_text)
 
         claimed = []
         for event, text in process_registry.drain_notifications(
@@ -57,21 +57,24 @@ class CLIProcessNotificationsMixin:
             claimed.append((event, text))
             complete_event_delivery(event, claim)
         if self._background_notifications_suppressed():
-            # Subagent results are not process notifications: they still land.
-            claimed = [(event, text) for event, text in claimed if event.get("type") == "async_delegation"]
+            # Subagent results and async_rewake hook wakes are not process notifications: they still land.
+            claimed = [(event, text) for event, text in claimed if event.get("type") in OPT_IN_WAKE_TYPES]
         for notifications in group_process_notifications(claimed):
             event, text = notifications[0]
             evt_type = event.get("type", "completion")
-            if evt_type == "completion":
+            if len(notifications) > 1 or evt_type == "completion":
                 pending = ProcessNotificationBatch(notifications)
             elif evt_type == "heartbeat":
                 pending = TimelineNotification(text, heartbeat_display_text(event), HEARTBEAT_DISPLAY_KIND)
+            elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:
+                pending = TimelineNotification(text, kind.title(event), kind.display_kind)
             else:
                 pending = TimelineNotification.for_delegation(text, event) if evt_type == "async_delegation" else text
                 from agent.notification_presentation import diagnostic_process_event
                 if diagnostic_process_event(event) and not isinstance(pending, TimelineNotification):
                     pending = TimelineNotification(text, text, "internal_notification", "diagnostic")
-            self._pending_input.put(pending)
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
+            self._pending_input.put(AutomaticPrompt(pending) if type(pending) is str else pending)
 
     def _tui_unwrap_input(self, user_input):
         """Unwrap ``_VoiceInputMessage`` / ``_SeededQueryMessage`` -> ``(text_or_tuple, is_voice_input, is_seeded_query)``."""
@@ -79,6 +82,9 @@ class CLIProcessNotificationsMixin:
         from terminal_backends.process_registry import process_registry
         from agent.completion_notices.rendering import (
             PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch, TimelineNotification)
+        from hermes_cli.cli_loops_mixin import GoalReminder
+        if isinstance(user_input, GoalReminder):
+            user_input = user_input.resolve(self._get_goal_manager())  # ty: ignore[missing-attribute]  # CLILoopsMixin
         if isinstance(user_input, ProcessNotificationBatch):
             rendered = user_input.render(process_registry)
             user_input = rendered and TimelineNotification(

@@ -7,6 +7,7 @@ bodies copied by cat / tee.
 import pytest
 
 from approval.detection.patterns import detect_hardline_command
+from approval.detection.wrappers import literal_heredoc_bodies
 
 _Q = '"'
 
@@ -106,6 +107,8 @@ _ALLOWED = [
     "cat <<'EOF' \\\\\nnice reboot\nEOF",
     # ...also inside a carried payload.
     "su -c " + _Q + "cat <<'EOF'\nnice reboot\nEOF" + _Q,
+    # Plain `<<` keeps leading tabs: a tab-indented delimiter line is body text.
+    "cat <<'EOF'\n\tEOF\nls; " + _Q + "reboot" + _Q + "\nEOF",
 ]
 
 
@@ -117,3 +120,9 @@ def test_runs_the_verb_is_hardline(command):
 @pytest.mark.parametrize("command", _ALLOWED)
 def test_ordinary_work_is_not_hardline(command):
     assert detect_hardline_command(command) == (False, None), command
+
+
+@pytest.mark.parametrize(("operator", "body"), [("<<", "x\n\tEOF\necho RUN\n"), ("<<-", "x\n")])
+def test_only_dash_heredoc_closes_at_a_tab_indented_delimiter(operator, body):
+    command = f"cat {operator}'EOF'\nx\n\tEOF\necho RUN\nEOF"
+    assert [command[start:end] for start, end in literal_heredoc_bodies(command)] == [body]

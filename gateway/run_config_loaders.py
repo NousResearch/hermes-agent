@@ -101,10 +101,10 @@ def _allow_silence_value(value: Any) -> Optional[bool]:
     """One parse for a room's and a platform's ``allow_silence``: a bool as is; a falsy token
     (a quoted ``"false"``) is False at both levels; anything else, a quoted ``"true"`` included,
     is None: opting in to silence takes a real boolean."""
-    from gateway.config import _bool_token
+    from utils.booleans import parse_bool_token
     if isinstance(value, bool):
         return value
-    return False if isinstance(value, str) and _bool_token(value) is False else None
+    return False if isinstance(value, str) and parse_bool_token(value) is False else None
 
 
 def _effective_allow_silence(platform_config, source: SessionSource) -> Optional[bool]:

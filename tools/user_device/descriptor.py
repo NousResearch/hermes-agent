@@ -75,3 +75,14 @@ def agent_user_device(agent: Any) -> Optional[Mapping[str, Any]]:
             return None
     device = getattr(agent, "user_device", None)
     return device if isinstance(device, Mapping) else None
+
+
+def remote_device_name(args: Any) -> Optional[str]:
+    """Return the trimmed non-agent device name from tool *args*, or None for local/agent calls."""
+    if not isinstance(args, Mapping):
+        return None
+    device = args.get("device")
+    if not isinstance(device, str):
+        return None
+    cleaned = device.strip()
+    return cleaned if cleaned and cleaned != "agent" else None

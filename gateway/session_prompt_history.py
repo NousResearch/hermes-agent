@@ -4,8 +4,11 @@ The classic CLI and the TUI keep every prompt the owner typed in ``<profile home
 (prompt_toolkit's ``FileHistory`` format) and ghost-complete new input from it. Desktop reads and
 appends the same file through the owner, so a prompt typed on any surface completes on every other.
 Only the machine owner reads it: it spans every chat, so a peer or bot principal never does.
+A prompt with a credential shape is the exception: it is neither served nor added.
 """
 import asyncio
+import os
+import stat
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
@@ -30,12 +33,20 @@ def _history_file(connection, params) -> Path:
     return home / '.hermes_history'
 
 
+def _carries_credential(text: str) -> bool:
+    """A suggestion is painted beside the caret in every chat of the profile, on whatever screen is
+    shared, so a prompt with a credential shape is never one. The shapes are the redactor's: no vault
+    value and no redaction setting decides, and a prompt that only looks like one is left out too."""
+    from agent.redact import redact_credential_shapes
+    return redact_credential_shapes(text, force=True, redact_url_credentials=True, keep_phone_numbers=True) != text
+
+
 def _read(path: Path) -> list[str]:
     from prompt_toolkit.history import FileHistory
     seen, entries = set(), []
     for text in FileHistory(str(path)).load_history_strings():  # newest first
         text = text.strip()
-        if not text or len(text) > _MAX_ENTRY_CHARS or text in seen:
+        if not text or len(text) > _MAX_ENTRY_CHARS or text in seen or _carries_credential(text):
             continue
         seen.add(text)
         entries.append(text)
@@ -44,12 +55,28 @@ def _read(path: Path) -> list[str]:
     return entries
 
 
-def _append(path: Path, text: str) -> None:
+def _ensure_owner_only(path: Path) -> None:
+    """Create the history file owner-only (0600) and tighten an existing broader one (POSIX)."""
+    try:
+        os.close(os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        if os.name == 'posix' and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _append(path: Path, text: str) -> bool:
+    """True when the file now holds ``text`` as its newest entry, False when it was left out."""
     from prompt_toolkit.history import FileHistory
+    # The file is plaintext and every surface completes from it: Desktop adds no credential to it.
+    if _carries_credential(text):
+        return False
+    _ensure_owner_only(path)  # before the repeat check: a repeated prompt still tightens an older 0644 file
     history = FileHistory(str(path))
     # The CLI never stores the same prompt twice in a row; neither does Desktop.
     if next(iter(history.load_history_strings()), None) != text:
         history.store_string(text)
+    return True
 
 
 async def list_history(connection, ref, params):
@@ -64,9 +91,9 @@ async def add_history(connection, ref, params):
     if set(params) - {'profile', 'text'} or not isinstance(text, str):
         raise AuthorityRefusal('invalid_params')
     path = _history_file(connection, params)
-    if text.strip():
-        await asyncio.to_thread(_append, path, text.strip())
-    return {'ok': True}
+    # `remembered: False` tells the sender to drop the prompt it already cached for instant completion.
+    remembered = bool(text.strip()) and await asyncio.to_thread(_append, path, text.strip())
+    return {'ok': True, 'remembered': remembered}
 
 
 def handlers(connection):

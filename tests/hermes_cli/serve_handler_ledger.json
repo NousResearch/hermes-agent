@@ -2,12 +2,12 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 377
+   "undecided": 388
   },
   "rpc": {
-   "authority": 125,
+   "authority": 128,
    "keep-host-wide": 1,
-   "undecided": 182
+   "undecided": 181
   },
   "websocket": {
    "undecided": 10
@@ -70,6 +70,7 @@
   {"current_path": "hermes_cli.web_routers.cron:list_cron_blueprints", "decision": "undecided", "handler": "GET /api/cron/blueprints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_delivery_targets", "decision": "undecided", "handler": "GET /api/cron/delivery-targets", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_jobs", "decision": "undecided", "handler": "GET /api/cron/jobs", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:paused_cron_target", "decision": "undecided", "handler": "GET /api/cron/jobs/paused/{draft_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_job", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_job_runs", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}/runs", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_curator_status", "decision": "undecided", "handler": "GET /api/curator", "kind": "http", "ref": ""},
@@ -92,6 +93,7 @@
   {"current_path": "hermes_cli.web_routers.files:stream_managed_file", "decision": "undecided", "handler": "GET /api/files/stream", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_default_cwd", "decision": "undecided", "handler": "GET /api/fs/default-cwd", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_download", "decision": "undecided", "handler": "GET /api/fs/download", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.report_export:export_report_preflight", "decision": "undecided", "handler": "GET /api/fs/export-report/preflight", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_git_root", "decision": "undecided", "handler": "GET /api/fs/git-root", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_list", "decision": "undecided", "handler": "GET /api/fs/list", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_read_data_url", "decision": "undecided", "handler": "GET /api/fs/read-data-url", "kind": "http", "ref": ""},
@@ -156,6 +158,8 @@
   {"current_path": "hermes_cli.web_routers.ops:download_dashboard_backup", "decision": "undecided", "handler": "GET /api/ops/backup/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_checkpoints", "decision": "undecided", "handler": "GET /api/ops/checkpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_hooks", "decision": "undecided", "handler": "GET /api/ops/hooks", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:list_receivable_names", "decision": "undecided", "handler": "GET /api/ops/transfer/profiles", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:transfer_profiles_status", "decision": "undecided", "handler": "GET /api/ops/transfer/profiles/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_pairing", "decision": "undecided", "handler": "GET /api/pairing", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_portal_status", "decision": "undecided", "handler": "GET /api/portal", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:list_profiles_endpoint", "decision": "undecided", "handler": "GET /api/profiles", "kind": "http", "ref": ""},
@@ -240,6 +244,7 @@
   {"current_path": "hermes_cli.web_routers.cron:instantiate_blueprint", "decision": "undecided", "handler": "POST /api/cron/blueprints/instantiate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cron_fire_webhook", "decision": "undecided", "handler": "POST /api/cron/fire", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:create_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:create_paused_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/paused/{draft_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cancel_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/cancel", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:pause_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/pause", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:resume_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/resume", "kind": "http", "ref": ""},
@@ -259,6 +264,7 @@
   {"current_path": "hermes_cli.web_routers.files:issue_file_ticket; surface: browser_files", "decision": "undecided", "handler": "POST /api/files/ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file", "decision": "undecided", "handler": "POST /api/files/upload", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file_stream", "decision": "undecided", "handler": "POST /api/files/upload-stream", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.report_export:export_report", "decision": "undecided", "handler": "POST /api/fs/export-report", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_rename", "decision": "undecided", "handler": "POST /api/fs/rename", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_write_text", "decision": "undecided", "handler": "POST /api/fs/write-text", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections:save_connection; surface: gateway_connections", "decision": "undecided", "handler": "POST /api/gateway-connections", "kind": "http", "ref": ""},
@@ -327,6 +333,10 @@
   {"current_path": "hermes_cli.web_routers.status:run_prompt_size", "decision": "undecided", "handler": "POST /api/ops/prompt-size", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:run_security_audit", "decision": "undecided", "handler": "POST /api/ops/security-audit", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.transfer:append_transfer_chunk", "decision": "undecided", "handler": "POST /api/ops/transfer/chunk", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:pack_transfer_profiles", "decision": "undecided", "handler": "POST /api/ops/transfer/pack", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:discard_transfer_pack", "decision": "undecided", "handler": "POST /api/ops/transfer/pack/discard", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:receive_transfer_profiles", "decision": "undecided", "handler": "POST /api/ops/transfer/profiles", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.transfer:undo_transfer_profiles", "decision": "undecided", "handler": "POST /api/ops/transfer/profiles/undo", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.transfer:restore_transfer", "decision": "undecided", "handler": "POST /api/ops/transfer/restore", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:approve_pairing", "decision": "undecided", "handler": "POST /api/pairing/approve", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:clear_pending_pairing", "decision": "undecided", "handler": "POST /api/pairing/clear-pending", "kind": "http", "ref": ""},
@@ -358,6 +368,7 @@
   {"current_path": "hermes_cli.web_routers.webapp_access:restart_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/restart", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_access:start_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/start", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_access:stop_webapp_access; surface: web_access", "decision": "undecided", "handler": "POST /api/webapp-access/stop", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.webapp:evaluate_experiments", "decision": "undecided", "handler": "POST /api/webapp/experiments/evaluate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:issue_socket_ticket", "decision": "undecided", "handler": "POST /api/webapp/socket-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp:issue_window_ticket", "decision": "undecided", "handler": "POST /api/webapp/window-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:create_webhook", "decision": "undecided", "handler": "POST /api/webhooks", "kind": "http", "ref": ""},
@@ -432,8 +443,8 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "clarify.lock", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "clarify.respond", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "cli.exec", "kind": "rpc", "ref": "D3"},
-  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "client.activity", "kind": "rpc", "ref": "D3"},
-  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "client.capabilities", "kind": "rpc", "ref": "D3"},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "client.activity", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "client.capabilities", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "client.hello", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "clipboard.paste", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "command.dispatch", "kind": "rpc", "ref": ""},
@@ -593,6 +604,7 @@
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "projects.record_repos", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "projects.remove_folder", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "projects.set_active", "kind": "rpc", "ref": "D3"},
+  {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "projects.set_agents", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "projects.set_primary", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "projects.tree", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "projects.update", "kind": "rpc", "ref": "D3"},
@@ -602,6 +614,7 @@
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.history.add", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.history.list", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.receipt", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.recheck_detached_hold", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.replace_queued", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.resolve_unknown", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "prompt.resume_queue", "kind": "rpc", "ref": ""},

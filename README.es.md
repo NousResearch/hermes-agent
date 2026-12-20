@@ -10,8 +10,6 @@
 
 <p align="center">
   <a href="https://hermesagent.com/">hermesagent.com</a> ·
-  <a href="https://hermesagent.com/desktop">Escritorio</a> ·
-  <a href="https://hermesagent.com/mobile">Móvil</a> ·
   <a href="https://hermesagent.com/docs/">Documentación</a> ·
   <a href="https://discord.gg/NousResearch">Discord</a> ·
   <a href="LICENSE">MIT</a>
@@ -45,13 +43,35 @@ Usa cualquier modelo que quieras — [Nous Portal](https://portal.nousresearch.c
 
 ## Instalación rápida
 
-### Linux, macOS, WSL2
+<table dir="ltr">
+<tr>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
+    <p dir="auto">Usa la aplicación en macOS, Windows o Linux.</p>
+    <a href="https://hermesagent.com/desktop#downloads"><strong>Descargar Desktop →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
+    <p dir="auto">Trabaja en la terminal, ejecuta scripts o conéctate por SSH.</p>
+    <a href="#hermes-cli"><strong>Instalar la CLI →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
+    <p dir="auto">Continúa la conversación en iPhone o Android.</p>
+    <a href="https://hermesagent.com/mobile#download"><strong>Descargar la app →</strong></a>
+  </td>
+</tr>
+</table>
+
+### Hermes CLI
+
+#### Linux, macOS, WSL2
 
 ```bash
 curl -fsSL https://hermesagent.com/install.sh | bash
 ```
 
-### Windows (nativo, PowerShell)
+#### Windows (nativo, PowerShell)
 
 > **Nota:** En Windows nativo, Hermes funciona sin WSL — la CLI, el gateway, la TUI y las herramientas funcionan de forma nativa. Si prefieres usar WSL2, el comando de Linux/macOS de arriba también funciona allí. ¿Encontraste un error? Por favor [crea un issue](https://github.com/NousResearch/hermes-agent/issues).
 

@@ -612,6 +612,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
         self._choice_picker_state: dict[str, dict] = {}
         self._approval_state: dict[int, str] = {}  # message_id → session_key
+        # Approval delegation admin identity, stored only for a delegated card:
+        # approval_id → (chat_id, admin_user_id).
+        self._approval_admin: dict[int, tuple[str, str]] = {}
         self._approval_request_ids: dict[int, str] = {}  # message_id → approval.gate request id
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
         self._clarify_state: dict[str, ClarifyPrompt] = {}  # clarify_id → prompt bound to its sent message
@@ -3857,10 +3860,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     def _EA_ACTION_LABELS(self) -> dict[str, str]:
         # Shorter than the base wording on purpose: two buttons share a row on mobile.
         return {choice: t(f"platform.telegram.approval.action_{choice}") for choice in ("once", "session", "always", "deny")}
+    _enforces_delegation_admin_identity = True
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Inline-keyboard approval prompt; buttons call ``resolve_gateway_approval()`` like the
-        text ``/approve`` flow."""
+        text ``/approve`` flow. ``prompt.admin_user_id`` (delegation) is stored in the callback
+        state so the click can be validated against the configured admin."""
         def build():
             # Short ids in callback_data map back to session_key; restart-unique (prompt_id_counter).
             counter = getattr(self, "_approval_counter", None)
@@ -3872,6 +3877,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                        for label, choice, _ in prompt.actions]
             def on_sent(_msg):
                 self._approval_state[approval_id] = prompt.session_key
+                if prompt.admin_user_id:
+                    # Delegation admin identity travels with the delegated card only; a
+                    # normal (non-delegated) card stores nothing — no empty-admin state
+                    # and no warnings on every ordinary approval click.
+                    self._approval_admin[approval_id] = (str(prompt.chat_id), str(prompt.admin_user_id))
                 if prompt.request_id:
                     self._approval_request_ids[approval_id] = prompt.request_id
             return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
@@ -4393,9 +4403,31 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if requester := approval_refusal(session_key, getattr(query.from_user, "id", ""), extra=self.config.extra, request_id=request_id, choice=choice):
             await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
             return
+        # Delegation admin identity gate (cross-platform): the clicker must match the configured
+        # admin recorded when the card was sent. Validated with .get() BEFORE the atomic pop, so an
+        # unauthorized click (e.g. a group member on a forwarded card) cannot consume the pending
+        # entry and lock out the real admin. Layered after upstream's same-scope approval_refusal
+        # above — both must pass.
+        _admin_info = self._approval_admin.get(approval_id)
+        if _admin_info is not None:  # stored only for a delegated card
+            expected_chat_id, expected_admin_uid = _admin_info
+            _caller = query.from_user
+            caller_id = str(getattr(_caller, "id", "") or "") if _caller else ""
+            cb_chat = str(cb.get("chat_id")) if cb.get("chat_id") is not None else ""
+            # Fail closed on ANY mismatch, including a missing clicker/chat id.
+            if (not expected_admin_uid or caller_id != expected_admin_uid
+                    or (expected_chat_id and cb_chat != expected_chat_id)):
+                logger.warning(
+                    "[Telegram] Unauthorized approval click: expected admin %s in chat %s, "
+                    "got %s in chat %s (approval_id=%s)",
+                    expected_admin_uid, expected_chat_id, caller_id, cb_chat, approval_id,
+                )
+                await query.answer(text=_unauthorized())
+                return
         if not self._approval_state.pop(approval_id, None):  # a concurrent tap claimed it first
             await answer_callback(query, resolved)
             return
+        self._approval_admin.pop(approval_id, None)
         self._approval_request_ids.pop(approval_id, None)
         user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
         try:  # resolve FIRST, render after: a tap after the wait timed out (count == 0) is not "Approved" (#63501)

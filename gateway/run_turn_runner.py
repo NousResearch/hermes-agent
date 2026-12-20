@@ -382,6 +382,29 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             publish_api_tool_event(authority, session_id, generation, event_type,
                                    str(call_id or ""), str(tool_name or "tool"), args, result)
 
+    @staticmethod
+    def _adapter_has_admin_identity_gate(adapter) -> bool:
+        """Whether the adapter's click callbacks enforce the delegated admin's identity.
+
+        Delegation buttons are only safe when the click callback validates the exact
+        configured admin (separation of duties). ``send_exec_approval`` is a base
+        template method that always accepts ``admin_user_id`` and hands it to the
+        render hook in an ``ExecApprovalPrompt``, so a signature probe can no longer
+        tell the enforcing renderers from the ones that ignore the field — adapters
+        that DO enforce it declare ``_enforces_delegation_admin_identity = True``.
+        Everything else (including test doubles and duck-typed adapters) falls back
+        to the typed ``/approve`` path, which always runs ``is_admin_user``.
+        Detection failures are fail-closed: no gate.
+        """
+        try:
+            cls = adapter if isinstance(adapter, type) else type(adapter)
+            probe = getattr(cls, "supports_delegation_admin_gate", None)
+            if callable(probe):
+                return bool(probe())
+            return bool(getattr(cls, "_enforces_delegation_admin_identity", False))
+        except (TypeError, ValueError, AttributeError):
+            return False
+
     # ── stream consumer / interim commentary wiring ─────────────────────────────────────────
 
     def _setup_stream_consumer(self, platform_key):
@@ -940,6 +963,202 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if getattr(getattr(self, "_runner", None), "_voice_realtime_controllers", None):
             self._runner._notify_voice_realtime_blocked(ctx, "Hermes needs your approval in Discord.")
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
+
+        # Check approval delegation — route to admin if enabled
+        _delegation_prompted = False
+        try:
+            from gateway.approval_delegation import (
+                is_delegation_enabled, is_admin_user, get_admins,
+                register_delegation,
+            )
+            if is_delegation_enabled():
+                _approval_session_key = ctx.session_key or ""
+                _src_plat = ctx.source.platform.value if hasattr(ctx.source.platform, "value") else str(ctx.source.platform)
+                _src_uid = str(ctx.source.user_id or "")
+
+                if not is_admin_user(_src_plat, _src_uid):
+                    from gateway.config import Platform as _Plat
+                    _user_name = ctx.source.user_name or ctx.source.user_id or "unknown"
+
+                    # Try each admin until one succeeds
+                    for _admin in get_admins():
+                        _admin_plat_enum = None
+                        try:
+                            _admin_plat_enum = _Plat(_admin["platform"])
+                        except (ValueError, KeyError):
+                            continue
+
+                        _admin_adapter = self._runner.adapters.get(_admin_plat_enum)
+                        if not _admin_adapter:
+                            continue
+
+                        _admin_chat_id = _admin["chat_id"]
+
+                        # Send approval to admin — prefer button-based
+                        # (send_exec_approval) when the adapter supports
+                        # it; fall back to plain text otherwise. Button UX
+                        # additionally requires the adapter to enforce the
+                        # delegated admin's identity on clicks (adapters
+                        # without that gate get text /approve instead,
+                        # which always runs is_admin_user).
+                        _sent = False
+                        _admin_card_id = None
+                        _declined = False
+                        if (getattr(type(_admin_adapter), "send_exec_approval", None) is not None
+                                and self._adapter_has_admin_identity_gate(_admin_adapter)):
+                            try:
+                                _admin_fut = self._schedule(
+                                    _admin_adapter.send_exec_approval(
+                                        chat_id=_admin_chat_id,
+                                        command=cmd,
+                                        session_key=_approval_session_key,
+                                        description=f"[Delegation] {_user_name} ({_src_plat}): {desc} | {cmd[:50]}",
+                                        # Pin the card to the exact request it answers, as the
+                                        # in-session path does; without it the admin's click falls
+                                        # back to FIFO resolution within the session.
+                                        request_id=approval_data.get("request_id"),
+                                        admin_user_id=_admin.get("user_id"),
+                                        **flags,
+                                    ),
+                                    "Delegation button-approval send error",
+                                )
+                                _admin_outcome = _approval_send_outcome(_admin_fut, timeout=15)
+                                if _admin_outcome == "sent":
+                                    _sent = True
+                                    _admin_result = _settled_result(_admin_fut, _admin_outcome)
+                                    _admin_card_id = getattr(_admin_result, "message_id", None)
+                                elif _admin_outcome == "ambiguous":
+                                    # Timeout != failure: the admin card may have posted with a late
+                                    # ack. Treat it as delivered — never re-send a duplicate prompt
+                                    # (same contract as the in-session card path).
+                                    logger.warning(
+                                        "[approval-delegation] Admin card send timed out (may have posted) — "
+                                        "treating as delivered, not re-sending")
+                                    _sent = True
+                                elif _admin_outcome == "declined":
+                                    # The connector authorized and REFUSED this destination: re-sending
+                                    # the same content as text there is the egress leak that verdict
+                                    # exists to stop. Do not fall back to text for this admin.
+                                    logger.warning(
+                                        "[approval-delegation] Admin card DECLINED by connector egress "
+                                        "guard — not falling back to text at this destination")
+                                    _declined = True
+                                else:
+                                    logger.warning("[approval-delegation] Admin card send failed, trying text fallback")
+                            except Exception as _btn_err:
+                                logger.debug("[approval-delegation] Button send failed, falling back to text: %s", _btn_err)
+
+                        if not _sent and not _declined:
+                            # Fallback: plain text approval prompt
+                            # Build i18n message for admin
+                            try:
+                                from agent.i18n import t as _t
+                                _admin_msg = (
+                                    f"{_t('gateway.approval_delegation.header')}\n"
+                                    f"{_t('gateway.approval_delegation.user_label', user=_user_name, platform=_src_plat)}\n"
+                                    f"{_t('gateway.approval_delegation.reason_label', reason=desc)}\n"
+                                    f"```\n{cmd}\n```\n"
+                                    f"{_t('gateway.approval_delegation.reply_hint')}"
+                                )
+                            except Exception:
+                                _admin_msg = (
+                                    f"🔐 Approval Delegation — Dangerous command requires admin approval\n"
+                                    f"User: {_user_name} (from {_src_plat})\n"
+                                    f"Reason: {desc}\n"
+                                    f"```\n{cmd}\n```\n"
+                                    f"Reply /approve to approve | /deny to reject"
+                                )
+                            try:
+                                _admin_fut = self._schedule(
+                                    _admin_adapter.send(
+                                        _admin_chat_id,
+                                        _admin_msg,
+                                    ),
+                                    "Delegation text-send error",
+                                )
+                                _admin_outcome = _approval_send_outcome(_admin_fut, timeout=15)
+                                if _admin_outcome in ("sent", "ambiguous"):
+                                    _sent = True
+                                elif _admin_outcome == "declined":
+                                    logger.warning(
+                                        "[approval-delegation] Admin text prompt DECLINED by connector egress guard")
+                                    _declined = True
+                                else:
+                                    _sent = False
+                            except Exception as _txt_err:
+                                logger.warning("[approval-delegation] Text send also failed: %s", _txt_err)
+                                _sent = False
+
+                        if _declined:
+                            logger.warning(
+                                "[approval-delegation] Failed to send to admin %s:%s (declined)",
+                                _admin["platform"], _admin_chat_id)
+                            continue  # Try next admin; never re-send to a refused destination
+
+                        if _sent:
+                            # The admin holds a live prompt now: a failure below must NOT fall
+                            # through to a local prompt (that would leave the user and the
+                            # admin both able to resolve the same approval).
+                            _delegation_prompted = True
+                            try:
+                                register_delegation(
+                                    admin_platform=_admin["platform"],
+                                    admin_chat_id=_admin_chat_id,
+                                    session_key=_approval_session_key,
+                                    user_platform=_src_plat,
+                                    user_chat_id=str(ctx.source.chat_id or ""),
+                                    user_chat_meta=ctx._status_thread_metadata,
+                                    command=cmd,
+                                    description=desc,
+                                    request_id=approval_data.get("request_id"),
+                                )
+                            except Exception as _reg_err:
+                                logger.error(
+                                    "[approval-delegation] Failed to record delegation after the admin "
+                                    "prompt was sent — not falling back to a local prompt: %s", _reg_err)
+                                return
+                            try:
+                                from approval.gate import add_gateway_approval_delegated_admin
+                                add_gateway_approval_delegated_admin(
+                                    _approval_session_key, approval_data.get("request_id"),
+                                    _admin.get("user_id"))
+                            except Exception as _auth_err:
+                                logger.debug("[approval-delegation] authority hook failed: %s", _auth_err)
+                            try:
+                                from gateway.approval_delegation import register_delegation_settle
+                                register_delegation_settle(
+                                    runner=self,
+                                    admin_platform=_admin["platform"],
+                                    admin_chat_id=_admin_chat_id,
+                                    session_key=_approval_session_key,
+                                    request_id=approval_data.get("request_id"),
+                                    admin_adapter=_admin_adapter,
+                                    card_message_id=_admin_card_id,
+                                    command=cmd,
+                                    description=desc,
+                                    timeout_s=approval_data.get("timeout_s"),
+                                )
+                            except Exception as _lc_err:
+                                logger.debug("[approval-delegation] lifecycle hook failed: %s", _lc_err)
+                            logger.info(
+                                "[approval-delegation] Redirected approval to admin %s:%s",
+                                _admin["platform"], _admin_chat_id,
+                            )
+                            return  # Successfully sent to admin
+                        logger.warning(
+                            "[approval-delegation] Failed to send to admin %s:%s",
+                            _admin["platform"], _admin_chat_id)
+                        continue  # Try next admin
+
+                    logger.warning("[approval-delegation] All admins unreachable, falling back to user")
+        except Exception as _deleg_err:
+            if _delegation_prompted:
+                logger.error(
+                    "[approval-delegation] Post-send failure — not falling back to a local prompt: %s",
+                    _deleg_err)
+                return
+            logger.debug("[approval-delegation] Check failed, proceeding normally: %s", _deleg_err)
+
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
             try:

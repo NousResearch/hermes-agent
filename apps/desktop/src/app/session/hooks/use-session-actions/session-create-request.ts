@@ -1,3 +1,5 @@
+import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
+
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -129,6 +131,13 @@ export async function createGatewaySession(
       options?.onFieldDropped?.(field)
       const { [field]: _dropped, ...compatible } = requestParams
 
+      if (field === 'reasoning_effort') {
+        // Omitting effort can inherit global Persistent, which clamps to Max
+        // on some routes. Older gateways don't report a per-model choice.
+        const choice = (error as { data?: { model_reasoning_effort?: unknown } }).data?.model_reasoning_effort
+        compatible.reasoning_effort = REASONING_EFFORT_VALUES.find(level => level !== 'persistent' && level === choice)
+          ?? DEFAULT_REASONING_EFFORT
+      }
       return create(compatible)
     }
   }

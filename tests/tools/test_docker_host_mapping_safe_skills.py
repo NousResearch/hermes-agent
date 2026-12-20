@@ -98,7 +98,7 @@ class TestDockerMountResolution:
         monkeypatch.setattr(
             docker_env.docker_host_mapping, "resolve_host_mapping",
             lambda: {str(fake_home): "/host/data"})
-        args = docker_env._readonly_skill_mount_args()
+        args = docker_env._readonly_skill_mount_args(include_caches=True)
         specs = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
         return specs, staged
 

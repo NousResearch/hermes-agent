@@ -248,7 +248,7 @@ class TestMountBuilderIntegration:
         monkeypatch.setattr(cf, "get_cache_directory_mounts", lambda: list(cache_mounts))
         monkeypatch.setattr(cf, "get_skills_directory_mount", list)
         monkeypatch.setattr(cf, "get_credential_file_mounts", list)
-        return docker_env._readonly_skill_mount_args()
+        return docker_env._readonly_skill_mount_args(include_caches=True)
 
     @staticmethod
     def _volumes(args):
@@ -432,7 +432,7 @@ class TestRealWorldEndToEnd:
                          if len(argv) > 1 and argv[1] == "inspect" else None)
 
         import terminal_backends.docker as docker_env
-        args = docker_env._readonly_skill_mount_args()
+        args = docker_env._readonly_skill_mount_args(include_caches=True)
         volumes = TestMountBuilderIntegration._volumes(args)
 
         cache_web = next(v for v in volumes if v.endswith(":/root/.hermes/cache/web:ro"))

@@ -36,6 +36,7 @@ export const AUTOMATION_SESSION_SOURCES = [
   "cron",
   "tool",
   "oneshot",
+  "kanban",
   "api_server",
   "acp",
   "hermes_flow",

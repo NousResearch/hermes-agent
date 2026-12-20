@@ -52,6 +52,8 @@ interface TerminalCwdTrackerOptions {
   /** Latest cwd seen this session; de-dupes redundant store writes and seeds
    *  the cwd a retried shell starts in. */
   lastObservedCwdRef: RefObject<string | null>
+  /** Called with each new cwd, while the cursor sits where the shell reported it. */
+  onChange?: (cwd: string) => void
   term: Terminal
   terminalApi: TerminalApi
 }
@@ -63,17 +65,26 @@ interface TerminalCwdTrackerOptions {
 // updater de-dupes, so both feeding it is harmless.
 export function trackTerminalCwd(
   id: string,
-  { getSessionId, lastObservedCwdRef, term, terminalApi }: TerminalCwdTrackerOptions
+  { getSessionId, lastObservedCwdRef, onChange, term, terminalApi }: TerminalCwdTrackerOptions
 ): { dispose: () => void; probe: () => void } {
+  // This terminal's own last report: a retried shell's first one is news to
+  // `onChange` even when it matches the cwd remembered from the shell before.
+  let reported = ''
+
   const recordCwd = (next: string | null | undefined) => {
     const value = (next ?? '').trim()
 
-    if (!value || value === lastObservedCwdRef.current) {
+    if (!value || value === reported) {
       return
     }
 
-    lastObservedCwdRef.current = value
-    updateTerminalRestoreCwd(id, value)
+    reported = value
+    onChange?.(value)
+
+    if (value !== lastObservedCwdRef.current) {
+      lastObservedCwdRef.current = value
+      updateTerminalRestoreCwd(id, value)
+    }
   }
 
   const cwdOscHandlers = ([7, 9] as const).map(code =>

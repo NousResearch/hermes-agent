@@ -1,4 +1,4 @@
-import type { IBufferLine, ILink, ILinkProvider, Terminal } from '@xterm/xterm'
+import type { IBufferCell, ILink, ILinkProvider, IMarker, Terminal } from '@xterm/xterm'
 
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
@@ -9,8 +9,8 @@ import { isTerminalLinkActivation } from './links'
 // File paths printed by compilers, test runners, `git status`, `ls`, tracebacks
 // (`src/app.ts:12:3`, `./build/out.log`, `~/notes.md`, `/etc/hosts`) become
 // ⌘/Ctrl-click links into the preview pane, the same gesture as a URL. A token
-// is underlined only once the main process confirms it exists on this machine
-// (resolved against the shell's cwd), so version strings and prose never light up.
+// is underlined only once the main process confirms that exact path exists on
+// this machine, so version strings and prose never light up.
 
 const MAX_LINE_LENGTH = 2000
 const MAX_CANDIDATES_PER_LINE = 10
@@ -18,20 +18,24 @@ const MAX_PATH_LENGTH = 1024
 const CACHE_LIMIT = 500
 const CACHE_TTL_MS = 10_000
 
+const PATH_CHAR = String.raw`[^\s"'\x60<>()[\]{}|,;]`
 // Runs of non-space path characters. Quotes, brackets and trailing punctuation
-// are trimmed per token below rather than excluded here, so `"x.py",` and
-// `(src/a.ts)` still yield their path.
-const TOKEN_RE = /[^\s"'`<>()[\]{}|,;]+/g
+// are trimmed rather than linked, so `"x.py",` and `(src/a.ts)` still yield their path.
+const TOKEN_RE = new RegExp(`${PATH_CHAR}+`, 'g')
+// A quoted run holding a space (`"docs/Release Notes.md"`) is one path or none:
+// its pieces are never offered. Apostrophes inside words do not open a quote.
+const QUOTED_RE = /(?<![\w\\])(["'])([^"'\n]*\s[^"'\n]*)\1(?!\w)/g
 // `:12`, `:12:3`, `:12-20` and GitHub-style `#L12` / `#L12-L20` location suffixes.
 const LOCATION_SUFFIX_RE = /(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?):?$/
 const TRAILING_PUNCT_RE = /[.:!?]+$/
+const ABSOLUTE_RE = /^(?:~(?:[\\/]|$)|\/|[A-Za-z]:[\\/]|\\\\)/
 
 export interface PathCandidate {
-  /** 0-based column where the clickable range starts (suffix included). */
+  /** 0-based offset where the clickable range starts (suffix included). */
   start: number
-  /** Exclusive end column of the clickable range. */
+  /** Exclusive end offset of the clickable range. */
   end: number
-  /** The path as printed, without its location suffix. */
+  /** The path to look up, without its location suffix. */
   path: string
 }
 
@@ -42,6 +46,19 @@ export function pathCandidates(line: string): PathCandidate[] {
   }
 
   const out: PathCandidate[] = []
+  const quoted: Array<[number, number]> = []
+
+  for (const match of line.matchAll(QUOTED_RE)) {
+    const start = match.index ?? 0
+    const inner = match[2]
+    const path = inner.replace(LOCATION_SUFFIX_RE, '')
+
+    quoted.push([start, start + match[0].length])
+
+    if (inner === inner.trim() && looksLikePath(path, true)) {
+      out.push({ end: start + 1 + inner.length, path, start: start + 1 })
+    }
+  }
 
   for (const match of line.matchAll(TOKEN_RE)) {
     let token = match[0]
@@ -54,6 +71,11 @@ export function pathCandidates(line: string): PathCandidate[] {
 
     token = token.replace(TRAILING_PUNCT_RE, '')
     const end = start + token.length
+
+    if (quoted.some(([from, to]) => start < to && end > from)) {
+      continue
+    }
+
     const path = token.replace(LOCATION_SUFFIX_RE, '')
 
     if (!looksLikePath(path)) {
@@ -61,16 +83,12 @@ export function pathCandidates(line: string): PathCandidate[] {
     }
 
     out.push({ end, path, start })
-
-    if (out.length >= MAX_CANDIDATES_PER_LINE) {
-      break
-    }
   }
 
-  return out
+  return out.sort((a, b) => a.start - b.start).slice(0, MAX_CANDIDATES_PER_LINE)
 }
 
-function looksLikePath(path: string): boolean {
+function looksLikePath(path: string, spaced = false): boolean {
   if (!path || path.length > MAX_PATH_LENGTH || /^[-+]/.test(path)) {
     return false
   }
@@ -85,12 +103,9 @@ function looksLikePath(path: string): boolean {
   const dot = path.lastIndexOf('.')
   const stem = path.slice(0, dot)
   const ext = path.slice(dot + 1)
+  const name = spaced ? /^\.?[\w-][\w. -]*\.[A-Za-z0-9]{1,10}$/ : /^\.?[\w-][\w.-]*\.[A-Za-z0-9]{1,10}$/
 
-  return (
-    /^\.?[\w-][\w.-]*\.[A-Za-z0-9]{1,10}$/.test(path) &&
-    /[A-Za-z]/.test(ext) &&
-    (stem === '' || /[A-Za-z_]/.test(stem))
-  )
+  return name.test(path) && /[A-Za-z]/.test(ext) && (stem === '' || /[A-Za-z_]/.test(stem))
 }
 
 interface Resolution {
@@ -122,6 +137,8 @@ function cacheSet(key: string, value: Resolution) {
   }
 }
 
+// Hover asks only whether this exact path exists: no content read, no search
+// elsewhere for the same name. Classification waits for the click.
 async function resolveOnHost(path: string, cwd: string): Promise<Resolution> {
   const key = `${cwd}\0${path}`
   const hit = cacheGet(key)
@@ -133,13 +150,13 @@ async function resolveOnHost(path: string, cwd: string): Promise<Resolution> {
   let resolved: Resolution = { at: Date.now(), directory: false, path: null }
 
   try {
-    const target = await window.hermesDesktop?.normalizePreviewTarget?.(path, cwd || undefined)
+    const found = await window.hermesDesktop?.pathKind?.(path, cwd || undefined)
 
-    if (target?.kind === 'file' && target.path && target.previewKind !== 'missing') {
-      resolved = { at: Date.now(), directory: target.previewKind === 'directory', path: target.path }
+    if (found?.path) {
+      resolved = { at: Date.now(), directory: found.kind === 'directory', path: found.path }
     }
   } catch {
-    // Unreadable / refused by the IPC path guard: not a link.
+    // Refused by the IPC path guard: not a link.
   }
 
   cacheSet(key, resolved)
@@ -149,14 +166,26 @@ async function resolveOnHost(path: string, cwd: string): Promise<Resolution> {
 
 const MAX_WRAPPED_ROWS = 12
 
+interface Cell {
+  /** 1-based xterm column of the cell holding this code unit. */
+  x: number
+  /** 1-based buffer row. */
+  y: number
+  width: number
+}
+
 interface LogicalLine {
-  /** 0-based buffer row the logical line starts on. */
-  firstRow: number
+  /** One entry per code unit of `text`: where it sits on screen. */
+  cells: Cell[]
+  /** The row limit cut the line before / after the rows read. */
+  clippedEnd: boolean
+  clippedStart: boolean
   text: string
 }
 
-/** The soft-wrapped line containing buffer row `row` (0-based), joined back
- *  into one string so a path the terminal wrapped mid-name still matches. */
+/** The soft-wrapped line containing buffer row `row` (0-based), read cell by
+ *  cell so a path wrapped mid-name still matches and wide characters (`界`)
+ *  keep every later offset on its real column. */
 function logicalLine(term: Terminal, row: number): LogicalLine {
   const buffer = term.buffer.active
   let first = row
@@ -171,20 +200,37 @@ function logicalLine(term: Terminal, row: number): LogicalLine {
     last++
   }
 
+  const cells: Cell[] = []
   let text = ''
+  let scratch: IBufferCell | undefined
 
   for (let index = first; index <= last; index++) {
-    const line: IBufferLine | undefined = buffer.getLine(index)
-    // Interior rows keep their full width so offsets map back to columns.
-    text += line?.translateToString(index === last) ?? ''
+    const line = buffer.getLine(index)
+
+    for (let x = 0; line && x < line.length; x++) {
+      scratch = line.getCell(x, scratch)
+      const width = scratch?.getWidth() ?? 1
+
+      // The right half of a wide character carries no text of its own.
+      if (!scratch || width === 0) {
+        continue
+      }
+
+      const chars = scratch.getChars() || ' '
+      text += chars
+
+      for (let unit = 0; unit < chars.length; unit++) {
+        cells.push({ width, x: x + 1, y: index + 1 })
+      }
+    }
   }
 
-  return { firstRow: first, text }
-}
-
-/** 0-based offset into a logical line → 1-based xterm cell. */
-function cellAt(offset: number, firstRow: number, cols: number) {
-  return { x: (offset % cols) + 1, y: firstRow + Math.floor(offset / cols) + 1 }
+  return {
+    cells,
+    clippedEnd: Boolean(buffer.getLine(last + 1)?.isWrapped),
+    clippedStart: Boolean(buffer.getLine(first)?.isWrapped),
+    text
+  }
 }
 
 async function openResolved(resolution: Resolution) {
@@ -192,8 +238,10 @@ async function openResolved(resolution: Resolution) {
     return
   }
 
+  // Shows an existing folder in the file manager; a folder gone since the
+  // hover is not recreated.
   if (resolution.directory) {
-    await window.hermesDesktop?.openDir?.(resolution.path)
+    await window.hermesDesktop?.revealPath?.(resolution.path)
 
     return
   }
@@ -206,46 +254,77 @@ async function openResolved(resolution: Resolution) {
 }
 
 export interface TerminalFileLinkOptions {
-  /** Directory relative paths resolve against: the shell's last known cwd. */
-  resolveCwd: () => string
   /** False when the printed paths live on another machine (SSH shell, remote backend). */
   isLocal: () => boolean
 }
 
-/** Registers the file-path link provider on `term`; returns its disposer. */
-export function registerTerminalFileLinks(term: Terminal, options: TerminalFileLinkOptions): () => void {
+export interface TerminalFileLinks {
+  dispose: () => void
+  /** The shell's cwd changed at the cursor. Relative paths link only on rows
+   *  printed since, where that cwd is the one that produced them. */
+  noteCwd: (cwd: string) => void
+}
+
+/** Registers the file-path link provider on `term`. */
+export function registerTerminalFileLinks(term: Terminal, options: TerminalFileLinkOptions): TerminalFileLinks {
+  let cwd = ''
+  let since: IMarker | undefined
+
+  // Rows before the latest cwd change came from an earlier directory (or from a
+  // `cd x && ls` whose change was seen only after its output): no relative links.
+  const cwdForRow = (row: number): string => {
+    if (!cwd || !since || term.buffer.active.type !== 'normal') {
+      return ''
+    }
+
+    // A marker trimmed off the top of the scrollback means every row left is newer.
+    const boundary = since.isDisposed ? 0 : since.line
+
+    return boundary >= 0 && row >= boundary ? cwd : ''
+  }
+
   const provider: ILinkProvider = {
     provideLinks(y, callback) {
-      if (!window.hermesDesktop?.normalizePreviewTarget || isDesktopFsRemoteMode() || !options.isLocal()) {
+      if (!window.hermesDesktop?.pathKind || isDesktopFsRemoteMode() || !options.isLocal()) {
         callback(undefined)
 
         return
       }
 
-      const { firstRow, text } = logicalLine(term, y - 1)
-      const cols = term.cols
+      const line = logicalLine(term, y - 1)
+      const { cells, text } = line
+      const printedEnd = text.trimEnd().length
 
-      // xterm asks once per row; answer only for links that touch this row.
-      const candidates = pathCandidates(text).filter(candidate => {
-        const start = cellAt(candidate.start, firstRow, cols).y
-        const end = cellAt(candidate.end - 1, firstRow, cols).y
+      const pending = pathCandidates(text).flatMap(candidate => {
+        // A candidate at a cut edge may be a fragment of a longer path.
+        if ((line.clippedStart && candidate.start === 0) || (line.clippedEnd && candidate.end >= printedEnd)) {
+          return []
+        }
 
-        return start <= y && y <= end
+        // xterm asks once per row; answer only for links that touch this row.
+        if (cells[candidate.start].y > y || y > cells[candidate.end - 1].y) {
+          return []
+        }
+
+        const absolute = ABSOLUTE_RE.test(candidate.path)
+        const base = absolute ? '' : cwdForRow(cells[candidate.start].y - 1)
+
+        return absolute || base ? [{ base, candidate }] : []
       })
 
-      if (!candidates.length) {
+      if (!pending.length) {
         callback(undefined)
 
         return
       }
 
-      const cwd = options.resolveCwd()
-
-      void Promise.all(candidates.map(candidate => resolveOnHost(candidate.path, cwd))).then(resolutions => {
+      void Promise.all(pending.map(({ base, candidate }) => resolveOnHost(candidate.path, base))).then(resolutions => {
         const links: ILink[] = []
 
         resolutions.forEach((resolution, index) => {
-          const candidate = candidates[index]
+          const { candidate } = pending[index]
+          const start = cells[candidate.start]
+          const end = cells[candidate.end - 1]
 
           if (!resolution.path) {
             return
@@ -257,7 +336,7 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
                 void openResolved(resolution)
               }
             },
-            range: { end: cellAt(candidate.end - 1, firstRow, cols), start: cellAt(candidate.start, firstRow, cols) },
+            range: { end: { x: end.x + end.width - 1, y: end.y }, start: { x: start.x, y: start.y } },
             text: text.slice(candidate.start, candidate.end)
           })
         })
@@ -269,7 +348,22 @@ export function registerTerminalFileLinks(term: Terminal, options: TerminalFileL
 
   const disposable = term.registerLinkProvider(provider)
 
-  return () => disposable.dispose()
+  return {
+    dispose: () => {
+      since?.dispose()
+      disposable.dispose()
+    },
+    noteCwd: next => {
+      if (next === cwd) {
+        return
+      }
+
+      since?.dispose()
+      cwd = next
+      // Undefined on the alternate screen: nothing links relative until the next change.
+      since = term.registerMarker(0)
+    }
+  }
 }
 
 /** Test seam: forget cached existence answers. */

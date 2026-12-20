@@ -370,11 +370,14 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
 
     messages = []
     tool_call_args = {}
+    previous = None
     for m in history:
         if not isinstance(m, dict):
             continue
+        before, previous = previous, m
         m = project_compaction_message_for_display(m)
-        if m is None or hidden_silence_reply(m):
+        # Omitting is rewind-safe: rewind targets visibleUserOrdinal on user turns; message_count counts what is sent.
+        if m is None or hidden_silence_reply(m, before):
             continue
         m = project_cron_brief(m)
         role = m.get("role")

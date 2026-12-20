@@ -954,8 +954,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             return message
 
     projected_messages = []
-    for message in messages:
-        message = _with_tool_call_labels(project_client_turn_message(message))
+    for previous, message in zip([None, *messages], messages):
+        message = _with_tool_call_labels(project_client_turn_message(message, previous))
         if coerce is not None:
             message = coerce(message)
         # Same read-side typing as session.resume (tui_gateway/session_history.py).

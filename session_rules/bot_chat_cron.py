@@ -23,13 +23,18 @@ def cron_brief_body(content: object) -> str | None:
     return None
 
 
+def is_cron_brief(message: object) -> bool:
+    """A stored cron brief row (role=user internal notification with the brief wrapper)."""
+    return (isinstance(message, dict) and message.get("role") == "user"
+            and message.get("display_kind") == INTERNAL_NOTIFICATION_DISPLAY_KIND
+            and cron_brief_body(message.get("content")) is not None)
+
+
 def project_cron_brief(message: dict) -> dict:
     """Present a cron brief as bot speech in a client copy of the input row."""
-    if message.get("role") != "user" or message.get("display_kind") != INTERNAL_NOTIFICATION_DISPLAY_KIND:
+    if not is_cron_brief(message):
         return message
     body = cron_brief_body(message.get("content"))
-    if body is None:
-        return message
     projected = {**message, "role": "assistant", "content": body, "display_kind": CRON_BRIEF_DISPLAY_KIND}
     if delivery_id := message.get("platform_message_id") or message.get("message_id"):
         projected["platform_message_id"] = delivery_id

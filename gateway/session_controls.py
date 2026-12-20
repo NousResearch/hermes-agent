@@ -174,7 +174,7 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
     if not omit:
         # The newest todo result in the transcript, the snapshot the session's agent hydrates
         # from and its ``todo.updated`` frames carried: a viewer attaching shows the plan now.
-        return {'messages': [project_client_turn_message(row) for row in history],
+        return {'messages': [project_client_turn_message(row, prev) for prev, row in zip([None, *history], history)],
                 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.
@@ -933,7 +933,7 @@ class AuthorityConnection:
         from gateway.session_server_requests import open_requests
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
-            # Keep the richer Ink display projection separate from the row-shaped messages.
+            # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
             display['display_messages'] = display_projection(
                 [row for row in history if not model_only(row)], self.authority.profile_id)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,

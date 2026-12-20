@@ -1,7 +1,7 @@
 """Gateway response filtering helpers.
 
-These decide what a client sees from an agent turn. Conversation storage keeps
-the model-facing rows.
+These decide whether a completed agent turn should be delivered to the chat,
+not what should be persisted in conversation history.
 """
 
 from __future__ import annotations
@@ -12,7 +12,9 @@ from typing import Any, Optional
 
 from agent.i18n import t
 from agent.turn_explainers import TurnExplainersMixin
-from session_rules.bot_chat_cron import project_cron_brief
+from session_rules.bot_chat_cron import is_cron_brief, project_cron_brief
+
+# Only these machinery kinds may vanish on a bare silence marker.
 from session_rules.display_kinds import (
     INTERNAL_NOTIFICATION_DISPLAY_KIND,
     MACHINERY_DISPLAY_KINDS,
@@ -133,16 +135,17 @@ def is_intentional_silence_response(response: Any) -> bool:
     return any(c in LIVE_GATEWAY_SILENT_MARKERS for c in _canonical_silence_candidates(response))
 
 
-def hidden_silence_reply(message: dict) -> bool:
-    """A standalone control marker has no visible reply in a client transcript."""
-    content = message.get("content")
-    return (message.get("role") == "assistant" and not message.get("tool_calls")
-            and isinstance(content, str) and content.strip().upper() == "[SILENT]")
+def hidden_silence_reply(message: dict, previous: object) -> bool:
+    """A bare silence marker answering the cron brief stored right before it has no visible reply in a
+    client transcript; a silence row anywhere else is shown as stored."""
+    return (is_cron_brief(previous) and message.get("role") == "assistant" and not message.get("tool_calls")
+            and is_intentional_silence_response(message.get("content")))
 
 
-def project_client_turn_message(message: dict) -> dict:
-    """Project a brief or silence marker, keeping row positions stable on paginated surfaces."""
-    if hidden_silence_reply(message):
+def project_client_turn_message(message: dict, previous: object = None) -> dict:
+    """Project a brief, or hide the silence reply to one; ``previous`` is the stored row before ``message``.
+    Row positions stay stable on paginated surfaces."""
+    if hidden_silence_reply(message, previous):
         return {**message, "content": "", "display_kind": "hidden"}
     return project_cron_brief(message)
 

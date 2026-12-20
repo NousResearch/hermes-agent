@@ -262,7 +262,7 @@ def skill_gist(action: str, name: str, *, content: str = "", file_path: str = ""
                old_string: str = "", new_string: str = "") -> str:
     """One-line heuristic gist (no model call) for a pending skill write: create/edit use
     the frontmatter ``description:``; patch/write_file describe the size of the change."""
-    if action in {"create", "edit"} and content:
+    if (action in {"create", "edit"} or (action == "patch" and not old_string and not new_string)) and content:
         desc = _frontmatter_description(content)
         size = f"{len(content) // 1024 + 1} KB" if len(content) >= 1024 else f"{len(content)} chars"
         return f"{'create' if action == 'create' else 'rewrite'} '{name}'{f' — {desc}' if desc else ''} ({size})"
@@ -306,6 +306,16 @@ def _staged_base(name: str, target_label: str, staged: Optional[dict[str, dict[s
     return ""
 
 
+def _preview_action(payload: dict[str, Any]) -> str:
+    """A content-only patch runs the same SKILL.md rewrite as legacy edit."""
+    action = payload.get("action", "")
+    if action == "patch" and payload.get("content"):
+        if payload.get("old_string") or payload.get("new_string") is not None:
+            return "invalid_patch"
+        return "edit"
+    return action
+
+
 def skill_pending_diff(
     record: dict[str, Any], staged: Optional[dict[str, dict[str, str]]] = None
 ) -> str:
@@ -315,8 +325,10 @@ def skill_pending_diff(
     disk is read only for files no earlier op touched. A staged batch renders each op's diff
     under its gist header (single-op path below is unchanged)."""
     payload = record.get("payload", {})
-    action = payload.get("action", "")
+    action = _preview_action(payload)
     name = payload.get("name", "")
+    if action == "invalid_patch":
+        return "(patch would fail: use either content or old_string/new_string, not both)"
     if action == "batch":
         return _batch_pending_diff(payload)
     if action == "create":
@@ -378,6 +390,7 @@ def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
         staged.pop(name, None)
         return
     label = "SKILL.md" if action == "edit" else (op.get("file_path") or "SKILL.md")
+    # Earlier full rewrites must supply the base for a subsequent targeted patch.
     files = staged.setdefault(name, {})
     if action in {"create", "edit"}:
         files["SKILL.md"] = op.get("content") or ""
@@ -413,5 +426,5 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
                           new_string=op.get("new_string") or "")
         diff = skill_pending_diff({"payload": {**op, "name": op_name}}, staged)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
-        _fold_staged(staged, op_action, op_name, op)
+        _fold_staged(staged, _preview_action(op), op_name, op)
     return "\n\n".join(parts) or "(empty batch)"

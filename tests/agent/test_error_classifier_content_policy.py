@@ -56,6 +56,8 @@ _NEWAPI = "Internal server error. Please try again later. (request id: 202612011
     (403, _TOU, _err(_TOU, code=403, status="PERMISSION_DENIED")),  # Gemini: was auth
     (403, f"Upstream request failed: [403] {_TOU}", _err(f"Upstream request failed: [403] {_TOU}", type="server_error")),
     (400, _ZAI, _err(_ZAI, code="1301")),
+    (500, "x", _err("x", error_type="refusal")),
+    (500, "x", _err("x", code="moderation_blocked")),
     (403, "Request refused", {"type": "content_policy_violation"}),
     (403, "Request refused", _err("Request refused", code=403, type="content_policy_violation")),
     (400, _GOOGLE, _err(_GOOGLE, code="safety")),
@@ -73,6 +75,8 @@ def test_provider_refusal_is_a_content_policy_block_not_an_outage(status, messag
 
 @pytest.mark.parametrize("status, message, body, expected", [
     (401, "Incorrect API key provided", _err("Incorrect API key provided", code="invalid_api_key"), FailoverReason.auth),
+    (403, "Your account was rejected in accordance with our terms of use; key disabled", None, FailoverReason.auth),
+    (503, "x", _err("x", code="server_error", metadata={"error_type": "upstream_timeout"}), FailoverReason.overloaded),
     # Echoed config naming the filter (space variant) is not a block.
     (403, "Error code: 403 - config uses content filter mode", None, FailoverReason.auth),
     (403, "Error code: 403 - Key limit exceeded", None, FailoverReason.billing),
@@ -80,4 +84,7 @@ def test_provider_refusal_is_a_content_policy_block_not_an_outage(status, messag
      _err("Invalid 'messages[1].content': string too long", code="invalid_request_error"), FailoverReason.format_error),
 ])
 def test_non_refusals_keep_their_class(status, message, body, expected):
-    assert classify_api_error(_APIError(message, status, body), provider="openrouter", model="m").reason == expected
+    result = classify_api_error(_APIError(message, status, body), provider="openrouter", model="m")
+    assert result.reason == expected
+    if status == 503:
+        assert result.retryable

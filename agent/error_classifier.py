@@ -475,7 +475,7 @@ _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "content exists risk", "data may contain inappropriate content", "data_inspection_failed",
     "request blocked by content filter", "potentially violating our usage policy", "claude refused to respond",
     "blocked by content filtering policy", "rejected by the safety system", "blocked due to safety violations",
-    "rejected as a result of our safety system", "rejected in accordance with our terms of use",
+    "rejected as a result of our safety system", "request rejected in accordance with our terms of use",
     "detected potentially unsafe or sensitive content",
 )
 # Structured refusal codes (error.code/type, OpenRouter metadata.error_type, its Anthropic skin's

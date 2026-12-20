@@ -266,6 +266,15 @@ def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkey
         blocked.setattr(pm.install, "lazy_installs_allowed", lambda: False)
         assert _bundled_rg() is None
         assert copied.read_bytes() == b"damaged"
+        # An existing terminal may still have the rejected copy on PATH.
+        blocked.setattr(shell, "lookup_cwd", lambda: None)
+        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=copied.as_posix()))
+        assert shell.resolve_command("rg") is None
+        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=binary.as_posix()))
+        assert shell.resolve_command("rg") is None
+        external = (tmp_path / "external" / binary.name).as_posix()
+        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=external))
+        assert shell.resolve_command("rg") == external
     assert shell.resolve_command("rg") == copied.as_posix()
     assert copied.read_bytes() == binary.read_bytes()
     assert pm.user_facing.copies([str(binary.parent)]) == [str(copied.parent)]

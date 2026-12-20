@@ -274,8 +274,22 @@ it('turns touchpad mode on and off, and remembers it on this device', async () =
   fireEvent.click(toggle)
   await waitFor(() => expect(stage.style.touchAction).toBe(''))
   expect(rfbs[0].focusOnClick).toBe(true)
-  expect(rfbs[0].showDotCursor).toBe(false)
+  // Still driving the pointer: the dot stays for an invisible remote cursor.
+  expect(rfbs[0].showDotCursor).toBe(true)
   expect(localStorage.getItem('hermes.botScreen.touchMode')).toBe('direct')
+  view.unmount()
+})
+
+it('shows a dot for an invisible remote cursor while this viewer drives the pointer, not while watching', async () => {
+  const view = await held()
+
+  // A desktop (a fine pointer, no touchpad mode): noVNC draws the remote cursor in place of this one.
+  expect(view.container.querySelector('[data-slot="bot-screen-touchpad"]')!.getAttribute('aria-pressed')).toBe('false')
+  await waitFor(() => expect(rfbs[0].showDotCursor).toBe(true))
+
+  act(() => setScreenLease(bot, { ...status.lease!, holder: 'agent', viewer_hash: null }))
+  await waitFor(() => expect(rfbs[0].viewOnly).toBe(true))
+  expect(rfbs[0].showDotCursor).toBe(false)
   view.unmount()
 })
 
@@ -626,6 +640,15 @@ it('asks for the view’s shape at the screen’s own size on a phone, as Selkie
 
   // The 415x720 view on a 1440x900 screen: 900 high, 1.25 desktop pixels per CSS pixel.
   await waitFor(() => expect(rfbs[0].requestedSizes.at(-1)).toEqual({ h: 900, w: 519 }))
+  view.unmount()
+})
+
+it('asks no size while Fit resolution is off', async () => {
+  const view = await held()
+
+  await waitFor(() => expect(rfbs[0].viewOnly).toBe(false))
+  expect(rfbs[0].resizeSession).toBe(false)
+  expect(rfbs[0].requestedSizes).toEqual([])
   view.unmount()
 })
 

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
  * The Screen's adjustments inside noVNC (screen-novnc.ts): the desktop size Fit resolution asks for, the resize
- * requests that ask for it, and noVNC's touch cursor canvas. The last test reads the shipped noVNC's source, so an
- * upgrade that renames these internals fails here rather than silently falling back.
+ * requests that ask for a size of the Screen's choosing, noVNC's touch cursor canvas, and its mouse capture overlay.
+ * The last tests read the shipped noVNC's source, so an upgrade that renames these internals fails here rather than
+ * silently falling back.
  */
 
 import { readFileSync } from 'node:fs'
@@ -11,7 +12,14 @@ import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { fitDesktopSize, parseSize, scaleRemoteResize, touchCursor } from './screen-novnc'
+import {
+  fitDesktopSize,
+  fitSizer,
+  overrideRemoteResize,
+  parseSize,
+  skipCaptureProxyMenus,
+  touchCursor
+} from './screen-novnc'
 
 describe('fitDesktopSize', () => {
   const rdmini = { h: 1080, w: 1920 }
@@ -66,10 +74,13 @@ class FakeRfb {
   }
 }
 
-describe('scaleRemoteResize', () => {
+describe('overrideRemoteResize', () => {
   it('asks for the fitted size while the scaling still sees the view, until undone', () => {
     const rfb = new FakeRfb()
-    const undo = scaleRemoteResize(rfb, { h: 1080, w: 1920 }, () => 3)
+    const undo = overrideRemoteResize(
+      rfb,
+      fitSizer({ h: 1080, w: 1920 }, () => 3)
+    )
 
     rfb._requestRemoteResize()
     expect(rfb.asked).toEqual([{ h: 1080, w: 623 }])
@@ -88,11 +99,13 @@ describe('scaleRemoteResize', () => {
   it('keeps the scale while the phone keyboard is up, so windows and text keep their size', () => {
     const rfb = new FakeRfb()
     let typing = false
-    scaleRemoteResize(
+    overrideRemoteResize(
       rfb,
-      { h: 1080, w: 1920 },
-      () => 2.96,
-      () => typing
+      fitSizer(
+        { h: 1080, w: 1920 },
+        () => 2.96,
+        () => typing
+      )
     )
 
     rfb._requestRemoteResize()
@@ -116,9 +129,24 @@ describe('scaleRemoteResize', () => {
     expect(rfb.asked.at(-1)).toEqual({ h: 692, w: 1920 })
   })
 
+  it('asks for whatever size its sizer gives, while the scaling still sees the view', () => {
+    const rfb = new FakeRfb()
+    const fullHd = { h: 1080, w: 1920 }
+    overrideRemoteResize(rfb, () => fullHd)
+
+    rfb._requestRemoteResize()
+    rfb.view = { h: 1286, w: 3440 }
+    rfb._requestRemoteResize()
+    expect(rfb.asked).toEqual([fullHd, fullHd])
+    expect(rfb._screenSize()).toEqual({ h: 1286, w: 3440 })
+  })
+
   it('leaves a client without these internals alone', () => {
     const plain = { resizeSession: false }
-    const undo = scaleRemoteResize(plain, { h: 1080, w: 1920 }, () => 3)
+    const undo = overrideRemoteResize(
+      plain,
+      fitSizer({ h: 1080, w: 1920 }, () => 3)
+    )
 
     expect(Object.keys(plain)).toEqual(['resizeSession'])
     undo()
@@ -167,11 +195,47 @@ describe('touchCursor', () => {
   })
 })
 
+describe('skipCaptureProxyMenus', () => {
+  const captureOverlay = () => {
+    // As noVNC's setCapture: one overlay for the page, made on the first press and appended to the body.
+    const overlay = document.createElement('div')
+    overlay.id = 'noVNC_mouse_capture_elem'
+    document.body.append(overlay)
+
+    return overlay
+  }
+
+  it('marks the capture overlay as owning its right-clicks, as soon as noVNC adds it', async () => {
+    const off = skipCaptureProxyMenus(document)
+    const overlay = captureOverlay()
+
+    await Promise.resolve() // the observer's microtask
+    expect(overlay.hasAttribute('data-context-menu-skip')).toBe(true)
+    off()
+    overlay.remove()
+  })
+
+  it('marks one that is already there, and stops waiting once undone', async () => {
+    const there = captureOverlay()
+    skipCaptureProxyMenus(document)()
+    expect(there.hasAttribute('data-context-menu-skip')).toBe(true)
+    there.remove()
+
+    const off = skipCaptureProxyMenus(document)
+    off()
+    const later = captureOverlay()
+    await Promise.resolve()
+    expect(later.hasAttribute('data-context-menu-skip')).toBe(false)
+    later.remove()
+  })
+})
+
 describe('the noVNC the app ships', () => {
   const require = createRequire(import.meta.url)
   const core = path.dirname(require.resolve('@novnc/novnc'))
   const rfb = readFileSync(path.join(core, 'rfb.js'), 'utf8')
   const cursor = readFileSync(path.join(core, 'util', 'cursor.js'), 'utf8')
+  const events = readFileSync(path.join(core, 'util', 'events.js'), 'utf8')
 
   it('asks for _screenSize() in its resize requests, and scales by it too', () => {
     const request = rfb.slice(rfb.indexOf('    _requestRemoteResize() {'), rfb.indexOf('    _screenSize() {'))
@@ -186,5 +250,13 @@ describe('the noVNC the app ships', () => {
     expect(cursor).toContain("this._canvas.style.position = 'fixed';")
     expect(cursor).toContain('document.body.appendChild(this._canvas);')
     expect(cursor).toContain('document.body.removeChild(this._canvas);')
+  })
+
+  it('covers the page with one capture overlay on the body while a button is down, and passes its contextmenu on', () => {
+    expect(events).toContain('document.getElementById("noVNC_mouse_capture_elem")')
+    expect(events).toContain('document.body.appendChild(proxyElem);')
+    expect(events).toContain("proxyElem.addEventListener('contextmenu', _captureProxy);")
+    // The canvas it passes the event to refuses the browser's own menu.
+    expect(rfb).toContain("this._canvas.addEventListener('contextmenu', this._eventHandlers.handleMouse);")
   })
 })

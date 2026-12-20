@@ -41,6 +41,7 @@ import {
   viewerHash
 } from './screen-connection'
 import { ScreenNotInstalled } from './screen-install'
+import { skipCaptureProxyMenus } from './screen-novnc'
 import {
   $screenState,
   beginScreenStatusRequest,
@@ -131,6 +132,8 @@ function bindClientDomHooks(
   }
 
   pasteTarget.addEventListener('paste', handlePaste)
+  // A right-click held on the screen lands on noVNC's capture overlay, outside the pane: it is the remote desktop's.
+  const offMenus = skipCaptureProxyMenus(pasteTarget.ownerDocument)
   const offZoom = priorBodyChildren
     ? onBrowserZoomSettled(() => {
         if (isCurrent()) {
@@ -141,6 +144,7 @@ function bindClientDomHooks(
 
   return () => {
     pasteTarget.removeEventListener('paste', handlePaste)
+    offMenus()
     offZoom?.()
   }
 }
@@ -677,7 +681,8 @@ export function BotScreenPane({ bot, paneId }: { bot: RosterRow; paneId?: string
         })
         rfb.current = client
         syncCanvasFocus()
-        // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, and zoom settle.
+        // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, the capture
+        // overlay's right-click, and zoom settle.
         domCleanup.current = bindClientDomHooks(
           client,
           canvasHost.current,

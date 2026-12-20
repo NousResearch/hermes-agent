@@ -4,7 +4,8 @@
  * - `useScreenTouchControls`: the phone keyboard (a hidden textarea, screen-keyboard.ts), touchpad mode
  *   (screen-touchpad.ts) and Fit resolution, with the choices kept per device. With Fit resolution, while this
  *   viewer holds control, the remote desktop takes this view's shape at its own size (screen-novnc.ts), and the
- *   gateway gives it its size back on hand back.
+ *   gateway gives it its size back on hand back. While holding, noVNC draws a dot where the remote cursor is
+ *   invisible.
  * - `useScreenFullscreen`: the pane covering the window, in the browser's own full screen where it allows.
  * - `useScreenCursor`: noVNC's cursor on a touch device, kept to the pane.
  */
@@ -12,7 +13,7 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { bindPhoneKeyboard, type SendKey } from './screen-keyboard'
-import { parseSize, scaleRemoteResize, touchCursor } from './screen-novnc'
+import { fitSizer, overrideRemoteResize, parseSize, type Sizer, touchCursor } from './screen-novnc'
 import { bindTouchpad } from './screen-touchpad'
 
 /** The noVNC client as these controls drive it. */
@@ -179,31 +180,49 @@ export function useScreenTouchControls({
 
     // The stage already carries data-touchpad here, and no longer does when the cleanup runs.
     syncCanvasFocus()
-    const client = rfb.current
-
-    if (client) {
-      // A dot where the remote cursor is invisible, so the touchpad's pointer is always findable.
-      client.showDotCursor = true
-    }
-
     const off = bindTouchpad(container, () => container.querySelector('canvas'))
 
     return () => {
       off()
       syncCanvasFocus()
-
-      if (client) {
-        client.showDotCursor = false
-      }
     }
-  }, [canvasHost, rfb, syncCanvasFocus, touchpadActive])
+  }, [canvasHost, syncCanvasFocus, touchpadActive])
+
+  // While this viewer drives the pointer, a dot shows where it is whenever the remote cursor is invisible (an empty
+  // cursor image, or none sent yet): on a phone's touchpad, and on a desktop, whose own pointer noVNC replaces.
+  const driving = holding && live
+
+  useEffect(() => {
+    const client = rfb.current
+
+    if (!client || !driving) {
+      return
+    }
+
+    client.showDotCursor = true
+
+    return () => {
+      client.showDotCursor = false
+    }
+  }, [driving, rfb])
 
   // Dynamic resolution: while this viewer holds control, the remote desktop takes this view's shape at its own size
-  // (noVNC asks for it now and on every resize; the bridge passes the holder's request alone). Handing back stops
-  // asking, and the gateway gives the desktop its size from before the takeover back. A server that cannot resize
-  // refuses, and the view keeps scaling the desktop to fit.
-  const fitActive = fit && holding && live
+  // (noVNC asks for it now and on every resize, and only when it differs; the bridge passes the holder's request
+  // alone). Handing back stops asking, and the gateway gives the desktop its size from before the takeover back. A
+  // server that cannot resize refuses, and the view keeps scaling the desktop to fit.
   const own = useMemo(() => parseSize(geometry), [geometry])
+
+  const sizer = useMemo(
+    (): null | Sizer =>
+      fit && driving
+        ? fitSizer(
+            own,
+            () => globalThis.devicePixelRatio || 1,
+            () => keyboardOpen.current
+          )
+        : null,
+    [driving, fit, own]
+  )
 
   useEffect(() => {
     const client = rfb.current
@@ -214,16 +233,11 @@ export function useScreenTouchControls({
 
     client.resizeSession = false
 
-    if (!fitActive) {
+    if (!sizer) {
       return
     }
 
-    const unscale = scaleRemoteResize(
-      client,
-      own,
-      () => globalThis.devicePixelRatio || 1,
-      () => keyboardOpen.current
-    )
+    const undo = overrideRemoteResize(client, sizer)
 
     // noVNC asks for the size the moment resizeSession turns on, and not at all while it is view-only. Control is
     // lifted (viewOnly off) by another effect of the same commit, so this turns on after the commit's effects.
@@ -233,9 +247,9 @@ export function useScreenTouchControls({
 
     return () => {
       clearTimeout(turnOn)
-      unscale()
+      undo()
     }
-  }, [fitActive, own, rfb])
+  }, [rfb, sizer])
 
   return {
     fit,

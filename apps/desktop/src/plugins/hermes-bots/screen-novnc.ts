@@ -1,12 +1,16 @@
 /**
- * What the Screen adjusts inside noVNC (core/rfb.js and core/util/cursor.js, pinned in pnpm-lock.yaml) beyond its
- * public options. screen-novnc.test.ts checks these internals against the noVNC the app ships.
+ * What the Screen adjusts inside noVNC (core/rfb.js, core/util/cursor.js and core/util/events.js, pinned in
+ * pnpm-lock.yaml) beyond its public options. screen-novnc.test.ts checks these internals against the noVNC the app
+ * ships.
  *
- * - Fit resolution asks for a desktop of the view's shape at the desktop's own size, as Selkies does, rather than
- *   one desktop pixel per CSS pixel. noVNC's resizeSession asks for `_screenSize()`, the view in CSS pixels, which
- *   also sizes its scaling; `scaleRemoteResize` changes the size for its resize requests only.
+ * - The size its resize requests ask for. noVNC's resizeSession asks for `_screenSize()`, the view in CSS pixels,
+ *   which also sizes its scaling; `overrideRemoteResize` changes the size for its resize requests only. Fit
+ *   resolution asks for a desktop of the view's shape at the desktop's own size, as Selkies does, rather than one
+ *   desktop pixel per CSS pixel (`fitSizer`).
  * - On a touch device noVNC draws the remote cursor as a canvas of its own on the page's body (`_cursor._canvas`:
  *   fixed, z-index 65535). `touchCursor` finds it, and keeps noVNC's detach working once the Screen moves it.
+ * - While a mouse button is down, noVNC covers the page with a capture element on the body
+ *   (`#noVNC_mouse_capture_elem`). `skipCaptureProxyMenus` marks it as the Screen's own for context menus.
  */
 
 export type Size = { h: number; w: number }
@@ -51,17 +55,32 @@ type ResizeInternals = { _requestRemoteResize?: () => void; _screenSize?: () => 
 
 const hasOwn = (target: object, key: string) => Object.prototype.hasOwnProperty.call(target, key)
 
-/** Make noVNC's resize requests (resizeSession) ask for `fitDesktopSize` of its view instead of the view itself.
- *  Its scaling still fits whatever size the desktop takes into the view. While `typing` (the phone keyboard is up,
- *  and the view is only shorter for it) the scale from before stays: windows and text keep their size and the
- *  desktop takes the shorter view's shape, rather than turning wide with everything a third of the size. Returns the
- *  undo. A noVNC without these internals keeps asking for the view: one desktop pixel per CSS pixel, as before. */
-export function scaleRemoteResize(
-  client: object,
-  own: null | Size,
-  pixelRatio: () => number,
-  typing: () => boolean = () => false
-): () => void {
+/** The desktop size for a view (CSS pixels). */
+export type Sizer = (view: Size) => Size
+
+/** Fit resolution: `fitDesktopSize` of the view. While `typing` (the phone keyboard is up, and the view is only
+ *  shorter for it) the scale from before stays: windows and text keep their size and the desktop takes the shorter
+ *  view's shape, rather than turning wide with everything a third of the size. */
+export function fitSizer(own: null | Size, pixelRatio: () => number, typing: () => boolean = () => false): Sizer {
+  let scale: null | number = null
+
+  return view => {
+    if (!own || view.w <= 0 || view.h <= 0) {
+      return fitDesktopSize(view, own, pixelRatio())
+    }
+
+    if (scale === null || !typing()) {
+      scale = fitScale(view, own, pixelRatio())
+    }
+
+    return scaledSize(view, scale, own)
+  }
+}
+
+/** Make noVNC's resize requests (resizeSession) ask for `sizeFor(view)` instead of the view itself. Its scaling still
+ *  fits whatever size the desktop takes into the view, and noVNC asks only when the size differs from the desktop's.
+ *  Returns the undo. A noVNC without these internals keeps asking for the view: one desktop pixel per CSS pixel. */
+export function overrideRemoteResize(client: object, sizeFor: Sizer): () => void {
   const rfb = client as ResizeInternals
   const request = rfb._requestRemoteResize
   const screenSize = rfb._screenSize
@@ -75,23 +94,9 @@ export function scaleRemoteResize(
     return () => {}
   }
 
-  let scale: null | number = null
-
-  const fitted = (view: Size): Size => {
-    if (!own || view.w <= 0 || view.h <= 0) {
-      return fitDesktopSize(view, own, pixelRatio())
-    }
-
-    if (scale === null || !typing()) {
-      scale = fitScale(view, own, pixelRatio())
-    }
-
-    return scaledSize(view, scale, own)
-  }
-
   // noVNC re-arms a throttled request with `this._requestRemoteResize.bind(this)`: that is this wrapper too.
   rfb._requestRemoteResize = () => {
-    rfb._screenSize = () => fitted(screenSize.call(rfb))
+    rfb._screenSize = () => sizeFor(screenSize.call(rfb))
 
     try {
       request.call(rfb)
@@ -136,4 +141,37 @@ export function touchCursor(client: object): HTMLCanvasElement | null {
   }
 
   return canvas
+}
+
+const CAPTURE_PROXY_ID = 'noVNC_mouse_capture_elem'
+const CONTEXT_MENU_SKIP = 'data-context-menu-skip'
+
+/** While a mouse button is down on the screen, noVNC covers the page with a capture element on the body, which
+ *  forwards the pointer to the screen. Chrome on Linux and macOS fires a right-click's contextmenu as soon as the
+ *  button goes down, so the event lands on that element, outside the Screen: the app's own menu would open beside
+ *  the remote desktop's. This marks the element as owning its context gestures, now or as soon as noVNC adds it to
+ *  the body (noVNC keeps one for the page). Returns the undo, which stops waiting for it. */
+export function skipCaptureProxyMenus(doc: Document): () => void {
+  const mark = () => {
+    const proxy = doc.getElementById(CAPTURE_PROXY_ID)
+    proxy?.setAttribute(CONTEXT_MENU_SKIP, '')
+
+    return proxy !== null
+  }
+
+  const Observer = doc.defaultView?.MutationObserver
+
+  if (mark() || !Observer || !doc.body) {
+    return () => {}
+  }
+
+  const watch = new Observer(() => {
+    if (mark()) {
+      watch.disconnect()
+    }
+  })
+
+  watch.observe(doc.body, { childList: true })
+
+  return () => watch.disconnect()
 }

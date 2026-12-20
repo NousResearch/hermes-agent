@@ -42,7 +42,8 @@ import { isContainedPath } from '@/lib/path-compare'
  * `data-hermes-send` on any clickable element) routes the prompt through the
  * composer's send path as a user turn typed `display_kind=hidden`: the agent
  * wakes and the durable row exists (context, resume, audit via the DB), but
- * no bubble renders — the widget updating is the visible response. Token-
+ * no bubble renders — the widget updating is the visible response. It is
+ * always a turn: text shaped like a slash command is not run as one. Token-
  * gated, length-capped, throttled to human speed. Nothing is lost silently:
  * `send()` resolves a delivery ack, and an over-length, throttled, or
  * undeliverable intent resolves `{ ok: false, error }` instead of being

@@ -591,6 +591,8 @@ gateway:
     no_data: "此会话暂无使用数据。"
     unknown_subcommand: "未知的 /usage 子命令：`{args}`。请尝试 `/usage` 或 `/usage reset [--force]`。"
     reset_wrong_provider: "存储的用量重置仅在 openai-codex 提供商上可用。请先使用 `/model` 切换。"
+    private_only: "🔒 账户用量（套餐、支出和重置）仅在私聊中向所有者显示。请在私信中向我发送 {command} 查看。"
+    account_unknown: "📈 账户用量：未知（{provider} 未报告套餐、支出或重置时间）。"
   credits:
     not_logged_in: "未登录 Nous Portal。登录后即可查看额度余额并充值。"
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "如果你在 {window} 内未回应，它将不会运行。"
     not_requester: "只有 {requester} 可以回应此审批请求。"
     not_requester_admins_only: "只有管理员或列出的审批人可以回应此审批请求。"
+    audience_requester: "可回应者：{requester}、列出的审批人或管理员。"
+    audience_listed: "可回应者：列出的审批人或管理员。"
+    audience_reviewer: "可批准者：列出的审批人或管理员。这里的任何人都可以拒绝。"
     text_choice_once: "回复 `{prefix}approve` 运行一次"
     text_choice_session: "`{prefix}approve session` 在本会话剩余时间内允许此模式"
     text_choice_always: "`{prefix}approve always` 永久允许"

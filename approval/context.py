@@ -212,6 +212,15 @@ def prompt_authority(requester_id: str | None = None, requester_name: str | None
             "approvers": ["*"] if approvers is None else approvers}
 
 
+def exec_prompt_authority() -> dict:
+    """:func:`prompt_authority` for a dangerous-command approval raised now, with the exec-only
+    ``approvals.approvers_only`` policy pinned in, so a later config reload never changes who answers."""
+    authority = prompt_authority()
+    if _get_approval_config().get("approvers_only") is True:
+        authority["approvers_only"] = True
+    return authority
+
+
 def _get_session_platform() -> str:
     """Return the current gateway platform from contextvars/env fallback."""
     return _session_env("HERMES_SESSION_PLATFORM")

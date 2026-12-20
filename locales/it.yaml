@@ -591,6 +591,8 @@ gateway:
     no_data: "Nessun dato di utilizzo disponibile per questa sessione."
     unknown_subcommand: "Sottocomando /usage sconosciuto: `{args}`. Prova `/usage` o `/usage reset [--force]`."
     reset_wrong_provider: "I reset dei limiti accumulati sono disponibili solo con il provider openai-codex. Cambia prima con `/model`."
+    private_only: "🔒 L'utilizzo dell'account (piano, spesa e ripristini) viene mostrato solo al proprietario in una chat privata. Inviami {command} in un messaggio diretto per vederlo."
+    account_unknown: "📈 Utilizzo dell'account: sconosciuto ({provider} non ha indicato piano, spesa o orari di ripristino)."
   credits:
     not_logged_in: "Non hai effettuato l'accesso a Nous Portal. Accedi per vedere il saldo dei crediti e ricaricare."
   verbose:
@@ -666,6 +668,9 @@ gateway:
     deadline: "Se non rispondi entro {window} NON verrà eseguito."
     not_requester: "Solo {requester} può rispondere a questa approvazione."
     not_requester_admins_only: "Solo un amministratore o un approvatore elencato può rispondere a questa approvazione."
+    audience_requester: "Possono rispondere: {requester}, un approvatore elencato o un amministratore."
+    audience_listed: "Possono rispondere: un approvatore elencato o un amministratore."
+    audience_reviewer: "Possono approvare: un approvatore elencato o un amministratore. Chiunque qui può negare."
     text_choice_once: "Rispondi `{prefix}approve` per eseguirlo una volta"
     text_choice_session: "`{prefix}approve session` per consentire questo pattern per il resto della sessione"
     text_choice_always: "`{prefix}approve always` per consentirlo in modo permanente"

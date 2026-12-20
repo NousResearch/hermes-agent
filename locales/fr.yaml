@@ -678,6 +678,8 @@ gateway:
     no_data: "Aucune donnée d'utilisation disponible pour cette session."
     unknown_subcommand: "Sous-commande /usage inconnue : `{args}`. Essayez `/usage` ou `/usage reset [--force]`."
     reset_wrong_provider: "Les réinitialisations de limite en réserve ne sont disponibles qu'avec le fournisseur openai-codex. Changez d'abord avec `/model`."
+    private_only: "🔒 L'utilisation du compte (forfait, dépenses et réinitialisations) n'est affichée qu'au propriétaire dans une conversation privée. Envoyez-moi {command} en message direct pour la voir."
+    account_unknown: "📈 Utilisation du compte : inconnue ({provider} n'a indiqué ni forfait, ni dépenses, ni réinitialisations)."
   credits:
     not_logged_in: "Non connecté à Nous Portal. Connecte-toi pour voir ton solde de crédits et recharger."
   verbose:
@@ -759,6 +761,9 @@ gateway:
     deadline: "Sans réponse de votre part dans {window}, elle ne sera PAS exécutée."
     not_requester: "Seul {requester} peut répondre à cette demande d'approbation."
     not_requester_admins_only: "Seul un administrateur ou un approbateur listé peut répondre à cette demande d'approbation."
+    audience_requester: "Peuvent répondre : {requester}, un approbateur listé ou un administrateur."
+    audience_listed: "Peuvent répondre : un approbateur listé ou un administrateur."
+    audience_reviewer: "Peuvent approuver : un approbateur listé ou un administrateur. Tout le monde ici peut refuser."
     text_choice_once: "Répondez `{prefix}approve` pour l'exécuter une fois"
     text_choice_session: "`{prefix}approve session` pour autoriser ce motif jusqu'à la fin de cette session"
     text_choice_always: "`{prefix}approve always` pour l'autoriser définitivement"

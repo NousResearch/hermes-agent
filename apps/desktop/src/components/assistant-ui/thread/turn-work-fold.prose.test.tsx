@@ -1,5 +1,5 @@
 import type { ThreadMessage } from '@assistant-ui/react'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
@@ -14,6 +14,7 @@ stubThreadViewportSize()
 const REPORT = 'Here is what the dataset holds so far: 18 shards, six columns.'
 const CLOSER = 'Downloaded and verified.'
 
+const thought = { type: 'reasoning', text: 'Check the shard count.' }
 const call = {
   type: 'tool-call' as const,
   toolCallId: 'poll-1',
@@ -51,23 +52,34 @@ afterEach(() => {
 
 describe('a settled turn folds its steps, never its prose', () => {
   it.each([
-    ['one bubble', [settled('a-1', [text(REPORT), call, text(CLOSER)])]],
-    ['report and call in one bubble, closer in the next', [settled('a-1', [text(REPORT), call]), settled('a-2', [text(CLOSER)])]],
+    ['one bubble', [settled('a-1', [text(REPORT), thought, call, text(CLOSER)])]],
+    [
+      'report and call in one bubble, closer in the next',
+      [settled('a-1', [text(REPORT), thought, call]), settled('a-2', [text(CLOSER)])]
+    ],
     [
       'report, call and closer each in their own bubble',
-      [settled('a-1', [text(REPORT)]), settled('a-2', [call]), settled('a-3', [text(CLOSER)])]
+      [settled('a-1', [text(REPORT)]), settled('a-2', [thought, call]), settled('a-3', [text(CLOSER)])]
     ]
   ])('keeps a report written before the last call in view (%s)', async (_shape, messages) => {
-    const { container } = render(
+    const { container, getAllByText, getByRole, queryAllByRole } = render(
       <ThreadRuntime messages={[userMessage(), ...messages]}>
         <Thread />
       </ThreadRuntime>
     )
 
     await waitFor(() => expect(summary(container)).not.toBeNull())
-    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
-    expect(container.textContent).toContain(REPORT)
-    expect(container.textContent).toContain(CLOSER)
+    const checkFold = (open: boolean) => {
+      expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(open ? 1 : 0)
+      expect(queryAllByRole('button', { name: /thought/i })).toHaveLength(open ? 1 : 0)
+      expect(getAllByText(REPORT)).toHaveLength(1)
+      expect(getAllByText(CLOSER)).toHaveLength(1)
+    }
+    checkFold(false)
+    fireEvent.click(getByRole('button', { name: /worked/i, expanded: false }))
+    checkFold(true)
+    fireEvent.click(getByRole('button', { name: /worked/i, expanded: true }))
+    checkFold(false)
     // Only a bubble of nothing but folded work is hidden whole (styles.css), never one holding prose.
     const hiddenWhole = [...container.querySelectorAll('[data-slot="aui_work-folded-message"]')]
     expect(hiddenWhole.filter(mark => mark.closest('[data-message-id]')?.textContent?.includes(REPORT))).toHaveLength(0)

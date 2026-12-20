@@ -88,6 +88,23 @@ def _op_shape_error(action: str, args: dict):
     return None
 
 
+def _batch_dirs(root, planned, iter_dirs):
+    # Include pending creates even when the root itself has not been created.
+    if root.exists():
+        for directory in iter_dirs(root):
+            if directory not in planned or planned[directory] is not None:
+                yield directory
+    for directory, content in planned.items():
+        if content is not None and directory.is_relative_to(root) and not (directory / "SKILL.md").exists():
+            yield directory
+
+
+def _target_key(path, paths=os.path):
+    # Ordinary Win32 paths ignore trailing dots and spaces. POSIX preserves both.
+    normalized = paths.normcase(paths.normpath(path))
+    return normalized.rstrip(" .") if paths.sep == "\\" else normalized
+
+
 def _batch_file_key(smt, name, target, op, planned, has_next):
     """Use the same lookup precedence as dispatch, with planned SKILL.md revisions."""
     if op["action"] == "create":
@@ -143,6 +160,8 @@ def _validate_batch_ops(operations, default_name, tool_error, smt):
             return fail(i, f" ({act} on '{nm}'): {shape_err}")
         # create's category is resolved to a target dir before the snapshot: reject a bad one here
         # so it returns a JSON error (not a TypeError) and never leaks the snapshot tempdir.
+        if act == "create" and (name_err := smt._validate_name(nm)) is not None:
+            return fail(i, f": {name_err}")
         if act == "create" and (cat_err := _validate_category(op.get("category"))) is not None:
             return fail(i, f" ({act} on '{nm}'): {cat_err}")
         names.append(nm)
@@ -160,15 +179,20 @@ def _validate_batch_ops(operations, default_name, tool_error, smt):
         act, nm = op["action"], names[i]
         full_rewrite = act == "patch" and bool(op.get("content"))
         fp = op.get("file_path") or ""
-        target = "SKILL.md" if act == "create" or full_rewrite or not fp else posixpath.normpath(fp)
+        target = "SKILL.md" if act == "create" or full_rewrite or not fp else _target_key(fp)
+        if target == os.path.normcase("SKILL.md"):
+            target = "SKILL.md"
         key = (_batch_file_key(smt, nm, target, op, planned, i + 1 < len(operations))
                if multiple_names else (nm, target))
-        if (act in ("create", "write_file", "remove_file") or full_rewrite) and key in touched_files:
+        # Projected aliases can only add conflicts. A removed marker can make
+        # a previously resolved name disappear before the next operation.
+        keys = {(nm, target), key}
+        if (act in ("create", "write_file", "remove_file") or full_rewrite) and not touched_files.isdisjoint(keys):
             return fail(i, f": {act} on '{target}' of skill '{nm}' — an earlier op in this "
                            f"batch already touched that file, and this op would silently discard its work. "
                            f"One destructive op (write_file/remove_file/full rewrite) per file per batch; put "
                            f"it first, or fold the change in. Patch chains are fine.")
-        touched_files.add(key)
+        touched_files.update(keys)
     return names, None
 
 

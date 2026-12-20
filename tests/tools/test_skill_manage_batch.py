@@ -218,10 +218,33 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertTrue(result["success"], result)
         self.assertEqual((root / "left/references/a.md").read_text(), "first")
         self.assertEqual((root / "right/references/a.md").read_text(), "last")
-        if os.name == "posix":
-            result = self._call("", [write("right", "one"), write("oldalias", "two", " ")])
+        result = self._call("", [write("right", "one"), write("oldalias", "two", " ")])
+        if os.name == "nt":
+            self.assertIn("silently discard", result.get("error", ""))
+            self.assertEqual((root / "right/references/a.md").read_text(), "last")
+        else:
             self.assertTrue(result["success"], result)
             self.assertEqual((root / "right/references/a.md ").read_text(), "two")
+
+    def test_preflight_keeps_literal_conflicts_and_projects_missing_create_root(self):
+        from pathlib import Path
+
+        home = Path(self.home)
+        (home / "config.yaml").write_text("skills:\n  create_dir: shared\n")
+        create = {"action": "create", "name": "born", "content": SK.format(n="shown")}
+        rewrite = {"action": "patch", "name": "shown", "content": SK.format(n="changed")}
+        other = {"action": "write_file", "name": "second", "file_path": "references/a.md", "file_content": "a"}
+        result = self._call("", [create, rewrite])
+        self.assertIn("silently discard", result.get("error", ""))
+        self.assertFalse((home / "shared/born").exists())
+        self.assertFalse(self._call("", [{**create, "name": "bad\0name"}, other])["success"])
+        self.assertTrue(self._call("", [create])["success"])
+        root = home / "shared/born/SKILL.md"
+        before = root.read_bytes()
+        result = self._call("", [{"action": "remove_file", "name": "born", "file_path": "SKILL.md"},
+                                 {**rewrite, "name": "born"}, other])
+        self.assertIn("silently discard", result.get("error", ""))
+        self.assertEqual(root.read_bytes(), before)
 
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back

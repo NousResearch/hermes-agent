@@ -27,6 +27,7 @@ from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
     get_skill_desc_limit,
+    get_skill_search_roots,
     is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
     iter_skill_index_files,
@@ -37,7 +38,7 @@ from tools.skill_manager_guards import (
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
-    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch)
+    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _batch_dirs, _op_shape_error, _skill_manage_batch)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
@@ -273,17 +274,6 @@ def _display_name(content: str) -> Optional[str]:
     return None
 
 
-def _batch_dirs(root, planned):
-    # Include pending creates even when the root itself has not been created.
-    if root.exists():
-        for directory in _iter_skill_dirs(root):
-            if directory not in planned or planned[directory] is not None:
-                yield directory
-    for directory, content in planned.items():
-        if content is not None and directory.is_relative_to(root) and not (directory / "SKILL.md").exists():
-            yield directory
-
-
 def _find_skill(name: str, *, planned=None) -> Optional[dict[str, Any]]:
     """Find a skill (local skills dir, then skills.external_dirs) -> ``{"path": Path}`` | None.
 
@@ -313,14 +303,16 @@ def _find_skill(name: str, *, planned=None) -> Optional[dict[str, Any]]:
     display_matches: list[Path] = []
     seen_display: set = set()
     planned = planned or {}
-    for skills_dir in get_all_skills_dirs():
+    roots = ([d for _, d in get_skill_search_roots(include_project=False, pending_create=True)]
+             if planned else get_all_skills_dirs())
+    for skills_dir in roots:
         is_local = False
         if local_root is not None:
             try:
                 is_local = skills_dir.resolve() == local_root
             except OSError:
                 is_local = skills_dir == local_root
-        for skill_dir in _batch_dirs(skills_dir, planned):
+        for skill_dir in _batch_dirs(skills_dir, planned, _iter_skill_dirs):
             if skill_dir.name == name:
                 return {"path": skill_dir}
             if local_root is not None and (

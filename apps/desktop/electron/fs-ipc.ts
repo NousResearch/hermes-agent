@@ -31,7 +31,7 @@ export interface FsIpcDeps {
   isLaunchedProfile: (profile: string) => boolean
   readActiveDesktopProfile: () => null | string
   expandUserPath: (value: string) => string
-  resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
+  resolveRequestedPathForIpc: (value: string, options: { baseDir?: string; purpose: string }) => string
   directoryExists: (value: string) => boolean
   resolveGitBinary: () => string | null
 }
@@ -99,6 +99,37 @@ export function registerFsIpc({
       return true
     } catch {
       return false
+    }
+  })
+
+  // Whether `target` (relative paths resolved against `baseDir`) is an existing
+  // file or folder, by that exact path. Terminal file links ask this on hover,
+  // so it never reads content and never looks anywhere else for the name.
+  ipcMain.handle('hermes:fs:pathKind', async (_event, target, baseDir) => {
+    const raw = String(target || '').trim()
+
+    if (!raw) {
+      return null
+    }
+
+    try {
+      const expanded = expandUserPath(raw)
+      const base = baseDir ? expandUserPath(String(baseDir).trim()) : ''
+
+      // A relative path with no known directory has no answer (never Electron's own cwd).
+      if (!path.isAbsolute(expanded) && !path.isAbsolute(base)) {
+        return null
+      }
+
+      const resolved = resolveRequestedPathForIpc(expanded, { baseDir: base || undefined, purpose: 'Path check' })
+
+      const stat = await fs.promises.stat(resolved)
+
+      return stat.isDirectory() || stat.isFile()
+        ? { kind: stat.isDirectory() ? 'directory' : 'file', path: resolved }
+        : null
+    } catch {
+      return null
     }
   })
 

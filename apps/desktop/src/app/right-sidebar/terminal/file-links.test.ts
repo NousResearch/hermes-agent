@@ -1,12 +1,14 @@
+// @vitest-environment jsdom
 import type { ILink, Terminal as TerminalType } from '@xterm/xterm'
 import { Terminal } from '@xterm/xterm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $previewTabs, closeRightRail } from '@/store/preview'
 
-import { clearTerminalFileLinkCache, pathCandidates, registerTerminalFileLinks } from './file-links'
+import { clearTerminalFileLinkCache, registerTerminalFileLinks } from './file-links'
 
-const EXISTING = new Set(['/repo/src/app.ts', '/repo/README.md', '/home/u/notes.md'])
+const FILES = new Set(['/repo/src/app.ts', '/repo/README.md', '/repo/Notes.md', '/other/a.ts'])
+const DIRS = new Set(['/repo/src'])
 
 beforeEach(() => {
   clearTerminalFileLinkCache()
@@ -15,18 +17,29 @@ beforeEach(() => {
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: {
-      normalizePreviewTarget: vi.fn(async (raw: string, base?: string) => {
-        const path = raw.startsWith('/') ? raw : `${base}/${raw.replace(/^\.\//, '')}`
+      pathKind: vi.fn(async (raw: string, base?: string) => {
+        const path = raw.startsWith('/') ? raw : `${base}/${raw.replace(/^\.\//, '')}`.replace(/\/$/, '')
 
-        return EXISTING.has(path)
-          ? { kind: 'file', label: path, path, previewKind: 'text', source: raw, url: `file://${path}` }
-          : { kind: 'file', label: path, path, previewKind: 'missing', source: raw, url: `file://${path}` }
-      })
+        return FILES.has(path) ? { kind: 'file', path } : DIRS.has(path) ? { kind: 'directory', path } : null
+      }),
+      normalizePreviewTarget: vi.fn(async (path: string) => ({
+        kind: 'file',
+        label: path,
+        path,
+        previewKind: 'text',
+        source: path,
+        url: `file://${path}`
+      })),
+      openDir: vi.fn(),
+      revealPath: vi.fn(async () => true)
     }
   })
 })
 
-async function linksIn(text: string, isLocal = true, cols = 120, row = 1): Promise<ILink[]> {
+async function terminalWith(
+  text: string,
+  { cols = 120, cwd = '/repo', isLocal = true }: { cols?: number; cwd?: string; isLocal?: boolean } = {}
+) {
   const term = new Terminal({ allowProposedApi: true, cols, rows: 5 })
   const providers: Array<Parameters<TerminalType['registerLinkProvider']>[0]> = []
   const register = term.registerLinkProvider.bind(term)
@@ -37,20 +50,30 @@ async function linksIn(text: string, isLocal = true, cols = 120, row = 1): Promi
     return register(provider)
   }
 
-  registerTerminalFileLinks(term, { isLocal: () => isLocal, resolveCwd: () => '/repo' })
+  const links = registerTerminalFileLinks(term, { isLocal: () => isLocal })
+  links.noteCwd(cwd)
   await new Promise<void>(resolve => term.write(`${text}\r\n`, resolve))
 
-  return new Promise<ILink[]>(resolve => providers[0].provideLinks(row, found => resolve(found ?? [])))
+  const linksAt = (row: number) =>
+    new Promise<ILink[]>(resolve => providers[0].provideLinks(row, found => resolve(found ?? [])))
+
+  return { linksAt, noteCwd: links.noteCwd, term }
 }
 
+const linksIn = async (text: string, row = 1, options?: Parameters<typeof terminalWith>[1]) =>
+  (await terminalWith(text, options)).linksAt(row)
+
 describe('terminal file links', () => {
-  it('links only paths that exist, keeps the location suffix in the range, and never takes URLs or versions', async () => {
-    const line = 'error src/app.ts:12:3 see ./README.md, missing.ts v1.2.3 https://x.io/a.ts'
+  it('links only exact existing paths, whole, on the cells they occupy', async () => {
+    const line = '界 src/app.ts:12:3 see ./README.md, missing.ts v1.2.3 https://x.io/a.ts'
     const links = await linksIn(line)
 
     expect(links.map(link => link.text)).toEqual(['src/app.ts:12:3', './README.md'])
-    expect(links[0].range.start.x).toBe(line.indexOf('src/') + 1)
-    expect(pathCandidates('ran 1.2.3 tests in 0.5s').map(c => c.path)).toEqual([])
+    // `界` takes two cells, so the first path starts on column 4, not 3.
+    expect(links[0].range.start).toEqual({ x: 4, y: 1 })
+
+    // A quoted path with a space is one lookup; `Notes.md` alone exists but is not offered.
+    expect(await linksIn('modified: "docs/Release Notes.md"')).toEqual([])
   })
 
   it('links a path the terminal soft-wrapped across rows, from either row', async () => {
@@ -58,23 +81,39 @@ describe('terminal file links', () => {
     const line = 'aaaaaaaaaaaaaa ./README.md'
 
     for (const row of [1, 2]) {
-      const [link] = await linksIn(line, true, 20, row)
+      const [link] = await linksIn(line, row, { cols: 20 })
 
       expect(link?.text).toBe('./README.md')
       expect(link?.range).toEqual({ end: { x: 6, y: 2 }, start: { x: 16, y: 1 } })
     }
   })
 
-  it('opens a ⌘-clicked path in the preview pane; a bare click or an SSH shell opens nothing', async () => {
-    const [link] = await linksIn('modified:   src/app.ts')
+  it('resolves relative paths only on rows printed since the cwd last changed', async () => {
+    // Printed in /repo, where there is no a.ts; /other has one.
+    const { linksAt, noteCwd, term } = await terminalWith('./a.ts /repo/README.md')
 
-    link.activate(new MouseEvent('click'), link.text)
+    noteCwd('/other')
+    await new Promise<void>(resolve => term.write('./a.ts\r\n', resolve))
+
+    // The old row keeps its absolute path and never borrows the new directory.
+    expect((await linksAt(1)).map(link => link.text)).toEqual(['/repo/README.md'])
+    expect((await linksAt(2)).map(link => link.text)).toEqual(['./a.ts'])
+  })
+
+  it('opens a ⌘-clicked file in the preview and shows a folder; a bare click or an SSH shell opens nothing', async () => {
+    const [file, folder] = await linksIn('modified:   src/app.ts src/')
+
+    file.activate(new MouseEvent('click'), file.text)
     await Promise.resolve()
     expect($previewTabs.get()).toHaveLength(0)
 
-    link.activate(new MouseEvent('click', { metaKey: true }), link.text)
+    file.activate(new MouseEvent('click', { metaKey: true }), file.text)
     await vi.waitFor(() => expect($previewTabs.get().at(-1)?.target.path).toBe('/repo/src/app.ts'))
 
-    expect(await linksIn('modified:   src/app.ts', false)).toEqual([])
+    folder.activate(new MouseEvent('click', { metaKey: true }), folder.text)
+    await vi.waitFor(() => expect(window.hermesDesktop.revealPath).toHaveBeenCalledWith('/repo/src'))
+    expect(window.hermesDesktop.openDir).not.toHaveBeenCalled()
+
+    expect(await linksIn('modified:   src/app.ts', 1, { isLocal: false })).toEqual([])
   })
 })

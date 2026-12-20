@@ -355,22 +355,22 @@ export function useTerminalSession({
       history.restore()
     }
 
+    // Paths a shell on another machine prints live on that host, not this one.
+    const fileLinks = registerTerminalFileLinks(term, {
+      isLocal: () => !runsElsewhere(terminalGatewayOf($terminals.get().find(entry => entry.id === id)) ?? gateway)
+    })
+
+    cleanup.push(fileLinks.dispose)
+
     const cwdTracker = trackTerminalCwd(id, {
       getSessionId: () => sessionIdRef.current,
       lastObservedCwdRef,
+      onChange: fileLinks.noteCwd,
       term,
       terminalApi
     })
 
     cleanup.push(cwdTracker.dispose)
-
-    // Paths a shell on another machine prints live on that host, not this one.
-    cleanup.push(
-      registerTerminalFileLinks(term, {
-        isLocal: () => !runsElsewhere(terminalGatewayOf($terminals.get().find(entry => entry.id === id)) ?? gateway),
-        resolveCwd: () => lastObservedCwdRef.current || initialRestoreCwdRef.current || cwd
-      })
-    )
 
     const snapshots = createSnapshotPersister(id, {
       hasSessionActivity: () => hasSessionActivityRef.current,

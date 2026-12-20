@@ -104,7 +104,7 @@ class GoalState:
     max_turns: int = DEFAULT_MAX_TURNS
     created_at: float = 0.0
     last_turn_at: float = 0.0
-    last_verdict: Optional[str] = None        # "done" | "blocked" | "continue" | "wait" | "skipped"
+    last_verdict: Optional[str] = None        # "done" | "blocked" | "needs_user" | "continue" | "wait" | "skipped"
     last_reason: Optional[str] = None
     paused_reason: Optional[str] = None       # why we auto-paused (budget, etc.)
     consecutive_parse_failures: int = 0       # judge-output parse failures in a row
@@ -132,6 +132,13 @@ class GoalState:
     gates: list[GoalGate] = field(default_factory=list)
     round: int = 0
     resumed_at: float = 0.0
+    blocker_checks: int = 0
+    next_blocker_check_at: float = 0.0
+    blocker_verify_pending: bool = False
+    blocker_since: float = 0.0
+    blocker_seq: Optional[int] = None
+    criteria_initialized: bool = False
+    evidence: dict[str, list[str]] = field(default_factory=dict)
     edited_round_key: str = ""
 
     def to_json(self) -> str:
@@ -147,6 +154,13 @@ class GoalState:
             goal=data.get("goal", ""),
             round=int(data.get("round") or 0),
             resumed_at=float(data.get("resumed_at") or 0),
+            blocker_checks=int(data.get("blocker_checks") or 0),
+            next_blocker_check_at=float(data.get("next_blocker_check_at") or 0),
+            blocker_verify_pending=bool(data.get("blocker_verify_pending")),
+            blocker_since=float(data.get("blocker_since") or 0),
+            blocker_seq=data.get("blocker_seq"),
+            criteria_initialized=bool(data.get("criteria_initialized")),
+            evidence=data.get("evidence") or {},
             edited_round_key=str(data.get("edited_round_key") or ""),
             status=data.get("status", "active"),
             max_turns=int(data.get("max_turns") or DEFAULT_MAX_TURNS),

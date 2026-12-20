@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -280,8 +281,8 @@ def _ty_timeout() -> float:
         value = float(raw)
     except ValueError as exc:
         raise RuntimeError(f"HERMES_TY_TIMEOUT must be a number of seconds, got {raw!r}") from exc
-    if value <= 0:
-        raise RuntimeError(f"HERMES_TY_TIMEOUT must be positive, got {raw!r}")
+    if not math.isfinite(value) or value <= 0:
+        raise RuntimeError(f"HERMES_TY_TIMEOUT must be a finite positive number, got {raw!r}")
     return value
 
 

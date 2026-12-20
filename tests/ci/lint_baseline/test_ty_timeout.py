@@ -41,7 +41,7 @@ def test_ty_timeout_reads_the_environment(monkeypatch):
     assert seen["timeout"] == 900
 
 
-@pytest.mark.parametrize("value", ["soon", "0", "-5"])
+@pytest.mark.parametrize("value", ["soon", "0", "-5", "nan", "inf"])
 def test_ty_timeout_rejects_invalid_values(monkeypatch, value):
     monkeypatch.setenv("HERMES_TY_TIMEOUT", value)
 

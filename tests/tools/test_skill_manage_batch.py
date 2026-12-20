@@ -166,6 +166,39 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (root / "scripts").iterdir()), ["keep.md"])
         self.assertTrue((root / "references").is_symlink())
 
+    def test_failed_create_cleanup_does_not_claim_success(self):
+        from pathlib import Path
+
+        original = Path.unlink
+        marker = Path(self.home) / "skills" / "made" / "SKILL.md"
+
+        def locked(path, *args, **kwargs):
+            if path == marker:
+                raise PermissionError("locked skill")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", locked):
+            result = self._call("made", [dict(action="create", content=SK.format(n="made")),
+                                         dict(action="patch", old_string="missing", new_string="unused")])
+        self.assertTrue(marker.exists())
+        self.assertIn("ROLLBACK FAILED", result["error"])
+        self.assertNotIn("all touched skills rolled back", result["error"])
+
+    def test_rejected_support_write_restores_original_bytes(self):
+        from pathlib import Path
+
+        folder = Path(self.home) / "skills" / "alpha"
+        (folder / "references").mkdir(parents=True)
+        (folder / "SKILL.md").write_text(SK.format(n="alpha"))
+        note = folder / "references" / "note.md"
+        original = b"\xef\xbb\xbfkeep\r\nthis\r\n"
+        note.write_bytes(original)
+        with patch.object(self.smt, "_security_scan_skill", return_value="rejected"):
+            result = self._call("alpha", [dict(action="write_file", file_path="references/note.md",
+                                               file_content="proposed")])
+        self.assertFalse(result["success"])
+        self.assertEqual(note.read_bytes(), original)
+
     def test_create_plus_files_atomic(self):
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},

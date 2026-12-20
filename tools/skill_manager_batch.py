@@ -213,9 +213,8 @@ def _restore_snapshot(pre_dir, snap, post_dir, written=()) -> None:
         # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
         # rmdir() fails on anything left, so a file that landed out-of-band survives.
         for rel in ("SKILL.md", *written):
-            target = post_dir / rel
-            with suppress(OSError):
-                target.unlink()
+            # Permission errors must reach _rollback; only absence is success.
+            (post_dir / rel).unlink(missing_ok=True)
         # A failed supporting write can have created empty parents before
         # returning an error. Only remove empty directories, never their files.
         for directory, _, _ in os.walk(post_dir, topdown=False):

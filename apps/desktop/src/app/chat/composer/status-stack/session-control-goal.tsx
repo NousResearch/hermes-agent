@@ -16,6 +16,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
+import { CopyButton } from '@/components/ui/copy-button'
 import {
   Dialog,
   DialogContent,
@@ -24,13 +25,6 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
@@ -81,7 +75,7 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const [addCriterionError, setAddCriterionError] = useState<string | null>(null)
   const [newCriterionText, setNewCriterionText] = useState('')
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
-  const [menuOpen, setMenuOpen] = useState(false)
+  const [editing, setEditing] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   // A goal can cross the stale line while the card sits open; a minute clock is plenty for it.
@@ -230,62 +224,23 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
     setAddCriterionOpen(true)
   }
 
-  const renderMenuItems = (isContext = false) => {
-    const Item = isContext ? ContextMenuItem : DropdownMenuItem
-    const Sep = isContext ? ContextMenuSeparator : DropdownMenuSeparator
+  const actions: { icon: string; label: string; run: () => void; extraTurns?: number }[] = []
 
-    return (
-      <>
-        {hasDetails && (
-          <Item disabled={isBusy} onSelect={() => setDetailsOpen(true)}>
-            <Codicon name="eye" size="0.8rem" />
-            <span>{ctrl.viewDetails}</span>
-          </Item>
-        )}
-        {visibleState !== 'done' && (
-          <Item disabled={isBusy} onSelect={openAddCriterion}>
-            <Codicon name="add" size="0.8rem" />
-            <span>{ctrl.addCriterion}</span>
-          </Item>
-        )}
-        {(hasDetails || visibleState !== 'done') && <Sep />}
-        {visibleState === 'active' && (
-          <Item disabled={isBusy} onSelect={() => void handleAction('goal.pause')}>
-            <Codicon name="debug-pause" size="0.8rem" />
-            <span>{ctrl.pauseGoal}</span>
-          </Item>
-        )}
-        {visibleState === 'paused' && (
-          <Item disabled={isBusy} onSelect={() => void handleAction('goal.resume')}>
-            <Codicon name="play" size="0.8rem" />
-            <span>{resumeLabel}</span>
-          </Item>
-        )}
-        {visibleState === 'waiting' && (
-          <>
-            <Item disabled={isBusy} onSelect={() => void handleAction('goal.unwait')}>
-              <Codicon name="play" size="0.8rem" />
-              <span>{ctrl.resumeNow}</span>
-            </Item>
-            <Item disabled={isBusy} onSelect={() => void handleAction('goal.pause')}>
-              <Codicon name="debug-pause" size="0.8rem" />
-              <span>{ctrl.pauseGoal}</span>
-            </Item>
-          </>
-        )}
-        {dismissable ? (
-          <Item disabled={isBusy} onSelect={dismissGoal}>
-            <Codicon name="close" size="0.8rem" />
-            <span>{ctrl.dismissGoal}</span>
-          </Item>
-        ) : (
-          <Item disabled={isBusy} onSelect={confirmClearGoal} variant="destructive">
-            <Codicon name="trash" size="0.8rem" />
-            <span>{ctrl.clearGoal}</span>
-          </Item>
-        )}
-      </>
-    )
+  if (goal.status !== 'done') {
+    actions.push({ icon: 'edit', label: ctrl.editGoal, run: () => setEditing(true) })
+  }
+  if (visibleState === 'waiting') {
+    actions.push({ icon: 'play', label: ctrl.resumeNow, run: () => void handleAction('goal.unwait') })
+  }
+  if (visibleState === 'active' || visibleState === 'waiting') {
+    actions.push({ icon: 'debug-pause', label: ctrl.pauseGoal, run: () => void handleAction('goal.pause') })
+  } else if (visibleState === 'paused') {
+    actions.push({
+      icon: 'play',
+      label: resumeLabel,
+      run: () => void handleAction('goal.resume'),
+      extraTurns: goalBudgetSpent(goal) ? goal.max_turns : undefined
+    })
   }
 
   const hasDetails = Boolean(
@@ -305,71 +260,64 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
           <div data-slot="session-control-goal">
             <StatusSection
               accessory={
-                <span className="inline-flex items-center">
-                  <GoalContinueButton
-                    disabled={isBusy}
-                    goal={goal}
-                    label={resumeLabel}
-                    onContinue={() => void handleAction('goal.resume')}
-                  />
-                  {dismissable && (
-                    <Tip label={ctrl.dismissGoal}>
+                <span aria-label={ctrl.goalActions} className="inline-flex items-center" role="group">
+                  {actions.map(({ icon, label, run, extraTurns }) => (
+                    <Tip key={label} label={label}>
                       <Button
-                        aria-label={ctrl.dismissGoal}
-                        className="size-6 rounded-md text-muted-foreground/70 hover:text-foreground/90"
-                        data-slot="goal-dismiss"
+                        aria-label={label}
+                        className={
+                          extraTurns
+                            ? 'h-6 gap-1 rounded-md px-1.5 text-[0.7rem] text-muted-foreground/80 hover:text-foreground/90'
+                            : 'size-6 rounded-md text-muted-foreground/70 hover:text-foreground/90'
+                        }
+                        data-slot={extraTurns ? 'goal-continue' : undefined}
                         disabled={isBusy}
-                        onClick={dismissGoal}
-                        size="icon-xs"
+                        onClick={run}
+                        size={extraTurns ? 'xs' : 'icon-xs'}
                         type="button"
                         variant="ghost"
                       >
-                        <Codicon name="close" size="0.8rem" />
+                        <Codicon name={icon} size="0.8rem" />
+                        {extraTurns ? <span aria-hidden="true">+{extraTurns}</span> : null}
                       </Button>
                     </Tip>
-                  )}
-                  <DropdownMenu onOpenChange={setMenuOpen} open={menuOpen}>
-                    <span className="inline-flex">
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          aria-haspopup="menu"
-                          aria-label={ctrl.goalActions}
-                          className="size-6 rounded-md text-muted-foreground/70 hover:text-foreground/90"
-                          disabled={isBusy}
-                          onClick={event => {
-                            // Radix opens pointer interactions from pointerdown. Keyboard,
-                            // assistive-tech, and programmatic clicks have no pointer sequence.
-                            if (event.detail === 0) {
-                              setMenuOpen(true)
-                            }
-                          }}
-                          onKeyDown={e => {
-                            if (e.key === 'F10' && e.shiftKey) {
-                              e.preventDefault()
-                              setMenuOpen(true)
-                            }
-                          }}
-                          size="icon-xs"
-                          type="button"
-                          variant="ghost"
-                        >
-                          <Codicon name="ellipsis" size="0.8rem" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                    </span>
-                    <DropdownMenuContent align="end" className="w-44">
-                      {renderMenuItems(false)}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  ))}
+                  <Tip label={dismissable ? ctrl.dismissGoal : ctrl.stopGoal}>
+                    <Button
+                      aria-label={dismissable ? ctrl.dismissGoal : ctrl.stopGoal}
+                      className="size-6 rounded-md text-muted-foreground/70 hover:text-destructive"
+                      data-slot={dismissable ? 'goal-dismiss' : 'goal-stop'}
+                      disabled={isBusy}
+                      onClick={dismissable ? dismissGoal : confirmClearGoal}
+                      size="icon-xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <Codicon name={dismissable ? 'close' : 'debug-stop'} size="0.8rem" />
+                    </Button>
+                  </Tip>
                 </span>
               }
               icon={<Codicon className={iconClass} name="target" size="0.8rem" />}
               label={headerLabel}
             >
               <div>
-                <StatusControlRow className="text-[0.73rem] leading-4 text-foreground/92 break-words" icon="flag">
+                <StatusRow
+                  className="status-control-row text-[0.73rem] leading-4 text-foreground/92 whitespace-pre-wrap [overflow-wrap:anywhere]"
+                  leading={<Codicon className="text-muted-foreground/70" name="flag" size="0.8rem" />}
+                  trailing={
+                    <CopyButton
+                      appearance="icon"
+                      buttonSize="icon-xs"
+                      className="size-6 text-muted-foreground/70"
+                      label={ctrl.copyGoal}
+                      text={goal.title}
+                    />
+                  }
+                  trailingVisible
+                >
                   {goal.title}
-                </StatusControlRow>
+                </StatusRow>
                 {!detailsOpen && goal.wait_barrier && (
                   <StatusControlRow>
                     {goal.wait_barrier.reason
@@ -491,8 +439,47 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
             </StatusSection>
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent className="w-44">{renderMenuItems(true)}</ContextMenuContent>
+        <ContextMenuContent className="w-44">
+          {hasDetails && (
+            <ContextMenuItem disabled={isBusy} onSelect={() => setDetailsOpen(true)}>
+              <Codicon name="eye" size="0.8rem" />
+              <span>{ctrl.viewDetails}</span>
+            </ContextMenuItem>
+          )}
+          {visibleState !== 'done' && (
+            <ContextMenuItem disabled={isBusy} onSelect={openAddCriterion}>
+              <Codicon name="add" size="0.8rem" />
+              <span>{ctrl.addCriterion}</span>
+            </ContextMenuItem>
+          )}
+          {(hasDetails || visibleState !== 'done') && <ContextMenuSeparator />}
+          {actions.map(({ icon, label, run }) => (
+            <ContextMenuItem disabled={isBusy} key={label} onSelect={run}>
+              <Codicon name={icon} size="0.8rem" />
+              <span>{label}</span>
+            </ContextMenuItem>
+          ))}
+          <ContextMenuItem
+            disabled={isBusy}
+            onSelect={dismissable ? dismissGoal : confirmClearGoal}
+            variant={dismissable ? 'default' : 'destructive'}
+          >
+            <Codicon name={dismissable ? 'close' : 'trash'} size="0.8rem" />
+            <span>{dismissable ? ctrl.dismissGoal : ctrl.clearGoal}</span>
+          </ContextMenuItem>
+        </ContextMenuContent>
       </ContextMenu>
+
+      {editing && goal.status !== 'done' && (
+        <GoalEditor
+          busy={isBusy}
+          onClose={() => setEditing(false)}
+          onSave={(text, originalTitle, onFailure) =>
+            handleAction('goal.edit', { text, expected_title: originalTitle }, onFailure)
+          }
+          title={goal.title}
+        />
+      )}
 
       {/* Add Criterion Dialog */}
       <Dialog
@@ -583,39 +570,69 @@ function goalResumeLabel(
   return goalBudgetSpent(goal) ? ctrl.continueGoal(goal.max_turns) : ctrl.resumeGoal
 }
 
-/** In the header, not the body: the card starts collapsed, and an out-of-turns goal otherwise
- *  shows only "Goal paused · 50/50" with the way forward hidden in the actions menu. */
-function GoalContinueButton({
-  disabled,
-  goal,
-  label,
-  onContinue
+function GoalEditor({
+  busy,
+  onClose,
+  onSave,
+  title
 }: {
-  disabled: boolean
-  goal: SessionControlGoal
-  label: string
-  onContinue: () => void
+  busy: boolean
+  onClose: () => void
+  onSave: (text: string, originalTitle: string, onFailure: (message: string) => void) => Promise<boolean>
+  title: string
 }) {
-  if (!goalBudgetSpent(goal)) {
-    return null
-  }
+  const { t } = useI18n()
+  const ctrl = t.statusStack.control
+  // A snapshot refresh must change neither the draft nor the title this edit is based on.
+  const [originalTitle] = useState(title)
+  const [draft, setDraft] = useState(title)
+  const [error, setError] = useState<string | null>(null)
+  const text = draft.trim()
+  const canSave = !busy && text !== '' && text !== originalTitle.trim()
 
   return (
-    <Tip label={label}>
-      <Button
-        aria-label={label}
-        className="h-6 gap-1 rounded-md px-1.5 text-[0.7rem] text-muted-foreground/80 hover:text-foreground/90"
-        data-slot="goal-continue"
-        disabled={disabled}
-        onClick={onContinue}
-        size="xs"
-        type="button"
-        variant="ghost"
-      >
-        <Codicon name="play" size="0.8rem" />
-        <span aria-hidden="true">+{goal.max_turns}</span>
-      </Button>
-    </Tip>
+    <Dialog onOpenChange={open => !open && !busy && onClose()} open>
+      <DialogContent aria-describedby={undefined} className="max-w-lg">
+        <form
+          onSubmit={async event => {
+            event.preventDefault()
+            if (!canSave) {
+              return
+            }
+            setError(null)
+            if (await onSave(text, originalTitle, setError)) {
+              onClose()
+            }
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{ctrl.editGoal}</DialogTitle>
+          </DialogHeader>
+          <textarea
+            aria-label={ctrl.objectiveLabel}
+            autoFocus
+            className="my-3 w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent p-2 text-sm text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary"
+            disabled={busy}
+            onChange={event => setDraft(event.target.value)}
+            rows={6}
+            value={draft}
+          />
+          {error && (
+            <div className="text-xs text-destructive" role="alert">
+              {error}
+            </div>
+          )}
+          <DialogFooter>
+            <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
+              {t.common.cancel}
+            </Button>
+            <Button disabled={!canSave} type="submit">
+              {t.common.save}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 

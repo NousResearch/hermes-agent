@@ -16,6 +16,7 @@ import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { rowOnOtherGateway, useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
+import { useOpenRouterCreditsStatusbarItem } from '@/app/shell/openrouter-credits-statusbar'
 import { usePromptCacheStatusbarItem } from '@/app/shell/prompt-cache-statusbar'
 import { useSystemResourcesStatusbarItem } from '@/app/shell/system-resources-statusbar'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
@@ -56,6 +57,8 @@ import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $gateway } from '@/store/gateway'
+import { $primaryGatewayGeneration, $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import {
@@ -74,7 +77,17 @@ import {
   idsShareLineage
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { $focusedRuntimeId, $focusedSessionState, $sessionTiles, isSessionRemote } from '@/store/session-states'
+import type { SessionOwnerScope } from '@/store/session-request-router'
+import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
+import {
+  $focusedRuntimeId,
+  $focusedSessionState,
+  $sessionTiles,
+  isSessionRemote,
+  knownOwnerForSession
+} from '@/store/session-states'
+import { sameSessionOwner } from '@/store/session-tile-identity'
+import { SESSION_WORKTREE_OWNER_STORES } from '@/store/session-worktrees'
 import { usePortalShell } from '@/store/shell-variant'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
 import { $subagentsBySession, activeSubagentCount, failedSubagentCount } from '@/store/subagents'
@@ -97,6 +110,42 @@ import { CRON_ROUTE, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
 import { STATUSBAR_WAITING, type StatusbarItem } from '../statusbar-controls'
 
 const EMPTY_USAGE: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
+
+const CREDITS_OWNER_STORES = [...SESSION_WORKTREE_OWNER_STORES, $gatewaySwitching] as const
+
+/** Account readings are valid only while the focused runtime and current route agree;
+ * generations also fence reconnects that reuse ids. */
+function creditsOwnerKey(sessionId: null | string, focusedOwner: SessionOwnerScope): string {
+  if (!sessionId || !focusedOwner || $gatewaySwitching.get()) {
+    return ''
+  }
+
+  const owner = knownOwnerForSession(sessionId)
+  if (!owner || !sameSessionOwner(focusedOwner, owner)) {
+    return ''
+  }
+
+  const generation = $primaryGatewayGeneration.get()
+  const ownerGeneration = $runtimeSessionOwnersVersion.get()
+  if (typeof focusedOwner === 'string') {
+    const primary = $primaryGatewayRoute.get()
+
+    return primary.mode
+      ? JSON.stringify([focusedOwner, primary.connectionId, primary.mode, generation, ownerGeneration])
+      : ''
+  }
+
+  return focusedOwner.connectionId?.trim() && focusedOwner.profile?.trim()
+    ? JSON.stringify([
+        focusedOwner.connectionId,
+        focusedOwner.profile,
+        focusedOwner.targetProfile ?? '',
+        focusedOwner.mode ?? '',
+        generation,
+        ownerGeneration
+      ])
+    : ''
+}
 
 // Re-renders the bar when a cached query changes. The gauge reader below is
 // cache-only: it never starts a fetch.
@@ -332,6 +381,15 @@ export function useStatusbarItems({
   // reports new usage — far rarer than a delta — so its reference is a valid
   // bail-out key on its own.
   const focusedUsage = useStoreSelector($focusedSessionState, state => state?.usage ?? null)
+  const focusedProvider = useStoreSelector($focusedSessionState, state => state?.provider?.trim() ?? '')
+  const focusedAuthoritativeProvider = useStoreSelector(
+    $focusedSessionState,
+    state => state?.authoritativeProvider?.trim() ?? ''
+  )
+  const focusedModelRevision = useStoreSelector($focusedSessionState, state => state?.modelRevision)
+  const focusedOwner = useStoreSelector($focusedSessionState, state => state?.owner)
+  const focusedRouteProfile =
+    typeof focusedOwner === 'string' ? focusedOwner : (focusedOwner?.targetProfile || focusedOwner?.profile || '')
   const focusedStateCwd = useStoreSelector($focusedSessionState, state => state?.cwd?.trim() || '')
 
   // Selection can lead the runtime handoff. Neither the workspace nor the
@@ -343,6 +401,7 @@ export function useStatusbarItems({
 
   const activeSessionId = primaryFocused ? primaryActiveSessionId : (focusedRuntimeId ?? null)
   const busy = primaryFocused ? primaryBusy : focusedBusy
+  const focusedOwnerKey = useStoresSelector(CREDITS_OWNER_STORES, () => creditsOwnerKey(activeSessionId, focusedOwner))
 
   // EMPTY_USAGE (module constant) keeps the fallback referentially stable —
   // a fresh `{...}` each render would bust the usage-label memos below.
@@ -497,6 +556,16 @@ export function useStatusbarItems({
 
   const systemResourcesItem = useSystemResourcesStatusbarItem()
   const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until)
+  const openRouterCreditsItem = useOpenRouterCreditsStatusbarItem({
+    enabled: chatOpen && gatewayState === 'open' && focusedProvider === 'openrouter',
+    ownerKey: focusedOwnerKey,
+    requestGateway,
+    routeAuthorized: focusedAuthoritativeProvider === 'openrouter',
+    routeProfile: focusedRouteProfile,
+    routeRevision: focusedModelRevision,
+    sessionId: activeSessionId,
+    turnActive: busy
+  })
 
   const gatewayMenuContent = useMemo(
     () => (close: () => void) => (
@@ -851,6 +920,7 @@ export function useStatusbarItems({
         toggleLabel: planGauge ? copy.togglePlanUsage : undefined,
         variant: 'action'
       },
+      openRouterCreditsItem,
       systemResourcesItem,
       {
         ...approvalModeItem,
@@ -889,6 +959,7 @@ export function useStatusbarItems({
       gaugeUsage,
       sessionStartedAt,
       gatewayState,
+      openRouterCreditsItem,
       planGauge,
       planUsed,
       promptCacheItem,

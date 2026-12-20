@@ -1,4 +1,4 @@
-import type { ModelOptionsResult, PlanUsage } from '@hermes/shared'
+import type { ModelOptionsResult, PlanUsage, SessionAccountUsage } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { isValidElement, type ReactNode } from 'react'
@@ -6,7 +6,9 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import { StatusbarControls } from '@/app/shell/statusbar-controls'
+import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test-harness'
+import { StatusbarControls, type StatusbarItem } from '@/app/shell/statusbar-controls'
+import type { ClientSessionState } from '@/app/types'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
@@ -17,11 +19,15 @@ import { queryClient } from '@/lib/query-client'
 import { usageContextLabel } from '@/lib/statusbar'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $freeTierStatus } from '@/store/free-tier'
+import { setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $primaryGatewayGeneration } from '@/store/gateway-primary-route'
+import { $gatewaySwitching } from '@/store/gateway-switch'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import {
+  $busy,
   $connection,
   $currentCwd,
   $currentUsage,
@@ -32,7 +38,8 @@ import {
   setActiveSessionId
 } from '@/store/session'
 import { $focusedTreePaneId as $focusedTreePaneIdMock } from '@/store/session-focus'
-import { $sessionStates, $sessionTiles } from '@/store/session-states'
+import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
+import { $sessionStates, $sessionTiles, publishSessionState } from '@/store/session-states'
 import {
   $statusbarHiddenIds,
   $statusbarVisible,
@@ -108,11 +115,15 @@ function focusPane(storedId: null | string): void {
 
 const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter>
 
-function renderStatusbarItems(
+type GatewayRequest = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+
+function renderStatusbarItemsResult(
   changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {},
-  statusSnapshot: StatusResponse | null = null
+  statusSnapshot: StatusResponse | null = null,
+  requestGateway: GatewayRequest = async () => undefined as never,
+  gatewayState = 'ready'
 ) {
-  const { result } = renderHook(
+  return renderHook(
     () =>
       useStatusbarItems({
         agentsOpen: false,
@@ -122,18 +133,25 @@ function renderStatusbarItems(
         extraLeftItems: [],
         extraRightItems: [],
         freshDraftReady: false,
-        gatewayState: 'ready',
+        gatewayState,
         inferenceStatus: null,
         openAgents: () => {},
         openCommandCenterSection: () => {},
-        requestGateway: async () => undefined as never,
+        requestGateway,
         statusSnapshot,
         toggleCommandCenter: () => {}
       }),
     { wrapper }
   )
+}
 
-  return result.current
+function renderStatusbarItems(
+  changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {},
+  statusSnapshot: StatusResponse | null = null,
+  requestGateway: GatewayRequest = async () => undefined as never,
+  gatewayState = 'ready'
+) {
+  return renderStatusbarItemsResult(changeSessionCwd, statusSnapshot, requestGateway, gatewayState).result.current
 }
 
 function workspaceMenu(changeSessionCwd?: (cwd: string, sessionId?: string) => Promise<void>) {
@@ -148,6 +166,7 @@ function workspaceMenuIds(): string[] {
 
 afterEach(() => {
   cleanup()
+  $busy.set(false)
   setApiRequestConnection(null)
   setApiRequestProfile(null)
   $connection.set(null)
@@ -784,6 +803,398 @@ describe('backend statusbar pill when /api/status reports an unknown version', (
 
     expect(afterRefresh?.hidden).toBe(false)
     expect(afterRefresh?.label).toBe('backend v0.24.0+2 · waiting · 1')
+  })
+})
+
+describe('OpenRouter credits chip', () => {
+  interface CreditsRoute {
+    connectionId?: null | string
+    legacyLocalPrimary?: boolean
+    profile?: string
+    provider?: string
+    targetProfile?: string
+  }
+
+  function mountCreditsRoute(
+    requestGateway: GatewayRequest,
+    {
+      connectionId = 'conn-a',
+      legacyLocalPrimary = false,
+      profile = 'default',
+      provider = 'openrouter',
+      targetProfile
+    }: CreditsRoute = {}
+  ) {
+    if (legacyLocalPrimary) {
+      setPrimaryGatewayConnectionId('local', 'local', 'default')
+      $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    }
+    setActiveSessionId('rt-openrouter')
+    $selectedStoredSessionId.set('stored-openrouter')
+    $sessions.set([
+      {
+        ...(legacyLocalPrimary ? {} : { connection_id: connectionId }),
+        id: 'stored-openrouter',
+        profile
+      }
+    ] as never)
+
+    const owner = legacyLocalPrimary
+      ? 'default'
+      : connectionId
+        ? { connectionId, profile, ...(targetProfile ? { targetProfile } : {}) }
+        : undefined
+    if (targetProfile && connectionId) {
+      $sessionTiles.set([
+        {
+          ownerRoute: { connectionId, profile, targetProfile },
+          runtimeId: 'rt-openrouter',
+          storedSessionId: 'stored-openrouter'
+        }
+      ] as never)
+      focusPane('stored-openrouter')
+    }
+
+    const states = new Map<string, ClientSessionState>([
+      [
+        'rt-openrouter',
+        {
+          ...createClientSessionState('stored-openrouter'),
+          owner
+        }
+      ]
+    ])
+    const stream = renderMessageStream('rt-openrouter', {
+      states,
+      updateSessionState: (id, updater) => {
+        const next = updater(states.get(id) ?? createClientSessionState('stored-openrouter'))
+        states.set(id, next)
+        publishSessionState(id, next)
+
+        return next
+      }
+    })
+    const view = renderStatusbarItemsResult(undefined, null, requestGateway, 'open')
+    const chip = () =>
+      view.result.current.statusbarItems.find((entry: StatusbarItem) => entry.id === 'openrouter-credits')
+    const emitInfo = (nextProvider: string, revision: number) => {
+      act(() => {
+        stream.handleEvent({
+          type: 'session.info',
+          session_id: 'rt-openrouter',
+          payload: {
+            model: 'vendor/model',
+            provider: nextProvider,
+            revision,
+            running: false,
+            stored_session_id: 'stored-openrouter',
+            usage: { calls: 1, input: 100, output: 10, total: 110 }
+          }
+        })
+      })
+    }
+
+    emitInfo(provider, 1)
+    act(() => {
+      stream.handleEvent({
+        type: 'session.usage',
+        session_id: 'rt-openrouter',
+        payload: {
+          api_calls: 1,
+          input_tokens: 100,
+          output_tokens: 10,
+          provider,
+          total_tokens: 110
+        }
+      })
+    })
+
+    const paintProvider = (nextProvider: string) => {
+      const current = states.get('rt-openrouter') ?? createClientSessionState('stored-openrouter')
+      const next = { ...current, provider: nextProvider }
+      states.set('rt-openrouter', next)
+      publishSessionState('rt-openrouter', next)
+    }
+
+    const setOwner = (nextProfile: string) => {
+      const nextOwner = {
+        connectionId: connectionId ?? '',
+        profile: nextProfile,
+        ...(targetProfile ? { targetProfile } : {})
+      }
+      const current = states.get('rt-openrouter') ?? createClientSessionState('stored-openrouter')
+      const next = { ...current, owner: nextOwner }
+      states.set('rt-openrouter', next)
+      $sessionStates.set({ ...$sessionStates.get(), 'rt-openrouter': next })
+      $sessionTiles.set([
+        {
+          ownerRoute: nextOwner,
+          runtimeId: 'rt-openrouter',
+          storedSessionId: 'stored-openrouter'
+        }
+      ] as never)
+    }
+
+    return { ...view, chip, emitInfo, paintProvider, setOwner }
+  }
+
+  const accountCalls = (requestGateway: ReturnType<typeof vi.fn>) =>
+    requestGateway.mock.calls.filter(([method]) => method === 'session.account_usage')
+
+  afterEach(() => {
+    vi.useRealTimers()
+    setPrimaryGatewayConnectionId(null, null)
+    $gatewaySwitching.set(false)
+    $sessionStates.set({})
+    setActiveSessionId(null)
+    $currentUsage.set({ calls: 0, input: 0, output: 0, total: 0 })
+    queryClient.clear()
+  })
+
+  beforeEach(() => {
+    $statusbarHiddenIds.set(['context-usage'])
+    queryClient.clear()
+  })
+
+  it('uses the real session.info route and shows the structured balance', async () => {
+    const requestGateway = vi.fn(() =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    const { chip } = mountCreditsRoute(requestGateway as GatewayRequest)
+
+    await vi.waitFor(() => {
+      expect(chip()?.hidden).toBe(false)
+      expect(chip()?.label).toBe('OpenRouter · $12.34')
+    })
+    expect(requestGateway).toHaveBeenCalledWith('session.account_usage', {
+      session_id: 'rt-openrouter',
+      profile: 'default'
+    })
+  })
+
+  it('uses a legacy bare-profile owner on the local primary', async () => {
+    const requestGateway = vi.fn(() =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    const { chip } = mountCreditsRoute(requestGateway as GatewayRequest, { legacyLocalPrimary: true })
+
+    await vi.waitFor(() => {
+      expect(chip()?.hidden).toBe(false)
+      expect(chip()?.label).toBe('OpenRouter · $12.34')
+    })
+    expect(accountCalls(requestGateway)).toHaveLength(1)
+  })
+
+  it('refreshes the balance after a turn finishes', async () => {
+    const response = (credit_balance_usd: number) => ({
+      provider: 'openrouter',
+      credit_balance_usd,
+      lines: [],
+      nous_route: false
+    })
+    const requestGateway = vi.fn((_method: string) => Promise.resolve(response(12.34)))
+    const { chip } = mountCreditsRoute(requestGateway as GatewayRequest)
+
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $12.34'))
+    const initialCalls = accountCalls(requestGateway).length
+    requestGateway.mockImplementation(() => Promise.resolve(response(10)))
+    act(() => $busy.set(true))
+    act(() => $busy.set(false))
+
+    await vi.waitFor(() => expect(accountCalls(requestGateway)).toHaveLength(initialCalls + 1))
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $10.00'))
+  })
+
+  it('refreshes every five minutes while idle', async () => {
+    vi.useFakeTimers()
+    const requestGateway = vi.fn((_method: string) =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    const { chip } = mountCreditsRoute(requestGateway as GatewayRequest)
+
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(chip()?.label).toBe('OpenRouter · $12.34')
+    const initialCalls = accountCalls(requestGateway).length
+
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60 * 1000))
+
+    expect(accountCalls(requestGateway)).toHaveLength(initialCalls + 1)
+  })
+
+  it('does not query account usage on another provider route', async () => {
+    const requestGateway = vi.fn((_method: string) =>
+      Promise.resolve({ provider: 'anthropic', lines: [], nous_route: false })
+    )
+    mountCreditsRoute(requestGateway as GatewayRequest, { provider: 'anthropic' })
+
+    await act(async () => Promise.resolve())
+
+    expect(accountCalls(requestGateway)).toHaveLength(0)
+  })
+
+  it('fences a deferred optimistic OpenRouter pick until session.info confirms its revision', async () => {
+    const pending: Array<(value: SessionAccountUsage) => void> = []
+    const requestGateway = vi.fn(
+      () =>
+        new Promise<SessionAccountUsage>(resolve => {
+          pending.push(resolve)
+        })
+    )
+    const { chip, emitInfo, paintProvider } = mountCreditsRoute(requestGateway as GatewayRequest, {
+      provider: 'anthropic'
+    })
+    await act(async () => Promise.resolve())
+    expect(accountCalls(requestGateway)).toHaveLength(0)
+
+    // Model selection paints the requested provider before the resident agent accepts it.
+    act(() => paintProvider('openrouter'))
+    await act(async () => Promise.resolve())
+
+    expect(accountCalls(requestGateway)).toHaveLength(0)
+    expect(chip()?.hidden).toBe(true)
+
+    emitInfo('openrouter', 2)
+
+    await vi.waitFor(() => expect(accountCalls(requestGateway)).toHaveLength(1))
+    await act(async () =>
+      pending[0]({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $12.34'))
+  })
+
+  it('invalidates a same-session balance when profile changes while targetProfile and generations stay fixed', async () => {
+    let currentOwner = 'desktop-a'
+    const pending: Array<{ owner: string; resolve: (value: SessionAccountUsage) => void }> = []
+    const requestGateway = vi.fn(
+      () =>
+        new Promise<SessionAccountUsage>(resolve => {
+          pending.push({ owner: currentOwner, resolve })
+        })
+    )
+    const balance = (credit_balance_usd: number): SessionAccountUsage => ({
+      provider: 'openrouter',
+      credit_balance_usd,
+      lines: [],
+      nous_route: false
+    })
+    const { chip, setOwner } = mountCreditsRoute(requestGateway as GatewayRequest, {
+      connectionId: 'c',
+      profile: 'desktop-a',
+      targetProfile: 'shared'
+    })
+
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    expect(requestGateway).toHaveBeenCalledWith('session.account_usage', {
+      session_id: 'rt-openrouter',
+      profile: 'shared'
+    })
+    await act(async () => pending[0].resolve(balance(11.11)))
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $11.11'))
+
+    // Keep an old-owner request in flight across the switch as well as a painted old balance.
+    act(() => $busy.set(true))
+    act(() => $busy.set(false))
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    const generations = [$primaryGatewayGeneration.get(), $runtimeSessionOwnersVersion.get()]
+
+    act(() => {
+      currentOwner = 'desktop-b'
+      setOwner('desktop-b')
+    })
+
+    expect([$primaryGatewayGeneration.get(), $runtimeSessionOwnersVersion.get()]).toEqual(generations)
+    expect(chip()?.hidden).toBe(true)
+    expect(chip()?.label).toBeUndefined()
+    await vi.waitFor(() => expect(pending).toHaveLength(3))
+
+    await act(async () => pending[1].resolve(balance(99.99)))
+    expect(chip()?.hidden).toBe(true)
+    expect(chip()?.label).toBeUndefined()
+
+    await act(async () => pending[2].resolve(balance(22.22)))
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $22.22'))
+    expect(pending.map(call => call.owner)).toEqual(['desktop-a', 'desktop-a', 'desktop-b'])
+  })
+
+  it('does not let a stale cached catalog override the authoritative session.info provider', async () => {
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-openrouter'), {
+      providers: [],
+      provider: 'anthropic'
+    })
+    const requestGateway = vi.fn((_method: string) =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    const { chip } = mountCreditsRoute(requestGateway as GatewayRequest)
+
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $12.34'))
+    expect(accountCalls(requestGateway)).toHaveLength(1)
+  })
+
+  it('fails closed for an unknown owner even when usage and a stale catalog name OpenRouter', async () => {
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-openrouter'), {
+      providers: [],
+      provider: 'openrouter'
+    })
+    const requestGateway = vi.fn((_method: string) =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    mountCreditsRoute(requestGateway as GatewayRequest, { connectionId: null })
+
+    await act(async () => Promise.resolve())
+
+    expect(accountCalls(requestGateway)).toHaveLength(0)
+  })
+
+  it('fails closed while the gateway owner route is changing', async () => {
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-openrouter'), {
+      providers: [],
+      provider: 'openrouter'
+    })
+    $gatewaySwitching.set(true)
+    const requestGateway = vi.fn((_method: string) =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    mountCreditsRoute(requestGateway as GatewayRequest)
+
+    await act(async () => Promise.resolve())
+
+    expect(accountCalls(requestGateway)).toHaveLength(0)
+  })
+
+  it('fails closed when the focused owner and the routing owner disagree during a switch', async () => {
+    const requestGateway = vi.fn((_method: string) =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    const { chip } = mountCreditsRoute(requestGateway as GatewayRequest)
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $12.34'))
+    const initialCalls = accountCalls(requestGateway).length
+
+    act(() => {
+      $sessions.set([{ connection_id: 'conn-b', id: 'stored-openrouter', profile: 'default' }] as never)
+    })
+
+    expect(chip()?.hidden).toBe(true)
+    expect(chip()?.label).toBeUndefined()
+    expect(accountCalls(requestGateway)).toHaveLength(initialCalls)
+  })
+
+  it('invalidates the balance when session.info changes the provider route', async () => {
+    queryClient.setQueryData(modelOptionsQueryKey($activeGatewayProfile.get(), 'rt-openrouter'), {
+      providers: [],
+      provider: 'openrouter'
+    })
+    const requestGateway = vi.fn((_method: string) =>
+      Promise.resolve({ provider: 'openrouter', credit_balance_usd: 12.34, lines: [], nous_route: false })
+    )
+    const { chip, emitInfo } = mountCreditsRoute(requestGateway as GatewayRequest)
+    await vi.waitFor(() => expect(chip()?.label).toBe('OpenRouter · $12.34'))
+    const initialCalls = accountCalls(requestGateway).length
+
+    emitInfo('anthropic', 2)
+
+    expect(chip()?.hidden).toBe(true)
+    expect(chip()?.label).toBeUndefined()
+    expect(accountCalls(requestGateway)).toHaveLength(initialCalls)
   })
 })
 

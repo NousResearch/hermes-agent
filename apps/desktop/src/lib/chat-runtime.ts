@@ -37,6 +37,7 @@ export function createClientSessionState(
     cwd: '',
     model: '',
     provider: '',
+    authoritativeProvider: '',
     reasoningEffort: '',
     reasoningEffortWire: '',
     serviceTier: '',

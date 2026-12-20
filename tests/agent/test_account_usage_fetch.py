@@ -72,6 +72,39 @@ class _RoutingClient:
         return _Response(self._payloads[url])
 
 
+def test_account_usage_snapshot_preserves_existing_positional_field_order():
+    fetched_at = datetime.now(UTC)
+    window = AccountUsageWindow("quota", 25)
+    snapshot = AccountUsageSnapshot(
+        "openrouter",
+        "plugin",
+        fetched_at,
+        "Limits",
+        "Pro",
+        (window,),
+        ("detail",),
+        "unavailable",
+        "account-identity",
+        {"raw": True},
+        True,
+        (("model", 0.5),),
+    )
+
+    assert snapshot.provider == "openrouter"
+    assert snapshot.source == "plugin"
+    assert snapshot.fetched_at is fetched_at
+    assert snapshot.title == "Limits"
+    assert snapshot.plan == "Pro"
+    assert snapshot.windows == (window,)
+    assert snapshot.details == ("detail",)
+    assert snapshot.unavailable_reason == "unavailable"
+    assert snapshot.identity == "account-identity"
+    assert snapshot.raw == {"raw": True}
+    assert snapshot.usage_window is True
+    assert snapshot.model_shares == (("model", 0.5),)
+    assert snapshot.credit_balance_usd is None
+
+
 def test_fetch_account_usage_codex(monkeypatch):
     monkeypatch.setattr(
         "agent.account_usage.resolve_codex_runtime_credentials",
@@ -218,6 +251,7 @@ def test_fetch_account_usage_openrouter_uses_limit_remaining_and_ignores_depreca
     snapshot = fetch_account_usage("openrouter")
 
     assert snapshot is not None
+    assert snapshot.credit_balance_usd == 289.08
     assert snapshot.windows == (
         AccountUsageWindow(
             label="API key quota",
@@ -416,6 +450,32 @@ def test_session_account_usage_callable_is_opaque_and_never_ambient(monkeypatch,
     assert ("fixture quota" in str(result["lines"])) == (provider == "plugin-usage")
     assert "synthetic-never-run" not in str(result)
     assert cache._snapshots == before
+
+
+def test_session_account_usage_exposes_openrouter_credit_balance(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from gateway.session_usage import account_usage
+
+    snapshot = AccountUsageSnapshot(
+        provider="openrouter", source="credits_api", fetched_at=datetime.now(UTC),
+        details=("Credits balance: $12.34",), credit_balance_usd=12.34,
+    )
+    monkeypatch.setattr("agent.account_usage.fetch_account_usage", lambda *args, **kwargs: snapshot)
+    monkeypatch.setattr("agent.account_usage_nous.nous_usage_view", lambda **kwargs: ([], None))
+    credential = "test-credential"
+    agent = SimpleNamespace(
+        provider="openrouter", base_url="https://openrouter.ai/api/v1", api_key=credential, _credits_state=None,
+    )
+    connection = SimpleNamespace(actor=None, authority=SimpleNamespace(resolve=AsyncMock(), agent=lambda ref: agent))
+
+    result = asyncio.run(account_usage(connection, SimpleNamespace(session_id="offline"), {}))
+
+    assert result["provider"] == "openrouter"
+    assert result["credit_balance_usd"] == 12.34
+    assert credential not in str(result)
 
 
 @pytest.mark.parametrize("read_only", [False, True])

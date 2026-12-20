@@ -112,14 +112,17 @@ def store(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("route", ["patch", "replace", "batch"])
 def test_edit_to_existing_fact_matches_reload(store, route):
-    for entry in ("Rae reviews Monday", "Notes", "Ray reviews Monday"):
+    # Seed fits exactly; the longer edit fits only if the duplicate is removed first.
+    seed = ("R reviews Monday", "Notes", "Ray reviews Monday")
+    store.memory_char_limit = len("\n§\n".join(seed))
+    for entry in seed:
         assert store.add("memory", entry)["success"]
     if route == "batch":
-        result = store.apply_batch("memory", [{"action": "patch", "old_text": "Rae", "content": "Ray"}])
+        result = store.apply_batch("memory", [{"action": "patch", "old_text": "R reviews", "content": "Ray reviews"}])
     elif route == "patch":
-        result = store.patch("memory", "Rae", "Ray")
+        result = store.patch("memory", "R reviews", "Ray reviews")
     else:
-        result = store.replace("memory", "Rae", "Ray reviews Monday")
+        result = store.replace("memory", "R reviews", "Ray reviews Monday")
     fresh = MemoryStore()
     fresh.load_from_disk()
     assert result["success"] and result["entry_count"] == 2

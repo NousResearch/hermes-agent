@@ -951,6 +951,24 @@ def _launcher_python(target: Path) -> Path | None:
         return None
 
 
+def _probe_is_file(path: Path) -> bool:
+    """An existence probe that reads an unreachable path as missing.
+
+    A launcher's recorded interpreter can sit under a tree whose ACL denies the
+    stat outright -- another OS user's home (``/root`` is 0700), an elevated-only
+    store -- and ``Path.is_file()`` then raises ``PermissionError`` instead of
+    answering. A probe is a question about the launcher's binding, never an
+    operation that may fail its caller: an unreadable interpreter reads exactly
+    like an absent one ("not bound"), so the repair path that already heals a
+    dead pin runs instead of the launch crashing (#135036). Shared with
+    ``pm.environments._launcher_bound_root`` so both probe sites cannot drift.
+    """
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _launcher_checkout(target: Path) -> Path | None:
     """Checkout an existing Windows launcher starts, else None.
 
@@ -1043,7 +1061,7 @@ def _kept_shared_launcher(name: str, local: Path, store: Path, own: Path | None)
         python = _launcher_python(target)
         if python is None or python == own:
             continue
-        if not python.is_file():
+        if not _probe_is_file(python):
             dead.append(target)
             continue
         try:

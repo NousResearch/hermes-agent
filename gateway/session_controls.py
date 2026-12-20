@@ -35,7 +35,7 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
     data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
-    for key in ('field', 'detail'):
+    for key in ('field', 'detail', 'model_reasoning_effort'):
         value = getattr(exc, key, None)
         if value:
             data[key] = value

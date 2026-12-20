@@ -88,7 +88,14 @@ describe('createGatewaySession', () => {
     const request = vi.fn().mockRejectedValueOnce(refusal('reasoning')).mockResolvedValueOnce({ session_id: 's4' })
 
     await expect(createGatewaySession(null, sticky, request)).resolves.toEqual({ session_id: 's4' })
-    expect(request.mock.calls.map(call => call[1])).toEqual([sticky, pick])
+    expect(request.mock.calls.map(call => call[1])).toEqual([sticky, { ...pick, reasoning_effort: 'medium' }])
+
+    const configured = new JsonRpcGatewayError('invalid_params', {
+      code: 4001, data: { reason: 'invalid_params', field: 'reasoning', model_reasoning_effort: 'low' }
+    })
+    requestGatewayForAgent.mockRejectedValueOnce(configured).mockResolvedValueOnce({ session_id: 's5' })
+    await createGatewaySession(route, sticky, vi.fn())
+    expect(requestGatewayForAgent.mock.calls[1][3]).toEqual({ ...pick, reasoning_effort: 'low' })
 
     for (const [sent, error] of [
       [sticky, refusal('model')],

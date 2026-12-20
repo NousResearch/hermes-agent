@@ -755,6 +755,41 @@ describe('list session-scroll restore', () => {
     expect(vp.dataset.following).toBe('true')
   })
 
+  it('a local follow-up resumes a small scroll-up, not a reader in history', async () => {
+    const messages = sessionMessages('follow-up')
+    const pane = (running: boolean) => (
+      <ScrollHarness isRunning={running} messages={messages} sessionId="live" sessionKey="follow-up" />
+    )
+    const { container, rerender } = render(pane(true))
+    await settleScroll(10)
+    const vp = viewportEl(container)
+    const scrollUp = (distance: number) => {
+      act(() => {
+        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -distance }))
+        vp.scrollTop -= distance
+        vp.dispatchEvent(new Event('scroll'))
+      })
+    }
+
+    scrollUp(36)
+    const held = vp.scrollTop
+    scrollHeightValue += 520
+    rerender(pane(false))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(held)
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
+    void act(() => vp.dispatchEvent(new Event('scroll')))
+
+    scrollUp(36)
+    scrollUp(500)
+    const reading = vp.scrollTop
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(reading)
+  })
+
   it('preserves a five-pixel scroll up across a session switch', async () => {
     const chat = (key: string) => <ScrollHarness messages={sessionMessages(key)} sessionKey={key} />
     const { container, rerender } = render(chat('a'))

@@ -13,10 +13,13 @@ export function useReaderHold(
   const [reading, setReading] = useState(false)
   const history = useRef(historical)
   history.current = historical
-  const hold = useMemo(
+  const hold = useMemo<ReaderHold>(
     () => ({
       active: false,
-      set(value: boolean) {
+      // Only the reader's own motion counts. A stream can grow by screens
+      // between a small scroll-up and the next send. Restores have no gesture.
+      set(value, readerGap) {
+        this.readerGap = readerGap
         if (this.active !== value) {
           this.active = value
           setReading(value)
@@ -61,4 +64,8 @@ export function useReaderHold(
   return { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting }
 }
 
-export type ReaderHold = ReturnType<typeof useReaderHold>['hold']
+export interface ReaderHold {
+  active: boolean
+  readerGap?: number
+  set(value: boolean, readerGap?: number): void
+}

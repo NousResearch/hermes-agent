@@ -51,6 +51,7 @@ import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
+import { requestScrollToBottom } from '@/store/thread-scroll'
 import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
@@ -958,9 +959,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
-      const seedOptimistic = (sid: string) => {
+      const seedOptimistic = (sid: string, initial = false) => {
         if (queueAdmission) {
           return
+        }
+
+        // Only the initial send in the proven live pane, never a drain or
+        // a later re-seed after the user may have moved on.
+        if (initial && !options?.fromQueue && options?.displayKind !== 'hidden' && targetIsCurrentView()) {
+          requestScrollToBottom(sid, 'submit')
         }
 
         // Recents jump on send — not stream start, not turn resolve.
@@ -1074,7 +1081,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       if (sessionId) {
-        seedOptimistic(sessionId)
+        seedOptimistic(sessionId, true)
       } else if (!queueAdmission && targetIsCurrentView()) {
         scope.setMessages(current => [...current, buildUserMessage()])
         setTurnStartedAt(enteredAt)

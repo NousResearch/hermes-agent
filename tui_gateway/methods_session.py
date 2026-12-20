@@ -1893,9 +1893,8 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @_session_method("session.undo", live=True)
 def _(rid, params: dict, session: dict) -> dict:
-    # Under a running turn the post-run write would clobber the undo — stop the reply first.
     busy = _err(rid, 4009, busy_message("undo", bool(session.get("_manual_compress_active"))))
-    if session.get("running"):
+    if session.get("running") or session.get("_rollback_active"):
         return busy
     removed, rewound = 0, None
     with session["history_lock"]:
@@ -2020,8 +2019,8 @@ def _(rid, params: dict, session: dict) -> dict:
     except Exception:
         logger.warning("session.save: stored-session read failed; saving the in-memory history", exc_info=True)
         data = None
-    directory = Path(session.get("profile_home") or get_hermes_home()) / "sessions/saved"
-    path = directory / f"hermes_conversation_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex}.json"
+    directory = Path(session.get("profile_home") or get_hermes_home()) / "sessions/saved"  # ty: ignore[unresolved-reference]  # server globals
+    path = directory / f"hermes_conversation_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex}.json"  # ty: ignore[unresolved-reference]  # server globals
     if not data:  # No stored row: the in-memory history as an importable snapshot (CLI fallback shape).
         started = getattr(agent := session["agent"], "session_start", None)
         started = started.timestamp() if isinstance(started, datetime) else session.get("created_at")

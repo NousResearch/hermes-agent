@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection
 
 from agent.deadline import poll_until
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
 
@@ -175,8 +176,8 @@ class ComputeHost:
         self._track_turn_future(future, str(frame.get("sid") or ""))
 
     def _handle_session_close(self, frame: dict[str, Any]) -> None:
-        # A turn may still be building its session. Wait off the reader so other sessions' replies
-        # and interrupts keep flowing, even when this turn outlasts the parent's close grace.
+        # A turn may still be building its session. Waiting must occupy neither the reader
+        # nor a second turn worker, even when the turn outlasts the parent's close grace.
         with self._turn_futures_lock:
             turns = [f for f, owner in self._turn_futures.items() if owner == frame.get("sid")]
 
@@ -185,7 +186,8 @@ class ComputeHost:
             closed = server._close_session_by_id(sid, end_reason="compute_host_release")
             self._reply("control.ack", sid, request_id, closed=closed)
 
-        self._executor.submit(self._guarded, frame, "control.error", close)
+        spawn_context_thread(self._guarded, name="compute-host-close",
+                             args=(frame, "control.error", close)).start()
 
     def _guarded(
         self, frame: dict[str, Any], error_kind: str, body: Callable, *,

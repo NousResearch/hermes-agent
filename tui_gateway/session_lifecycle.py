@@ -725,7 +725,7 @@ def _teardown_popped_session(session: dict | None, *, end_reason: str = "tui_clo
     if end_reason != "tui_shutdown":
         _settle_isolated_turn_before_close(session)
         if session.get("_compute_host_active"):
-            _release_compute_host_runtime(_lifecycle_own_sid(session))
+            _release_compute_host_runtime(_lifecycle_own_sid(session))  # ty: ignore[unresolved-reference]  # server globals
     try:
         _teardown_session(session, end_reason=end_reason)
     finally:

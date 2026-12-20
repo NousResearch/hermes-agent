@@ -140,7 +140,7 @@ def _mcp_config_server_or_error(rid, params):
 
 
 def _busy_error(rid, session, cmd: str):
-    if session.get("running"):
+    if session.get("running") or session.get("_rollback_active"):
         return _err(rid, 4009, busy_message(cmd, bool(session.get("_manual_compress_active"))))
     return None
 
@@ -1203,13 +1203,13 @@ def _(rid, params: dict, session) -> dict:
         return _ok(rid, _with_checkpoints(session, go))
     with session["history_lock"]:
         if session.get("_closing") or session.get("_finalized"):
-            return _err(rid, 4001, "session closed")
-        if session.get("running") or session.get("_rollback_active"):
-            return _err(rid, 4009, busy_message("rollback restore", bool(session.get("_manual_compress_active"))))
+            return _err(rid, 4001, "session closed")  # ty: ignore[unresolved-reference]  # server globals
+        if busy := _busy_error(rid, session, "rollback restore"):
+            return busy
         session["_rollback_active"] = True
     try:
-        with _transcript_claim(session):
-            return _ok(rid, _with_checkpoints(session, go))
+        with _transcript_claim(session):  # ty: ignore[unresolved-reference]  # server globals
+            return _ok(rid, _with_checkpoints(session, go))  # ty: ignore[unresolved-reference]  # server globals
     finally:
         with session["history_lock"]:
             session.pop("_rollback_active", None)

@@ -811,9 +811,9 @@ def _lock_in_submit_turn(
     fields = {}
     with _session_turn_admission(session) as admitted:
         if session.get("_closing") or session.get("_finalized"):
-            return _err(rid, 4001, "session closed"), fields
+            return _err(rid, 4001, "session closed"), fields  # ty: ignore[unresolved-reference]  # server globals
         if session.get("_rollback_active"):
-            return _err(rid, 4009, "rollback restore in progress"), fields
+            return _err(rid, 4009, "rollback restore in progress"), fields  # ty: ignore[unresolved-reference]  # server globals
         if not admitted:
             return _err(rid, 5035, "backend is retiring; reconnect to continue"), fields
         if session.get("running"):
@@ -866,6 +866,28 @@ def _claim_submit_turn(
     if isinstance(err, str):  # the idle reaper released the lease after the precheck; nothing was written
         return _slot_refusal(rid, sid, session, original, params, err, internal_hosted_submit), {}, None
     return err, fields, text
+
+
+def _dispatch_isolated_submit(rid, sid, session, text, display_kind, display_metadata, turn_author):
+    """Return the host response, or None for inline fallback on a transport failure."""
+    if turn_author:
+        logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",  # ty: ignore[unresolved-reference]  # server globals
+                     turn_author.get("id"))
+    # Isolated turns bypass _persist_session_row_for_submit. Reopen before the child's first write.
+    try:
+        with _session_db(session) as db:  # ty: ignore[unresolved-reference]  # server globals
+            if db is not None:
+                _reopen_if_finalized(db, str(session.get("session_key") or ""))
+    except Exception:  # health: allow BLE001 -- a failed best-effort reopen must not block dispatch
+        logger.debug("finalized-session reopen before isolated dispatch failed for %s", sid, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
+    response = _submit_prompt_to_compute_host(  # ty: ignore[unresolved-reference]  # server globals
+        rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
+        **({"goal_reply": ""} if turn_author else {}))
+    if (error := response.get("error")) and error.get("code") == 5019:
+        logger.warning("compute-host dispatch failed for session %s; falling back inline: %s",  # ty: ignore[unresolved-reference]  # server globals
+                       sid, error.get("message", "unknown error"))
+        return None
+    return response
 
 
 # Per-turn client surfaces that carry a model-bound note (session_notifications._hud_surface_note);
@@ -960,7 +982,7 @@ def _(rid, params: dict) -> dict:
     while True:
         with session["history_lock"]:
             if session.get("_closing") or session.get("_finalized"):
-                return _err(rid, 4001, "session closed")
+                return _err(rid, 4001, "session closed")  # ty: ignore[unresolved-reference]  # server globals
             busy = session.get("running")
             busy_transport = t or session.get("transport")
         if not busy:
@@ -988,40 +1010,12 @@ def _(rid, params: dict) -> dict:
         if busy_response is not None:
             return busy_response
     if turn_isolation:
-        if turn_author:
-            logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",
-                         turn_author.get("id"))
-        # The isolated dispatch returns BELOW before the inline persist, so the reopen
-        # cannot live only in _persist_session_row_for_submit: the turn is already
-        # admitted here (running, in flight, active-slot lease claimed, truncation
-        # applied inline), and the child's transcript writes must land in a live row
-        # (#85303 review: the early return made _reopen_if_finalized unreachable on
-        # this path). Best-effort like the helper: a failed read never blocks the send.
-        try:
-            with _session_db(session) as db:
-                if db is not None:
-                    _reopen_if_finalized(db, str(session.get("session_key") or ""))
-        except Exception:
-            logger.debug("finalized-session reopen before isolated dispatch failed for %s",
-                         sid, exc_info=True)
-        isolated_response = _submit_prompt_to_compute_host(
-            rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
-            **({"goal_reply": ""} if turn_author or internal_hosted_submit else {}))
-        if not isolated_response.get("error"):
-            # The truncation already happened inline above (memory + DB).
-            isolated_response["result"].update(survivor_fields)
+        isolated_response = _dispatch_isolated_submit(
+            rid, sid, session, text, display_kind, display_metadata, turn_author)
+        if isolated_response is not None:
+            if "result" in isolated_response:
+                isolated_response["result"].update(survivor_fields)
             return isolated_response
-        # An ordinal/id alone is not consent. A client that carries a leftover ordinal into an ORDINARY
-        # submit sends a request that is indistinguishable, field by field, from a real rewind — same
-        # method, same shape, an in-range target — and the cut it asks for is a destructive
-        # replace_messages() the user never requested (#80763: 296 -> 52 messages, 244 durable rows gone).
-        # Only the client knows whether this submit is a rewind/edit/regenerate, so it has to say so; refuse
-        # the cut when it doesn't. Consent is checked BEFORE target resolution: an unconfirmed
-        # (leaked-state) request must refuse with 4029 without paying the durable transcript read or
-        # heal-stamping live history dicts that row-id resolution performs.
-        logger.warning(
-            "compute-host dispatch failed for session %s; falling back inline: %s", sid,
-            isolated_response["error"].get("message", "unknown error"))
     if (err := _persist_session_row_for_submit(rid, session, text, display_kind, display_metadata)) is not None:
         return err
     # Capture before starting the worker: it consumes the staging dict and may finish before the RPC returns.

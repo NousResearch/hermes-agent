@@ -143,14 +143,19 @@ def test_second_turn_start_while_running_is_session_busy(turn_env):
     assert err["request_id"] == "t2" and err["message"] == "session busy"
 
 
-def test_isolated_queue_retries_rejected_batch_on_rotated_generation(turn_env, monkeypatch):
+@pytest.mark.parametrize("staged", [False, True])
+def test_isolated_queue_retries_rejected_batch_on_rotated_generation(turn_env, monkeypatch, staged):
     out = io.StringIO()
     host = ComputeHost(stdout=out, heartbeat_secs=0)
     child = _session(_agent(["ok"]))
     child["_queued_prompt_generation"] = 1
     monkeypatch.setitem(server._sessions, "sid", child)
     parent = _session(None)
-    parent["queued_prompt"] = {"text": "next", "image_paths": ["photo.png"]}
+    parent["queued_prompt"] = {"text": "next"}
+    if staged:
+        parent.update(attached_images=["photo.png"], attached_media=["voice.mp4"])
+    else:
+        parent["queued_prompt"]["image_paths"] = ["photo.png"]
     sent = []
     supervisor = types.SimpleNamespace(submit_turn=lambda frame, on_complete: sent.append((frame, on_complete)))
     monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg: supervisor)
@@ -166,11 +171,85 @@ def test_isolated_queue_retries_rejected_batch_on_rotated_generation(turn_env, m
         retry = sent[1][0]
         assert retry["queued_prompt_generation"] == 1
         assert retry["text"] == "next" and retry["attached_images"] == ["photo.png"]
+        assert retry["attached_media"] == (["voice.mp4"] if staged else [])
+        assert not parent["attached_images"] and not parent.get("attached_media")
         parent["_turn_cancel_requested"] = True
         sent[1][1]({"type": "turn.end", "queue_generation": 2, "queue_rejected": True, "interrupted": True})
         assert len(sent) == 2 and not parent.get("queued_prompt")
     finally:
         host.close()
+
+
+def test_failed_dispatch_restores_staged_media_before_later_pastes(turn_env, monkeypatch):
+    session = _session(None)
+    session.update(attached_images=["first.png"], attached_media=["first.mp4"])
+
+    def submit_turn(frame, *, on_complete):
+        session["attached_images"].append("later.png")
+        on_complete({"type": "turn.error", "reason": "send_failed"})
+        raise BrokenPipeError("host gone")
+
+    supervisor = types.SimpleNamespace(submit_turn=submit_turn)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg: supervisor)
+    response = server._submit_prompt_to_compute_host("r", "sid", session, "hello")
+    assert response["error"]["code"] == 5019
+    assert session["attached_images"] == ["first.png", "later.png"]
+    assert session["attached_media"] == ["first.mp4"]
+
+
+def test_close_waiting_for_one_turn_leaves_a_worker_for_other_sessions(monkeypatch):
+    out = io.StringIO()
+    host = ComputeHost(stdout=out, max_workers=2, heartbeat_secs=0)
+    started, release, healthy = threading.Event(), threading.Event(), threading.Event()
+    closed = []
+
+    def run(frame):
+        if frame["sid"] == "slow":
+            started.set()
+            release.wait(15)
+        else:
+            healthy.set()
+
+    monkeypatch.setattr(host, "_run_real_turn", run)
+    monkeypatch.setattr(server, "_close_session_by_id", lambda sid, **kw: closed.append(sid) or True)
+    try:
+        host.handle_frame({"type": "turn.start", "sid": "slow"})
+        assert started.wait(5)
+        host.handle_frame({"type": "session.close", "sid": "slow", "request_id": "close"})
+        host.handle_frame({"type": "turn.start", "sid": "healthy"})
+        progressed = healthy.wait(5)
+        closed_early = bool(closed)
+        release.set()
+        ack = _wait(out, lambda f: f.get("request_id") == "close", timeout=5)
+        assert progressed and not closed_early
+        assert ack["type"] == "control.ack" and closed == ["slow"]
+    finally:
+        release.set()
+        host.close()
+
+
+def test_close_before_isolated_dispatch_refuses_submit_without_inline_fallback(turn_env, monkeypatch):
+    events = []
+    session = _session(None)
+    session["active_session_lease"] = types.SimpleNamespace(
+        enabled=True, session_id="s1-key", lease_id="lease", release=lambda: events.append("release"))
+    monkeypatch.setitem(server._sessions, "sid", session)
+    build_frame = server._compute_host_turn_frame
+
+    def close_before_dispatch(*args, **kwargs):
+        frame = build_frame(*args, **kwargs)
+        assert server._close_session_by_id("sid")
+        return frame
+
+    supervisor = types.SimpleNamespace(submit_turn=lambda *a, **kw: events.append("submit"))
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *a: True)
+    monkeypatch.setattr(server, "_compute_host_turn_frame", close_before_dispatch)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg: supervisor)
+    monkeypatch.setattr(server, "_persist_session_row_for_submit", lambda *a: pytest.fail("ran inline"))
+    response = server._methods["prompt.submit"]("p", {"session_id": "sid", "text": "hi"})
+    assert events == ["release"]
+    assert response["error"]["code"] == 4001
+    assert not session["running"] and not session.get("_compute_host_turn_id")
 
 
 def test_close_retires_only_the_requested_child_runtime(turn_env, monkeypatch):

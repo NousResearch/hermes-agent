@@ -364,9 +364,9 @@ def _commit_turn_history(
                 session["history"] = current_history + msgs[len(history):]
             else:
                 # Compression replaced the prefix. Carry only pivots added during this turn.
-                pivots = [e for e in current_history if _is_pivot_marker(e) and e not in history]
-                if any(_is_model_switch_marker(e) for e in pivots):
-                    msgs = [e for e in msgs if not _is_model_switch_marker(e)]
+                pivots = [e for e in current_history if _is_pivot_marker(e) and e not in history]  # ty: ignore[unresolved-reference]  # server globals
+                if any(_is_model_switch_marker(e) for e in pivots):  # ty: ignore[unresolved-reference]  # server globals
+                    msgs = [e for e in msgs if not _is_model_switch_marker(e)]  # ty: ignore[unresolved-reference]  # server globals
                 session["history"] = msgs + [e for e in pivots if e not in msgs]
             session["history_version"] = current_version + 1
             return None

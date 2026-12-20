@@ -485,7 +485,7 @@ describe('the tray for a first-timer', () => {
     expect(within(cards[0]!).getByText(copy.tray.signUp.title)).toBeTruthy()
     expect(within(cards[0]!).getByText(copy.tray.signUp.description)).toBeTruthy()
     expect(within(cards[0]!).getByRole('button', { name: copy.tray.signUp.action })).toBeTruthy()
-    expect(bell.getAttribute('aria-description')).toBeNull()
+    expect(bell.getAttribute('aria-description')).toBe(tray.unseen)
 
     const meet = cards.find(card => within(card).queryByText(copy.tray.meet.title))!
     expect(within(meet).getByText(copy.tray.meet.description)).toBeTruthy()
@@ -501,7 +501,7 @@ describe('the tray for a first-timer', () => {
 
     const panel = screen.getByRole('dialog', { name: tray.title })
     const meet = within(panel).getByText(copy.tray.meet.title).closest('article')!
-    fireEvent.click(within(meet).getByRole('button', { name: tray.dismiss }))
+    fireEvent.click(within(meet).getByRole('button', { name: tray.dismissNamed(copy.tray.meet.title) }))
 
     // The row is cleared to an empty tray, but the welcome screen is still reachable from here.
     expect(within(panel).queryByText(copy.tray.meet.title)).toBeNull()

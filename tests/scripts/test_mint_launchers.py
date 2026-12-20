@@ -167,6 +167,7 @@ def test_mint_rejects_a_non_launcher_dir_shebang(tmp_path):
     assert "launcher_dir" in proc.stderr
 
 
+@pytest.mark.spawns_gateway_lookalike
 def test_mint_gui_gateway_launcher_runs_relocated_and_maps_exit_codes(payload_tree, tmp_path):
     """Execute the real minted GUI gateway launcher from a relocated payload: verifies
     sibling console exe selection over a stale argv[0], VIRTUAL_ENV/HERMES_HOME wiring,

@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 from tools.tour_presets import TourPreset
 
 from .base import JsonValue, Params, Payload, Result, WireEnum
-from .common import ApprovalBoundary
+from .common import ApprovalBoundary, RuleProposal
 from .registry import event, server_request
 
 
@@ -221,6 +221,10 @@ class ApprovalRequestParams(ServerRequestParams):
     # What Hermes knows about that boundary (approval/boundary.py): tool host vs the user's device,
     # availability, mount scope and network policy, each labelled verified / configured / unknown.
     boundary: ApprovalBoundary | None = None
+    # Command approvals: one line naming the policy that asked and what saved choices already cover.
+    why: str | None = None
+    # Command approvals: the rule an expired card may still save for next time (approval.save_rule).
+    rule_proposal: RuleProposal | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
     # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}

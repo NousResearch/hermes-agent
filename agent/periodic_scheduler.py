@@ -83,12 +83,31 @@ class PeriodicScheduler:
             try:
                 thread_to_start.start()
             except Exception:
+                retry_thread: Optional[threading.Thread] = None
                 with self._cond:
                     self._retire(handle)
                     if self._thread is thread_to_start:
                         self._thread = None
-                    self._starting = False
+                    if any(not h._cancelled for _, _, h in self._heap):
+                        retry_thread = threading.Thread(target=self._run, name=_THREAD_NAME, daemon=True)
+                        self._thread = retry_thread
+                    else:
+                        self._starting = False
                     self._cond.notify_all()
+                if retry_thread is not None:
+                    try:
+                        retry_thread.start()
+                    except Exception:
+                        logger.warning("failed to start replacement periodic scheduler thread", exc_info=True)
+                        with self._cond:
+                            if self._thread is retry_thread:
+                                self._thread = None
+                            self._starting = False
+                            self._cond.notify_all()
+                    else:
+                        with self._cond:
+                            self._starting = False
+                            self._cond.notify_all()
                 raise
             with self._cond:
                 self._starting = False
@@ -102,11 +121,14 @@ class PeriodicScheduler:
             runner = handle._runner
             started = handle._runner_started
         if wait and runner is not None and threading.current_thread() is not runner:
+            deadline = time.monotonic() + wait
             if started is None or started.wait(wait):
-                try:
-                    runner.join(wait)
-                except RuntimeError:
-                    pass
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    try:
+                        runner.join(remaining)
+                    except RuntimeError:
+                        pass
 
     def _prepare_dispatch(self, handle: ScheduledHandle) -> tuple[threading.Thread, threading.Event]:
         """Create ``handle``'s worker under ``_cond`` so ``cancel`` can track it before ``start()``."""
@@ -124,6 +146,12 @@ class PeriodicScheduler:
     def _start_runner(self, handle: ScheduledHandle, runner: threading.Thread, started: threading.Event) -> None:
         """Start ``runner`` outside ``_cond`` so thread startup never holds the scheduler lock."""
         try:
+            with self._cond:
+                if handle._cancelled:
+                    if handle._runner is runner:
+                        handle._runner = None
+                        handle._runner_started = None
+                    return
             runner.start()
         except Exception:
             with self._cond:
@@ -157,6 +185,9 @@ class PeriodicScheduler:
     def _run_callback(self, handle: ScheduledHandle, fn: Callable[[], object], context: Context) -> None:
         stop = False
         try:
+            with self._cond:
+                if handle._cancelled:
+                    return
             stop = context.run(fn) is False
         except Exception:
             logger.debug("periodic callback %r raised", fn, exc_info=True)

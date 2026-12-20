@@ -246,3 +246,75 @@ def test_failed_schedule_thread_start_retires_handle(monkeypatch):
         assert first_fired == [], "orphaned handle from failed schedule() still fired"
     finally:
         h2.cancel(wait=1.0)
+
+
+def test_concurrent_schedule_during_failed_start_still_fires(monkeypatch):
+    import pytest
+
+    sched = PeriodicScheduler()
+    in_first_start = threading.Event()
+    allow_first_fail = threading.Event()
+    second_fired = threading.Event()
+    orig_start = threading.Thread.start
+    calls = {"n": 0}
+
+    def flaky_start(self):
+        if self.name == periodic_scheduler._THREAD_NAME:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                in_first_start.set()
+                allow_first_fail.wait(2.0)
+                raise RuntimeError("transient start failure")
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky_start)
+
+    exc_box = []
+
+    def caller_a():
+        try:
+            sched.schedule(lambda: None, 0.01)
+        except RuntimeError as e:
+            exc_box.append(e)
+
+    ta = threading.Thread(target=caller_a)
+    ta.start()
+    assert in_first_start.wait(2.0)
+
+    # Concurrent caller B queues handle_b while A is in Thread.start(), before A fails.
+    hb = sched.schedule(lambda: second_fired.set(), 0.01)
+    allow_first_fail.set()
+    ta.join(2.0)
+    try:
+        assert len(exc_box) == 1
+        assert second_fired.wait(2.0), "concurrent handle_b starved after caller_a start() failed"
+    finally:
+        hb.cancel(wait=1.0)
+
+
+def test_cancel_between_prepare_and_start_runner_skips_callback():
+    sched = PeriodicScheduler()
+    fired = []
+    h = sched.schedule(lambda: fired.append(1), 0.01)
+    # Simulate _prepare_dispatch followed by _cancel before _start_runner runs.
+    with sched._cond:
+        runner, started = sched._prepare_dispatch(h)
+    h.cancel(wait=0.2)
+    sched._start_runner(h, runner, started)
+    assert fired == []
+
+
+def test_cancel_wait_respects_single_budget():
+    sched = PeriodicScheduler()
+    started = threading.Event()
+    runner = threading.Thread(target=lambda: started.wait(1.0), daemon=True)
+    h = sched.schedule(lambda: None, 10.0)
+    with sched._cond:
+        h._runner = runner
+        h._runner_started = started
+    t0 = time.monotonic()
+    h.cancel(wait=0.15)
+    elapsed = time.monotonic() - t0
+    started.set()
+    assert elapsed < 0.28, f"cancel(wait=0.15) exceeded single budget: {elapsed:.3f}s"
+    h.cancel()

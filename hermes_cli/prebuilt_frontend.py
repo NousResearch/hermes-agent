@@ -44,7 +44,7 @@ def host_memory_mb() -> int | None:
     """Return installed RAM in MiB, or None when the host does not report it."""
     if sys.platform == "linux":
         try:
-            for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8-sig").splitlines():
                 if line.startswith("MemTotal:"):
                     return int(line.split()[1]) // 1024
         except (OSError, ValueError, IndexError):
@@ -52,7 +52,9 @@ def host_memory_mb() -> int | None:
         return None
     if sys.platform == "darwin":
         try:
-            raw = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=5)
+            raw = subprocess.check_output(
+                ["sysctl", "-n", "hw.memsize"], text=True, encoding="utf-8", timeout=5,
+            )
             return int(raw.strip()) // (1024 * 1024)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None
@@ -101,7 +103,7 @@ def exact_release_tag(root: Path) -> str | None:
     try:
         tag = subprocess.check_output(
             ["git", "-C", str(root), "describe", "--tags", "--exact-match", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL, timeout=15,
+            text=True, encoding="utf-8", stderr=subprocess.DEVNULL, timeout=15,
         ).strip()
     except (OSError, subprocess.SubprocessError):
         return None
@@ -113,7 +115,7 @@ def origin_repository(root: Path) -> str | None:
     try:
         remote = subprocess.check_output(
             ["git", "-C", str(root), "remote", "get-url", "origin"],
-            text=True, stderr=subprocess.DEVNULL, timeout=15,
+            text=True, encoding="utf-8", stderr=subprocess.DEVNULL, timeout=15,
         ).strip()
     except (OSError, subprocess.SubprocessError):
         return None
@@ -190,7 +192,7 @@ def install_prebuilt_frontend(root: Path) -> bool:
             checksum = work / f"{asset}.sha256"
             _download(base, archive)
             _download(base + ".sha256", checksum)
-            expected = checksum.read_text(encoding="utf-8").split()[0].strip().lower()
+            expected = checksum.read_text(encoding="utf-8-sig").split()[0].strip().lower()
             if _sha256(archive) != expected:
                 raise ValueError("prebuilt frontend checksum mismatch")
             extracted = work / "extracted"

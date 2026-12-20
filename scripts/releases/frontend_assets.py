@@ -27,7 +27,7 @@ pack_frontend = _pack.pack_frontend
 
 
 def _run(command: list[str], *, env: dict[str, str] | None = None) -> None:
-    subprocess.run(command, cwd=ROOT, env=env, check=True)
+    subprocess.run(command, cwd=ROOT, env=env, check=True, timeout=1800)
 
 
 def build_products() -> None:

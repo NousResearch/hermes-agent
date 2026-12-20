@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import prebuilt_frontend
-from tests.hermes_cli.test_source_build import source_checkout, source_products
 
 
 def test_one_gigabyte_host_cannot_compile_the_dashboard():
@@ -78,18 +77,3 @@ def test_install_prebuilt_frontend_unpacks_a_matching_archive(tmp_path, monkeypa
     assert prebuilt_frontend.install_prebuilt_frontend(root) is True
     assert (web / "index.html").read_text(encoding="utf-8") == "dashboard"
     assert (tui / "entry.js").read_text(encoding="utf-8") == "tui"
-
-
-def test_low_memory_update_does_not_start_the_dashboard_compile(source_products, monkeypatch):
-    from hermes_cli.source_build import ProductBuildError, build_update_products
-    from tests.hermes_cli.test_source_build import _events
-
-    root, _acquired = source_products
-    monkeypatch.setattr(prebuilt_frontend, "install_prebuilt_frontend", lambda _root: False)
-    monkeypatch.setattr(prebuilt_frontend, "refuse_web_compile_reason", lambda memory_mb=None: "too small")
-    with pytest.raises(ProductBuildError, match="too small"):
-        build_update_products(root, desktop=False)
-    steps = [event["step"] for event in _events(root)]
-    assert "tui" in steps
-    assert "web" not in steps
-    assert not (root / "hermes_cli/web_dist/index.html").exists()

@@ -1432,7 +1432,11 @@ function overlayInterval(rows: ChatMessage[], saved: ChatMessage[]) {
   // Only overlay progress not already placed on an earlier stored row.
   const row = { ...saved[0], parts: remainder }
   if (!sameReplySnapshot(segment, row)) { return null }
-  const overlay = overlayProjectionRow(segment, row, !chatMessageText(row).trim())
+  // An open, unstructured backend dump may include thinking chatter (#76444).
+  // A correction seals the answer; until then require evidence of stored parts.
+  const flatDump = segment.pending && segment.rowId === undefined &&
+    segment.parts.every(part => part.type === 'text' && part.sourceRowId === undefined)
+  const overlay = overlayProjectionRow(segment, row, !flatDump && !chatMessageText(row).trim())
   const merged = mergeProgress(overlay, segment)
   return stored.with(-1, durable && chatMessageText(segment) === chatMessageText(merged)
     ? mergeProgress({ ...merged, parts: segment.parts }, merged)

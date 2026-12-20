@@ -1054,7 +1054,10 @@ describe('mid-turn redirect corrections', () => {
           if (last.role === 'assistant') {
             const progress = assistantWithTool('extra', '').parts[0]
             const live = cut.with(-1, { ...last, parts: [...last.parts, progress] })
-            const merged = mergeInFlightMessages(stored, live, { sameActiveTurn: true, keepPending: true })
+            // For divergent live progress, distinguish stored prose from an
+            // unverified text-only backend dump (#76444).
+            const durable = stored.map((row, i) => row.pending ? { ...row, rowId: i + 1 } : row)
+            const merged = mergeInFlightMessages(durable, live, { sameActiveTurn: true, keepPending: true })
             expect(merged.messages.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
               ...stored.flatMap(row => row.parts), progress
             ]))
@@ -1236,6 +1239,9 @@ describe('mid-turn redirect corrections', () => {
     const dump = assistant('live', 'thinking chatter\nRan terminal', { pending: true })
     const result = mergeInFlightMessages([prompt, dump], [prompt, user('a', 'A'), progress], { sameActiveTurn: true })
     expect(chatMessageText(result.messages.at(-1)!)).toBe('')
+    const open = mergeInFlightMessages([prompt, dump], [prompt, progress], { sameActiveTurn: true, keepPending: true })
+    expect(chatMessageText(open.messages.at(-1)!)).toBe('')
+    expect(open.messages.at(-1)?.parts).toContainEqual(progress.parts[0])
   })
 
   it('anchors repeated corrections on the latest stored occurrence on REST fallback', async () => {

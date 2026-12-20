@@ -46,8 +46,15 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
         stop_reply_clock(delivery_adapter, event.source.chat_id, result)
         return result
 
-    return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,
-                                is_ephemeral_response=is_ephemeral_response)
+    result, delivery_adapter = await ledger_bracket(
+        adapter, event, session_key, text_content, _send, metadata=metadata,
+        is_ephemeral_response=is_ephemeral_response)
+    # A refused final may still be in the ledger; don't let a diagnostic overtake it.
+    if result.success and getattr(event, "audio_first_error", None):
+        from gateway.platforms.base_auto_tts import report_audio_first_failure
+
+        await report_audio_first_failure(delivery_adapter, event)
+    return result, delivery_adapter
 
 
 async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str, error: str) -> bool:

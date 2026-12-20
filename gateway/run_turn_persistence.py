@@ -861,9 +861,12 @@ class GatewayTurnPersistenceMixin:
         _streaming_tts_done = adapter is not None and bool(
             getattr(adapter, "_streaming_tts_turn_completed", lambda *_a, **_k: False)(session_key, run_generation)
         )
-        if not _rt_consumed and not _streaming_tts_done and self._should_send_voice_reply(
-            event, response, agent_messages, already_sent=bool(agent_result.get("already_sent")),
-        ):
+        from gateway.platforms.base_auto_tts import suppress_queued_audio_first_completion
+
+        if (not _rt_consumed and not _streaming_tts_done
+                and not suppress_queued_audio_first_completion(adapter, event, agent_result)
+                and self._should_send_voice_reply(event, response, agent_messages,
+                                                  already_sent=bool(agent_result.get("already_sent")))):
             await self._send_voice_reply(event, response)
 
         # Streamed responses still need MEDIA: files delivered (chunks carry the tags verbatim). Never

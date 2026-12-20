@@ -321,7 +321,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         self, response: str, source: SessionSource, adapter,
         metadata: Optional[dict[str, Any]] = None, event_message_id: Optional[str] = None,
         text_already_delivered: bool = False, deliver_media: bool = True, stream_consumer=None,
-        session_key: Optional[str] = None, inbound_message_id: Optional[str] = None,
+        session_key: Optional[str] = None, inbound_message_id: Optional[str] = None, audio_first_turn=None,
     ) -> bool:
         """Deliver a queued response using the normal text+attachment split.
 
@@ -386,9 +386,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     except Exception as _qe:
                         logger.debug("Queued-lane reconcile edit failed (%s); falling back to send.", _qe)
                 if not _reconciled:
-                    _sent = await self._send_queued_final_text(
-                        adapter, source, text_content, metadata, event_message_id, session_key,
-                        inbound_message_id)
+                    from gateway.platforms.base_auto_tts import send_queued_final_with_audio
+
+                    _sent = await send_queued_final_with_audio(
+                        self, audio_first_turn, response, adapter, source, text_content, metadata,
+                        event_message_id, session_key, inbound_message_id)
                     if not getattr(_sent, "success", False):
                         # The text never landed. Report it undelivered and skip the attachments too:
                         # the caller's normal completion send replays the whole response (text and

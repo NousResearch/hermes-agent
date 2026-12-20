@@ -1051,6 +1051,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     return await _await_with_thread_deadline(
                         send_fn(**send_kwargs), timeout=deadline or _MEDIA_SEND_DEADLINE, label="telegram-media-send", dump_on_blocked_loop=False)
                 except Exception as send_err:
+                    if (metadata or {}).get("_telegram_audio_first"):
+                        raise  # A deleted request or topic must not turn the narration into an unanchored send.
                     gone = dead_topic_may_reroute(send_kwargs.get("chat_id"), metadata) and topic_gone(send_kwargs.get("chat_id"), send_err)
                     if self._should_retry_without_dm_topic_reply_anchor(send_err, metadata, send_kwargs.get("reply_to_message_id")):
                         send_kwargs = {**send_kwargs, "reply_to_message_id": None}  # the topic route stays
@@ -4779,16 +4781,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return True, None
         return False, self._telegram_media_too_large_note(label, size, max_bytes)
 
-    def _media_send_kwargs(
-        self, chat_id: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]]) -> tuple[Optional[int], dict[str, Any]]:
-        """Return ``(reply_to_id, base_kwargs)`` shared by every native media send."""
-        reply_to_id = self._reply_to_message_id_for_send(reply_to, metadata, reply_to_mode=self._reply_to_mode)
-        thread_kwargs = self._thread_kwargs_for_send(
-            chat_id, self._metadata_thread_id(metadata), metadata, reply_to_message_id=reply_to_id, reply_to_mode=self._reply_to_mode)
-        return reply_to_id, {
-            "chat_id": normalize_telegram_chat_id(chat_id), "reply_to_message_id": reply_to_id,
-            "read_timeout": _MEDIA_SEND_READ_TIMEOUT, **thread_kwargs, **self._notification_kwargs(metadata)}
-
     @staticmethod
     def _caption_1024(caption: Optional[str]) -> Optional[str]:
         return caption[:1024] if caption else None
@@ -4835,6 +4827,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send audio as a native Telegram voice message or audio file."""
         if not self._bot:
             return SendResult(success=False, error="Not connected")
+        audio_first = bool((metadata or {}).get("_telegram_audio_first"))
+        if audio_first and (not parse_telegram_message_id(reply_to)
+                            or os.path.splitext(audio_path)[1].lower() not in {".ogg", ".opus"}):
+            return SendResult(success=False, error="Audio-first narration requires a reply anchor and Ogg/Opus")
         _transcoded_voice_path: Optional[str] = None
         source_path = audio_path  # a deferred flood re-upload transcodes again (the temp file is removed below)
         try:
@@ -4875,13 +4871,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                         chat_id=chat_id, file_path=audio_path, caption=caption, reply_to=reply_to, metadata=metadata)
             return SendResult(success=True, message_id=str(msg.message_id))
         except Exception as e:
+            if audio_first and (wait := flood_wait_seconds(e)) is not None:
+                # Keep the chat cooldown but never defer narration beyond the written fallback.
+                return self._record_send_flood_cooldown(chat_id, wait)
             if (recovered := await self._media_flood_recover(e, chat_id, lambda p: self.send_voice(
                     chat_id, p or source_path, caption, reply_to, metadata, **kwargs), f"voice {os.path.basename(source_path)}",
                     source_path, metadata) or _unconfirmed(e, f"voice {os.path.basename(source_path)}")):
                 return recovered  # a flood recovery, or an upload that may be in the chat (#62079): no fallback notice
-            logger.error(
-                "[%s] Failed to send Telegram voice/audio, falling back to base adapter: %s", self.name,
-                _redact_telegram_error_text(e), exc_info=True)
+            if audio_first:
+                return SendResult(success=False, error=_redact_telegram_error_text(e))
+            logger.error("[%s] Failed to send Telegram voice/audio, falling back to base adapter: %s",
+                         self.name, _redact_telegram_error_text(e), exc_info=True)
             return await super().send_voice(chat_id, audio_path, caption, reply_to, metadata=metadata)
         finally:
             if _transcoded_voice_path:

@@ -818,10 +818,11 @@ def _quotes_mcp_boundary(text: str) -> bool:
     # A genuine trailer ends on its closing tag. No JSON document ends
     # that way, so even deeply nested or large-number JSON needs no parse.
     lines = text.splitlines()
-    return lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG and any(
-        lines[i - 1] == "" and lines[i] == _ENVELOPE_METADATA_TAG
-        for i in range(2, len(lines) - 1)
-    )
+    # Wrapping can introduce a blank line before a quoted opener. Match
+    # the terminal block even in that case, before the view is wrapped.
+    return (lines[-1] == _ENVELOPE_METADATA_CLOSING_TAG
+            and _ENVELOPE_METADATA_TAG in lines
+            and not text.endswith(_ENVELOPE_METADATA_CLOSING_TAG))
 
 
 def _pageable_text(content: str) -> _Pageable:
@@ -866,9 +867,6 @@ def _pageable_text(content: str) -> _Pageable:
         return _Pageable(text)
     try:
         metadata = json.dumps(extras, ensure_ascii=False, indent=1, sort_keys=True, default=str)
-        # JSON already escapes C0 controls. Escape the other three line breaks
-        # recognized by splitlines so a field cannot create a standalone tag.
-        metadata = metadata.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     except (TypeError, ValueError):
         return _Pageable(text)
     return _Pageable(
@@ -895,9 +893,13 @@ def _json_archive_text(raw: str) -> str:
         if isinstance(payload, list):
             return json.dumps(payload, ensure_ascii=False, indent=2)
     page = _pageable_text(raw)
-    # This view has no separate preview. Explain quoted MCP trailers here,
-    # but never prepend a search preview to a verbatim JSON document.
-    return page.preview_lead + page.content if page.trail else page.content
+    # Only this virtual view uses splitlines() and wraps expanded rows.
+    # Plain spills must not grow past the reader's line cap. JSON already
+    # escapes C0 controls; escape the three other separators in fields only.
+    if page.trail.startswith(f"\n\n{_ENVELOPE_METADATA_TAG}\n"):
+        trail = page.trail.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        return page.preview_lead + page.text + trail
+    return page.content
 
 
 def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[str, bool]:

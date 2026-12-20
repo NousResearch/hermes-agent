@@ -209,9 +209,12 @@ class WalUnsupportedError(sqlite3.OperationalError):
 # unreadable, the answer is False and behaviour is unchanged. Nothing else (ext4/btrfs/xfs/zfs/tmpfs/overlay/nfs)
 # is ever flagged here — those keep the existing reactive paths.
 # gVisor (runsc) is the one ``9p`` that is not a VM boundary: its sentry names every host-backed mount ``9p``
-# after the gofer protocol, but the sandbox is a single kernel — every opener maps the same host file and
-# shares one lock table — so WAL is as safe there as on ext4. The sentry announces itself in ``/proc/version``
-# (``Linux version 4.19.0-gvisor``); see ``_running_under_gvisor``.
+# after the gofer protocol, but the sandbox is a single kernel — every opener inside the sandbox maps the same
+# host file and shares the sentry's lock table — so for processes in that sandbox WAL is as safe as on ext4.
+# The sentry keeps those locks to itself: a host process or a second sandbox that opens the same database
+# directory does not see them, so the directory must not be opened concurrently from outside the sandbox.
+# (Rollback-journal mode needs the same locks, so the DELETE fallback never covered that case either.) The
+# sentry announces itself in ``/proc/version`` (``Linux version 4.19.0-gvisor``); see ``_running_under_gvisor``.
 _CROSS_VM_FSTYPES = frozenset({"virtiofs", "fuse.virtiofs", "9p", "9p2000", "9p2000.l", "9p2000.u"})
 _cross_vm_fs_cache: dict[str, bool] = {}  # per DB directory; kanban_db.connect() opens per operation
 _cross_vm_fs_cache_lock = threading.Lock()

@@ -66,8 +66,9 @@ class TestDetectCrossVmFs:
         assert _detect_cross_vm_fs("/data", mountinfo_path=str(tmp_path / "nope")) is False
 
     def test_gvisor_9p_mounts_are_not_cross_vm(self, tmp_path):
-        # runsc reports its gofer mounts as 9p, but the sandbox is one kernel: every opener maps the same host
-        # file and shares one lock table, so WAL is safe and the refusal would put every sandboxed DB on DELETE.
+        # runsc reports its gofer mounts as 9p, but the sandbox is one kernel: every opener inside the sandbox maps
+        # the same host file and shares the sentry's lock table, so WAL is safe there and the refusal would put
+        # every sandboxed DB on DELETE. Openers outside the sandbox do not see those locks (see sqlite_support).
         mi = _mountinfo(tmp_path, [GVISOR_ROOT_9P, GVISOR_HOME_9P])
         gvisor = _proc_version(tmp_path, GVISOR_PROC_VERSION)
         assert _detect_cross_vm_fs("/home/node/.hermes", mountinfo_path=mi, proc_version_path=gvisor) is False

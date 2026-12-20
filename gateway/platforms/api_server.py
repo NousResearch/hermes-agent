@@ -2129,7 +2129,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         model_options: Optional[dict[str, Any]] = None, route: Optional[dict[str, Any]] = None,
         session_model: Optional[str] = None, confirmed_runtime_lock: bool = False,
         room_dispatch: Optional[dict[str, Any]] = None,
-        room_execution_policy: Optional[dict[str, Any]] = None) -> Any:
+        room_execution_policy: Optional[dict[str, Any]] = None, cwd: Optional[str] = None) -> Any:
         """Create an AIAgent from the gateway runtime config + platform toolsets.
         ``gateway_session_key`` persists across transcripts (memory scope), unlike ``session_id``;
         ``route`` / ``session_model`` are mutually exclusive; ``confirmed_runtime_lock`` beats the
@@ -2166,7 +2166,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "model": model, **runtime_kwargs, **_checkpoint_agent_kwargs(user_config),
             "max_iterations": max_iterations, "quiet_mode": True, "verbose_logging": False,
             "ephemeral_system_prompt": ephemeral_system_prompt or None,
-            "enabled_toolsets": enabled_toolsets, "session_id": session_id,
+            "enabled_toolsets": enabled_toolsets, "session_id": session_id, "cwd": cwd or None,
             "platform": "api_server",
             "stream_delta_callback": stream_delta_callback,
             "tool_progress_callback": tool_progress_callback,
@@ -3445,7 +3445,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _bind_api_server_session(
         *, chat_id: str = "", session_key: str = "", session_id: str = "", profile: str = "",
-        session_history_delivery: str = "", cwd: str = "") -> list:
+        session_history_delivery: str = "", cwd: str = "", cwd_session_key: str = "") -> list:
         """Bind an API turn with push disabled and history delivery default-denied.
 
         Only routes whose continuation reads SessionDB may pass "1". An omitted
@@ -3456,11 +3456,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         unbound profile collapses every profile's turns onto the default sandbox (#96370).
         ``cwd`` is the session's working directory (``api_server_sessions``); the turn's tools start there."""
         from gateway.session_context import set_session_vars
-        from tools.terminal_tool import record_session_cwd
-        record_session_cwd(session_key, cwd)  # an empty cwd records nothing
-        return set_session_vars(
+        tokens = set_session_vars(
             platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id, cwd=cwd,
             profile=profile, async_delivery=False, cron_session="", session_history_delivery=session_history_delivery)
+        _api_sessions.sync_turn_cwd(cwd_session_key or session_key, cwd)
+        return tokens
 
     def _turn_runtime_metadata(
         self, agent: Any, *, route: Optional[dict[str, Any]], requested_runtime: Optional[dict[str, Any]],
@@ -3586,9 +3586,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             with self._profile_scope(request_profile):
                 tokens = self._bind_api_server_session(
                     chat_id=session_id or "", session_key=gateway_session_key or session_id or "",
-                    session_id=session_id or "", profile=request_profile or "",
-                    session_history_delivery=session_history_delivery,
-                    cwd=_api_sessions.stored_cwd(self._store_beside(self._ensure_store()), session_id))
+                    session_id=session_id or "", profile=request_profile or "", session_history_delivery=session_history_delivery,
+                    cwd=(session_cwd := _api_sessions.stored_cwd(self._store_beside(self._ensure_store()), session_id)),
+                    cwd_session_key=(approval_session_key or "") if approval_notify_callback is not None else "")
                 agent = None
                 from agent.notification_presentation import notification_turn
                 from gateway.warning_notifications import diagnostic_turn_muted
@@ -3602,7 +3602,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                         reasoning_callback=reasoning_callback, status_callback=status_callback,
                         gateway_session_key=gateway_session_key, requested_model=requested_model,
                         requested_provider=requested_provider, model_options=model_options, route=route,
-                        session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock)
+                        session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock, cwd=session_cwd or None)
                     if agent_ref is not None:
                         agent_ref[0] = agent
                     if resume_unanswered_turn:

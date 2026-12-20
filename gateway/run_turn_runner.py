@@ -1510,7 +1510,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 bind_turn_workspace(policy, self._ctx.session_id)
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
-                seed_api_turn_cwd(self._ctx.session_key)
+                seed_api_turn_cwd(self._ctx.session_key, policy)
                 try:
                     result = self._run_sync_scoped()
                 finally:

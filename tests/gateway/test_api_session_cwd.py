@@ -6,6 +6,8 @@ turn of the session then runs there: the agent's working directory and its conte
 from it, the terminal and file tools start in it, and a moved cwd rebuilds the cached agent. Turns
 of sessions without one, and of other platforms, keep the shared ``terminal.cwd``.
 """
+import json
+import shutil
 import threading
 from collections import OrderedDict
 from types import SimpleNamespace
@@ -15,16 +17,21 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
+from approval.context import reset_current_session_key, set_current_session_key
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter
 from gateway.run import GatewayRunner
 from gateway.run_turn_runner import TurnRunner
 from gateway.session_api_turn import admit_api_turn, api_execution, prepare_api_execution
+from gateway.session_context import scoped_session_key
 from hermes_constants import get_hermes_home
 from persistence_assembly import open_persistence, profile_scope
+from terminal_backends.lifecycle import cleanup_all_environments
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
-from tools.terminal_tool import get_session_cwd, tool_session_cwd
+from tests.waiting import async_wait_until
+from tools.builtin.files.tool import clear_file_ops_cache, read_file_tool, search_tool
+from tools.terminal_tool import clear_session_cwd, get_session_cwd, record_session_cwd, tool_session_cwd
 
 CODENAME = "PERIWINKLE"
 
@@ -62,7 +69,7 @@ def _app(adapter):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cwd", ["relative/dir", "/no/such/dir/anywhere", 42, None, ""])
+@pytest.mark.parametrize("cwd", [".", "relative/dir", "/no/such/dir/anywhere", 42, None, ""])
 async def test_an_unusable_cwd_is_refused_and_creates_nothing(session_db, tmp_path, cwd):
     seed_session(session_db, "existing", "api_server")
     async with TestClient(TestServer(_app(_adapter(session_db)))) as cli:
@@ -224,3 +231,151 @@ async def test_a_run_without_session_authority_runs_in_the_session_folder(sessio
         assert started.status == 202, await started.text()
         await async_wait_until(lambda: seen, what="the run reached its agent")
     assert seen == {"agent_cwd": str(project), "tool_cwd": str(project)}
+
+
+def test_turn_cwd_syncs_live_env_on_move_and_clears_deleted_folder(api, owner, project, tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    other = tmp_path / "other"
+    ephemeral = tmp_path / "ephemeral"
+    for d in (shared, other, ephemeral):
+        d.mkdir()
+    (project / "only_a.txt").write_text("ALPHA_ONLY\n")
+    (other / "only_b.txt").write_text("BETA_ONLY\n")
+    (shared / "shared.txt").write_text("SHARED_ONLY\n")
+    (ephemeral / "tmp.txt").write_text("EPHEMERAL_ONLY\n")
+    monkeypatch.setenv("TERMINAL_CWD", str(shared))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+
+    def _run_body(prepared, session_key, fn):
+        source = SimpleNamespace(platform=Platform.API_SERVER, user_id="u", user_name="U", is_bot=False)
+        turn = TurnRunner(SimpleNamespace(session_authority=None),
+                          SimpleNamespace(session_key=session_key, session_id="sid", source=source))
+        out = {}
+
+        def body():
+            tok = set_current_session_key(session_key)
+            try:
+                out.update(fn())
+            finally:
+                reset_current_session_key(tok)
+            return {"final_response": "ok"}
+
+        turn._run_sync_scoped = body
+        tok = api_execution.set(prepared)
+        try:
+            with scoped_session_key(session_key):
+                turn.run_sync()
+        finally:
+            api_execution.reset(tok)
+        return out
+
+    sk_move = "agent:main:api_server:move-live"
+    sk_del = "agent:main:api_server:del-live"
+    sk_plain = "agent:main:api_server:plain-cd"
+    sk_ssh = "agent:main:api_server:ssh-live"
+    try:
+        t1 = _run_body(_api_turn(api, owner, "move-live", cwd=project), sk_move,
+                       lambda: {"a": len(json.loads(search_tool("ALPHA_ONLY", path=".", task_id="move-live")).get("matches", []))})
+        assert t1["a"] == 1
+        t2 = _run_body(_api_turn(api, owner, "move-live", cwd=other), sk_move,
+                       lambda: {"b": len(json.loads(search_tool("BETA_ONLY", path=".", task_id="move-live")).get("matches", []))})
+        assert t2["b"] == 1
+
+        _run_body(_api_turn(api, owner, "del-live", cwd=ephemeral), sk_del,
+                  lambda: {"e": len(json.loads(search_tool("EPHEMERAL_ONLY", path=".", task_id="del-live")).get("matches", []))})
+        shutil.rmtree(ephemeral)
+        t_del = _run_body(_api_turn(api, owner, "del-live"), sk_del, lambda: {
+            "tool_cwd": tool_session_cwd("del-live"),
+            "read": json.loads(read_file_tool("shared.txt", task_id="del-live")),
+            "search": json.loads(search_tool("SHARED_ONLY", path=".", task_id="del-live")),
+        })
+        assert t_del["tool_cwd"] is None
+        assert "SHARED_ONLY" in (t_del["read"].get("content") or "")
+        assert len(t_del["search"].get("matches", [])) == 1
+
+        record_session_cwd(sk_plain, str(other))
+        t_plain = _run_body(_api_turn(api, owner, "plain-cd"), sk_plain,
+                            lambda: {"tool_cwd": tool_session_cwd("plain-cd")})
+        assert t_plain["tool_cwd"] == str(other)
+
+        monkeypatch.setenv("TERMINAL_ENV", "ssh")
+        t_ssh = _run_body(_api_turn(api, owner, "ssh-live", cwd=project), sk_ssh,
+                          lambda: {"tool_cwd": tool_session_cwd("ssh-live")})
+        assert t_ssh["tool_cwd"] is None
+    finally:
+        clear_file_ops_cache()
+        cleanup_all_environments()
+        for key in (sk_move, sk_del, sk_plain, sk_ssh):
+            clear_session_cwd(key)
+
+
+@pytest.mark.asyncio
+async def test_legacy_streaming_run_agent_and_runs_bind_cwd_for_tools_and_agent_init(session_db, project, tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    monkeypatch.setenv("TERMINAL_CWD", str(shared))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    seed_session(session_db, "legacy-stream", "api_server")
+    session_db.sessions.update_cwd("legacy-stream", str(project), replace_git_meta=True)
+    seed_session(session_db, "legacy-plain", "api_server")
+    adapter = _adapter(session_db)
+
+    stream_seen = {}
+
+    def _create_stream(**kwargs):
+        stream_seen["create_cwd"] = kwargs.get("cwd")
+
+        class Agent:
+            session_id = "legacy-stream"
+            session_prompt_tokens = session_completion_tokens = session_total_tokens = 0
+
+            def run_conversation(self, user_message, conversation_history, task_id):
+                stream_seen["tool_cwd"] = tool_session_cwd(task_id)
+                return {"final_response": "ok"}
+
+        return Agent()
+
+    adapter._create_agent = _create_stream
+    await adapter._run_agent(
+        "hi", [], session_id="legacy-stream",
+        approval_notify_callback=lambda _data: None,
+        approval_session_key="run_stream_key",
+    )
+    assert stream_seen == {"create_cwd": str(project), "tool_cwd": str(project)}
+
+    stream_seen.clear()
+    await adapter._run_agent(
+        "hi", [], session_id="legacy-plain",
+        approval_notify_callback=lambda _data: None,
+        approval_session_key="run_plain_key",
+    )
+    assert stream_seen == {"create_cwd": None, "tool_cwd": None}
+
+    runs_seen = {}
+
+    def _create_runs(**kwargs):
+        runs_seen["create_cwd"] = kwargs.get("cwd")
+        runs_seen["create_agent_cwd"] = str(resolve_agent_cwd())
+
+        class Agent:
+            session_id = "legacy-stream"
+            session_prompt_tokens = session_completion_tokens = session_total_tokens = 0
+
+            def run_conversation(self, user_message, conversation_history, task_id):
+                runs_seen["tool_cwd"] = tool_session_cwd(task_id)
+                return {"final_response": "ok"}
+
+        return Agent()
+
+    adapter._create_agent = _create_runs
+    app = web.Application()
+    app.router.add_post("/v1/runs", adapter._handle_runs)
+    async with TestClient(TestServer(app)) as cli:
+        started = await cli.post("/v1/runs", json={"input": "hi", "session_id": "legacy-stream"})
+        assert started.status == 202, await started.text()
+        await async_wait_until(lambda: "tool_cwd" in runs_seen, what="legacy run completed")
+    assert runs_seen == {
+        "create_cwd": str(project),
+        "create_agent_cwd": str(project),
+        "tool_cwd": str(project),
+    }

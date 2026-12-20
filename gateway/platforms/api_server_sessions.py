@@ -8,6 +8,7 @@ terminal and file tools start in it. A session without one keeps the shared ``te
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import os
 from typing import Any, Optional
@@ -53,26 +54,67 @@ async def store_cwd(store, session_id: str, body: dict[str, Any]) -> Optional[di
     if "cwd" not in body:
         return None
     await store.aio.sessions.update_cwd(session_id, _one_spelling(body["cwd"]), replace_git_meta=True)
-    return session_row(await store.aio.sessions.get(session_id))
+    row = await store.aio.sessions.get(session_id)
+    return session_row(row) if row is not None else None
 
 
 def stored_cwd(store, session_id: Optional[str]) -> str:
     """The working directory a turn of *session_id* runs in: the row's ``cwd`` while it is still a
     directory, else ``""`` (the shared ``terminal.cwd``)."""
-    return _usable_cwd(store.sessions.get(session_id) if store is not None and session_id else None, session_id)
+    return stored_cwd_state(store, session_id)[0]
+
+
+def stored_cwd_state(store, session_id: Optional[str]) -> tuple[str, bool]:
+    """``(cwd, missing)`` for *session_id*: ``cwd`` while it is still a directory, else ``""``;
+    ``missing`` is True when a recorded ``cwd`` no longer exists on disk."""
+    return _usable_cwd_state(store.sessions.get(session_id) if store is not None and session_id else None, session_id)
 
 
 async def stored_cwd_async(store, session_id: Optional[str]) -> str:
     """:func:`stored_cwd` for a request handler (the row read off the loop)."""
     record = await store.aio.sessions.get(session_id) if store is not None and session_id else None
-    return _usable_cwd(record, session_id)
+    return _usable_cwd_state(record, session_id)[0]
 
 
-def _usable_cwd(record, session_id: Optional[str]) -> str:
+def _usable_cwd_state(record, session_id: Optional[str]) -> tuple[str, bool]:
     """A folder removed since it was set is logged and skipped, the same fallback
     ``agent.runtime_cwd`` applies to a missing ``terminal.cwd``."""
     cwd = (getattr(record, "cwd", None) or "").strip()
     if not cwd or os.path.isdir(cwd):
-        return cwd
+        return cwd, False
     logger.warning("API session %s: its working directory no longer exists; using the default", session_id)
-    return ""
+    return "", True
+
+
+def sync_turn_cwd(session_key: Optional[str], cwd: str, *, policy=None, clear_stale: bool = False) -> None:
+    """Seed or clear *session_key*'s local-backend tool cwd via public seams. Non-local backends
+    (SSH, containers) keep their own cwd."""
+    if not session_key:
+        return
+    from gateway.session_terminal_cwd import is_local_backend
+    if not is_local_backend(policy):
+        return
+    from terminal_backends.lifecycle import sync_local_session_cwd
+    from tools.terminal_tool import get_session_cwd
+    if cwd:
+        sync_local_session_cwd(session_key, cwd)
+        return
+    existing = get_session_cwd(session_key)
+    if not clear_stale and (not existing or os.path.isdir(existing)):
+        return
+    from agent.runtime_cwd import resolve_agent_cwd
+    sync_local_session_cwd(session_key, "", fallback_cwd=str(resolve_agent_cwd()))
+
+
+@contextmanager
+def cwd_scope(cwd: str):
+    """Bind *cwd* into ``agent.runtime_cwd`` around legacy agent construction when non-empty."""
+    if not cwd:
+        yield
+        return
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+    tok = set_session_cwd(cwd)
+    try:
+        yield
+    finally:
+        reset_session_cwd(tok)

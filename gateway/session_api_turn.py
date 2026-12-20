@@ -12,7 +12,7 @@ import threading
 import uuid
 
 from gateway.config import Platform
-from gateway.platforms.api_server_sessions import stored_cwd
+from gateway.platforms.api_server_sessions import stored_cwd_state, sync_turn_cwd
 from gateway.session_api import bind_api_steps, restore_api_session, run_steps, run_steps_off_loop
 from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
@@ -97,12 +97,13 @@ def api_session_cwd():
     return (current.get('cwd') or '') if current else ''
 
 
-def seed_api_turn_cwd(session_key):
-    """Start this API turn's terminal and file tools in its session's working directory. Every turn
-    starts there (a ``cd`` holds within the turn), so a cwd changed between turns applies at once."""
-    if cwd := api_session_cwd():
-        from tools.terminal_tool import record_session_cwd
-        record_session_cwd(session_key, cwd)
+def seed_api_turn_cwd(session_key, policy=None):
+    """Start this API turn's local terminal and file tools in its session's working directory (or
+    clear stale state when a previously anchored folder was deleted)."""
+    current = api_execution.get()
+    if current is None:
+        return
+    sync_turn_cwd(session_key, api_session_cwd(), policy=policy, clear_stale=bool(current.get('cwd_missing')))
 
 
 def check_api_settings(adapter, settings):
@@ -555,12 +556,13 @@ def prepare_api_execution(authority, ref, payload):
     if data and isinstance(content, list):
         from gateway.session_api_media import restore_api_images
         content = restore_api_images(content, data.get('media') or [])
+    cwd, cwd_missing = stored_cwd_state(authority_persistence(authority), ref.session_id)
     return {'adapter': adapter, 'settings': settings, 'history': data['history'] if data else None,
             'content': content, 'turn_author': data.get('turn_author') if data else None,
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
-            'cwd': stored_cwd(authority_persistence(authority), ref.session_id),
+            'cwd': cwd, 'cwd_missing': cwd_missing,
             'live': authority.sessions[ref.session_id]}
 
 

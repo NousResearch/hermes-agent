@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 _METADATA_KEY = "terminal_cwd"
 
 
-def _local_backend(policy) -> bool:
+def is_local_backend(policy) -> bool:
     """The backend this turn's terminal runs on: a local session's frozen policy, else (a messaging
     turn, which has none) the profile's live terminal config the tool itself reads."""
     if policy is not None:
@@ -36,6 +36,9 @@ def _local_backend(policy) -> bool:
         _ensure_terminal_env_bridged()
         backend = _tenv("TERMINAL_ENV", "local")
     return str(backend or "local").strip().lower() == "local"
+
+
+_local_backend = is_local_backend
 
 
 def _routing_entry(runner, session_key):

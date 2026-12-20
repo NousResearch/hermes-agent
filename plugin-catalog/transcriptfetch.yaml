@@ -1,0 +1,18 @@
+name: transcriptfetch
+title: TranscriptFetch
+repo: https://github.com/TranscriptFetch/transcriptfetch-hermes-plugin
+sha: 8d99ce5cc67e75c525c60ec7b76283bdb95fc81e
+version: "1.0.0"
+description: "Transcripts of YouTube, TikTok and Instagram videos and of audio or video file URLs, with timestamps, through TranscriptFetch's hosted MCP server, plus YouTube, TikTok and Instagram video search and YouTube channel and playlist lists. Captions first; when a video has none, the audio can be transcribed. One MCP connection and one skill, no local code. Requires TRANSCRIPTFETCH_API_KEY; without it Hermes does not start the server and the plugin adds no tools. Disclosure: connects to TranscriptFetch's hosted MCP server at `transcriptfetch.com` and sends it the video URLs, channel names, playlist ids and search terms the agent picks, authenticated with `TRANSCRIPTFETCH_API_KEY` and labelled with `User-Agent: transcriptfetch-hermes-plugin/1.0.0`. Transcripts and listing pages spend credits (50 free on sign-up); audio transcription costs more. Three server tools (create_monitor, check_monitor_now, delete_monitor) change monitors on the user's account. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: TranscriptFetch
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/TranscriptFetch/transcriptfetch-hermes-plugin#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [TRANSCRIPTFETCH_API_KEY]

@@ -17,7 +17,7 @@ import pytest
 
 PIL_Image = pytest.importorskip("PIL.Image")
 
-from agent.conversation_compression_image_shrink import (  # noqa: E402
+from agent.conversation_compression_image_shrink import (
     _ScaleNotePart,
     apply_cached_image_shrinks,
     shrink_and_cache_image_parts,

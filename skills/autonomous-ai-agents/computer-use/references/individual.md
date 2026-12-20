@@ -99,9 +99,11 @@ screenshot in the same tool call. All actions that target an element
 accept `modifiers=[…]` for held keys.
 
 The input actions (`click`, `double_click`, `right_click`, `middle_click`,
-`drag`, `scroll`, `type`, `key`) also accept `delivery_mode`. The optional
-`bring_to_front=True` request invokes a separately approved standalone focus
-tool before foreground input; it is never an input-action property.
+`drag`, `scroll`, `type`, `key`) also accept `delivery_mode`. To keep the
+window in front with permission, set `bring_to_front=True` together with
+`delivery_mode="foreground"` on a single input. Hermes requests separate
+approval for the focus change before sending that input. Do not pass
+`bring_to_front` to `run_steps` or `program`.
 
 ## The verify → escalate ladder (background-first)
 

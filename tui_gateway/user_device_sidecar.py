@@ -43,16 +43,16 @@ class SidecarDeviceRoute(SessionDeviceRoute):
     def request(self, method: str, params: dict, *, timeout: float,
                 cancelled: Callable[[], bool] = lambda: False) -> dict:
         if self.withdrawn:
-            raise DeviceRequestError(0, "the user turned off Execution on this computer")
+            raise DeviceRequestError(0, "the user turned off computer access")
         if not self.connected():
-            raise DeviceRequestError(0, "the Hermes Desktop app is not connected")
+            raise DeviceRequestError(0, "the user's computer is not connected to this chat")
         # An interrupt settles it through ``server_requests.cancel(sid)``; an error answer is a refusal.
         # A forgotten grant (4403) lets DeviceEnvironment ask again, unlike a timeout or cancellation.
         result = server_requests.send(
             method, self.session_id, dict(params), timeout=timeout, transport=self.transport, error_type=DeviceRequestError
         )
         if not isinstance(result, dict):
-            raise DeviceRequestError(0, "the Hermes Desktop app did not answer", outcome_unknown=True)
+            raise DeviceRequestError(0, "the app on the user's computer did not answer", outcome_unknown=True)
         return result
 
 

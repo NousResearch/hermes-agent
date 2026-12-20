@@ -41,9 +41,26 @@ async def test_a_device_request_stops_waiting_when_its_connection_closes(device_
         result = await asyncio.wait_for(call, 20)
         assert time.monotonic() - began < 15, "the call waited past its connection's close"
         assert "not connected" in json.dumps(result), result
+        assert "Hermes Desktop" not in json.dumps(result)
     finally:
         user_device_bridge.release_turn(token)
         client.closed = False
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_unanswered_device_authorization_does_not_assume_a_client(device_chat, monkeypatch):
+    from gateway import user_device_bridge
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        monkeypatch.setattr(user_device_bridge, "ask_transport", lambda *args, **kwargs: (None, None))
+        result = await asyncio.to_thread(_call, chat, "terminal", {"command": "pwd", "device": "user"})
+        assert result["success"] is False and "did not answer" in result["error"], result
+        assert "Hermes Desktop" not in result["error"]
+    finally:
+        user_device_bridge.release_turn(token)
         await _close(chat)
 
 

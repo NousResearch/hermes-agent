@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from agent.agent_runtime_helpers import _ra
-from agent.model_metadata import query_ollama_num_ctx
+from agent.model_metadata import _is_ollama_server, query_ollama_num_ctx
 from agent.process_transport import is_local_server
 
 
@@ -11,17 +11,23 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
     # Ollama defaults num_ctx to 2048, so detect the max window and send num_ctx per request.
     # model.ollama_num_ctx overrides; model.context_length caps the detected value (VRAM).
     agent._ollama_num_ctx: int | None = None
+    if not is_local_server(agent.base_url, agent.provider):
+        return
     _override = _model_cfg.get("ollama_num_ctx") if isinstance(_model_cfg, dict) else None
+    # Do not mint a token from a callable credential for a metadata probe.
+    _key = agent.api_key if isinstance(agent.api_key, str) else ""
+    # Preserve num_ctx as a fallback for unpinned local servers. A route-specific
+    # window takes precedence unless the backend actually accepts Ollama options.
+    if _override is not None and _config_context_length and not _is_ollama_server(agent.base_url, _key):
+        return
     if _override is not None:
         try:
             agent._ollama_num_ctx = int(_override)
         except (TypeError, ValueError):
             _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _override)
-    if agent._ollama_num_ctx is None and is_local_server(agent.base_url, agent.provider):
+    if agent._ollama_num_ctx is None:
         try:
-            # api_key may be a callable (Entra token provider); detection needs a string.
-            _key = agent.api_key if isinstance(agent.api_key, str) else ""
-            _detected = query_ollama_num_ctx(agent.model, agent.base_url, api_key=_key or "")
+            _detected = query_ollama_num_ctx(agent.model, agent.base_url, api_key=_key)
             if _detected and _detected > 0:
                 agent._ollama_num_ctx = _detected
         except Exception as exc:
@@ -40,7 +46,7 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
         )
         agent._ollama_num_ctx = _config_context_length
     if agent._ollama_num_ctx and not agent.quiet_mode:
-        # Name the real source: a config override is honoured on any local server, /api/show is Ollama-only.
+        # Only automatic detection reads /api/show.
         _ra().logger.info(
             "Local server num_ctx: will request %d tokens (%s)",
             agent._ollama_num_ctx,

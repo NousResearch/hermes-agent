@@ -206,6 +206,13 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         )
         .toBe(true)
 
+      // Leave auto-follow through reader input before setting precise pixel offsets.
+      await page.mouse.move(200, 300)
+      await page.mouse.wheel(0, -240)
+      await expect
+        .poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop))
+        .toBeGreaterThan(100)
+
       // 2) Compact non-straddling pinned prompt (416x657): position Turn 2 at stickyTop (1px inside
       // viewport) so Turn 1 still intersects the top of the viewport completely hidden behind Turn 2's
       // sticky prompt while Turn 2's tool card and reply sit cleanly below exclusionBottom.
